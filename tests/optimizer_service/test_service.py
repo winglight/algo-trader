@@ -13,6 +13,8 @@ from src.optimizer_service import (
     OptimizerService,
     OptimizerServiceSettings,
 )
+from src.optimizer_service import combinations_store
+from src.queue_manager.settings import QueueSettings, RetryPolicy
 from src.optimizer_service.models import (
     OptimizerJobEntity,
     OptimizerJobResult,
@@ -218,6 +220,9 @@ async def test_submit_job_chunks_large_parameter_space() -> None:
         assert task_entry.get("combination_end") == payload.get("combination_end")
         assert task_entry.get("combination_count") == len(payload.get("combinations", []))
         assert "submitted_at" in task_entry
+        assert task_entry.get("attempts") == 0
+        assert task_entry.get("last_error") is None
+        assert "last_error_at" not in task_entry
 
 
 class ChunkingEngine(OptimizerEngine):
@@ -293,6 +298,60 @@ class UriRecordingChunkEngine(OptimizerEngine):
             samples=len(combinations),
             completed_at=datetime.now(timezone.utc) + timedelta(seconds=chunk_index),
         )
+
+
+class FailOnceChunkEngine(OptimizerEngine):
+    def __init__(self, *, fail_chunk: int = 1) -> None:
+        self.fail_chunk = fail_chunk
+        self.attempts: dict[tuple[str | None, int], int] = {}
+
+    async def evaluate(self, task, reporter=None, *, backend=None):
+        chunk_index = task.chunk_index or 1
+        key = (task.id, chunk_index)
+        attempt = self.attempts.get(key, 0) + 1
+        self.attempts[key] = attempt
+        if reporter is not None:
+            await reporter.report(0.2 * attempt, {"attempt": attempt, "chunk": chunk_index})
+        if chunk_index == self.fail_chunk and attempt == 1:
+            raise RuntimeError(f"synthetic failure for chunk {chunk_index}")
+        combinations = list(task.iter_parameter_combinations())
+        summary = {
+            "score": float(chunk_index),
+            "attempt": attempt,
+        }
+        return OptimizerJobResult(
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
+            best_parameters={"chunk": chunk_index, "attempt": attempt},
+            summary=summary,
+            combinations=[
+                {
+                    "index": (task.combination_start or 0) + position,
+                    "parameters": dict(combo.parameters),
+                    "chunk": chunk_index,
+                }
+                for position, combo in enumerate(combinations, start=1)
+            ],
+            samples=len(combinations),
+            completed_at=datetime.now(timezone.utc) + timedelta(milliseconds=chunk_index),
+        )
+
+
+class AlwaysFailChunkEngine(OptimizerEngine):
+    def __init__(self, *, fail_chunk: int = 1) -> None:
+        self.fail_chunk = fail_chunk
+        self.attempts: dict[tuple[str | None, int], int] = {}
+
+    async def evaluate(self, task, reporter=None, *, backend=None):
+        chunk_index = task.chunk_index or 1
+        key = (task.id, chunk_index)
+        attempt = self.attempts.get(key, 0) + 1
+        self.attempts[key] = attempt
+        if reporter is not None:
+            await reporter.report(0.1, {"attempt": attempt, "chunk": chunk_index})
+        if chunk_index == self.fail_chunk:
+            raise RuntimeError(f"permanent failure for chunk {chunk_index}")
+        raise RuntimeError("unexpected chunk executed")
 
 
 @pytest.mark.anyio("asyncio")
@@ -809,3 +868,131 @@ async def test_delete_job_running_job_is_rejected() -> None:
 async def test_delete_job_missing_identifier_returns_false() -> None:
     service = OptimizerService(settings=OptimizerServiceSettings())
     assert await service.delete_job("unknown") is False
+
+
+@pytest.mark.anyio("asyncio")
+async def test_chunk_failure_updates_state_and_recovers(monkeypatch) -> None:
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=0,
+        chunk_max_combinations=1,
+    )
+    engine = FailOnceChunkEngine()
+    service = OptimizerService(settings=settings, engine=engine)
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.2]},
+            features={},
+        ),
+        metadata={"window": 21},
+        plan_id="plan-failure-retry",
+    )
+
+    snapshot = await service.submit_job(request)
+    message = await service.queue.dequeue()
+
+    with pytest.raises(RuntimeError):
+        await service.handle_queue_message(message)
+
+    await service.queue.nack(message.id, requeue=True)
+
+    interim = await service.get_job(snapshot.id)
+    assert interim is not None
+    chunk_meta = interim.metadata.get("_chunks", {})
+    tasks_meta = chunk_meta.get("tasks", {})
+    first_task = tasks_meta.get("1")
+    assert first_task is not None
+    assert first_task.get("status") == "failed"
+    assert first_task.get("attempts") == 1
+    assert first_task.get("last_error", "").startswith("synthetic failure")
+    failures = chunk_meta.get("failures", {})
+    assert failures.get("1", {}).get("attempt") == 1
+    assert chunk_meta.get("last_failure", {}).get("chunk") == 1
+
+    retry_message = await service.queue.dequeue()
+    await service.handle_queue_message(retry_message)
+    await service.queue.ack(retry_message.id)
+
+    completed = await service.get_job(snapshot.id)
+    assert completed is not None
+    assert completed.status is OptimizerJobStatus.COMPLETED
+    chunk_meta = completed.metadata.get("_chunks", {})
+    tasks_meta = chunk_meta.get("tasks", {})
+    first_task = tasks_meta.get("1")
+    assert first_task is not None
+    assert first_task.get("status") == "completed"
+    assert first_task.get("attempts") == 2
+    assert first_task.get("last_error") is None
+    assert "failures" not in chunk_meta
+    assert "last_failure" not in chunk_meta
+
+
+@pytest.mark.anyio("asyncio")
+async def test_chunk_failure_exhausts_retries_and_cleans_up(monkeypatch) -> None:
+    retry_policy = RetryPolicy(
+        max_attempts=2,
+        base_delay=0.0,
+        multiplier=1.0,
+        max_delay=0.0,
+    )
+    queue_settings = QueueSettings(name="optimizer.tasks", retry_policy=retry_policy)
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=0,
+        chunk_max_combinations=1,
+        queue_settings=queue_settings,
+    )
+    engine = AlwaysFailChunkEngine()
+    service = OptimizerService(settings=settings, engine=engine)
+
+    cleanup_calls: list[tuple[str, str]] = []
+
+    def _record_cleanup(plan_id: str, task_id: str, *, base_path=None):
+        cleanup_calls.append((plan_id, task_id))
+        return 1
+
+    monkeypatch.setattr(
+        combinations_store,
+        "cleanup_task_chunk_files",
+        _record_cleanup,
+    )
+
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.3]},
+            features={},
+        ),
+        metadata={"window": 34},
+        plan_id="plan-failure-cleanup",
+    )
+
+    snapshot = await service.submit_job(request)
+
+    message = await service.queue.dequeue()
+    with pytest.raises(RuntimeError):
+        await service.handle_queue_message(message)
+    await service.queue.nack(message.id, requeue=True)
+
+    retry_message = await service.queue.dequeue()
+    with pytest.raises(RuntimeError):
+        await service.handle_queue_message(retry_message)
+    await service.queue.nack(retry_message.id, requeue=True)
+
+    with pytest.raises(Exception) as excinfo:
+        await service.queue.dequeue(timeout=0.1)
+    assert excinfo.value.__class__.__name__ == "QueueEmpty"
+
+    failed = await service.get_job(snapshot.id)
+    assert failed is not None
+    assert failed.status is OptimizerJobStatus.FAILED
+    chunk_meta = failed.metadata.get("_chunks", {})
+    tasks_meta = chunk_meta.get("tasks", {})
+    first_task = tasks_meta.get("1")
+    assert first_task is not None
+    assert first_task.get("status") == "failed"
+    assert first_task.get("attempts") == 2
+    assert first_task.get("last_error", "").startswith("permanent failure")
+    failures = chunk_meta.get("failures", {})
+    assert failures.get("1", {}).get("attempt") == 2
+    assert cleanup_calls == [(request.plan_id, snapshot.id)]
+    assert service.queue.dead_letters
