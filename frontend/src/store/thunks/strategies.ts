@@ -10,7 +10,10 @@ import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
-  StrategyCandlesSnapshot
+  StrategyCandlesSnapshot,
+  ScannerChildRuntime,
+  ScannerRuntimeState,
+  ScannerSelectionLite
 } from '@features/dashboard/types';
 import type { RootState } from '@store/index';
 import {
@@ -44,7 +47,10 @@ import {
   updateStrategyParametersRequest,
   type StrategyParameterUpdateParams,
   deleteStrategyRequest,
-  type StrategyDeleteParams
+  type StrategyDeleteParams,
+  getScannerChildrenSnapshot,
+  getScannerSummarySnapshot,
+  syncScannerChildrenRequest
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -226,6 +232,89 @@ export const updateStrategyParameters = createAsyncThunk<
   return { id, parameters };
 });
 
+export const loadScannerChildren = createAsyncThunk<
+  {
+    id: string;
+    children: ScannerChildRuntime[];
+    parent: Record<string, unknown> | null;
+    refreshedAt: string | null;
+    total: number;
+  },
+  { strategyId: string },
+  { state: RootState }
+>('strategies/loadScannerChildren', async ({ strategyId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载子策略列表');
+  }
+  const snapshot = await getScannerChildrenSnapshot(token, strategyId);
+  return {
+    id: snapshot.id,
+    children: snapshot.children,
+    parent: snapshot.parent,
+    refreshedAt: snapshot.refreshedAt ?? null,
+    total: snapshot.total
+  };
+});
+
+export const loadScannerSelections = createAsyncThunk<
+  {
+    id: string;
+    runtime: ScannerRuntimeState | null;
+    selections: ScannerSelectionLite[];
+    overrides: string[];
+    refreshedAt: string | null;
+  },
+  { strategyId: string },
+  { state: RootState }
+>('strategies/loadScannerSelections', async ({ strategyId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载扫描结果');
+  }
+  const snapshot = await getScannerSummarySnapshot(token, strategyId);
+  const runtime = snapshot.runtime ?? null;
+  const overrides = extractScannerOverrides(runtime);
+  return {
+    id: snapshot.id,
+    runtime,
+    selections: snapshot.selections ?? [],
+    overrides,
+    refreshedAt: snapshot.refreshedAt ?? null
+  };
+});
+
+export const submitScannerOverrides = createAsyncThunk<
+  {
+    id: string;
+    overrides: string[];
+    children: ScannerChildRuntime[];
+    parent: Record<string, unknown> | null;
+    refreshedAt: string | null;
+    total: number;
+  },
+  { strategyId: string; symbols: string[] },
+  { state: RootState }
+>('strategies/submitScannerOverrides', async ({ strategyId, symbols }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法提交子策略覆盖列表');
+  }
+  const normalized = normalizeOverrideSymbols(symbols);
+  const snapshot = await syncScannerChildrenRequest(token, {
+    strategyId,
+    symbols: normalized
+  });
+  return {
+    id: snapshot.id,
+    overrides: normalized,
+    children: snapshot.children,
+    parent: snapshot.parent,
+    refreshedAt: snapshot.refreshedAt ?? null,
+    total: snapshot.total
+  };
+});
+
 const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
   return mapStrategyRecord(record);
 };
@@ -251,6 +340,72 @@ const notifyStrategyWarnings = (
       })
     );
   });
+};
+
+const normalizeOverrideSymbols = (symbols: string[]): string[] => {
+  return Array.from(
+    new Set(
+      symbols
+        .map((symbol) => symbol.trim())
+        .filter((symbol) => Boolean(symbol))
+        .map((symbol) => symbol.toUpperCase())
+    )
+  );
+};
+
+const extractScannerOverrides = (
+  runtime: ScannerRuntimeState | null | undefined
+): string[] => {
+  if (!runtime) {
+    return [];
+  }
+  const direct = runtime.overrides;
+  if (Array.isArray(direct) && direct.length) {
+    return normalizeOverrideSymbols(
+      direct.filter((item): item is string => typeof item === 'string')
+    );
+  }
+  const metadata = runtime.metadata;
+  if (metadata && typeof metadata === 'object') {
+    const candidates = ['overrides', 'override_symbols', 'overrideSymbols', 'symbols'];
+    for (const key of candidates) {
+      const value = (metadata as Record<string, unknown>)[key];
+      if (!value) {
+        continue;
+      }
+      if (typeof value === 'string') {
+        const tokens = value
+          .split(/[\s,]+/)
+          .map((token) => token.trim())
+          .filter((token) => Boolean(token));
+        if (tokens.length) {
+          return normalizeOverrideSymbols(tokens);
+        }
+      } else if (Array.isArray(value)) {
+        const items = value
+          .map((item) => {
+            if (typeof item === 'string') {
+              return item;
+            }
+            if (typeof item === 'number') {
+              return String(item);
+            }
+            if (item && typeof item === 'object' && 'symbol' in (item as Record<string, unknown>)) {
+              const symbolCandidate = (item as Record<string, unknown>).symbol;
+              if (typeof symbolCandidate === 'string') {
+                return symbolCandidate;
+              }
+            }
+            return '';
+          })
+          .filter((entry): entry is string => Boolean(entry));
+        if (items.length) {
+          return normalizeOverrideSymbols(items);
+        }
+      }
+    }
+  }
+  return [];
 };
 
 export interface SaveStrategyArgs {
