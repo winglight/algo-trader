@@ -107,7 +107,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     history_limit: int = 200
     ticker_channel: str = "market.ticker"
     redis_channel_prefix: str | None = None
-    data_layer_channel: str = "market.candle"
+    data_layer_channel: str = "market.bar"
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
     _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
@@ -671,7 +671,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     if normalised is not None:
                         self._candles.append(normalised)
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
-        pattern = f"market.candle.{self.interval}"
+        pattern = f"market.bar.{self.interval}"
         token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
         self._event_bus_token = token
         self.logger.info(
@@ -721,9 +721,43 @@ class CandleSubscriptionStrategy(BaseStrategy):
         symbol = (payload.get("symbol") or envelope.symbol or "").upper()
         if symbol != self.symbol:
             return
-        if not payload.get("is_closed"):
+
+        candidate: Mapping[str, Any]
+        bar_payload = payload.get("bar")
+        if isinstance(bar_payload, Mapping):
+            enriched: dict[str, Any] = dict(bar_payload)
+            enriched["symbol"] = symbol
+
+            timestamp_value = (
+                bar_payload.get("timestamp")
+                or bar_payload.get("start")
+                or payload.get("timestamp")
+            )
+            if timestamp_value is None and envelope.ts_ns is not None:
+                timestamp_value = envelope.ts_ns / 1_000_000_000
+            start_dt = _parse_timestamp(timestamp_value)
+            enriched.setdefault("start", start_dt)
+            enriched.setdefault("end", start_dt + self._interval_delta)
+
+            volume = bar_payload.get("volume")
+            if volume is None:
+                volume = payload.get("volume")
+            enriched["volume"] = volume if volume is not None else 0.0
+
+            if "is_closed" not in enriched:
+                enriched["is_closed"] = not bool(payload.get("is_snapshot"))
+
+            candidate = enriched
+        else:
+            enriched_payload = dict(payload)
+            enriched_payload.setdefault("symbol", symbol)
+            candidate = enriched_payload
+
+        is_closed = bool(candidate.get("is_closed"))
+        if not is_closed:
             return
-        normalised = self._normalise_candle(payload, is_closed=True)
+
+        normalised = self._normalise_candle(candidate, is_closed=is_closed)
         if normalised is None:
             return
         self._telemetry_record_unified_candle(normalised)
