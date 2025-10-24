@@ -321,6 +321,8 @@ export interface StrategyRuntimeDataPush {
   status_cause?: string | null;
   status_cause_code?: string | null;
   is_receiving_data?: boolean | null;
+  data_label?: string | null;
+  data_label_display?: string | null;
   [key: string]: unknown;
 }
 
@@ -340,6 +342,8 @@ export interface StrategyRuntimeSummary {
   threshold_hits?: number | null;
   buy_signals?: number | null;
   sell_signals?: number | null;
+  data_label?: string | null;
+  data_label_display?: string | null;
   [key: string]: unknown;
 }
 
