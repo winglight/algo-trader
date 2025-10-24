@@ -626,58 +626,6 @@ def create_app(
             registration_config.metadata = _build_registration_metadata(settings)
         app.state.settings = settings
 
-        if repository is not None:
-            try:
-                loaded = await resources.load_persisted_strategies()
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.exception("Failed to load persisted strategies: %s", exc)
-                loaded = []
-            for strategy_id in loaded:
-                if repository is None:
-                    continue
-                record = await repository.get_record(strategy_id)
-                if record is None:
-                    continue
-                config = record.to_config()
-                runner.register_config(strategy_id, config.model_dump())
-            if loaded:
-                try:
-                    actions = resources.manager.synchronize()
-                except StrategyRegistrationError:
-                    LOGGER.exception("Failed to synchronize strategies on startup")
-                else:
-                    if runner is not None and actions:
-                        for strategy_name, action in actions.items():
-                            try:
-                                if action == "started":
-                                    await runner.start_strategy(
-                                        strategy_name, ignore_schedule=True
-                                    )
-                                elif action == "stopped":
-                                    await runner.stop_strategy(strategy_name)
-                            except Exception:  # pragma: no cover - defensive logging
-                                LOGGER.exception(
-                                    "Failed to %s strategy '%s' after synchronization",
-                                    action,
-                                    strategy_name,
-                                )
-
-        app.state.strategy_manager = resources.manager
-        app.state.strategy_registry = resources.registry
-        app.state.strategy_runner = runner
-        app.state.strategy_performance = performance_service
-        app.state.strategy_metrics_scheduler = metrics_scheduler
-        app.state.strategy_repository = repository
-        app.state.strategy_risk_repository = risk_repository
-        app.state.strategy_resources = resources
-        app.state.strategy_settings = settings
-        app.state.strategy_runtime_telemetry = resources.runtime_telemetry
-        if market_data_helper is not None:
-            app.state.market_data_bootstrapper = market_data_helper
-
-        if risk_repository is not None:
-            await resources.refresh_risk_settings()
-
         orders_endpoint = (
             orders_config_resolver.endpoint if orders_config_resolver is not None else None
         )
@@ -749,13 +697,67 @@ def create_app(
                     LOGGER.debug(
                         "Failed to update data layer manager resolver", exc_info=True
                     )
-        else:
-            await _ensure_market_data_helper()
+        await _ensure_market_data_helper()
 
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
         resources.ensure_data_layer_manager(settings)
+        if resources.shared_dependencies:
+            resources.manager.set_shared_dependencies(**resources.shared_dependencies)
+
+        if repository is not None:
+            try:
+                loaded = await resources.load_persisted_strategies()
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to load persisted strategies: %s", exc)
+                loaded = []
+            for strategy_id in loaded:
+                if repository is None:
+                    continue
+                record = await repository.get_record(strategy_id)
+                if record is None:
+                    continue
+                config = record.to_config()
+                runner.register_config(strategy_id, config.model_dump())
+            if loaded:
+                try:
+                    actions = resources.manager.synchronize()
+                except StrategyRegistrationError:
+                    LOGGER.exception("Failed to synchronize strategies on startup")
+                else:
+                    if runner is not None and actions:
+                        for strategy_name, action in actions.items():
+                            try:
+                                if action == "started":
+                                    await runner.start_strategy(
+                                        strategy_name, ignore_schedule=True
+                                    )
+                                elif action == "stopped":
+                                    await runner.stop_strategy(strategy_name)
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed to %s strategy '%s' after synchronization",
+                                    action,
+                                    strategy_name,
+                                )
+
+        app.state.strategy_manager = resources.manager
+        app.state.strategy_registry = resources.registry
+        app.state.strategy_runner = runner
+        app.state.strategy_performance = performance_service
+        app.state.strategy_metrics_scheduler = metrics_scheduler
+        app.state.strategy_repository = repository
+        app.state.strategy_risk_repository = risk_repository
+        app.state.strategy_resources = resources
+        app.state.strategy_settings = settings
+        app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+        if market_data_helper is not None:
+            app.state.market_data_bootstrapper = market_data_helper
+
+        if risk_repository is not None:
+            await resources.refresh_risk_settings()
+
         if runner is not None:
             resources.attach_market_data_handlers(runner)
         scanner_scheduler = resources.scanner_scheduler
