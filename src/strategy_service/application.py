@@ -823,6 +823,7 @@ def create_app(
         app.state.orders_service_endpoint = orders_endpoint
         app.state.market_data_endpoint = market_data_endpoint
         app.state.strategy_subscription_metrics = resources.subscription_metrics
+        app.state.strategy_monitor = resources.monitor
 
         async def _retry_strategy_subscriptions() -> None:
             retry_interval = (

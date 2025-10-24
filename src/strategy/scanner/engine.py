@@ -53,6 +53,7 @@ class IBScannerClient:
         retry_delay: float = 1.5,
         min_interval: float = 1.0,
         ib_factory: Callable[[], Any] | None = None,
+        monitor: Any | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -68,6 +69,7 @@ class IBScannerClient:
         self._ib_lock = asyncio.Lock()
         self._throttle_lock = asyncio.Lock()
         self._last_request: float = 0.0
+        self._monitor = monitor
 
     # ------------------------------------------------------------------
     async def fetch_once(self, spec: ScannerSubscriptionSpec) -> list[ScannerSelection]:
@@ -82,10 +84,30 @@ class IBScannerClient:
             rows = await self._request_scanner_data(ib, subscription, spec)
             return self._convert_rows(rows)
 
+        start = time.perf_counter()
         try:
-            return await self._call_with_retries(_execute)
+            selections = await self._call_with_retries(_execute)
         except Exception as exc:  # pragma: no cover - defensive
+            duration = time.perf_counter() - start
+            monitor = self._monitor
+            if monitor is not None:
+                try:
+                    monitor.record_ib_call(
+                        "scanner.fetch_once", duration=duration, success=False, error=str(exc)
+                    )
+                except Exception:  # pragma: no cover - defensive metrics path
+                    self._logger.debug("Failed to record IB call metrics", exc_info=True)
             raise IBScannerError(f"failed to fetch scanner data: {exc}") from exc
+        duration = time.perf_counter() - start
+        monitor = self._monitor
+        if monitor is not None:
+            try:
+                monitor.record_ib_call(
+                    "scanner.fetch_once", duration=duration, success=True
+                )
+            except Exception:  # pragma: no cover - defensive metrics path
+                self._logger.debug("Failed to record IB call metrics", exc_info=True)
+        return selections
 
     # ------------------------------------------------------------------
     async def stream(
