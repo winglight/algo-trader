@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from collections.abc import Iterable
 from importlib.util import find_spec
-from typing import Mapping
+from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -1078,6 +1078,22 @@ def create_app(
     def _ensure_runtime_dependencies() -> None:
         nonlocal settings, backfill_handlers_registered, backfill_warning_emitted, backfill_queue
 
+        current_settings = getattr(app.state, "settings", settings)
+        if current_settings is not settings:
+            settings = current_settings
+
+        def _close_async_client(client: Any) -> None:
+            async def _close() -> None:
+                with suppress(Exception):
+                    await client.aclose()
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(_close())
+            else:
+                loop.create_task(_close())
+
         account_client = resources.account_client
         if account_client is None and settings.account_service_url:
             account_client_cls = getattr(
@@ -1217,12 +1233,29 @@ def create_app(
         app.state.optimizer_client = optimizer_client
 
         ai_model_ops_client = resources.ai_model_ops_client
-        if ai_model_ops_client is None and settings.ai_model_ops_service_url:
-            ai_model_ops_client = ModelOpsServiceClient(
-                settings.ai_model_ops_service_url,
-                timeout=settings.ai_model_ops_request_timeout,
+        configured_ai_url = settings.ai_model_ops_service_url
+        normalized_ai_url = configured_ai_url.rstrip("/") if configured_ai_url else ""
+        if not normalized_ai_url:
+            if ai_model_ops_client is not None:
+                _close_async_client(ai_model_ops_client)
+            ai_model_ops_client = None
+            resources.ai_model_ops_client = None
+        else:
+            current_ai_url = (
+                ai_model_ops_client.base_url
+                if ai_model_ops_client is not None
+                else None
             )
-            resources.ai_model_ops_client = ai_model_ops_client
+            if ai_model_ops_client is None or current_ai_url != normalized_ai_url:
+                if ai_model_ops_client is not None:
+                    _close_async_client(ai_model_ops_client)
+                ai_model_ops_client = ModelOpsServiceClient(
+                    normalized_ai_url,
+                    timeout=settings.ai_model_ops_request_timeout,
+                )
+                resources.ai_model_ops_client = ai_model_ops_client
+            else:
+                resources.ai_model_ops_client = ai_model_ops_client
         app.state.ai_model_ops_client = ai_model_ops_client
         if ai_model_ops_client is not None:
             app.state.ai_model_ops_client_url = ai_model_ops_client.base_url
@@ -1236,12 +1269,29 @@ def create_app(
             app.state.ai_model_ops_client_timeout = None
 
         news_service_client = resources.news_service_client
-        if news_service_client is None and settings.news_service_url:
-            news_service_client = NewsServiceClient(
-                settings.news_service_url,
-                timeout=settings.news_service_request_timeout,
+        configured_news_url = settings.news_service_url
+        normalized_news_url = configured_news_url.rstrip("/") if configured_news_url else ""
+        if not normalized_news_url:
+            if news_service_client is not None:
+                _close_async_client(news_service_client)
+            news_service_client = None
+            resources.news_service_client = None
+        else:
+            current_news_url = (
+                news_service_client.base_url
+                if news_service_client is not None
+                else None
             )
-            resources.news_service_client = news_service_client
+            if news_service_client is None or current_news_url != normalized_news_url:
+                if news_service_client is not None:
+                    _close_async_client(news_service_client)
+                news_service_client = NewsServiceClient(
+                    normalized_news_url,
+                    timeout=settings.news_service_request_timeout,
+                )
+                resources.news_service_client = news_service_client
+            else:
+                resources.news_service_client = news_service_client
         app.state.news_service_client = news_service_client
         if news_service_client is not None:
             app.state.news_service_client_url = news_service_client.base_url
@@ -1259,6 +1309,7 @@ def create_app(
             app.add_event_handler("shutdown", _stop_backfill_worker)
             backfill_handlers_registered = True
 
+    app.state.ensure_runtime_dependencies = _ensure_runtime_dependencies
     _ensure_runtime_dependencies()
 
     wildcard_credentials = (
