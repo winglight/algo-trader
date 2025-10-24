@@ -52,6 +52,11 @@ class InMemoryNewsRepository:
             filtered = list(self._news)
         return filtered[:limit]
 
+    def iter_news(self) -> Sequence[NewsItem]:
+        """Return all stored news items in insertion order."""
+
+        return tuple(self._news)
+
     def create_training_job(self, payload: Mapping[str, object]) -> str:
         job_id = str(uuid4())
         self._training_jobs[job_id] = dict(payload)
@@ -103,6 +108,11 @@ class InMemoryNewsRepository:
         self._news.clear()
         self._training_jobs.clear()
         self._active_model_version = self._default_model_version
+
+    def iter_training_jobs(self) -> Sequence[Mapping[str, object]]:
+        """Return a snapshot of pending training jobs."""
+
+        return tuple(self._training_jobs.values())
 
 
 @dataclass(frozen=True)
