@@ -89,8 +89,8 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
     "MNQ": {"exchange": "CME", "multiplier": "2", "tradingClass": "MNQ"},
     "YM": {"exchange": "CBOT", "multiplier": "5", "tradingClass": "YM"},
     "MYM": {"exchange": "CBOT", "multiplier": "0.5", "tradingClass": "MYM"},
-    "RTY": {"exchange": "GLOBEX", "multiplier": "50", "tradingClass": "RTY"},
-    "M2K": {"exchange": "GLOBEX", "multiplier": "5", "tradingClass": "M2K"},
+    "RTY": {"exchange": "CME", "multiplier": "50", "tradingClass": "RTY"},
+    "M2K": {"exchange": "CME", "multiplier": "5", "tradingClass": "M2K"},
 }
 
 if TYPE_CHECKING:  # pragma: no cover - import only for typing

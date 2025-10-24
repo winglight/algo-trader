@@ -36,7 +36,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "subscription_id": "ES",
                         "symbol": "ES",
                         "sec_type": "FUT",
-                        "exchange": "GLOBEX",
+                        "exchange": "CME",
                         "currency": "USD",
                     }
                 ],
@@ -232,7 +232,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                         "subscription_id": "MNQ",
                         "symbol": "MNQ",
                         "sec_type": "FUT",
-                        "exchange": "GLOBEX",
+                        "exchange": "CME",
                         "currency": "USD",
                     }
                 ],
