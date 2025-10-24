@@ -277,7 +277,15 @@ const FUTURE_METADATA_KEY_MAP = {
     'expirationdate',
     'expirydate'
   ],
-  multiplier: ['multiplier', 'contract_multiplier', 'contractmultiplier', 'ib_multiplier', 'ibmultiplier']
+  multiplier: ['multiplier', 'contract_multiplier', 'contractmultiplier', 'ib_multiplier', 'ibmultiplier'],
+  conId: [
+    'con_id',
+    'conid',
+    'contract_id',
+    'contractid',
+    'ib_contract_id',
+    'ibcontractid'
+  ]
 } as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
@@ -387,6 +395,24 @@ const normalizeMultiplierValue = (value: unknown): number | string | null => {
   return null;
 };
 
+const normalizeConIdValue = (value: unknown): number | string | null => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? Math.trunc(value) : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) {
+      return Math.trunc(parsed);
+    }
+    return trimmed;
+  }
+  return null;
+};
+
 interface StrategyInstrumentMetadata {
   secType: string | null;
   exchange: string | null;
@@ -397,6 +423,8 @@ interface StrategyInstrumentMetadata {
   contractMonth: string | null;
   lastTradeDateOrContractMonth: string | null;
   multiplier: number | string | null;
+  conId: number | string | null;
+  contract: Record<string, unknown> | null;
   metadata: Record<string, unknown> | null;
 }
 
@@ -450,6 +478,13 @@ const extractStrategyInstrumentMetadata = (
   const multiplier = normalizeMultiplierValue(
     findValueInSources(sources, FUTURE_METADATA_KEY_MAP.multiplier)
   );
+  const conId = normalizeConIdValue(findValueInSources(sources, FUTURE_METADATA_KEY_MAP.conId));
+
+  let contract: Record<string, unknown> | null = null;
+  const contractCandidate = findValueInSources(sources, ['contract']);
+  if (contractCandidate && typeof contractCandidate === 'object' && !Array.isArray(contractCandidate)) {
+    contract = contractCandidate as Record<string, unknown>;
+  }
 
   const metadata: Record<string, unknown> = {};
   if (secType === 'FUT') {
@@ -469,6 +504,9 @@ const extractStrategyInstrumentMetadata = (
       metadata.multiplier = multiplier;
     }
   }
+  if (conId !== null) {
+    metadata.con_id = conId;
+  }
 
   return {
     secType,
@@ -480,6 +518,8 @@ const extractStrategyInstrumentMetadata = (
     contractMonth,
     lastTradeDateOrContractMonth,
     multiplier,
+    conId,
+    contract,
     metadata: Object.keys(metadata).length ? metadata : null
   };
 };
@@ -1179,6 +1219,13 @@ const parseNumericInput = (value: string): number | null => {
   return parsed;
 };
 
+const formatConIdDisplay = (value: number | string | null | undefined): string => {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  return String(value);
+};
+
 const useDomRuntimeMetrics = (runtime: StrategyRuntimeDetail | null): DomRuntimeMetricsViewModel =>
   useMemo(() => buildDomRuntimeMetrics(runtime), [runtime]);
 
@@ -1198,8 +1245,11 @@ function StrategyDetailPanel({
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
+  const [resubscribeConId, setResubscribeConId] = useState<string>('');
+  const [resubscribeConIdDirty, setResubscribeConIdDirty] = useState<boolean>(false);
   const [ordersPage, setOrdersPage] = useState<number>(1);
   const pendingOrdersPageRef = useRef<number | null>(null);
+  const resubscribeStrategyIdRef = useRef<string | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
   const [loadedSections, setLoadedSections] = useState<
     Partial<Record<StrategyPerformanceSection, boolean>>
@@ -1465,6 +1515,32 @@ function StrategyDetailPanel({
       ),
     [detailParameters, strategy?.parameters, runtimeDetail]
   );
+  const baselineResubscribeConId = useMemo(
+    () => formatConIdDisplay(resubscribeInstrument.conId),
+    [resubscribeInstrument]
+  );
+
+  useEffect(() => {
+    const currentStrategyId = strategy?.id ?? null;
+    const previousStrategyId = resubscribeStrategyIdRef.current;
+    const strategyChanged = previousStrategyId !== currentStrategyId;
+    if (strategyChanged) {
+      if (resubscribeConId !== baselineResubscribeConId) {
+        setResubscribeConId(baselineResubscribeConId);
+      }
+      if (resubscribeConIdDirty) {
+        setResubscribeConIdDirty(false);
+      }
+    } else if (!resubscribeConIdDirty && resubscribeConId !== baselineResubscribeConId) {
+      setResubscribeConId(baselineResubscribeConId);
+    }
+    resubscribeStrategyIdRef.current = currentStrategyId;
+  }, [
+    strategy?.id,
+    baselineResubscribeConId,
+    resubscribeConId,
+    resubscribeConIdDirty
+  ]);
   const parameterTemplate =
     detailParameters && typeof detailParameters['strategy_type'] === 'string'
       ? (detailParameters['strategy_type'] as string)
@@ -1930,6 +2006,14 @@ function StrategyDetailPanel({
     ]
   );
 
+  const handleResubscribeConIdChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      setResubscribeConId(event.target.value);
+      setResubscribeConIdDirty(true);
+    },
+    []
+  );
+
   const handleResubscribe = useCallback(async () => {
     if (isKlineStrategy || resubscribePending) {
       return;
@@ -2002,7 +2086,22 @@ function StrategyDetailPanel({
       if (resubscribeInstrument.metadata) {
         payload.metadata = resubscribeInstrument.metadata;
       }
+      const candidateConId = normalizeConIdValue(resubscribeConId);
+      if (candidateConId !== null) {
+        payload.conId = candidateConId;
+      } else if (resubscribeInstrument.conId !== null) {
+        payload.conId = resubscribeInstrument.conId;
+      }
+      if (resubscribeInstrument.contract) {
+        payload.contract = resubscribeInstrument.contract;
+      }
       await startMarketSubscription(authToken, payload);
+      if (payload.conId !== undefined && payload.conId !== null) {
+        setResubscribeConId(formatConIdDisplay(payload.conId));
+        setResubscribeConIdDirty(false);
+      } else if (!resubscribeConIdDirty) {
+        setResubscribeConId(baselineResubscribeConId);
+      }
       dispatch(
         addToast({
           message: `已重新请求 DOM 订阅：${resubscribeSymbol}`,
@@ -2027,7 +2126,10 @@ function StrategyDetailPanel({
     isKlineStrategy,
     resubscribePending,
     resubscribeSymbol,
-    resubscribeInstrument
+    resubscribeInstrument,
+    resubscribeConId,
+    resubscribeConIdDirty,
+    baselineResubscribeConId
   ]);
 
   const metricsSummary: Record<string, number | string | null> | null =
@@ -3175,15 +3277,32 @@ function StrategyDetailPanel({
                         <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
                       ) : null}
                       {receivingResubscribeEligible ? (
-                        <div className={styles.runtimeMetricActions}>
-                          <button
-                            type="button"
-                            className={styles.resubscribeButton}
-                            onClick={handleResubscribe}
-                            disabled={resubscribePending}
-                          >
-                            {resubscribePending ? '重新订阅中…' : '重新订阅'}
-                          </button>
+                        <div className={styles.resubscribeControls}>
+                          <label className={styles.resubscribeLabel} htmlFor="resubscribe-conid">
+                            IB 合约 ID（conId）
+                          </label>
+                          <div className={styles.resubscribeInputRow}>
+                            <input
+                              id="resubscribe-conid"
+                              type="text"
+                              className={styles.resubscribeInput}
+                              value={resubscribeConId}
+                              onChange={handleResubscribeConIdChange}
+                              placeholder="可选：已知 conId"
+                              disabled={resubscribePending}
+                            />
+                            <button
+                              type="button"
+                              className={styles.resubscribeButton}
+                              onClick={handleResubscribe}
+                              disabled={resubscribePending}
+                            >
+                              {resubscribePending ? '重新订阅中…' : '重新订阅'}
+                            </button>
+                          </div>
+                          <div className={styles.resubscribeHint}>
+                            提前提供合约 ID 可直接命中已知 IB 合约，无需额外资格确认。
+                          </div>
                         </div>
                       ) : null}
                     </div>
