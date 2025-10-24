@@ -21,6 +21,36 @@ from src.server.market_data import (
 
 
 class _StubPubSub:
+    class _Listener(AsyncIterator[Mapping[str, Any]]):
+        def __init__(
+            self,
+            parent: "_StubPubSub",
+            pattern: str,
+            loop: asyncio.AbstractEventLoop,
+            queue: asyncio.Queue[Mapping[str, Any]],
+        ) -> None:
+            self._parent = parent
+            self._pattern = pattern
+            self.loop = loop
+            self._queue = queue
+            self._closed = False
+
+        def __aiter__(self) -> "_StubPubSub._Listener":
+            return self
+
+        async def __anext__(self) -> Mapping[str, Any]:
+            if self._closed:
+                raise StopAsyncIteration
+            return await self._queue.get()
+
+        async def aclose(self) -> None:
+            if self._closed:
+                return
+            self._closed = True
+            listeners = self._parent._streams.get(self._pattern)
+            if listeners and (self.loop, self._queue) in listeners:
+                listeners.remove((self.loop, self._queue))
+
     def __init__(self) -> None:
         self._streams: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[Mapping[str, Any]]]]] = {}
 
@@ -28,18 +58,7 @@ class _StubPubSub:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
         self._streams.setdefault(pattern, []).append((loop, queue))
-
-        async def _iterator() -> AsyncIterator[Mapping[str, Any]]:
-            try:
-                while True:
-                    payload = await queue.get()
-                    yield payload
-            finally:
-                listeners = self._streams.get(pattern)
-                if listeners is not None and (loop, queue) in listeners:
-                    listeners.remove((loop, queue))
-
-        return _iterator()
+        return self._Listener(self, pattern, loop, queue)
 
     def emit(self, pattern: str, payload: Mapping[str, Any]) -> None:
         for loop, queue in list(self._streams.get(pattern, [])):
