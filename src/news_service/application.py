@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
@@ -213,6 +214,24 @@ def create_app(
         docs_url=APP_DOCS_URL,
         openapi_url=APP_OPENAPI_URL,
     )
+
+    @app.get("/healthz", summary="Health check")
+    async def health(request: Request) -> dict[str, object]:
+        """Return overall News service health information."""
+
+        redis_ready = True
+        if getattr(request.app.state, "redis_manager", None) is not None:
+            redis_ready = getattr(request.app.state, "redis_client", None) is not None
+
+        dependencies = {"redis": redis_ready}
+        status = "ok" if all(dependencies.values()) else "degraded"
+
+        return {
+            "status": status,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "dependencies": dependencies,
+        }
+
     app.include_router(router)
 
     @asynccontextmanager
