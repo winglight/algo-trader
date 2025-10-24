@@ -165,6 +165,34 @@ class ActivateModelRequest(BaseModel):
     reason: Optional[str] = Field(None, description="Optional reason recorded for the activation.")
 
 
+class ModelVersionRecord(BaseModel):
+    """Metadata describing a registered model version."""
+
+    version: str = Field(..., description="Identifier of the registered model version.")
+    job_id: str = Field(
+        "",
+        serialization_alias="job_id",
+        description="Identifier of the job that produced the model version, when available.",
+    )
+    metrics: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Key performance indicators recorded for the model version.",
+    )
+    metadata: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Additional metadata attached to the model version.",
+    )
+
+
+class ModelVersionListResponse(BaseModel):
+    """Response payload returned when listing registered model versions."""
+
+    versions: List[ModelVersionRecord] = Field(
+        default_factory=list,
+        description="Collection of registered versions ordered by registry preference.",
+    )
+
+
 class NewsModelMetadata(BaseModel):
     """Metadata describing a registered news sentiment model."""
 

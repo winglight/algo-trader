@@ -450,6 +450,7 @@ const parseMessage = (raw: string): RawEventEnvelope | null => {
 interface SubscribeToModelOpsEventsOptions {
   tokenProvider: () => string | null;
   path?: string;
+  topics?: string[];
   onProgress?: (event: ModelOpsProgressEvent) => void;
   onResult?: (event: ModelOpsResultEvent) => void;
   onError?: (event: Event) => void;
@@ -460,12 +461,22 @@ interface SubscribeToModelOpsEventsOptions {
 export const subscribeToModelOpsEvents = (
   options: SubscribeToModelOpsEventsOptions
 ): WebSocketSubscription => {
-  const path = options.path ?? '/ws/ai-model-ops';
-  return subscribeWebSocket({
+  const path = options.path ?? '/ws/events';
+  const topics = (Array.isArray(options.topics) ? options.topics : []).filter(
+    (topic): topic is string => typeof topic === 'string' && topic.trim().length > 0
+  );
+  const targetTopics = topics.length > 0 ? topics : ['ai_model_ops.progress', 'ai_model_ops.result'];
+  let subscription: WebSocketSubscription;
+  subscription = subscribeWebSocket({
     name: 'ai-model-ops',
     path,
     tokenProvider: options.tokenProvider,
-    onOpen: options.onOpen,
+    onOpen: (event) => {
+      if (targetTopics.length > 0) {
+        subscription.send({ action: 'subscribe', topics: targetTopics });
+      }
+      options.onOpen?.(event);
+    },
     onClose: options.onClose,
     onError: options.onError,
     onMessage: (message) => {
@@ -491,5 +502,6 @@ export const subscribeToModelOpsEvents = (
       }
     }
   });
+  return subscription;
 };
 

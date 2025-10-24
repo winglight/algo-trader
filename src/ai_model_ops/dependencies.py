@@ -89,16 +89,88 @@ class InMemoryModelRegistry:
 
     def __init__(self) -> None:
         self._activated_models: MutableMapping[str, str] = {}
+        self._versions: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
     def activate_model(self, model_name: str, model_version: str, *, metadata: Optional[Mapping[str, Any]] = None) -> None:
         key = f"{model_name}:{model_version}"
-        if metadata:
-            metadata = dict(metadata)
-        self._activated_models[key] = metadata.get("reason", "activated") if metadata else "activated"
+        metadata_dict = dict(metadata) if metadata else None
+        if metadata_dict:
+            reason = metadata_dict.get("reason", "activated")
+        else:
+            reason = "activated"
+        self._activated_models[key] = str(reason)
+        self.register_version(model_name, model_version, metadata=metadata_dict)
 
     @property
     def activated_models(self) -> Mapping[str, str]:
         return dict(self._activated_models)
+
+    def register_version(
+        self,
+        model_name: str,
+        model_version: str,
+        *,
+        job_id: Optional[str] = None,
+        metrics: Optional[Mapping[str, Any]] = None,
+        metadata: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        versions = self._versions.setdefault(model_name, {})
+        record = versions.get(model_version, {
+            "version": model_version,
+            "job_id": "",
+            "metrics": {},
+            "metadata": None,
+        })
+        if job_id is not None:
+            record["job_id"] = str(job_id)
+        if metrics is not None:
+            record["metrics"] = self._normalise_metrics(metrics)
+        if metadata is not None:
+            record["metadata"] = dict(metadata)
+        record["version"] = model_version
+        versions[model_version] = record
+
+    def list_versions(self, model_name: str) -> tuple[schemas.ModelVersionRecord, ...]:
+        versions = self._versions.get(model_name, {})
+        ordered = sorted(versions.values(), key=lambda entry: entry.get("version", ""))
+        result: list[schemas.ModelVersionRecord] = []
+        for entry in ordered:
+            metrics = entry.get("metrics")
+            metadata = entry.get("metadata")
+            record = schemas.ModelVersionRecord(
+                version=str(entry.get("version", "")),
+                job_id=str(entry.get("job_id", "")),
+                metrics=self._normalise_metrics(metrics if isinstance(metrics, Mapping) else {}),
+                metadata=dict(metadata) if isinstance(metadata, Mapping) else metadata,
+            )
+            result.append(record)
+        return tuple(result)
+
+    def clear(self) -> None:
+        self._activated_models.clear()
+        self._versions.clear()
+
+    @staticmethod
+    def _normalise_metrics(metrics: Mapping[str, Any] | None) -> Dict[str, float]:
+        if not metrics:
+            return {}
+        normalised: Dict[str, float] = {}
+        for key, value in metrics.items():
+            if not isinstance(key, str):
+                continue
+            numeric_value: Optional[float] = None
+            if isinstance(value, (int, float)):
+                numeric_value = float(value)
+            elif isinstance(value, str):
+                try:
+                    parsed = float(value)
+                except ValueError:
+                    parsed = None
+                if parsed is not None:
+                    numeric_value = parsed
+            if numeric_value is not None and numeric_value == numeric_value:
+                normalised[key] = numeric_value
+        return normalised
 
 
 class InMemoryScheduler:

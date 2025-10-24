@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Mapping
+from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
@@ -137,6 +137,27 @@ def create_optimize_job(
     return schemas.JobAcceptedResponse(job_id=job_id)
 
 
+def _normalise_model_versions(records: Iterable[object]) -> list[schemas.ModelVersionRecord]:
+    normalised: list[schemas.ModelVersionRecord] = []
+    for record in records:
+        if record is None:
+            continue
+        if isinstance(record, schemas.ModelVersionRecord):
+            normalised.append(record)
+            continue
+        if isinstance(record, Mapping):
+            normalised.append(schemas.ModelVersionRecord.model_validate(record))
+            continue
+        payload: dict[str, Any] = {
+            "version": getattr(record, "version", None),
+            "job_id": getattr(record, "job_id", ""),
+            "metrics": getattr(record, "metrics", {}),
+            "metadata": getattr(record, "metadata", None),
+        }
+        normalised.append(schemas.ModelVersionRecord.model_validate(payload))
+    return normalised
+
+
 @router.get("/jobs/{job_id}", response_model=schemas.JobStatusResponse)
 def get_job(job_id: str, scheduler=SchedulerDependency) -> schemas.JobStatusResponse:
     """Retrieve information about a submitted job."""
@@ -181,6 +202,37 @@ def activate_model(
         },
     )
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.get(
+    "/models/{model_name}/versions",
+    response_model=schemas.ModelVersionListResponse,
+)
+def list_model_versions(
+    model_name: str,
+    registry=ModelRegistryDependency,
+) -> schemas.ModelVersionListResponse:
+    """Return versions registered for the specified model."""
+
+    list_method = getattr(registry, "list_versions", None)
+    if not callable(list_method):
+        return schemas.ModelVersionListResponse(versions=[])
+
+    try:
+        records = list_method(model_name)
+    except Exception as exc:  # pragma: no cover - defensive fallback
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+    if records is None:
+        iterable: Iterable[object] = []
+    elif isinstance(records, (schemas.ModelVersionRecord, Mapping)):
+        iterable = [records]
+    elif isinstance(records, Iterable) and not isinstance(records, (str, bytes)):
+        iterable = records
+    else:
+        iterable = [records]
+    normalised = _normalise_model_versions(iterable)
+    return schemas.ModelVersionListResponse(versions=normalised)
 
 
 @router.get("/metrics", include_in_schema=False)

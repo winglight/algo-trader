@@ -8,7 +8,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.ai_model_ops import router
-from src.ai_model_ops.dependencies import get_event_publisher, get_news_model_catalog
+from src.ai_model_ops.dependencies import (
+    get_event_publisher,
+    get_model_registry,
+    get_news_model_catalog,
+)
 
 
 def _create_app() -> FastAPI:
@@ -21,11 +25,18 @@ def _reset_catalog() -> None:
     get_news_model_catalog().clear()
 
 
+def _reset_registry() -> None:
+    registry = get_model_registry()
+    if hasattr(registry, "clear"):
+        registry.clear()
+
+
 def test_create_training_job_accepts_request() -> None:
     app = _create_app()
     client = TestClient(app)
 
     _reset_catalog()
+    _reset_registry()
 
     start_at = datetime.now(tz=timezone.utc) - timedelta(days=30)
     end_at = datetime.now(tz=timezone.utc)
@@ -54,6 +65,7 @@ def test_create_optimize_job_records_event() -> None:
     client = TestClient(app)
 
     _reset_catalog()
+    _reset_registry()
     payload = {
         "base_job_id": "job-123",
         "search_space": {"algorithm": "bayesian", "parameters": {"lr": [0.1, 0.2]}}
@@ -76,6 +88,7 @@ def test_activate_model_publishes_event() -> None:
     client = TestClient(app)
 
     _reset_catalog()
+    _reset_registry()
     response = client.post(
         "/ai-model-ops/models/trend-model/v1/activate",
         json={"reason": "promote best score"},
@@ -115,6 +128,7 @@ def test_register_and_list_news_models() -> None:
     client = TestClient(app)
 
     _reset_catalog()
+    _reset_registry()
     _register_sample_news_model(client)
 
     list_response = client.get("/ai-model-ops/news-models")
@@ -130,6 +144,7 @@ def test_training_job_defaults_to_active_news_model() -> None:
     client = TestClient(app)
 
     _reset_catalog()
+    _reset_registry()
     _register_sample_news_model(client)
 
     start_at = datetime.now(tz=timezone.utc) - timedelta(days=7)
@@ -159,6 +174,8 @@ def test_training_job_rejects_unknown_news_model() -> None:
     client = TestClient(app)
 
     _reset_catalog()
+    _reset_registry()
+
     start_at = datetime.now(tz=timezone.utc) - timedelta(days=7)
     end_at = datetime.now(tz=timezone.utc)
     response = client.post(
@@ -173,3 +190,31 @@ def test_training_job_rejects_unknown_news_model() -> None:
         },
     )
     assert response.status_code == 400
+
+
+def test_list_model_versions_returns_records() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _reset_registry()
+
+    empty_response = client.get("/ai-model-ops/models/demo-model/versions")
+    assert empty_response.status_code == 200
+    assert empty_response.json() == {"versions": []}
+
+    activate = client.post(
+        "/ai-model-ops/models/demo-model/v1/activate",
+        json={"reason": "initial deployment"},
+    )
+    assert activate.status_code == 202
+
+    list_response = client.get("/ai-model-ops/models/demo-model/versions")
+    assert list_response.status_code == 200
+    payload = list_response.json()
+    assert payload["versions"], "expected at least one registered version"
+    record = payload["versions"][0]
+    assert record["version"] == "v1"
+    assert record["job_id"] == ""
+    assert record["metrics"] == {}
+    assert record.get("metadata", {}).get("reason") == "initial deployment"
