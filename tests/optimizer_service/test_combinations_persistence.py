@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import pytest
 
@@ -457,7 +459,7 @@ def test_write_task_combinations_accepts_parquet_uri(tmp_path) -> None:
     source_path = tmp_path / "input.parquet"
     pq.write_table(source_table, source_path)
 
-    target_path = combinations_store.write_task_combinations(
+    target_uri = combinations_store.write_task_combinations(
         "plan-uri",
         "task-001",
         result={},
@@ -465,6 +467,10 @@ def test_write_task_combinations_accepts_parquet_uri(tmp_path) -> None:
         base_path=tmp_path,
     )
 
+    assert isinstance(target_uri, str)
+    parsed = urlparse(target_uri)
+    assert parsed.scheme == "file"
+    target_path = Path(unquote(parsed.path))
     assert target_path == tmp_path / "plan-uri" / "task-001.parquet"
     assert target_path.exists()
     stored = pq.read_table(target_path)

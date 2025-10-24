@@ -1,6 +1,7 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
 import {
   buildDomRuntimeMetrics,
+  buildKlineRuntimeMetrics,
   formatDataFeedHint,
   formatReceivingStatus,
   formatRuntimeSeconds,
@@ -21,7 +22,7 @@ const assertEqual = (left: unknown, right: unknown, message: string): void => {
 
 const runtimeLogs = Array.from({ length: 22 }, (_, index) => ({
   id: `log-${index}`,
-  level: index % 2 === 0 ? 'ERROR' : 'INFO',
+  level: index % 2 === 0 ? 'ERROR' : 'error',
   tone: index % 4 === 0 ? 'neutral' : undefined,
   message: `event-${index}`,
   timestamp: '2024-05-01T00:00:00Z',
@@ -108,14 +109,26 @@ assertEqual(
   'Awaiting status should include the reason and cause when present'
 );
 
-const awaitingWithoutReason = { ...domMetrics, isReceivingData: null, awaitingData: true, receivingReason: null };
+const awaitingWithoutReason = {
+  ...domMetrics,
+  isReceivingData: null,
+  awaitingData: true,
+  receivingReason: null,
+  receivingCause: null
+};
 assertEqual(
   formatReceivingStatus(awaitingWithoutReason),
   'Awaiting DOM data…',
   'Awaiting status should fall back to generic copy when reason is missing'
 );
 
-const stoppedMetrics = { ...domMetrics, isReceivingData: false, awaitingData: false, receivingReason: 'manual stop' };
+const stoppedMetrics = {
+  ...domMetrics,
+  isReceivingData: false,
+  awaitingData: false,
+  receivingReason: 'manual stop',
+  receivingCause: null
+};
 assertEqual(
   formatReceivingStatus(stoppedMetrics),
   'No — manual stop',
@@ -135,7 +148,13 @@ assertEqual(
   'Stopped status should append the receiving cause when available'
 );
 
-const unknownMetrics = { ...domMetrics, isReceivingData: null, awaitingData: false, receivingReason: null };
+const unknownMetrics = {
+  ...domMetrics,
+  isReceivingData: null,
+  awaitingData: false,
+  receivingReason: null,
+  receivingCause: null
+};
 assertEqual(
   formatReceivingStatus(unknownMetrics),
   '—',
@@ -225,6 +244,172 @@ assertEqual(
   dedupedMessages.size,
   duplicateSnapshotMetrics.dataFeedLogs.length,
   'Runtime metric logs should avoid duplicate entries from the snapshot source'
+);
+
+const batchPhaseLogs = Array.from({ length: 22 }, (_, index) => ({
+  id: `batch-log-${index}`,
+  level: index % 3 === 0 ? 'info' : 'debug',
+  timestamp: `2024-05-01T00:${String(20 + index).padStart(2, '0')}:00Z`,
+  message: `Batch ${index}`
+}));
+
+const klineRuntimeDetail: StrategyRuntimeDetail = {
+  strategyId: 'demo/kline',
+  status: { active: true, enabled: true },
+  snapshot: {
+    summary: {
+      bars_processed: 64,
+      phases: [
+        {
+          key: 'subscription',
+          status: 'active',
+          status_reason: '订阅稳定',
+          status_cause: 'websocket',
+          metrics: {
+            reconnects: 2,
+            last_latency_ms: 135.4,
+            heartbeat_ok: true
+          },
+          logs: [
+            {
+              id: 'sub-1',
+              level: 'info',
+              timestamp: '2024-05-01T00:00:05Z',
+              message: 'Subscription resumed'
+            }
+          ]
+        },
+        {
+          key: 'batch_aggregation',
+          status: 'running',
+          summary: {
+            batches_processed: 5,
+            last_batch_size: 480
+          },
+          metric_order: ['batches_processed', 'last_batch_size'],
+          logs: batchPhaseLogs
+        }
+      ],
+      pipeline: {
+        signal_generation: {
+          status: 'ready',
+          reason: '策略加载完成',
+          stats: {
+            signals_generated: 4,
+            signals_rejected: 1
+          },
+          last_started_at: '2024-05-01T00:01:00Z',
+          last_completed_at: '2024-05-01T00:01:05Z',
+          events: [
+            {
+              id: 'signal-1',
+              level: 'info',
+              timestamp: '2024-05-01T00:01:05Z',
+              message: 'Generated 3 signals'
+            }
+          ]
+        }
+      }
+    },
+    workflow: {
+      order_execution: {
+        status: 'healthy',
+        status_reason: '交易通道正常',
+        status_cause_code: 'router/ok',
+        counts: {
+          orders_sent: 3,
+          orders_filled: 2,
+          orders_failed: 1
+        },
+        last_error: null,
+        log_entries: [
+          {
+            id: 'exec-1',
+            level: 'warning',
+            timestamp: '2024-05-01T00:02:00Z',
+            message: 'Order retry scheduled',
+            details: { order_id: 'A1' }
+          }
+        ]
+      }
+    }
+  }
+};
+
+const klineMetrics = buildKlineRuntimeMetrics(klineRuntimeDetail);
+assertEqual(klineMetrics.phases.length, 4, 'K线运行指标应包含四个阶段');
+const subscriptionPhase = klineMetrics.phases.find((phase) => phase.key === 'subscription');
+assert(subscriptionPhase, '订阅阶段应存在');
+if (subscriptionPhase) {
+  assertEqual(subscriptionPhase.title, '行情订阅', '订阅阶段标题应为行情订阅');
+  assertEqual(subscriptionPhase.status, 'ACTIVE', '订阅阶段状态应大写化');
+  assert(
+    subscriptionPhase.statusDescriptor?.includes('订阅稳定') ?? false,
+    '订阅阶段描述应包含状态原因'
+  );
+  const reconnectMetric = subscriptionPhase.metrics.find((metric) => metric.key === 'reconnects');
+  assertEqual(reconnectMetric?.value, '2', '订阅阶段应包含重连次数指标');
+  const heartbeatMetric = subscriptionPhase.metrics.find((metric) => metric.key === 'heartbeat_ok');
+  assertEqual(heartbeatMetric?.value, '是', '布尔指标应转为是/否文案');
+  assertEqual(subscriptionPhase.logs.length, 1, '订阅阶段日志应映射至视图模型');
+  assert(
+    subscriptionPhase.logs[0]?.message.includes('Subscription'),
+    '订阅阶段日志消息应保留原文'
+  );
+}
+
+const batchPhase = klineMetrics.phases.find((phase) => phase.key === 'batch_aggregation');
+assert(batchPhase, '批量聚合阶段应存在');
+if (batchPhase) {
+  assertEqual(
+    batchPhase.metrics.map((metric) => metric.key).join(','),
+    'batches_processed,last_batch_size',
+    '批量聚合阶段应遵循 metric_order 排序'
+  );
+  const batchSizeMetric = batchPhase.metrics.find((metric) => metric.key === 'last_batch_size');
+  assertEqual(batchSizeMetric?.value, '480', '批量聚合应保留批次大小');
+  assertEqual(batchPhase.logs.length, 20, '批量聚合日志应仅保留最新 20 条');
+  assert(
+    batchPhase.logs[0]?.level === batchPhase.logs[0]?.level?.toUpperCase(),
+    '批量聚合日志应保持等级并大写'
+  );
+  assertEqual(batchPhase.logs[0]?.message, 'Batch 21', '批量聚合日志应按时间倒序排列');
+  const batchPhaseLastLog = batchPhase.logs[batchPhase.logs.length - 1];
+  assertEqual(batchPhaseLastLog?.message, 'Batch 2', '批量聚合日志尾部应为最早保留的记录');
+}
+
+const signalPhase = klineMetrics.phases.find((phase) => phase.key === 'signal_generation');
+assert(signalPhase, '信号生成阶段应存在');
+if (signalPhase) {
+  const startedMetric = signalPhase.metrics.find((metric) => metric.key === 'last_started_at');
+  assert(
+    startedMetric?.value.includes('2024'),
+    '时间戳应转换为可读字符串'
+  );
+  const generatedMetric = signalPhase.metrics.find((metric) => metric.key === 'signals_generated');
+  assertEqual(generatedMetric?.value, '4', '信号阶段应合并统计指标');
+  assertEqual(signalPhase.statusTone, 'success', '准备就绪状态应映射至成功语气');
+}
+
+const executionPhase = klineMetrics.phases.find((phase) => phase.key === 'order_execution');
+assert(executionPhase, '订单执行阶段应存在');
+if (executionPhase) {
+  assert(
+    executionPhase.statusDescriptor?.includes('router/ok') ?? false,
+    '执行阶段描述应包含状态代码'
+  );
+  const failedMetric = executionPhase.metrics.find((metric) => metric.key === 'orders_failed');
+  assertEqual(failedMetric?.value, '1', '执行阶段应提取失败订单数量');
+  const executionLog = executionPhase.logs[0];
+  assert(executionLog?.details.length === 1, '执行阶段日志详情应被展开');
+  assertEqual(executionLog?.tone, 'warning', '执行阶段日志语气应映射为 warning');
+}
+
+const emptyKlineMetrics = buildKlineRuntimeMetrics(null);
+assertEqual(emptyKlineMetrics.phases.length, 4, '空快照仍应生成固定数量阶段');
+assert(
+  emptyKlineMetrics.phases.every((phase) => phase.metrics.length === 0 && phase.logs.length === 0),
+  '缺失数据的阶段应返回空指标和日志'
 );
 
 console.log('Runtime metrics tests passed');

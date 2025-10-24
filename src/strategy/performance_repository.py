@@ -114,7 +114,7 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> FillQueryResult:
-        where_sql, params = self._build_filters(strategy_id, start=start)
+        where_sql, params = await self._build_filters(strategy_id, start=start)
         sql = "SELECT * FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -195,7 +195,7 @@ class StrategyPerformanceRepository:
         page: int = 1,
         page_size: int = 50,
     ) -> OrderPageResult:
-        where_sql, params = self._build_filters(strategy_id, start=start)
+        where_sql, params = await self._build_filters(strategy_id, start=start)
         base_sql = "SELECT * FROM orders"
         if where_sql:
             base_sql += f" WHERE {where_sql}"
@@ -257,7 +257,7 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> datetime | None:
-        where_sql, params = self._build_filters(strategy_id, start=start)
+        where_sql, params = await self._build_filters(strategy_id, start=start)
         sql = "SELECT executed_at, created_at FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -271,7 +271,7 @@ class StrategyPerformanceRepository:
             or _parse_timestamp(row.get("created_at"))
         )
 
-    def _build_filters(
+    async def _build_filters(
         self,
         strategy_id: int | str,
         *,
@@ -283,7 +283,7 @@ class StrategyPerformanceRepository:
             statuses=[OrderStatus.FILLED],
             include_deleted=False,
         )
-        where_sql, params = self._orders._build_filters(query)  # type: ignore[attr-defined]
+        where_sql, params = await self._orders._build_filters(query)  # type: ignore[attr-defined]
         conditions: list[str] = []
         if where_sql:
             conditions.append(where_sql)

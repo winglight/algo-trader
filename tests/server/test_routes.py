@@ -1092,6 +1092,44 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 
 
 @pytest.fixture()
+def slow_strategy_app() -> Iterator[TestClient]:
+    strategy_payload = {
+        "id": "slow-1",
+        "name": "slow-strategy",
+        "description": "Slow request strategy",
+        "file_path": None,
+        "enabled": True,
+        "active": False,
+        "skip_weekends": True,
+        "windows": [],
+        "parameters": [],
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/strategies" and request.method == "POST":
+            await anyio.sleep(0.05)
+            return httpx.Response(201, json={"strategy": strategy_payload})
+        raise AssertionError(f"unexpected request path: {request.url.path}")
+
+    transport = httpx.MockTransport(handler)
+    client = StrategyServiceClient(
+        "http://strategy-service",
+        timeout=0.01,
+        long_request_timeout=0.2,
+        transport=transport,
+    )
+    settings = AppSettings(
+        strategy_service_url="http://strategy-service",
+        strategy_request_timeout=0.01,
+        strategy_long_request_timeout=0.2,
+    )
+    resources = AppResources(strategy_client=client)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as test_client:
+        yield test_client
+
+
+@pytest.fixture()
 def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     job_payload = {
         "id": "101",
@@ -1670,7 +1708,10 @@ def test_strategy_proxy_routes(
 
     templates = client.get("/strategy/templates", headers=headers)
     assert templates.status_code == 200
-    assert templates.json()["templates"][0]["identifier"] == "mean-reversion"
+    template_payload = templates.json()["templates"]
+    identifiers = {entry["identifier"] for entry in template_payload}
+    assert "mean-reversion" in identifiers
+    assert "dom_momentum" in identifiers
 
     strategies = client.get("/strategy", headers=headers)
     assert strategies.status_code == 200
@@ -1864,7 +1905,10 @@ def test_strategy_proxy_routes(
 
     legacy_templates = client.get("/strategies/templates", headers=headers)
     assert legacy_templates.status_code == 200
-    assert legacy_templates.json()["templates"][0]["identifier"] == "mean-reversion"
+    legacy_payload = legacy_templates.json()["templates"]
+    legacy_identifiers = {entry["identifier"] for entry in legacy_payload}
+    assert "mean-reversion" in legacy_identifiers
+    assert "dom_momentum" in legacy_identifiers
 
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
@@ -1873,6 +1917,39 @@ def test_strategy_proxy_routes(
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
+
+
+def test_strategy_create_allows_long_running_request(
+    slow_strategy_app: TestClient,
+) -> None:
+    client = slow_strategy_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        "/strategy",
+        json={
+            "strategy_id": "slow-strategy",
+            "strategy_type": "mean-reversion",
+            "title": "Slow Strategy",
+            "description": "Allow longer downstream processing",
+            "symbol": "ES",
+            "instrument": "ES",
+            "enabled": True,
+            "parameters": {},
+            "schedule": {
+                "skip_weekends": True,
+                "windows": [{"start": "09:30:00", "end": "16:00:00"}],
+            },
+            "auto_start": False,
+            "ignore_schedule": False,
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["strategy"]["id"] == "slow-1"
 
 
 def test_optimizer_proxy_routes(

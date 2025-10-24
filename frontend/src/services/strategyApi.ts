@@ -243,13 +243,22 @@ export interface StrategyRuntimeResponsePayload {
   last_triggered_at?: string | null;
 }
 
+export interface StrategyCandlesPayloadGroup {
+  candles?: Array<Record<string, unknown>> | null;
+  signals?: Array<Record<string, unknown>> | null;
+  interval?: string | null;
+  interval_seconds?: number | string | null;
+  duration_seconds?: number | string | null;
+  refreshed_at?: string | null;
+}
+
 export interface StrategyCandlesResponse {
   symbol?: string | null;
   interval?: string | null;
   interval_seconds?: number | string | null;
   duration_seconds?: number | string | null;
   refreshed_at?: string | null;
-  candles?: Array<Record<string, unknown>> | null;
+  candles?: Array<Record<string, unknown>> | StrategyCandlesPayloadGroup | null;
   signals?: Array<Record<string, unknown>> | null;
 }
 
@@ -705,7 +714,13 @@ const mapMetricsSnapshot = (
 };
 
 const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: string): StrategyOrderItem => {
-  const orderId = payload.order_id ?? payload.id ?? `${strategyId}-${index}`;
+  const rawOrderId = payload.order_id ?? payload.id;
+  const orderId =
+    typeof rawOrderId === 'string'
+      ? rawOrderId
+      : typeof rawOrderId === 'number'
+        ? String(rawOrderId)
+        : null;
   const timestampRaw = payload.timestamp ?? payload.created_at ?? null;
   const quantity = toNumber(payload.quantity) ?? 0;
   const price = toNumber(payload.price ?? payload.last_price) ?? 0;
@@ -781,7 +796,7 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
     metadata[key] = value;
   }
   return {
-    id: typeof orderId === 'string' ? orderId : `${strategyId}-${index}`,
+    id: orderId ?? `${strategyId}-${index}`,
     timestamp:
       typeof timestampRaw === 'string'
         ? normalizeTimestampToUtc(timestampRaw) ?? new Date().toISOString()
@@ -940,8 +955,24 @@ const mapPnLCalendar = (payload?: Record<string, unknown> | null): StrategyPnLCa
 };
 
 const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSnapshot => {
-  const interval = typeof payload.interval === 'string' ? payload.interval : '5m';
-  const candlesSource = Array.isArray(payload.candles) ? payload.candles : [];
+  const candlesContainer =
+    payload.candles && typeof payload.candles === 'object' && !Array.isArray(payload.candles)
+      ? (payload.candles as StrategyCandlesPayloadGroup)
+      : null;
+
+  const intervalRaw =
+    typeof candlesContainer?.interval === 'string'
+      ? candlesContainer.interval
+      : typeof payload.interval === 'string'
+        ? payload.interval
+        : null;
+  const interval = intervalRaw ?? '5m';
+
+  const candlesSource = Array.isArray(candlesContainer?.candles)
+    ? candlesContainer.candles ?? []
+    : Array.isArray(payload.candles)
+      ? payload.candles
+      : [];
   const candles: StrategyCandlesSnapshot['candles'] = [];
   for (const entry of candlesSource) {
     if (!entry || typeof entry !== 'object') {
@@ -962,7 +993,11 @@ const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSn
   }
 
   const signals: StrategyCandlesSnapshot['signals'] = [];
-  const signalsSource = Array.isArray(payload.signals) ? payload.signals : [];
+  const signalsSource = Array.isArray(candlesContainer?.signals)
+    ? candlesContainer.signals ?? []
+    : Array.isArray(payload.signals)
+      ? payload.signals
+      : [];
   for (const entry of signalsSource) {
     if (!entry || typeof entry !== 'object') {
       continue;
@@ -988,9 +1023,10 @@ const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSn
   }
 
   const symbol = typeof payload.symbol === 'string' ? payload.symbol : null;
-  const intervalSeconds = toNumber(payload.interval_seconds);
-  const durationSeconds = toNumber(payload.duration_seconds);
-  const refreshedAtRaw = typeof payload.refreshed_at === 'string' ? payload.refreshed_at : null;
+  const intervalSeconds = toNumber(candlesContainer?.interval_seconds ?? payload.interval_seconds);
+  const durationSeconds = toNumber(candlesContainer?.duration_seconds ?? payload.duration_seconds);
+  const refreshedAtSource = candlesContainer?.refreshed_at ?? payload.refreshed_at;
+  const refreshedAtRaw = typeof refreshedAtSource === 'string' ? refreshedAtSource : null;
   const refreshedAt = refreshedAtRaw ? normalizeTimestampToUtc(refreshedAtRaw) : null;
 
   return {
