@@ -60,6 +60,7 @@ class _Session:
     _log_sequence: int = 0
     _logs: List[_LogEntry] = field(default_factory=list)
     stale_logged: bool = False
+    phases: Dict[str, "_PhaseState"] = field(default_factory=dict)
 
     def append_log(self, entry: _LogEntry, *, max_logs: int) -> None:
         self._logs.append(entry)
@@ -73,6 +74,68 @@ class _Session:
 
     def iter_logs(self) -> List[_LogEntry]:
         return list(self._logs)
+
+    def get_phase(self, name: str) -> "_PhaseState":
+        phase = self.phases.get(name)
+        if phase is None:
+            phase = _PhaseState(name=name)
+            self.phases[name] = phase
+        return phase
+
+    def iter_phases(self) -> List["_PhaseState"]:
+        return list(self.phases.values())
+
+
+@dataclass(slots=True)
+class _PhaseState:
+    """Holds telemetry data for a logical phase of the strategy."""
+
+    name: str
+    status: str | None = None
+    status_code: str | None = None
+    status_at: datetime | None = None
+    status_details: Mapping[str, Any] | None = None
+    metrics: Dict[str, Any] = field(default_factory=dict)
+    _logs: List[_LogEntry] = field(default_factory=list)
+
+    def set_status(
+        self,
+        *,
+        status: str | None,
+        status_code: str | None,
+        status_at: datetime | None,
+        status_details: Mapping[str, Any] | None,
+    ) -> None:
+        self.status = status
+        self.status_code = status_code
+        self.status_at = status_at
+        self.status_details = status_details
+
+    def update_metrics(self, updates: Mapping[str, Any]) -> None:
+        if not updates:
+            return
+        self.metrics.update(updates)
+
+    def append_log(self, entry: _LogEntry, *, max_logs: int) -> None:
+        self._logs.append(entry)
+        if len(self._logs) > max_logs:
+            self._logs[:] = self._logs[-max_logs:]
+
+    def iter_logs(self) -> List[_LogEntry]:
+        return list(self._logs)
+
+    def as_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "name": self.name,
+            "status": self.status,
+            "status_code": self.status_code,
+            "status_at": self.status_at.isoformat() if self.status_at is not None else None,
+            "metrics": dict(self.metrics),
+            "logs": [entry.as_dict() for entry in self.iter_logs()],
+        }
+        if self.status_details is not None:
+            payload["status_details"] = dict(self.status_details)
+        return payload
 
 
 class DomRuntimeTelemetryService:
@@ -152,14 +215,21 @@ class DomRuntimeTelemetryService:
             tone="neutral",
         )
 
-    def record_dom_snapshot(
+    def record_data_event(
         self,
         strategy_id: StrategyIdentifier,
         *,
         timestamp: datetime | None = None,
         subscription_id: str | None = None,
         symbol: str | None = None,
-    ) -> None:
+    ) -> datetime:
+        """Record receipt of data for the given strategy.
+
+        The method updates the common counters, clears any pending data status,
+        and returns the normalised timestamp of the event.  It is intended to be
+        reused by other APIs that track data arrival.
+        """
+
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         session.active = True
@@ -173,6 +243,22 @@ class DomRuntimeTelemetryService:
         session.status_reason = None
         self._clear_status_cause(session)
         session.stale_logged = False
+        return now
+
+    def record_dom_snapshot(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        timestamp: datetime | None = None,
+        subscription_id: str | None = None,
+        symbol: str | None = None,
+    ) -> None:
+        self.record_data_event(
+            strategy_id,
+            timestamp=timestamp,
+            subscription_id=subscription_id,
+            symbol=symbol,
+        )
 
     def record_threshold_hit(self, strategy_id: StrategyIdentifier) -> None:
         key = self._normalise_strategy_id(strategy_id)
@@ -219,6 +305,7 @@ class DomRuntimeTelemetryService:
         tone: str = "neutral",
         details: Mapping[str, Any] | None = None,
         timestamp: datetime | None = None,
+        phase: str | None = None,
     ) -> None:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
@@ -231,12 +318,56 @@ class DomRuntimeTelemetryService:
             message=message,
             details=details,
         )
-        session.append_log(entry, max_logs=self._max_logs)
+        if phase is None:
+            session.append_log(entry, max_logs=self._max_logs)
+        else:
+            phase_state = session.get_phase(phase)
+            phase_state.append_log(entry, max_logs=self._max_logs)
         level_upper = level.upper()
+        if phase is not None:
+            return
         if level_upper in {"WARN", "WARNING"}:
             self._set_status_cause(session, message, "warning", ts)
         elif level_upper in {"ERROR", "CRITICAL"}:
             self._set_status_cause(session, message, "error", ts)
+
+    def set_phase_status(
+        self,
+        strategy_id: StrategyIdentifier,
+        phase: str,
+        *,
+        status: str | None,
+        status_code: str | None = None,
+        status_details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        phase_state = session.get_phase(phase)
+        ts = self._normalise_timestamp(timestamp) if timestamp is not None else self._now()
+        phase_state.set_status(
+            status=status,
+            status_code=status_code,
+            status_at=ts,
+            status_details=status_details,
+        )
+
+    def update_phase_metrics(
+        self,
+        strategy_id: StrategyIdentifier,
+        phase: str,
+        updates: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        phase_state = session.get_phase(phase)
+        combined: Dict[str, Any] = {}
+        if updates:
+            combined.update(dict(updates))
+        if kwargs:
+            combined.update(kwargs)
+        phase_state.update_metrics(combined)
 
     def snapshot(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
         key = self._normalise_strategy_id(strategy_id)
@@ -289,11 +420,14 @@ class DomRuntimeTelemetryService:
             "take_profit_price": session.take_profit_price,
         }
         logs = [entry.as_dict() for entry in session.iter_logs()]
+        phases = [phase.as_dict() for phase in session.iter_phases()]
         return {
             "summary": summary,
             "data_push": data_push,
             "stop_levels": stop_levels,
             "logs": logs,
+            "phases": phases,
+            "phase_states": list(phases),
         }
 
     # ------------------------------------------------------------------

@@ -10,10 +10,34 @@ from typing import Mapping, Tuple
 from scripts._env_shared import _parse_env_file
 
 __all__ = [
+    "IBGatewaySettings",
+    "ScannerDefaults",
     "StrategyServiceSettings",
     "load_strategy_service_settings",
     "load_strategy_example_defaults",
 ]
+
+
+@dataclass(slots=True, frozen=True)
+class IBGatewaySettings:
+    """Connection parameters for Interactive Brokers gateways."""
+
+    host: str = "127.0.0.1"
+    port: int = 4002
+    client_id: int = 1
+    connect_timeout: float = 15.0
+    read_only: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class ScannerDefaults:
+    """Default configuration applied to scanner strategies."""
+
+    max_children: int = 3
+    scan_code: str = "TOP_PERC_GAIN"
+    location_code: str = "STK.US.MAJOR"
+    instrument: str = "STK"
+    selection_limit: int = 3
 
 
 @dataclass(slots=True, frozen=True)
@@ -73,6 +97,8 @@ class StrategyServiceSettings:
     orders_service_name: str = "orders"
     risk_service_name: str = "risk"
     market_data_service_name: str = "market-data"
+    ib_gateway: IBGatewaySettings = field(default_factory=IBGatewaySettings)
+    scanner_defaults: ScannerDefaults = field(default_factory=ScannerDefaults)
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -201,6 +227,18 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ORDERS_SERVICE_NAME": defaults.orders_service_name,
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
+        "STRATEGY_IB_HOST": defaults.ib_gateway.host,
+        "STRATEGY_IB_PORT": defaults.ib_gateway.port,
+        "STRATEGY_IB_CLIENT_ID": defaults.ib_gateway.client_id,
+        "STRATEGY_IB_CONNECT_TIMEOUT": defaults.ib_gateway.connect_timeout,
+        "STRATEGY_IB_READ_ONLY": defaults.ib_gateway.read_only,
+        "STRATEGY_SCANNER_MAX_CHILDREN": defaults.scanner_defaults.max_children,
+        "STRATEGY_SCANNER_SCAN_CODE": defaults.scanner_defaults.scan_code,
+        "STRATEGY_SCANNER_LOCATION_CODE": defaults.scanner_defaults.location_code,
+        "STRATEGY_SCANNER_INSTRUMENT": defaults.scanner_defaults.instrument,
+        "STRATEGY_SCANNER_SELECTION_LIMIT": (
+            defaults.scanner_defaults.selection_limit
+        ),
     }
 
     if defaults.market_data_rest_instruments:
@@ -353,10 +391,14 @@ def load_strategy_service_settings(
     )
     if market_data_bar_channel is None:
         market_data_bar_channel = defaults.market_data_bar_channel
-    market_data_rest_base_url = env_map.get(
-        "STRATEGY_MARKET_DATA_BASE_URL",
-        defaults.market_data_rest_base_url or "",
-    ) or None
+    market_data_rest_base_url_raw = _coerce_optional_str(
+        env_map.get("STRATEGY_MARKET_DATA_BASE_URL")
+    )
+    if market_data_rest_base_url_raw is None:
+        market_data_rest_base_url_raw = defaults.market_data_rest_base_url
+    market_data_rest_base_url = (
+        market_data_rest_base_url_raw.rstrip("/") if market_data_rest_base_url_raw else None
+    )
     market_data_rest_timeout_raw = env_map.get("STRATEGY_MARKET_DATA_TIMEOUT")
     market_data_rest_timeout = _coerce_optional_float(
         market_data_rest_timeout_raw,
@@ -493,6 +535,49 @@ def load_strategy_service_settings(
         "STRATEGY_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
     )
 
+    ib_host = _coerce_optional_str(
+        _select_env_value(env_map, "STRATEGY_IB_HOST", "IB_GATEWAY_HOST")
+    ) or defaults.ib_gateway.host
+    ib_port = _coerce_int(
+        _select_env_value(env_map, "STRATEGY_IB_PORT", "IB_GATEWAY_PORT"),
+        default=defaults.ib_gateway.port,
+    )
+    ib_client_id = _coerce_int(
+        _select_env_value(
+            env_map,
+            "STRATEGY_IB_CLIENT_ID",
+            "IB_CLIENT_ID",
+            "IB_GATEWAY_CLIENT_ID",
+        ),
+        default=defaults.ib_gateway.client_id,
+    )
+    ib_connect_timeout = _coerce_float(
+        env_map.get("STRATEGY_IB_CONNECT_TIMEOUT"),
+        default=defaults.ib_gateway.connect_timeout,
+    )
+    ib_read_only = _coerce_bool(
+        env_map.get("STRATEGY_IB_READ_ONLY"), default=defaults.ib_gateway.read_only
+    )
+
+    scanner_defaults = defaults.scanner_defaults
+    scanner_max_children = _coerce_int(
+        env_map.get("STRATEGY_SCANNER_MAX_CHILDREN"),
+        default=scanner_defaults.max_children,
+    )
+    scanner_scan_code = _coerce_optional_str(
+        env_map.get("STRATEGY_SCANNER_SCAN_CODE")
+    ) or scanner_defaults.scan_code
+    scanner_location_code = _coerce_optional_str(
+        env_map.get("STRATEGY_SCANNER_LOCATION_CODE")
+    ) or scanner_defaults.location_code
+    scanner_instrument = _coerce_optional_str(
+        env_map.get("STRATEGY_SCANNER_INSTRUMENT")
+    ) or scanner_defaults.instrument
+    scanner_selection_limit = _coerce_int(
+        env_map.get("STRATEGY_SCANNER_SELECTION_LIMIT"),
+        default=scanner_defaults.selection_limit,
+    )
+
     return StrategyServiceSettings(
         app_name=app_name,
         version=version,
@@ -548,4 +633,18 @@ def load_strategy_service_settings(
         orders_service_name=orders_service_name,
         risk_service_name=risk_service_name,
         market_data_service_name=market_data_service_name,
+        ib_gateway=IBGatewaySettings(
+            host=ib_host,
+            port=ib_port,
+            client_id=ib_client_id,
+            connect_timeout=ib_connect_timeout,
+            read_only=ib_read_only,
+        ),
+        scanner_defaults=ScannerDefaults(
+            max_children=scanner_max_children,
+            scan_code=scanner_scan_code,
+            location_code=scanner_location_code,
+            instrument=scanner_instrument,
+            selection_limit=scanner_selection_limit,
+        ),
     )

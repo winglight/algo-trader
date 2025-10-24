@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import time
@@ -354,11 +355,44 @@ def create_app(
         strategy_throttles = dict(resources.market_data_throttles)
         orders_config_resolver: ServiceConfigResolver | None = None
         market_data_config_resolver: ServiceConfigResolver | None = None
+        scanner_scheduler: Any | None = resources.scanner_scheduler
+        ib_scanner_client: Any | None = resources.ib_scanner_client
+        child_controller: Any | None = resources.child_strategy_controller
+        strategy_hierarchy: Any | None = resources.strategy_hierarchy
 
         def _set_runner_status(ready: bool, reason: str | None) -> None:
             app.state.strategy_runner_status = {"ready": ready, "reason": reason}
 
         _set_runner_status(False, "initialising strategy order runner")
+
+        async def _call_lifecycle(target: Any | None, *method_names: str) -> None:
+            if target is None:
+                return
+            for name in method_names:
+                method = getattr(target, name, None)
+                if method is None or not callable(method):
+                    continue
+                try:
+                    result = method()
+                except Exception:
+                    LOGGER.debug(
+                        "Failed to invoke lifecycle hook %s on %s",
+                        name,
+                        target,
+                        exc_info=True,
+                    )
+                    continue
+                if inspect.isawaitable(result):
+                    try:
+                        await result
+                    except Exception:
+                        LOGGER.debug(
+                            "Lifecycle hook %s on %s failed",
+                            name,
+                            target,
+                            exc_info=True,
+                        )
+                return
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -553,6 +587,10 @@ def create_app(
 
             if init_error is None and resources.order_executor is not None:
                 runner = resources.create_runner()
+                scanner_scheduler = resources.scanner_scheduler
+                ib_scanner_client = resources.ib_scanner_client
+                child_controller = resources.child_strategy_controller
+                strategy_hierarchy = resources.strategy_hierarchy
                 _set_runner_status(True, None)
                 break
 
@@ -705,6 +743,20 @@ def create_app(
             app.state.market_data_bootstrapper = market_data_helper
         if runner is not None:
             resources.attach_market_data_handlers(runner)
+        scanner_scheduler = resources.scanner_scheduler
+        ib_scanner_client = resources.ib_scanner_client
+        child_controller = resources.child_strategy_controller
+        strategy_hierarchy = resources.strategy_hierarchy
+        await _call_lifecycle(ib_scanner_client, "connect", "start")
+        await _call_lifecycle(scanner_scheduler, "start")
+        if scanner_scheduler is not None:
+            app.state.scanner_scheduler = scanner_scheduler
+        if ib_scanner_client is not None:
+            app.state.ib_scanner_client = ib_scanner_client
+        if child_controller is not None:
+            app.state.child_strategy_controller = child_controller
+        if strategy_hierarchy is not None:
+            app.state.strategy_hierarchy = strategy_hierarchy
         if orders_endpoint is not None:
             resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
         else:
@@ -1027,6 +1079,9 @@ def create_app(
                 await orders_event_bridge.stop()
             if resources.subscription_coordinator is not None:
                 await resources.subscription_coordinator.release_all()
+            await _call_lifecycle(scanner_scheduler, "stop", "shutdown")
+            await _call_lifecycle(ib_scanner_client, "disconnect", "close", "stop")
+            await _call_lifecycle(child_controller, "shutdown", "close", "stop")
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:

@@ -26,3 +26,11 @@ def test_strategy_settings_respect_market_channel_overrides() -> None:
     assert settings.market_data_dom_channel == "prod.market.dom"
     assert settings.market_data_ticker_channel == "prod.market.ticker"
     assert settings.market_data_bar_channel == "prod.market.bar"
+
+
+def test_strategy_settings_normalize_market_base_url() -> None:
+    env = {"STRATEGY_MARKET_DATA_BASE_URL": " https://market.local/api/ "}
+
+    settings = load_strategy_service_settings(env)
+
+    assert settings.market_data_rest_base_url == "https://market.local/api"
