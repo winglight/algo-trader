@@ -28,7 +28,7 @@ __all__ = [
 DataLayerMode = str
 
 DATA_LAYER_MODE_ENV = "DATA_LAYER_MODE"
-DEFAULT_DATA_LAYER_MODE: DataLayerMode = "legacy"
+DEFAULT_DATA_LAYER_MODE: DataLayerMode = "unified"
 
 
 class DataSourceError(RuntimeError):
