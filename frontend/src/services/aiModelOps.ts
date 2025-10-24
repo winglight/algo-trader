@@ -460,7 +460,7 @@ interface SubscribeToModelOpsEventsOptions {
 export const subscribeToModelOpsEvents = (
   options: SubscribeToModelOpsEventsOptions
 ): WebSocketSubscription => {
-  const path = options.path ?? '/ws/ai-model-ops';
+  const path = options.path ?? '/ws/events';
   return subscribeWebSocket({
     name: 'ai-model-ops',
     path,
