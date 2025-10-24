@@ -51,6 +51,7 @@ from src.optimizer_service.resources import OptimizerServiceResources
 from src.optimizer_service.service import OptimizerService
 from src.optimizer_service.routes import include_routes
 from src.optimizer_service.ui import mount_optimizer_ui
+from src.optimizer_service.schemas import PLAN_REPORT_SCHEMA_VERSION
 
 __all__ = ["create_app"]
 
@@ -222,6 +223,56 @@ def _auto_configure_redis_manager(
     resources.redis_manager = RedisClientManager(settings)
     LOGGER.info("Configured RedisClientManager from %s", redis_url)
 
+def _summarise_batch_configuration(
+    settings: OptimizerServiceSettings,
+) -> tuple[int, str]:
+    chunk_cap = max(1, int(settings.chunk_max_combinations))
+    components = [f"chunk_max={chunk_cap}"]
+    estimate = chunk_cap
+    vector_cap = settings.vector_batch_max_combinations
+    if vector_cap is None:
+        components.append("vector_max=unbounded")
+    else:
+        try:
+            numeric_cap = max(1, int(vector_cap))
+        except (TypeError, ValueError):
+            numeric_cap = chunk_cap
+        estimate = min(estimate, numeric_cap)
+        components.append(f"vector_max={numeric_cap}")
+    return estimate, ", ".join(components)
+
+
+def _log_runtime_configuration(
+    *, settings: OptimizerServiceSettings, engine: object | None
+) -> None:
+    backend_name = (settings.execution_backend or "synchronous").strip() or "synchronous"
+    scheduler = settings.execution_scheduler or "default"
+    gpu_state = "enabled" if settings.enable_gpu else "disabled"
+    engine_name = engine.__class__.__name__ if engine is not None else "UnknownEngine"
+
+    LOGGER.info(
+        "Optimizer runtime configured: engine=%s backend=%s scheduler=%s workers=%d gpu=%s",
+        engine_name,
+        backend_name,
+        scheduler,
+        int(settings.execution_max_workers),
+        gpu_state,
+    )
+
+    batch_estimate, components = _summarise_batch_configuration(settings)
+    LOGGER.info(
+        "Optimizer batch estimate: <= %d combinations (%s, target_memory=%.1f MiB)",
+        batch_estimate,
+        components,
+        float(settings.vector_batch_target_memory_mb),
+    )
+
+    LOGGER.info(
+        "Top combination limit: %d (schema=%s exposes combinations_uri/top_combinations)",
+        int(settings.topk_summary_limit),
+        PLAN_REPORT_SCHEMA_VERSION,
+    )
+
 
 def create_app(
     settings: OptimizerServiceSettings | None = None,
@@ -367,6 +418,8 @@ def create_app(
         service.set_plan_store(plan_store)
 
         await service.startup()
+
+        _log_runtime_configuration(settings=settings, engine=engine_obj)
 
         service.add_job_result_handler(plan_store.handle_job_result)
 
