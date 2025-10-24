@@ -10,6 +10,7 @@ def test_strategy_settings_include_market_channels() -> None:
     assert settings.market_data_dom_channel is None
     assert settings.market_data_ticker_channel is None
     assert settings.market_data_bar_channel is None
+    assert settings.market_data_rest_base_url == "http://127.0.0.1:8102"
 
 
 def test_strategy_settings_respect_market_channel_overrides() -> None:
