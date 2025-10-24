@@ -1,0 +1,109 @@
+version: "3.9"
+
+services:
+  ai-model-ops-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ai-model-ops
+    image: algo-trader/ai-model-ops:integration
+    environment:
+      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+      - AI_MODEL_OPS_INTEGRATION_CONFIG=/app/config/integration.yml
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+      - ../config/integration.yml:/app/config/integration.yml:ro
+      - ../artifacts:/app/artifacts
+      - ../logs:/app/logs
+    depends_on:
+      - redis
+      - mlflow
+
+  ai-model-ops-worker:
+    image: algo-trader/ai-model-ops:integration
+    command: ["python", "scripts/ai_model_ops_worker.py"]
+    environment:
+      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+      - AI_MODEL_OPS_INTEGRATION_CONFIG=/app/config/integration.yml
+    volumes:
+      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+      - ../config/integration.yml:/app/config/integration.yml:ro
+      - ../artifacts:/app/artifacts
+      - ../logs:/app/logs
+    depends_on:
+      - redis
+      - mlflow
+
+  news-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.news-service
+    image: algo-trader/news-service:integration
+    environment:
+      - NEWS_SERVICE_CONFIG=/app/config/news_service.yml
+    ports:
+      - "8102:8102"
+    volumes:
+      - ../config/news_service.yml:/app/config/news_service.yml:ro
+      - ../logs:/app/logs
+      - ../data:/app/data
+
+  strategy-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.strategy
+    image: algo-trader/strategy-service:integration
+    environment:
+      - STRATEGY_SERVICE_CONFIG=/app/config/strategy_service.yml
+    ports:
+      - "8104:8104"
+    volumes:
+      - ../config/strategy_service.yml:/app/config/strategy_service.yml:ro
+      - ../logs:/app/logs
+      - ../data:/app/data
+    depends_on:
+      - ai-model-ops-api
+      - news-service
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    image: algo-trader/frontend:integration
+    environment:
+      - API_BASE_URL=http://ai-model-ops-api:8000
+      - NEWS_API_BASE_URL=http://news-service:8102
+    ports:
+      - "3000:3000"
+    depends_on:
+      - ai-model-ops-api
+      - news-service
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:2.9.2
+    volumes:
+      - ../mlruns:/mlflow/artifacts
+      - mlflow-db:/mlflow
+    command: [
+      "mlflow",
+      "server",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "5000",
+      "--backend-store-uri",
+      "sqlite:///mlflow/mlflow.db",
+      "--default-artifact-root",
+      "/mlflow/artifacts"
+    ]
+    ports:
+      - "5000:5000"
+
+volumes:
+  mlflow-db:

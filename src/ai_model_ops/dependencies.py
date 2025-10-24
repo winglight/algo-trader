@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Mapping, MutableMapping, Optional
+from typing import Any, Dict, Iterable, Mapping, MutableMapping, Optional
 from uuid import uuid4
 
 try:
@@ -89,16 +90,49 @@ class InMemoryModelRegistry:
 
     def __init__(self) -> None:
         self._activated_models: MutableMapping[str, str] = {}
+        self._activation_records: MutableMapping[str, "ActivationRecord"] = {}
 
     def activate_model(self, model_name: str, model_version: str, *, metadata: Optional[Mapping[str, Any]] = None) -> None:
         key = f"{model_name}:{model_version}"
         if metadata:
             metadata = dict(metadata)
-        self._activated_models[key] = metadata.get("reason", "activated") if metadata else "activated"
+        reason = metadata.get("reason") if metadata else None
+        self._activated_models[key] = reason or "activated"
+        self._activation_records[model_name] = ActivationRecord(
+            model_name=model_name,
+            version=model_version,
+            activated_at=datetime.now(UTC),
+            reason=reason,
+            metadata=metadata or {},
+        )
 
     @property
     def activated_models(self) -> Mapping[str, str]:
         return dict(self._activated_models)
+
+    def latest_activation(self, model_name: str) -> Optional["ActivationRecord"]:
+        """Return details about the last activation for ``model_name``."""
+
+        record = self._activation_records.get(model_name)
+        if record is None:
+            return None
+        return record
+
+    def activation_records(self) -> Iterable["ActivationRecord"]:
+        """Iterate over activation records stored in-memory."""
+
+        return tuple(self._activation_records.values())
+
+
+@dataclass(frozen=True)
+class ActivationRecord:
+    """Container describing the last activation of a model."""
+
+    model_name: str
+    version: str
+    activated_at: datetime
+    reason: Optional[str]
+    metadata: Mapping[str, Any]
 
 
 class InMemoryScheduler:
@@ -106,6 +140,7 @@ class InMemoryScheduler:
 
     def __init__(self, event_publisher: StructuredEventPublisher, settings: AiModelOpsSettings) -> None:
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._job_order: list[str] = []
         self._event_publisher = event_publisher
         self._settings = settings
 
@@ -116,7 +151,9 @@ class InMemoryScheduler:
             "type": "training",
             "status": "pending",
             "request": request.model_dump(),
+            "submitted_at": datetime.now(UTC),
         }
+        self._job_order.append(job_id)
         self._event_publisher.publish_progress(
             job_id,
             stage="submission",
@@ -132,7 +169,9 @@ class InMemoryScheduler:
             "type": "optimize",
             "status": "pending",
             "request": request.model_dump(),
+            "submitted_at": datetime.now(UTC),
         }
+        self._job_order.append(job_id)
         self._event_publisher.publish_progress(
             job_id,
             stage="submission",
@@ -146,6 +185,17 @@ class InMemoryScheduler:
         if job is None:
             return None
         return dict(job)
+
+    def iter_jobs(self) -> Iterable[Mapping[str, Any]]:
+        """Iterate over jobs in reverse submission order."""
+
+        ordered = []
+        for job_id in reversed(self._job_order):
+            job = self._jobs.get(job_id)
+            if job is None:
+                continue
+            ordered.append(dict(job))
+        return tuple(ordered)
 
 
 @dataclass(frozen=True)

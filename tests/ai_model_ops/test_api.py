@@ -8,7 +8,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.ai_model_ops import router
-from src.ai_model_ops.dependencies import get_event_publisher, get_news_model_catalog
+from src.ai_model_ops.dependencies import (
+    get_event_publisher,
+    get_news_model_catalog,
+    get_settings,
+)
 
 
 def _create_app() -> FastAPI:
@@ -173,3 +177,55 @@ def test_training_job_rejects_unknown_news_model() -> None:
         },
     )
     assert response.status_code == 400
+
+
+def test_overview_returns_aggregated_snapshot() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    news_version = _register_sample_news_model(client)
+
+    start_at = datetime.now(tz=timezone.utc) - timedelta(days=2)
+    end_at = datetime.now(tz=timezone.utc) - timedelta(days=1)
+    train_response = client.post(
+        "/ai-model-ops/train_jobs",
+        json={
+            "symbol": "ETH-USDT",
+            "timeframe": "4h",
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+            "features": ["ohlcv", "news"],
+            "fusion": {"enable_news_features": True},
+        },
+    )
+    assert train_response.status_code == 202
+    job_id = train_response.json()["job_id"]
+
+    client.post(
+        "/ai-model-ops/models/trend_probability/v1/activate",
+        json={"reason": "dashboard test"},
+    )
+
+    publisher = get_event_publisher()
+    settings = get_settings()
+    publisher.publish_result(
+        job_id,
+        status="completed",
+        job_type="training",
+        result={"accuracy": 0.91, "f1": 0.88},
+    )
+
+    overview_response = client.get("/ai-model-ops/overview")
+    assert overview_response.status_code == 200
+    payload = overview_response.json()
+    assert payload["model_name"] == settings.registry.model_name
+    assert payload["fusion"]["news_model_version"] == news_version
+    assert payload["fusion"]["strategy"] in {"early", "mid", "late"}
+    assert payload["recent_jobs"][0]["job_id"] == job_id
+    assert payload["recent_results"]
+    metrics_entry = next((item for item in payload["recent_results"] if item["metrics"]), None)
+    assert metrics_entry is not None
+    assert abs(metrics_entry["metrics"]["accuracy"] - 0.91) < 1e-6
+    assert payload["active_model"]["version"] == "v1"
+    assert payload["active_model"]["news_model_version"] == news_version
