@@ -8,7 +8,6 @@ from typing import Any
 
 __all__ = [
     "BuyTheDipStrategy",
-    "BuyTheDipKStrategy",
     "CandleSubscriptionStrategy",
     "DOMSubscriptionStrategy",
     "DomStrategy",
@@ -20,7 +19,6 @@ __all__ = [
 
 _MODULE_MAP = {
     "BuyTheDipStrategy": "src.strategies.buy_the_dip",
-    "BuyTheDipKStrategy": "src.strategies.buy_the_dip_k",
     "CandleSubscriptionStrategy": "src.strategies.candle",
     "DOMSubscriptionStrategy": "src.strategies.dom",
     "DomStrategy": "src.strategies.dom_strategy",
