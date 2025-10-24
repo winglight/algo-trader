@@ -5,11 +5,13 @@ import asyncio
 from src.ai_model_ops import schemas
 from src.strategies.predictive_strategy import PredictiveStrategy
 from src.strategy.base import StrategyManager
+from src.strategy.resources import StrategyServiceResources
 from src.strategy.runner import StrategyRunner
 from src.strategy_service.live_strategy_runner import (
     PredictiveLiveStrategyRunner,
     PredictiveRuntimeConfig,
 )
+from src.strategy_service.config import load_strategy_service_settings
 
 
 def _news_provider(symbol: str, timeframe: str, timestamp: int):
@@ -73,3 +75,26 @@ def test_live_runner_handles_model_updates_and_activation():
     assert order["side"] == "SELL"
     assert order["metadata"]["model_version"] == "trend-v3"
     assert order["metadata"]["news_model_version"] == "news-v2"
+
+
+def test_predictive_strategy_starts_without_strategy_error():
+    settings = load_strategy_service_settings({})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+    runner = resources.create_runner()
+
+    predictive_runner = resources.predictive_runner
+    assert predictive_runner is not None, "predictive runner should be initialised"
+
+    strategy = PredictiveStrategy(name="predictive")
+    strategy.symbol = "BTCUSDT"
+    strategy.timeframe = "1h"
+    resources.manager.register(strategy)
+
+    async def scenario() -> None:
+        await runner.start_strategy("predictive", ignore_schedule=True)
+        assert strategy.active
+        await runner.stop_strategy("predictive")
+        assert not strategy.active
+
+    asyncio.run(scenario())
