@@ -194,6 +194,9 @@ class FakeIB:
         self.force_missing_market_req_id = False
         self.errorEvent = DummyEvent()
         self.commissionReportEvent = DummyEvent()
+        self.pnlEvent = DummyEvent()
+        self.req_pnl_calls: list[tuple[str, str]] = []
+        self.cancel_pnl_calls: list[tuple[str, str]] = []
 
     def _allocate_req_id(self) -> int:
         req_id = self._next_req_id
@@ -279,6 +282,13 @@ class FakeIB:
 
     def cancelTickByTickData(self, contract, tickType):
         self.cancel_tick_by_tick.append((contract, tickType))
+
+    def reqPnL(self, account, modelCode=""):
+        self.req_pnl_calls.append((account, modelCode))
+        return SimpleNamespace(account=account, modelCode=modelCode, updateEvent=DummyEvent())
+
+    def cancelPnL(self, account, modelCode=""):
+        self.cancel_pnl_calls.append((account, modelCode))
 
     def placeOrder(self, contract, order):
         order.orderId = self.next_order_id
@@ -588,6 +598,38 @@ def test_account_summary_and_positions():
         ]
 
     asyncio.run(main())
+
+
+def test_get_account_pnl_uses_global_event_listener():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+
+        await client.connect()
+
+        async def emit_pnl() -> None:
+            await asyncio.sleep(0)
+            fake_ib.pnlEvent.emit(SimpleNamespace(account="OTHER", modelCode="", realizedPnL=5.0, unrealizedPnL=6.0))
+            fake_ib.pnlEvent.emit(
+                SimpleNamespace(
+                    account=fake_ib.account_id,
+                    modelCode="",
+                    realizedPnL=1.25,
+                    unrealizedPnL=-0.75,
+                )
+            )
+
+        emitter = asyncio.create_task(emit_pnl())
+        snapshot = await client.get_account_pnl()
+        await emitter
+        return snapshot, fake_ib
+
+    snapshot, fake_ib = asyncio.run(main())
+
+    assert snapshot == {"RealizedPnL": 1.25, "UnrealizedPnL": -0.75}
+    assert fake_ib.req_pnl_calls == [(fake_ib.account_id, "")]
+    assert fake_ib.cancel_pnl_calls == [(fake_ib.account_id, "")]
 
 
 def test_place_orders_and_errors(monkeypatch):
