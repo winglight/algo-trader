@@ -400,7 +400,7 @@ def _merge_settings_with_discovery(
     discovered_settings = load_app_settings(discovered_services=discovered_services)
 
     def _pick(preferred, discovered):
-        return preferred or discovered
+        return discovered or preferred
 
     merged_service_docs: dict[str, ServiceDocConfig] = {
         doc.name: doc for doc in discovered_settings.service_docs
