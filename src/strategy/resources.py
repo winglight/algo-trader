@@ -28,6 +28,7 @@ from .performance_repository import (
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
 from .registry import StrategyConfigModel, StrategyRegistry
+from .scanner.events import ScannerEventPublisher
 from .repository import (
     StrategyRepository,
     StrategyRiskSettingsRecord,
@@ -492,6 +493,7 @@ class StrategyServiceResources:
     scanner_scheduler: Any | None = None
     child_strategy_controller: Any | None = None
     strategy_hierarchy: Any | None = None
+    scanner_event_publisher: ScannerEventPublisher | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -759,6 +761,8 @@ class StrategyServiceResources:
                 self.child_strategy_controller = controller
         if self.child_strategy_controller is not None:
             updates.setdefault("child_controller", self.child_strategy_controller)
+        if self.scanner_event_publisher is not None:
+            updates.setdefault("scanner_event_publisher", self.scanner_event_publisher)
 
         if updates:
             self.shared_dependencies.update(updates)
@@ -913,12 +917,31 @@ class StrategyServiceResources:
             "hierarchy": self.strategy_hierarchy,
             "risk_manager": self.risk_manager,
             "logger": LOGGER.getChild("scanner.controller"),
+            "event_publisher": self.scanner_event_publisher,
         }
         controller = self._instantiate_scanner_component(cls, candidates)
         if controller is None:
             fallback_candidates = dict(candidates)
             fallback_candidates.pop("strategy_runner", None)
             controller = self._instantiate_scanner_component(cls, fallback_candidates)
+        if controller is not None and self.scanner_event_publisher is not None:
+            setter = getattr(controller, "set_event_publisher", None)
+            if callable(setter):
+                try:
+                    setter(self.scanner_event_publisher)
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.debug(
+                        "Child controller rejected event publisher assignment",
+                        exc_info=True,
+                    )
+            elif hasattr(controller, "event_publisher"):
+                try:
+                    setattr(controller, "event_publisher", self.scanner_event_publisher)
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.debug(
+                        "Failed to set event_publisher attribute on child controller",
+                        exc_info=True,
+                    )
         return controller
 
     def _build_strategy_hierarchy(self) -> Any | None:

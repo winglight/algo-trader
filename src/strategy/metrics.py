@@ -8,10 +8,13 @@ from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import inspect
+import logging
 import math
 from typing import (
     TYPE_CHECKING,
     Any,
+    Awaitable,
     Callable,
     Dict,
     Iterable,
@@ -37,6 +40,12 @@ __all__ = [
     "StrategyPerformanceService",
     "StrategyMetricsScheduler",
 ]
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+RuntimeObserver = Callable[[int | str, Mapping[str, Any]], Awaitable[None] | None]
 
 
 @dataclass(slots=True)
@@ -248,11 +257,18 @@ class StrategyPerformanceService:
         *,
         clock: Callable[[], datetime] | None = None,
         periods: Sequence[str] | None = None,
+        runtime_observer: RuntimeObserver | None = None,
     ) -> None:
         self._store = store
         self._repository = repository
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._periods = tuple(periods or self.DEFAULT_PERIODS)
+        self._runtime_observer = runtime_observer
+
+    def set_runtime_observer(self, observer: RuntimeObserver | None) -> None:
+        """Register a callback invoked whenever a runtime snapshot is published."""
+
+        self._runtime_observer = observer
 
     def current_time(self) -> datetime:
         """Expose the clock used for metrics calculations."""
@@ -348,6 +364,17 @@ class StrategyPerformanceService:
         self, strategy_id: int | str, snapshot: Mapping[str, Any]
     ) -> None:
         await self._store.set_runtime_snapshot(strategy_id, snapshot)
+        observer = self._runtime_observer
+        if observer is None:
+            return
+        try:
+            result = observer(strategy_id, snapshot)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:  # pragma: no cover - observer side effects must not bubble
+            LOGGER.exception(
+                "Runtime snapshot observer failed for strategy %s", strategy_id
+            )
 
     async def refresh_runtime_snapshot(self, strategy_id: int | str) -> Mapping[str, Any]:
         summary = await self.summarize(strategy_id, "day")
