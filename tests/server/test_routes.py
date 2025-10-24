@@ -2756,6 +2756,35 @@ def test_orders_settings_websocket_defaults() -> None:
     assert mappings["orders.snapshot"] == "orders.snapshot"
 
 
+def test_ai_model_ops_settings_websocket_defaults() -> None:
+    settings = AppSettings(ai_model_ops_service_url="http://ai-model-ops/api")
+    assert any(doc.name == "ai-model-ops" for doc in settings.service_docs)
+    assert "ai_model_ops.progress" in settings.websocket_channels
+    assert "ai_model_ops.result" in settings.websocket_channels
+
+    mappings = {
+        mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
+    }
+    assert mappings["ai_model_ops.progress"] == "ai_model_ops.progress"
+    assert mappings["ai_model_ops.result"] == "ai_model_ops.result"
+
+
+def test_news_service_settings_websocket_defaults() -> None:
+    settings = AppSettings(news_service_url="http://news-service/api")
+    assert any(doc.name == "news-service" for doc in settings.service_docs)
+    assert "news_service.signals" in settings.websocket_channels
+    assert "news_service.model.activated" in settings.websocket_channels
+
+    mappings = {
+        mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
+    }
+    assert mappings["news_service.signals"] == "news_service.signals"
+    assert (
+        mappings["news_service.model.activated"]
+        == "news_service.model.activated"
+    )
+
+
 def test_market_data_settings_websocket_defaults() -> None:
     settings = AppSettings(market_data_service_url="http://market-service/api")
     channels = set(settings.websocket_channels)
