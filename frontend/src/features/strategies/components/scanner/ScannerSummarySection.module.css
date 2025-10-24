@@ -1,0 +1,203 @@
+.scannerStack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.scannerCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.definitionList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 4px 0 0;
+}
+
+.definitionList > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.definitionList dt {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.02em;
+}
+
+.definitionList dd {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--color-text-primary);
+}
+
+.filterList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filterBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--color-text-primary);
+  font-size: 0.75rem;
+}
+
+.filterKey {
+  font-weight: 600;
+}
+
+.filterValue {
+  color: var(--color-text-secondary);
+}
+
+.emptyHint {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
+.childParameterGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.childParameterItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.childParameterKey {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.02em;
+}
+
+.childParameterValue {
+  font-size: 0.9rem;
+  color: var(--color-text-primary);
+}
+
+.resultsHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.resultsMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+.controlGroup {
+  display: flex;
+  gap: 8px;
+}
+
+.controlButton {
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(37, 99, 235, 0.3);
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.controlButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.controlButton:not(:disabled):hover {
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(37, 99, 235, 0.5);
+  transform: translateY(-1px);
+}
+
+.disabledHint {
+  font-size: 0.78rem;
+  color: var(--color-text-tertiary);
+}
+
+.noteHint {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.selectionList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.selectionItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.selectionMain {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.selectionSymbol {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.selectionRank {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
+.selectionMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.streamingHint {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+@media (max-width: 960px) {
+  .definitionList,
+  .childParameterGrid {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+}
