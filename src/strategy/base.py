@@ -391,8 +391,24 @@ class StrategyManager:
 
     # ------------------------------------------------------------------
     def set_shared_dependencies(self, **dependencies: Any) -> None:
-        if not dependencies:
+        resolved: Dict[str, Any] = dict(dependencies or {})
+
+        if "data_layer_manager" not in resolved:
+            try:
+                from src.data_layer import get_data_source_manager
+            except ImportError:  # pragma: no cover - optional dependency path
+                get_data_source_manager = None  # type: ignore[assignment]
+            if get_data_source_manager is not None:
+                try:
+                    manager = get_data_source_manager()
+                except RuntimeError:
+                    manager = None
+                if manager is not None:
+                    resolved["data_layer_manager"] = manager
+
+        if not resolved:
             return
-        self._dependencies.update(dependencies)
+
+        self._dependencies.update(resolved)
         for strategy in self._strategies.values():
-            strategy.set_dependencies(**dependencies)
+            strategy.set_dependencies(**resolved)
