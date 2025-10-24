@@ -256,6 +256,31 @@ class CandleSubscriptionStrategy(BaseStrategy):
             interval=self.interval,
             symbol=self.symbol or None,
         )
+        if self._use_unified_data:
+            manager = self._data_layer_manager
+            if manager is None:
+                try:
+                    manager = get_data_source_manager()
+                except RuntimeError:
+                    manager = None
+            if manager is None:
+                self.logger.warning(
+                    "Unified candle subscription requested but data source manager is unavailable; falling back to legacy pipeline"
+                )
+                self._telemetry_log(
+                    "Unified candle subscription falling back to legacy pipeline",
+                    level="WARN",
+                    tone="warning",
+                )
+                self._use_unified_data = False
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    mode="legacy",
+                    interval=self.interval,
+                    symbol=self.symbol or None,
+                )
+            else:
+                self._data_layer_manager = manager
         self._telemetry_set_phase_status(
             self._PHASE_SUBSCRIPTION,
             status="initialising",
@@ -644,9 +669,31 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _ensure_unified_subscription(self) -> None:
+        if not self._use_unified_data:
+            return
         if self._data_layer_subscription is not None:
             return
-        manager = self._data_layer_manager or get_data_source_manager()
+        manager = self._data_layer_manager
+        if manager is None:
+            try:
+                manager = get_data_source_manager()
+            except RuntimeError:
+                self.logger.warning(
+                    "Unified candle subscription unavailable because data source manager is not configured"
+                )
+                self._telemetry_log(
+                    "Unified candle subscription unavailable; remaining on legacy pipeline",
+                    level="WARN",
+                    tone="warning",
+                )
+                self._use_unified_data = False
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    mode="legacy",
+                    interval=self.interval,
+                    symbol=self.symbol or None,
+                )
+                return
         self._data_layer_manager = manager
         request = DataSubscriptionRequest(
             channel=self.data_layer_channel,
