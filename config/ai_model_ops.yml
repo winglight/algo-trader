@@ -7,7 +7,7 @@ default_resource_template: standard-gpu
 default_hyperparam_algorithm: bayesian
 data:
   cache_path: data/cache/trend
-  default_symbol: BTC-USDT
+  default_symbol: MNQ
   default_interval: 1h
   sequence_length: 256
 registry:

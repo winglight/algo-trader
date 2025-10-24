@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping
 from uuid import uuid4
 
@@ -111,6 +111,7 @@ class OrderExecutionService:
         self._ib_lock = asyncio.Lock()
         self._pending_updates: dict[str, list[TradeUpdate]] = {}
         self._pending_updates_lock = asyncio.Lock()
+        self._last_trade_event: dict[int, datetime] = {}
 
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
         if isinstance(side, OrderSide):
@@ -559,6 +560,7 @@ class OrderExecutionService:
                         },
                     )
                 else:
+                    snapshot = existing_order
                     try:
                         await self._repository.update_fields(
                             existing_order.id,
@@ -587,6 +589,7 @@ class OrderExecutionService:
                                 "orders.reassigned_to": order.id,
                             },
                         )
+                        self._merge_reassigned_trade_metrics(updates, snapshot)
                         updates["ib_order_id"] = ib_order_id
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
@@ -649,6 +652,75 @@ class OrderExecutionService:
         updated = await self._replay_cached_updates(updated, identifiers)
 
         return updated
+
+    @staticmethod
+    def _merge_reassigned_trade_metrics(
+        updates: dict[str, Any],
+        source: OrderRecord,
+    ) -> None:
+        """Inherit trade metrics recorded under a stale order before reassignment."""
+
+        source_timestamp = getattr(source, "updated_at", None)
+        if isinstance(source_timestamp, datetime):
+            if source_timestamp.tzinfo is None:
+                source_timestamp = source_timestamp.replace(tzinfo=timezone.utc)
+            is_recent = datetime.now(timezone.utc) - source_timestamp <= timedelta(seconds=30)
+        else:
+            is_recent = True
+
+        if not is_recent:
+            return
+
+        def _coerce_float(value: Any) -> float | None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+
+        def _prefer_absent(field: str, value: Any) -> None:
+            if value is None:
+                return
+            if field not in updates or updates[field] is None:
+                updates[field] = value
+
+        source_filled = source.filled_quantity
+        if source_filled is not None:
+            current = updates.get("filled_quantity")
+            current_float = _coerce_float(current)
+            source_float = _coerce_float(source_filled)
+            if source_float is not None and (
+                current_float is None or source_float > current_float + 1e-9
+            ):
+                updates["filled_quantity"] = source_filled
+
+        source_remaining = source.remaining_quantity
+        if source_remaining is not None:
+            current = updates.get("remaining_quantity")
+            current_float = _coerce_float(current)
+            source_float = _coerce_float(source_remaining)
+            if source_float is not None and (
+                current_float is None or source_float < current_float - 1e-9
+            ):
+                updates["remaining_quantity"] = source_remaining
+
+        _prefer_absent("avg_fill_price", source.avg_fill_price)
+        _prefer_absent("fill_price", source.fill_price)
+        _prefer_absent("executed_at", source.executed_at)
+
+        for field in ("commission", "pnl", "realized_pnl", "unrealized_pnl"):
+            value = getattr(source, field, None)
+            if value is None:
+                continue
+            current = updates.get(field)
+            if current is None:
+                updates[field] = value
+                continue
+            current_float = _coerce_float(current)
+            value_float = _coerce_float(value)
+            if current_float is None and value_float is not None:
+                updates[field] = value
+            elif value_float is not None and abs(current_float or 0.0) < 1e-9 and abs(value_float) >= 1e-9:
+                updates[field] = value
 
     async def _mark_submission_failed(
         self,
@@ -805,23 +877,35 @@ class OrderExecutionService:
             updates["status"] = new_status
             status_changed = new_status != order.status
 
-        event_time = update.event_time or datetime.now(timezone.utc)
+        event_time_raw = update.event_time or datetime.now(timezone.utc)
+        if event_time_raw.tzinfo is None:
+            event_time = event_time_raw.replace(tzinfo=timezone.utc)
+        else:
+            event_time = event_time_raw.astimezone(timezone.utc)
 
-        realized = update.realized_pnl
-        unrealized = update.unrealized_pnl
-        if realized is not None:
-            updates["realized_pnl"] = realized
-        if unrealized is not None:
-            updates["unrealized_pnl"] = unrealized
-        if realized is not None or unrealized is not None:
-            base_realized = realized if realized is not None else 0.0
-            base_unrealized = unrealized if unrealized is not None else 0.0
-            updates["pnl"] = base_realized + base_unrealized
+        order_pk = order.id
+        last_marker = self._last_trade_event.get(order_pk) if order_pk is not None else None
+        out_of_order = False
+        if order_pk is not None:
+            if last_marker is not None and event_time < last_marker:
+                out_of_order = True
+            else:
+                self._last_trade_event[order_pk] = event_time
+
+        def _coerce_float(value: Any) -> float | None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
 
         def _has_commission_details(message: Mapping[str, Any] | None) -> bool:
             if not isinstance(message, Mapping):
                 return False
-            containers: list[Any] = [message.get("commissionReport")]
+            containers: list[Any] = [
+                message.get("commissionReport"),
+                message.get("status"),
+                message.get("execution"),
+            ]
             fill_section = message.get("fill")
             if isinstance(fill_section, Mapping):
                 containers.append(fill_section.get("commissionReport"))
@@ -836,15 +920,117 @@ class OrderExecutionService:
                 return True
             return False
 
+        def _has_pnl_details(message: Mapping[str, Any] | None) -> bool:
+            if not isinstance(message, Mapping):
+                return False
+            containers: list[Any] = [
+                message.get("commissionReport"),
+                message.get("execution"),
+            ]
+            fill_section = message.get("fill")
+            if isinstance(fill_section, Mapping):
+                containers.append(fill_section.get("commissionReport"))
+            for container in containers:
+                if not isinstance(container, Mapping):
+                    continue
+                for key in (
+                    "realizedPNL",
+                    "unrealizedPNL",
+                    "mktRealizedPNL",
+                    "mktUnrealizedPNL",
+                    "realized",
+                    "unrealized",
+                ):
+                    value = container.get(key)
+                    if value is None:
+                        continue
+                    try:
+                        if abs(float(value)) > 1e-9:
+                            return True
+                    except (TypeError, ValueError):
+                        continue
+            return False
+
+        tolerance = 1e-9
+        pnl_details_present = _has_pnl_details(update.message)
+        applied_realized = False
+        applied_unrealized = False
+
+        realized = update.realized_pnl
+        if realized is not None and not out_of_order:
+            realised_float = _coerce_float(realized)
+            existing_realized = _coerce_float(order.realized_pnl)
+            if realised_float is not None:
+                allow_update = True
+                if abs(realised_float) < tolerance and not pnl_details_present:
+                    allow_update = False
+                elif (
+                    not pnl_details_present
+                    and existing_realized is not None
+                    and abs(existing_realized) > abs(realised_float) + tolerance
+                ):
+                    allow_update = False
+                if allow_update:
+                    updates["realized_pnl"] = realized
+                    applied_realized = True
+
+        unrealized = update.unrealized_pnl
+        if unrealized is not None and not out_of_order:
+            unrealised_float = _coerce_float(unrealized)
+            existing_unrealized = _coerce_float(order.unrealized_pnl)
+            if unrealised_float is not None:
+                allow_update = True
+                if abs(unrealised_float) < tolerance and not pnl_details_present:
+                    allow_update = False
+                elif (
+                    not pnl_details_present
+                    and existing_unrealized is not None
+                    and abs(existing_unrealized) > abs(unrealised_float) + tolerance
+                ):
+                    allow_update = False
+                if allow_update:
+                    updates["unrealized_pnl"] = unrealized
+                    applied_unrealized = True
+
+        if applied_realized or applied_unrealized:
+            realised_component = (
+                updates["realized_pnl"]
+                if applied_realized
+                else order.realized_pnl
+            )
+            unrealised_component = (
+                updates["unrealized_pnl"]
+                if applied_unrealized
+                else order.unrealized_pnl
+            )
+            realised_float = _coerce_float(realised_component) or 0.0
+            unrealised_float = _coerce_float(unrealised_component) or 0.0
+            updates["pnl"] = realised_float + unrealised_float
+
         if update.commission is not None:
             commission_value = update.commission
             if (
-                abs(commission_value) < 1e-9
+                abs(commission_value) < tolerance
                 and _has_commission_details(update.message) is False
             ):
                 commission_value = None
-            if commission_value is not None:
-                updates["commission"] = commission_value
+            if (
+                commission_value is not None
+                and not out_of_order
+            ):
+                existing_commission = _coerce_float(order.commission)
+                commission_float = _coerce_float(commission_value)
+                details_present = _has_commission_details(update.message)
+                allow_update = True
+                if (
+                    not details_present
+                    and existing_commission is not None
+                    and commission_float is not None
+                    and abs(existing_commission) > abs(commission_float) + tolerance
+                ):
+                    allow_update = False
+                if allow_update:
+                    updates["commission"] = commission_value
 
         if update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
