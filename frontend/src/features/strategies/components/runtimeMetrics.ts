@@ -21,6 +21,7 @@ export interface DomRuntimeMetricsViewModel {
   receivingReason: string | null;
   receivingCause: string | null;
   receivingCauseCode: string | null;
+  dataLabel: string;
   awaitingData: boolean;
   dataPushSubscription: string | null;
   dataPushSymbol: string | null;
@@ -896,6 +897,23 @@ const combineReasonAndCause = (
 const resolveReceivingDescriptor = (metrics: DomRuntimeMetricsViewModel): string | null =>
   combineReasonAndCause(metrics.receivingReason, metrics.receivingCause);
 
+const DEFAULT_DATA_LABEL = 'DOM';
+
+const normalizeDataLabel = (label: string | null | undefined): string => {
+  if (!label) {
+    return DEFAULT_DATA_LABEL;
+  }
+  const trimmed = label.trim();
+  return trimmed || DEFAULT_DATA_LABEL;
+};
+
+const formatAwaitingDataText = (label: string): string => `Awaiting ${label} data…`;
+
+const formatAwaitingDataHintText = (label: string): string => `等待${label}数据…`;
+
+const formatLastDataTimestampText = (label: string, timestamp: string): string =>
+  `上次${label} ${timestamp}`;
+
 export const formatStopPrice = (
   enabled: boolean | null,
   price: number | null | undefined
@@ -917,8 +935,10 @@ export const formatReceivingStatus = (metrics: DomRuntimeMetricsViewModel): stri
     return 'Yes';
   }
   const descriptor = resolveReceivingDescriptor(metrics);
+  const label = normalizeDataLabel(metrics.dataLabel);
   if (metrics.awaitingData) {
-    return descriptor ? `Awaiting DOM data… (${descriptor})` : 'Awaiting DOM data…';
+    const awaitingText = formatAwaitingDataText(label);
+    return descriptor ? `${awaitingText} (${descriptor})` : awaitingText;
   }
   if (metrics.isReceivingData === false) {
     return descriptor ? `No — ${descriptor}` : 'No';
@@ -932,7 +952,7 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
   if (metrics.isReceivingData === true) {
     parts.push('接收中');
   } else if (metrics.awaitingData) {
-    parts.push('等待DOM数据…');
+    parts.push(formatAwaitingDataHintText(normalizeDataLabel(metrics.dataLabel)));
   } else {
     parts.push('未接收');
   }
@@ -951,7 +971,9 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
   }
 
   if (metrics.dataPushLastTimestamp) {
-    parts.push(`上次DOM ${metrics.dataPushLastTimestamp}`);
+    parts.push(
+      formatLastDataTimestampText(normalizeDataLabel(metrics.dataLabel), metrics.dataPushLastTimestamp)
+    );
   }
 
   if (metrics.dataFeedLogs.length) {
@@ -1091,11 +1113,21 @@ export const buildDomRuntimeMetrics = (
 
   const dataFeedLogs = dataFeedLogsRaw.slice(0, 20);
 
+  const dataLabel = normalizeDataLabel(
+    pickString(
+      getSummaryValue('data_label'),
+      getDataPushValue('data_label'),
+      getSummaryValue('dataLabel'),
+      getDataPushValue('dataLabel')
+    )
+  );
+
   return {
     isReceivingData,
     receivingReason,
     receivingCause,
     receivingCauseCode,
+    dataLabel,
     awaitingData,
     dataPushSubscription,
     dataPushSymbol,
