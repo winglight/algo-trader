@@ -10,6 +10,8 @@ from src.market_data.config import (
     load_market_data_settings,
 )
 from src.market_data.service import MarketDataService
+from src.redis_client.manager import RedisClientManager
+from src.redis_client.settings import RedisSettings
 from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
@@ -174,3 +176,127 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
     assert contract.secType == "FUT"
     assert contract.tradingClass == "ES"
     assert contract.lastTradeDateOrContractMonth
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_initialise_creates_unified_market_data_bootstrapper(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+
+    created: dict[str, object] = {}
+
+    class AutoRecordingBootstrapper:
+        def __init__(
+            self,
+            base_url: str,
+            *,
+            timeout: object | None = None,
+            base_url_resolver=None,
+        ) -> None:
+            created["base_url"] = base_url
+            created["timeout"] = timeout
+            created["resolver"] = base_url_resolver
+            self.ensure_calls: list[
+                tuple[
+                    str,
+                    str,
+                    str | None,
+                    dict[str, float | None],
+                    dict[str, str],
+                ]
+            ] = []
+
+        async def ensure_subscription(
+            self,
+            owner_id: str,
+            symbol: str,
+            timeframe: str | None,
+            throttles,
+            metadata=None,
+        ) -> SubscriptionEnsureResult:
+            self.ensure_calls.append(
+                (
+                    owner_id,
+                    symbol,
+                    timeframe,
+                    dict(throttles),
+                    dict(metadata or {}),
+                )
+            )
+            return SubscriptionEnsureResult(
+                success=True,
+                subscription_id="auto",
+                attempts=1,
+            )
+
+        async def release_subscription(
+            self, owner_id: str, symbol: str, timeframe: str | None
+        ) -> SubscriptionReleaseResult:
+            return SubscriptionReleaseResult(
+                success=True,
+                subscription_id="auto",
+                attempts=1,
+            )
+
+    monkeypatch.setattr(
+        "src.strategy.resources.MarketDataSubscriptionBootstrapper",
+        AutoRecordingBootstrapper,
+    )
+
+    class _StubRedisClient:
+        async def ping(self) -> bool:
+            return True
+
+        async def close(self) -> None:
+            return None
+
+    redis_manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: _StubRedisClient()
+    )
+    resources = StrategyServiceResources(redis_manager=redis_manager)
+
+    class _StubEndpoint:
+        def __init__(self, url: str) -> None:
+            self._url = url
+
+        def current(self) -> str:
+            return self._url
+
+        async def resolve(self) -> str:
+            return self._url
+
+    endpoint = _StubEndpoint("http://resolved.market")
+    resources.shared_dependencies["market_data_service_endpoint"] = endpoint
+
+    settings = strategy_settings_factory(
+        {
+            "market_data_rest_base_url": "http://configured.local",
+            "market_data_rest_timeout": 12.5,
+        }
+    )
+
+    resources.initialise(settings)
+
+    bootstrapper = resources.market_data_bootstrapper
+    assert isinstance(bootstrapper, AutoRecordingBootstrapper)
+    assert created["base_url"] == "http://resolved.market"
+    assert created["timeout"] == 12.5
+    resolver = created.get("resolver")
+    assert callable(resolver)
+    assert getattr(resolver, "__self__", None) is endpoint
+    assert resources.shared_dependencies["market_data_bootstrapper"] is bootstrapper
+
+    coordinator = resources.subscription_coordinator
+    assert coordinator is not None
+
+    ensured = await coordinator.ensure("alpha", "ES", "1m")
+    assert ensured is True
+
+    assert bootstrapper.ensure_calls, "expected ensure_subscription to be invoked"
+    owner_id, symbol, timeframe, throttles, metadata = bootstrapper.ensure_calls[0]
+    assert owner_id == "strategy-service"
+    assert symbol == "ES"
+    assert timeframe == "bar_1m"
+    assert "dom" in throttles and "bar" in throttles
+    assert metadata.get("source") == "strategy-service"
