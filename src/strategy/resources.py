@@ -35,7 +35,6 @@ from .repository import (
 )
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
-from .templates import DomMomentumStrategy, MeanReversionStrategy
 from .orders_client import AsyncOrdersClient, OrderSubmissionRequest, StrategyOrderExecutor
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
@@ -648,11 +647,6 @@ class StrategyServiceResources:
             self.runner_factory = lambda manager: StrategyRunner(
                 manager, order_handler=handler
             )
-        for template in (DomMomentumStrategy, MeanReversionStrategy):
-            try:
-                self.registry.register(template)
-            except StrategyRegistrationError:  # pragma: no cover - already registered
-                continue
         self.refresh_templates()
         self._ensure_dom_service()
         active_settings = settings or self._settings
