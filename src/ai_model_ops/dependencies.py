@@ -91,6 +91,7 @@ class InMemoryModelRegistry:
     def __init__(self) -> None:
         self._activated_models: MutableMapping[str, str] = {}
         self._activation_records: MutableMapping[str, "ActivationRecord"] = {}
+        self._versions: MutableMapping[str, list[Dict[str, Any]]] = {}
 
     def activate_model(self, model_name: str, model_version: str, *, metadata: Optional[Mapping[str, Any]] = None) -> None:
         key = f"{model_name}:{model_version}"
@@ -105,6 +106,7 @@ class InMemoryModelRegistry:
             reason=reason,
             metadata=metadata or {},
         )
+        self._register_version(model_name, model_version, metadata)
 
     @property
     def activated_models(self) -> Mapping[str, str]:
@@ -122,6 +124,41 @@ class InMemoryModelRegistry:
         """Iterate over activation records stored in-memory."""
 
         return tuple(self._activation_records.values())
+
+    def list_versions(self, model_name: str) -> Iterable[Mapping[str, Any]]:
+        """Return registered versions for ``model_name``."""
+
+        entries = self._versions.get(model_name, [])
+        return tuple(dict(entry) for entry in entries)
+
+    def clear(self) -> None:
+        """Reset stored activation state and registered versions."""
+
+        self._activated_models.clear()
+        self._activation_records.clear()
+        self._versions.clear()
+
+    def _register_version(
+        self,
+        model_name: str,
+        model_version: str,
+        metadata: Optional[Mapping[str, Any]],
+    ) -> None:
+        entries = self._versions.setdefault(model_name, [])
+        normalised_metadata = dict(metadata) if metadata else {}
+        for entry in entries:
+            if entry.get("version") == model_version:
+                entry.setdefault("metadata", normalised_metadata)
+                return
+        entries.append(
+            {
+                "model_name": model_name,
+                "version": model_version,
+                "metrics": {},
+                "job_id": None,
+                "metadata": normalised_metadata,
+            }
+        )
 
 
 @dataclass(frozen=True)
