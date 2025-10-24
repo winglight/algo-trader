@@ -1159,6 +1159,9 @@ class GridSearchBacktestEngine:
             else:
                 batch_size = _estimate_batch_size(settings, price_length, total)
             batch_size = max(1, min(total, batch_size))
+            if top_limit > 0:
+                max_chunk = max(1, int(settings.chunk_max_combinations))
+                top_limit = min(top_limit, batch_size, max_chunk)
 
             pending: dict[
                 BacktestExecutionFuture[Sequence[BacktestRun]],
