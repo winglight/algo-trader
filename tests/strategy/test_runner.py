@@ -22,6 +22,25 @@ class _StubPubSub:
         return _generator()
 
 
+class _StubDomService:
+    def __init__(self) -> None:
+        self.running = True
+        self.started_symbols: list[Any] = []
+        self.stopped_symbols: list[str] = []
+
+    def is_running(self) -> bool:
+        return self.running
+
+    async def start(self) -> None:
+        self.running = True
+
+    async def start_symbol(self, config) -> None:
+        self.started_symbols.append(config)
+
+    async def stop_symbol(self, symbol: str) -> None:
+        self.stopped_symbols.append(symbol)
+
+
 class _RecordingStrategy(BaseStrategy):
     def __init__(self, name: str = "Recorder") -> None:
         super().__init__(name=name)
@@ -47,7 +66,7 @@ def test_strategy_runner_start_stop_and_dispatch():
         strategy_type="dom_momentum", title="DOM", enabled=True
     )
     strategy = registry.create_instance(config)
-    manager.set_shared_dependencies(pubsub=_StubPubSub())
+    manager.set_shared_dependencies(pubsub=_StubPubSub(), dom_service=_StubDomService())
     manager.register(strategy)
 
     received: list[tuple[str, list[dict[str, object]]]] = []
@@ -80,7 +99,7 @@ def test_dispatch_market_event_without_active_strategy_logs_warning(caplog):
         strategy_type="dom_momentum", title="DOM", enabled=True
     )
     strategy = registry.create_instance(config)
-    manager.set_shared_dependencies(pubsub=_StubPubSub())
+    manager.set_shared_dependencies(pubsub=_StubPubSub(), dom_service=_StubDomService())
     manager.register(strategy)
 
     runner = StrategyRunner(manager)
