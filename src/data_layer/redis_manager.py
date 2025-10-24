@@ -85,6 +85,7 @@ class _RedisEventBus(EventBusProtocol):
 
     def __init__(self, pubsub: PubSubChannel) -> None:
         self._pubsub = pubsub
+        self._redis_manager = getattr(pubsub, "_manager", None)
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -192,7 +193,15 @@ class _RedisEventBus(EventBusProtocol):
             for task in list(self._tasks.values()):
                 task.cancel()
             self._tasks.clear()
-            loop.stop()
+
+            async def _cleanup() -> None:
+                try:
+                    if self._redis_manager is not None:
+                        await self._redis_manager.close_pubsub_client()
+                finally:
+                    loop.stop()
+
+            asyncio.create_task(_cleanup())
 
         loop.call_soon_threadsafe(_shutdown)
         if thread is not None:
