@@ -1341,7 +1341,12 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
                 "created_at": "2024-06-14T00:25:00+00:00",
                 "completed_at": None,
                 "report": {
-                    "combinations": [
+                    "summary": {
+                        "best_sharpe": 1.5,
+                        "successful_combinations": 1,
+                        "tested_combinations": 1,
+                    },
+                    "top_combinations": [
                         {
                             "index": 1,
                             "feature": "base",
@@ -1353,7 +1358,20 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
                                 "score": 90,
                             },
                         }
-                    ]
+                    ],
+                    "results": [
+                        {
+                            "index": 1,
+                            "feature": "base",
+                            "parameters": {"lookback": 5},
+                            "metrics": {
+                                "sharpe_ratio": 1.5,
+                                "max_drawdown": 0.1,
+                                "total_return": 0.2,
+                                "score": 90,
+                            },
+                        }
+                    ],
                 },
                 "runtime": {"status": "running"},
                 "message": None,
