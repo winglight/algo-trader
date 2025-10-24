@@ -199,6 +199,97 @@ async def test_commission_report_update_applies_pnl_and_commission(
     await engine.dispose()
 
 
+async def test_out_of_order_event_time_does_not_block_commission_updates(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="GC",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="out-of-order-test",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-out-of-order",
+        sec_type="FUT",
+        exchange="COMEX",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=7777,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "COMEX"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="COMEX",
+        tif="DAY",
+    )
+
+    assert final_order.ib_order_id == "7777"
+
+    later_time = now + timedelta(minutes=5)
+    earlier_time = now - timedelta(minutes=5)
+
+    status_update = TradeUpdate(
+        ib_order_id=7777,
+        status="Submitted",
+        event_time=later_time,
+        client_order_id="out-of-order-test",
+    )
+
+    result_after_status = await service.handle_trade_update(status_update)
+    assert result_after_status is not None
+
+    commission_update = TradeUpdate(
+        ib_order_id=7777,
+        commission=2.5,
+        realized_pnl=1.0,
+        unrealized_pnl=0.5,
+        event_time=earlier_time,
+        client_order_id="out-of-order-test",
+    )
+
+    updated_order = await service.handle_trade_update(commission_update)
+    assert updated_order is not None
+    assert updated_order.commission == pytest.approx(2.5)
+    assert updated_order.realized_pnl == pytest.approx(1.0)
+    assert updated_order.unrealized_pnl == pytest.approx(0.5)
+    assert updated_order.pnl == pytest.approx(1.5)
+
+    stored = await repository.get_by_id(updated_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(2.5)
+    assert stored.realized_pnl == pytest.approx(1.0)
+    assert stored.unrealized_pnl == pytest.approx(0.5)
+    assert stored.pnl == pytest.approx(1.5)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_zero_commission_update_does_not_override_existing_value(
     orders_settings_factory,
 ):
