@@ -11,6 +11,7 @@ from src.optimizer_service.generation import (
     StrategyGenerationRequest,
     StrategyGenerator,
 )
+from src.strategy.discovery import discover_strategy_templates
 from src.strategy.resources import StrategyServiceResources
 
 
@@ -108,3 +109,9 @@ def test_refresh_templates_names_do_not_include_alias(strategy_settings_factory)
     names = [info.name for info in resources.registry.list_templates()]
 
     assert all("Alias" not in name for name in names)
+
+
+def test_discover_strategy_templates_deduplicates_reexports():
+    templates = discover_strategy_templates("src.strategies")
+
+    assert len(templates) == len({id(template) for template in templates})
