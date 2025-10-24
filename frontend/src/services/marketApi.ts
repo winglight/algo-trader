@@ -60,6 +60,8 @@ export interface MarketSubscriptionStartPayload {
   multiplier?: number | string | null;
   contractMonth?: string | null;
   lastTradeDateOrContractMonth?: string | null;
+  conId?: number | string | null;
+  contract?: Record<string, unknown> | null;
   enable_dom?: boolean;
   enable_ticker?: boolean;
   enable_bars?: boolean;
@@ -234,6 +236,26 @@ export const startMarketSubscription = async (
     }
     return normalized.replace(/\s+/g, '');
   };
+  const normalizeConId = (value: number | string | null | undefined): number | string | null => {
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
+        return null;
+      }
+      return Math.trunc(value);
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        return Math.trunc(parsed);
+      }
+      return trimmed;
+    }
+    return null;
+  };
 
   const normalizedSecType = normalizeUpper(payload.secType);
   const normalizedExchange = normalizeUpper(payload.exchange);
@@ -246,6 +268,7 @@ export const startMarketSubscription = async (
     payload.lastTradeDateOrContractMonth
   );
   const normalizedMultiplier = normalizeMultiplier(payload.multiplier);
+  const normalizedConId = normalizeConId(payload.conId);
 
   const body: Record<string, unknown> = { symbol: payload.symbol };
   if (payload.enable_dom !== undefined) {
@@ -271,6 +294,9 @@ export const startMarketSubscription = async (
   }
   if (normalizedPrimaryExchange) {
     body.primary_exchange = normalizedPrimaryExchange;
+  }
+  if (payload.contract && typeof payload.contract === 'object') {
+    body.contract = JSON.parse(JSON.stringify(payload.contract));
   }
 
   const mergeMetadata = (
@@ -311,6 +337,9 @@ export const startMarketSubscription = async (
     if (Object.keys(futuresMetadata).length > 0) {
       metadata = mergeMetadata(metadata, futuresMetadata);
     }
+  }
+  if (normalizedConId !== null) {
+    metadata = mergeMetadata(metadata, { con_id: normalizedConId });
   }
   if (metadata && Object.keys(metadata).length > 0) {
     body.metadata = metadata;

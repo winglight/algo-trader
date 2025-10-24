@@ -674,6 +674,56 @@
   cursor: not-allowed;
 }
 
+.resubscribeControls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.resubscribeLabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+}
+
+.resubscribeInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.resubscribeInput {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--color-text-primary);
+  font-size: 0.85rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.resubscribeInput:focus {
+  outline: none;
+  border-color: rgba(59, 130, 246, 0.6);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15);
+}
+
+.resubscribeInput:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.resubscribeHint {
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.4;
+}
+
 .runtimeMetricPositive {
   color: #22c55e;
 }
