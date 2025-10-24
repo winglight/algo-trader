@@ -1647,11 +1647,6 @@ function StrategyDetailPanel({
     strategyName: scannerStrategyName
   });
 
-  const isScannerStrategy = useMemo(
-    () => normalizedRuntimeTemplate.includes('scanner'),
-    [normalizedRuntimeTemplate]
-  );
-
   const resolvedDataSourceLabel = useMemo(() => {
     const candidate =
       (typeof detail?.dataSource === 'string' && detail.dataSource.trim())
