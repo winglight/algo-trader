@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, MutableMapping, Optional
+from typing import Callable, Mapping, MutableMapping, Optional
 
 from src.ai_model_ops import schemas
 from src.strategies.predictive_strategy import (
@@ -63,6 +63,14 @@ class PredictiveLiveStrategyRunner:
     def activation_channel(self) -> str:
         return self._config.activation_channel
 
+    @property
+    def fusion_defaults(self) -> schemas.FusionConfig:
+        return self._config.fusion_defaults
+
+    @property
+    def news_signal_provider(self) -> Callable[..., tuple]:
+        return self._news_signal_provider
+
     # ------------------------------------------------------------------
     def handle_training_result(self, payload: Mapping[str, object]) -> None:
         """Process an event emitted by the AI Model Ops service."""
@@ -106,6 +114,31 @@ class PredictiveLiveStrategyRunner:
             self._repository.activate(version)
         except KeyError:
             return
+
+    # ------------------------------------------------------------------
+    def update_runtime_config(self, config: PredictiveRuntimeConfig) -> None:
+        """Refresh runtime configuration and re-broadcast shared dependencies."""
+
+        if config == self._config:
+            return
+        self._config = config
+        self._manager.set_shared_dependencies(
+            predictive_model_repository=self._repository,
+            predictive_fusion_defaults=self._config.fusion_defaults,
+            news_signal_provider=self._news_signal_provider,
+        )
+
+    def set_news_provider(self, provider: Callable[..., tuple] | None) -> None:
+        """Update the callable that yields supplemental news signals."""
+
+        if provider is None:
+            return
+        self._news_signal_provider = provider
+        self._manager.set_shared_dependencies(
+            predictive_model_repository=self._repository,
+            predictive_fusion_defaults=self._config.fusion_defaults,
+            news_signal_provider=self._news_signal_provider,
+        )
 
 
 def _extract_stage(result: Mapping[str, object], stage: str) -> Mapping[str, object]:

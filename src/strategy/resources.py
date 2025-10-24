@@ -50,6 +50,11 @@ from ..data_layer import (
 )
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
+from ..strategy_service.live_strategy_runner import (
+    PredictiveLiveStrategyRunner,
+    PredictiveRuntimeConfig,
+)
+from src.ai_model_ops import schemas
 from ..common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
@@ -737,6 +742,8 @@ class StrategyServiceResources:
     strategy_hierarchy: Any | None = None
     scanner_event_publisher: ScannerEventPublisher | None = None
     monitor: StrategyServiceMonitor = field(default_factory=StrategyServiceMonitor)
+    predictive_runner: PredictiveLiveStrategyRunner | None = None
+    predictive_news_provider: Callable[[str, str, int | None], Any] | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -749,6 +756,62 @@ class StrategyServiceResources:
     _dom_refresh_attempts: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
+
+    def _ensure_predictive_runner(
+        self, settings: "StrategyServiceSettings"
+    ) -> None:
+        predictive_settings = getattr(settings, "predictive", None)
+        if predictive_settings is None:
+            return
+
+        provider: Callable[[str, str, int | None], Any] | None = (
+            self.predictive_news_provider
+            if self.predictive_news_provider is not None
+            else None
+        )
+        if provider is None:
+            candidate = self.shared_dependencies.get("news_signal_provider")
+            if callable(candidate):
+                provider = candidate  # type: ignore[assignment]
+
+        fusion_defaults_cfg = predictive_settings.fusion_defaults
+        fusion_defaults = schemas.FusionConfig(
+            enable_news_features=fusion_defaults_cfg.enable_news_features,
+            strategy=fusion_defaults_cfg.strategy,
+            news_weight=fusion_defaults_cfg.news_weight,
+            confidence_threshold=fusion_defaults_cfg.confidence_threshold,
+            news_model_version=fusion_defaults_cfg.news_model_version,
+        )
+
+        runtime_config = PredictiveRuntimeConfig(
+            result_channel=predictive_settings.result_channel,
+            activation_channel=predictive_settings.activation_channel,
+            model_name=predictive_settings.model_name,
+            fusion_defaults=fusion_defaults,
+        )
+
+        runner = self.predictive_runner
+        if runner is None:
+            runner = PredictiveLiveStrategyRunner(
+                self.manager,
+                news_signal_provider=provider,
+                config=runtime_config,
+            )
+            self.predictive_runner = runner
+        else:
+            runner.update_runtime_config(runtime_config)
+            if provider is not None:
+                runner.set_news_provider(provider)
+
+        if provider is not None:
+            self.predictive_news_provider = provider
+
+        self.shared_dependencies["predictive_model_repository"] = runner.repository
+        self.shared_dependencies["predictive_fusion_defaults"] = runner.fusion_defaults
+        if provider is not None:
+            self.shared_dependencies["news_signal_provider"] = (
+                runner.news_signal_provider
+            )
 
     def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
         if settings is not None:
@@ -804,6 +867,10 @@ class StrategyServiceResources:
                 "market_data_bootstrapper", self.market_data_bootstrapper
             )
         self.shared_dependencies.setdefault("service_monitor", self.monitor)
+
+        active_settings = settings or self._settings
+        if active_settings is not None:
+            self._ensure_predictive_runner(active_settings)
 
         session_factory = None
         if self.repository is not None:
