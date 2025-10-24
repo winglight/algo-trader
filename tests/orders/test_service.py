@@ -362,7 +362,7 @@ async def test_submit_future_order_normalises_exchange(orders_settings_factory):
         quantity=2,
         order_type="MKT",
         sec_type="FUT",
-        exchange="GLOBEX",
+        exchange="CME",
     )
 
     record = await service.submit_order(submission)

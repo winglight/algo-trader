@@ -28,8 +28,8 @@ DEFAULT_INSTRUMENT_DETAILS: Mapping[str, Mapping[str, str]] = {
     "MNQ": {"exchange": "CME", "sec_type": "FUT"},
     "YM": {"exchange": "CBOT", "sec_type": "FUT"},
     "MYM": {"exchange": "CBOT", "sec_type": "FUT"},
-    "RTY": {"exchange": "GLOBEX", "sec_type": "FUT"},
-    "M2K": {"exchange": "GLOBEX", "sec_type": "FUT"},
+    "RTY": {"exchange": "CME", "sec_type": "FUT"},
+    "M2K": {"exchange": "CME", "sec_type": "FUT"},
     "VX": {"exchange": "CFE", "sec_type": "FUT"},
 }
 
