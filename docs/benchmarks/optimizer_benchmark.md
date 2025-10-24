@@ -74,3 +74,39 @@ console output.
 
 The JSON file preserves the complete measurement payload for future comparisons, including the Top-N entries,
 best-combination summary, chunk statistics, and the optional baseline comparison block.
+
+## Thread Backend vs. Single-Batch (2025-10-24)
+
+To compare the threaded execution path against the legacy single-batch workflow we ran the benchmark twice on the same
+container hardware after preparing the staging inputs:
+
+- Threaded run: `python scripts/run_optimizer_benchmark.py --execution-backend thread --execution-max-workers 6 --worker-concurrency 2 --vector-batch-target-memory-mb 768 --vector-batch-max-combinations 96 --topk-summary-limit 40 --chunk-combination-threshold 256 --chunk-max-combinations 128 --compare-baseline`
+- Legacy run: `python scripts/run_optimizer_benchmark.py --execution-backend synchronous --execution-max-workers 1 --worker-concurrency 1 --vector-batch-target-memory-mb 1024 --vector-batch-max-combinations none --chunk-combination-threshold 1000000 --chunk-max-combinations 1000000`
+
+| Scenario     | Runtime (s) – legacy | Runtime (s) – thread | Δ Runtime (s) | Peak Memory (MiB) – legacy | Peak Memory (MiB) – thread | Thread Chunk Mode |
+|--------------|----------------------|----------------------|---------------|----------------------------|---------------------------|-------------------|
+| small-grid   | 0.0513               | 0.0513               | +0.0001       | 0.010                      | 0.010                     | No                |
+| chunked-grid | 0.0509               | 0.0629               | +0.0120       | 0.121                      | 0.395                     | Yes               |
+
+- **Total runtime**: 0.1022 s (legacy) vs. 0.1143 s (threaded)
+- **Peak memory**: 0.121 MiB (legacy) vs. 0.395 MiB (threaded)
+
+Threaded execution keeps chunk processing enabled (four chunks completed successfully in this run) and preserves Top-N
+parity with the baseline. The JSON payloads for both runs contain the full measurement details:
+
+- Threaded snapshot: [`data/benchmarks/optimizer_benchmark_20251024T031536Z.json`](../../data/benchmarks/optimizer_benchmark_20251024T031536Z.json)
+- Legacy snapshot: [`data/benchmarks/optimizer_benchmark_20251024T031550Z.json`](../../data/benchmarks/optimizer_benchmark_20251024T031550Z.json)
+
+## Staging Parquet Sample Profile
+
+Synthetic DOM data for `ES-STAGING` was generated with `python scripts/prepare_staging_optimizer_inputs.py --overwrite --symbol ES-STAGING --points 7200 --frequency-seconds 1 --backend thread --max-workers 6 --worker-concurrency 2 --vector-target-mb 768 --vector-max 96 --topk-limit 40 --chunk-threshold 256 --chunk-size 128`.
+
+Due to network restrictions the container cannot install `pandas`, so load timings were collected with
+`pyarrow.parquet.read_table` as a drop-in measurement.
+
+| File                                                                 | Rows | Size (MiB) | Mean Load Time (s) | Load Samples |
+|----------------------------------------------------------------------|-----:|-----------:|-------------------:|-------------:|
+| `data/market-data/dom/ES-STAGING/2024/05/20/staging-dom.parquet`      | 7200 | 0.249      | 0.0177             | 5            |
+
+The first cold read cost ~0.075 s while subsequent reads averaged ~0.003 s, resulting in a mean load time of 0.0177 s
+across five samples.
