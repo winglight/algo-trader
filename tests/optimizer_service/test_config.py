@@ -14,6 +14,9 @@ def test_load_optimizer_settings_env_overrides() -> None:
         "OPTIMIZER_EXECUTION_MAX_WORKERS": "-2",
         "OPTIMIZER_EXECUTION_SCHEDULER": "  tcp://127.0.0.1:8786  ",
         "OPTIMIZER_ENABLE_GPU": "true",
+        "OPTIMIZER_MARKET_DATA_ROOT": "custom/data",
+        "OPTIMIZER_MARKET_DATA_DOM_SUBDIR": "depth",
+        "OPTIMIZER_MARKET_DATA_MIN_POINTS": "7",
     }
 
     settings = optimizer_config.load_optimizer_service_settings(env)
@@ -25,6 +28,19 @@ def test_load_optimizer_settings_env_overrides() -> None:
     assert settings.execution_max_workers == defaults.execution_max_workers
     assert settings.execution_scheduler == "tcp://127.0.0.1:8786"
     assert settings.enable_gpu is True
+    assert settings.market_data_root == "custom/data"
+    assert settings.market_data_dom_subdirectory == "depth"
+    assert settings.market_data_min_points == 7
+
+
+def test_load_optimizer_settings_defaults_include_market_data_fields() -> None:
+    defaults = optimizer_config.OptimizerServiceSettings()
+
+    settings = optimizer_config.load_optimizer_service_settings({})
+
+    assert settings.market_data_root == defaults.market_data_root
+    assert settings.market_data_dom_subdirectory == defaults.market_data_dom_subdirectory
+    assert settings.market_data_min_points == defaults.market_data_min_points
 
 
 def test_load_optimizer_settings_reads_dotenv(tmp_path, monkeypatch):
