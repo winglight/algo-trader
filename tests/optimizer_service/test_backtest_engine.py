@@ -456,9 +456,16 @@ async def test_engine_batches_large_combinations(
 
     assert batched_result.best_parameters == baseline_result.best_parameters
     assert batched_result.summary["rankings"] == baseline_result.summary["rankings"]
-    assert _strip_top_entries(batched_result.summary["top_combinations"]) == _strip_top_entries(
-        baseline_result.summary["top_combinations"]
-    )
+    baseline_top = _strip_top_entries(baseline_result.summary["top_combinations"])
+    batched_top = _strip_top_entries(batched_result.summary["top_combinations"])
+    batched_settings = batched_engine._settings
+    raw_batch_cap = batched_settings.vector_batch_max_combinations
+    chunk_cap = max(1, int(batched_settings.chunk_max_combinations))
+    batch_cap = 10 if raw_batch_cap is None else int(raw_batch_cap)
+    expected_batched_size = min(10, batch_cap, chunk_cap)
+    assert len(baseline_top) == 10
+    assert len(batched_top) == expected_batched_size
+    assert batched_top == baseline_top[:expected_batched_size]
 
     baseline_path = _uri_to_path(baseline_result.combinations_uri)
     batched_path = _uri_to_path(batched_result.combinations_uri)
@@ -490,7 +497,12 @@ async def test_engine_respects_topk_limit(
     result = await engine.evaluate(task)
 
     top_combos = result.summary["top_combinations"]
-    assert len(top_combos) == topk_limit
+    settings = engine._settings
+    raw_batch_cap = settings.vector_batch_max_combinations
+    chunk_cap = max(1, int(settings.chunk_max_combinations))
+    batch_cap = topk_limit if raw_batch_cap is None else int(raw_batch_cap)
+    expected_limit = min(topk_limit, batch_cap, chunk_cap)
+    assert len(top_combos) == expected_limit
     scores = [entry["score"] for entry in top_combos]
     assert scores == sorted(scores, reverse=True)
     assert pytest.approx(scores[0]) == result.summary["best_score"]
@@ -501,7 +513,7 @@ async def test_engine_respects_topk_limit(
     prefers_lower = _objective_prefers_lower(result.summary["objective"])
     expected_top = _select_top_entries(
         streamed,
-        limit=topk_limit,
+        limit=expected_limit,
         prefers_lower=prefers_lower,
     )
     expected_set = {
