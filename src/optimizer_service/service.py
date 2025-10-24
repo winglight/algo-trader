@@ -70,45 +70,121 @@ def _is_accumulated_key(key: str) -> bool:
     )
 
 
+def _objective_prefers_lower(objective: str | None) -> bool:
+    if not objective:
+        return False
+    key = objective.lower()
+    return key in {"max_drawdown", "drawdown", "volatility", "risk"}
+
+
+def _ensure_plain_mapping(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _ensure_plain_mapping(val) for key, val in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_ensure_plain_mapping(entry) for entry in value]
+    return value
+
+
+def _extract_top_combinations(
+    result: OptimizerJobResult, limit: int
+) -> list[Mapping[str, Any]]:
+    if limit <= 0:
+        return []
+    top_entries: Sequence[Any] | None = getattr(result, "top_combinations", None)
+    if not top_entries and isinstance(result.summary, Mapping):
+        candidate = result.summary.get("top_combinations")
+        if isinstance(candidate, Sequence):
+            top_entries = candidate
+    if not top_entries and isinstance(result.combinations, Sequence):
+        top_entries = result.combinations
+    if not top_entries:
+        return []
+    normalised: list[Mapping[str, Any]] = []
+    for entry in top_entries:
+        if not isinstance(entry, Mapping):
+            continue
+        payload = {str(key): _ensure_plain_mapping(value) for key, value in entry.items()}
+        parameters = payload.get("parameters")
+        if isinstance(parameters, Mapping):
+            payload["parameters"] = {
+                str(key): _ensure_plain_mapping(value) for key, value in parameters.items()
+            }
+        metrics = payload.get("metrics")
+        if isinstance(metrics, Mapping):
+            payload["metrics"] = {
+                str(key): _ensure_plain_mapping(value) for key, value in metrics.items()
+            }
+        normalised.append(payload)
+        if len(normalised) >= limit:
+            break
+    return normalised[:limit]
+
+
+def _extract_best_combination(result: OptimizerJobResult) -> Mapping[str, Any] | None:
+    summary = result.summary if isinstance(result.summary, Mapping) else None
+    if not summary:
+        return None
+    best_entry = summary.get("best_combination")
+    if not isinstance(best_entry, Mapping):
+        return None
+    payload = {str(key): _ensure_plain_mapping(value) for key, value in best_entry.items()}
+    parameters = payload.get("parameters")
+    if isinstance(parameters, Mapping):
+        payload["parameters"] = {
+            str(key): _ensure_plain_mapping(value) for key, value in parameters.items()
+        }
+    metrics = payload.get("metrics")
+    if isinstance(metrics, Mapping):
+        payload["metrics"] = {
+            str(key): _ensure_plain_mapping(value) for key, value in metrics.items()
+        }
+    return payload
+
+
+def _build_summary_statistics(
+    summary: Mapping[str, Any], samples: int
+) -> Mapping[str, Any]:
+    statistics: dict[str, Any] = {"samples": int(samples)}
+    for key in (
+        "combination_count",
+        "evaluations",
+        "success_count",
+        "failure_count",
+        "tested",
+        "tested_combinations",
+        "successful_combinations",
+    ):
+        value = summary.get(key)
+        if isinstance(value, (int, float)):
+            statistics[key] = int(value) if float(value).is_integer() else float(value)
+    best_score = summary.get("best_score")
+    if isinstance(best_score, (int, float)):
+        statistics["best_score"] = float(best_score)
+    score_stats = summary.get("score_statistics")
+    if isinstance(score_stats, Mapping):
+        statistics["score_statistics"] = {
+            str(key): _ensure_plain_mapping(value) for key, value in score_stats.items()
+        }
+    return statistics
+
+
 @dataclass(slots=True)
 class _ChunkAccumulator:
     """Track partial chunk results before final job completion."""
 
     count: int = 0
     results: dict[int, OptimizerJobResult] = field(default_factory=dict)
-    combination_entries: dict[int, list[Mapping[str, Any]]] = field(default_factory=dict)
     combination_uris: dict[int, str] = field(default_factory=dict)
 
     def record(self, index: int, result: OptimizerJobResult) -> None:
         self.results[index] = result
         if result.combinations_uri:
             self.combination_uris[index] = result.combinations_uri
-            self.combination_entries.pop(index, None)
-        elif result.combinations:
-            entries: list[Mapping[str, Any]] = [
-                dict(entry)
-                for entry in result.combinations
-                if isinstance(entry, Mapping)
-            ]
-            self.combination_entries[index] = entries
-            self.combination_uris.pop(index, None)
         else:
-            self.combination_entries.pop(index, None)
             self.combination_uris.pop(index, None)
 
     def ordered_results(self) -> list[OptimizerJobResult]:
         return [self.results[index] for index in sorted(self.results)]
-
-    def ordered_combinations(self) -> list[Mapping[str, Any]]:
-        combined: list[Mapping[str, Any]] = []
-        for index in sorted(self.combination_entries):
-            combined.extend(self.combination_entries[index])
-        if not combined:
-            for result in self.ordered_results():
-                for entry in result.combinations:
-                    if isinstance(entry, Mapping):
-                        combined.append(dict(entry))
-        return combined
 
     def ordered_combination_uris(self) -> list[str]:
         return [
@@ -921,19 +997,23 @@ class OptimizerService:
             best,
             summary,
             horizons,
-            combinations,
+            top_combinations,
+            _best_combination,
             combination_uris,
             samples,
+            statistics,
         ) = self._summarize_chunk_results(accumulator)
         combinations_uri = next((uri for uri in combination_uris if uri), None)
         completed_at = max(result.completed_at for result in ordered)
+        if statistics and "statistics" not in summary:
+            summary["statistics"] = dict(statistics)
         return OptimizerJobResult(
             id=best.id,
             legacy_job_id=best.legacy_job_id,
             best_parameters=dict(best.best_parameters),
             summary=summary,
             horizons=horizons,
-            combinations=combinations,
+            combinations=top_combinations,
             combinations_uri=combinations_uri,
             samples=samples,
             completed_at=completed_at,
@@ -966,19 +1046,52 @@ class OptimizerService:
         Mapping[str, Any],
         Mapping[str, Mapping[str, Any]],
         list[Mapping[str, Any]],
+        Mapping[str, Any] | None,
         list[str],
         int,
+        Mapping[str, Any],
     ]:
         ordered = accumulator.ordered_results()
         if not ordered:
             raise RuntimeError("chunk accumulator contains no results")
         best = self._select_best_chunk_result(ordered)
-        summary = self._merge_chunk_summaries(ordered, best)
+        summary = dict(self._merge_chunk_summaries(ordered, best))
         horizons = self._merge_chunk_horizons(ordered)
-        combinations = accumulator.ordered_combinations()
         combination_uris = accumulator.ordered_combination_uris()
         samples = sum(result.samples for result in ordered)
-        return ordered, best, summary, horizons, combinations, combination_uris, samples
+        objective: str | None = None
+        for candidate in ordered:
+            candidate_summary = candidate.summary if isinstance(candidate.summary, Mapping) else None
+            if candidate_summary is not None:
+                objective_value = candidate_summary.get("objective")
+                if isinstance(objective_value, str):
+                    objective = objective_value
+                    break
+        if isinstance(summary.get("objective"), str):
+            objective = str(summary["objective"])
+        limit = max(1, int(self.settings.topk_summary_limit))
+        top_combinations = self._merge_chunk_top_combinations(
+            ordered,
+            limit=limit,
+            objective=objective,
+        )
+        best_combination = _extract_best_combination(best)
+        if top_combinations:
+            summary["top_combinations"] = [dict(entry) for entry in top_combinations]
+        if best_combination:
+            summary["best_combination"] = dict(best_combination)
+        statistics = _build_summary_statistics(summary, samples)
+        return (
+            ordered,
+            best,
+            summary,
+            horizons,
+            top_combinations,
+            best_combination,
+            combination_uris,
+            samples,
+            statistics,
+        )
 
     def _accumulate_chunk_result(
         self,
@@ -1008,9 +1121,11 @@ class OptimizerService:
             best,
             summary,
             horizons,
-            combinations,
+            top_combinations,
+            best_combination,
             combination_uris,
             samples,
+            statistics,
         ) = self._summarize_chunk_results(accumulator)
 
         count = accumulator.count or chunk_total or len(ordered)
@@ -1080,12 +1195,14 @@ class OptimizerService:
             }
         if result.combinations_uri:
             chunk_payload["combinations_uri"] = result.combinations_uri
-        elif result.combinations:
-            chunk_payload["combinations"] = [
-                dict(entry)
-                for entry in result.combinations
-                if isinstance(entry, Mapping)
-            ]
+        top_limit = max(1, int(self.settings.topk_summary_limit))
+        chunk_top = _extract_top_combinations(result, top_limit)
+        if chunk_top:
+            chunk_payload["top_combinations"] = chunk_top
+        if isinstance(result.summary, Mapping):
+            chunk_statistics = _build_summary_statistics(result.summary, result.samples)
+            if chunk_statistics:
+                chunk_payload["statistics"] = dict(chunk_statistics)
         results_payload[str(chunk_index)] = chunk_payload
 
         staging: dict[str, Any] = {
@@ -1098,10 +1215,14 @@ class OptimizerService:
                 str(horizon): dict(values)
                 for horizon, values in horizons.items()
             }
-        if combinations:
-            staging["combinations"] = combinations
+        if top_combinations:
+            staging["top_combinations"] = top_combinations
+        if best_combination:
+            staging["best_combination"] = dict(best_combination)
         if combination_uris:
             staging["combinations_uri"] = combination_uris
+        if statistics:
+            staging["statistics"] = dict(statistics)
         chunk_state["staging"] = staging
 
         metadata["_chunks"] = chunk_state
@@ -1136,6 +1257,8 @@ class OptimizerService:
 
         for result in results:
             for key, value in (result.summary or {}).items():
+                if key in {"top_combinations", "best_combination"}:
+                    continue
                 if _is_accumulated_key(key) and isinstance(value, (int, float)):
                     accumulated[key] = accumulated.get(key, 0.0) + float(value)
                     if isinstance(value, int):
@@ -1150,6 +1273,8 @@ class OptimizerService:
                 summary[key] = value
 
         for key, value in (best.summary or {}).items():
+            if key in {"top_combinations", "best_combination"}:
+                continue
             if key in accumulated:
                 continue
             summary[key] = value
@@ -1166,6 +1291,43 @@ class OptimizerService:
                 store = horizons.setdefault(str(horizon), {})
                 store.update(dict(values))
         return horizons
+
+    def _merge_chunk_top_combinations(
+        self,
+        results: Sequence[OptimizerJobResult],
+        *,
+        limit: int,
+        objective: str | None,
+    ) -> list[Mapping[str, Any]]:
+        if limit <= 0:
+            return []
+        ranked: list[tuple[float, int, Mapping[str, Any]]] = []
+        prefers_lower = _objective_prefers_lower(objective)
+        for chunk_index, result in enumerate(results):
+            entries = _extract_top_combinations(result, limit)
+            if not entries:
+                continue
+            for entry in entries:
+                score_value = entry.get("score")
+                numeric_score: float | None = None
+                if isinstance(score_value, (int, float)):
+                    numeric_score = float(score_value)
+                sort_score = numeric_score
+                if sort_score is None:
+                    sort_score = math.inf if prefers_lower else -math.inf
+                ranked.append((sort_score, chunk_index, entry))
+        if not ranked:
+            return []
+        if prefers_lower:
+            ranked.sort(key=lambda item: (item[0], item[1]))
+        else:
+            ranked.sort(key=lambda item: (-item[0], item[1]))
+        merged: list[Mapping[str, Any]] = []
+        for _, _, entry in ranked:
+            merged.append(dict(entry))
+            if len(merged) >= limit:
+                break
+        return merged
 
     async def _mark_completed(self, result: OptimizerJobResult) -> None:
         async with self._lock:
