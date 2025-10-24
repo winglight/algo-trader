@@ -1,0 +1,241 @@
+"""Dataset management utilities for the trend probability models."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import (
+    Callable,
+    Iterable,
+    List,
+    Mapping,
+    MutableMapping,
+    Optional,
+    Sequence,
+)
+
+from src.ai_model_ops.dependencies import AiModelOpsSettings
+from src.ai_model_ops import schemas
+
+from .feature_extractor import FeatureExtractor
+
+
+class DatasetSplit(str, Enum):
+    """Supported dataset splits."""
+
+    TRAIN = "train"
+    VALIDATION = "validation"
+    TEST = "test"
+
+
+@dataclass
+class DatasetArtifact:
+    """Describes an artifact generated for a dataset split."""
+
+    split: DatasetSplit
+    path: Path
+
+
+def _load_news_cache(path: Path) -> Mapping[int, Sequence[Mapping[str, object]]]:
+    """Load pre-generated news signals used to enrich the feature pipeline."""
+
+    if not path.exists():
+        return {}
+
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            payload = json.load(stream)
+    except (OSError, ValueError, TypeError):  # pragma: no cover - defensive.
+        return {}
+
+    if isinstance(payload, Mapping):
+        payload = payload.get("signals", [])
+
+    cache: dict[int, list[Mapping[str, object]]] = {}
+    if not isinstance(payload, Sequence):
+        return cache
+
+    for entry in payload:
+        if not isinstance(entry, Mapping):
+            continue
+        timestamp = entry.get("timestamp")
+        if not isinstance(timestamp, int):
+            continue
+        cache.setdefault(timestamp, []).append(dict(entry))
+    return cache
+
+
+class DatasetManager:
+    """Coordinates dataset preparation, caching, and artifact materialization."""
+
+    def __init__(
+        self,
+        *,
+        cache_path: Path,
+        artifact_base_path: Path,
+        default_symbol: str,
+        default_interval: str,
+        sequence_length: int,
+        feature_extractor: Optional[FeatureExtractor] = None,
+        fusion_defaults: Optional[schemas.FusionConfig] = None,
+        news_signal_cache: Optional[Mapping[int, Sequence[Mapping[str, object]]]] = None,
+        news_signal_provider: Optional[
+            Callable[[str, str, Optional[int]], Sequence[Mapping[str, object]]]
+        ] = None,
+    ) -> None:
+        self._cache_path = cache_path
+        self._artifact_base_path = artifact_base_path
+        self._default_symbol = default_symbol
+        self._default_interval = default_interval
+        self._sequence_length = sequence_length
+        self._feature_extractor = feature_extractor or FeatureExtractor(
+            sequence_length=sequence_length,
+            fusion_defaults=fusion_defaults,
+            news_signal_provider=news_signal_provider,
+        )
+        self._datasets: MutableMapping[str, List[Mapping[str, object]]] = {}
+        self._news_signal_cache = dict(news_signal_cache or {})
+
+        self._cache_path.mkdir(parents=True, exist_ok=True)
+        self._artifact_base_path.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: AiModelOpsSettings,
+        *,
+        feature_extractor: Optional[FeatureExtractor] = None,
+        cache_path: Optional[Path] = None,
+        artifact_base_path: Optional[Path] = None,
+        news_signal_loader: Optional[
+            Callable[[str, str, Optional[int]], Sequence[Mapping[str, object]]]
+        ] = None,
+    ) -> "DatasetManager":
+        """Build a dataset manager using the shared AI Model Ops settings."""
+
+        data_settings = settings.data
+        resolved_cache_path = Path(cache_path or data_settings.cache_path)
+        resolved_artifact_path = Path(artifact_base_path or settings.artifact_base_path)
+        fusion_defaults = settings.integration.fusion
+        news_cache = _load_news_cache(Path(fusion_defaults.signal_cache_path))
+
+        return cls(
+            cache_path=resolved_cache_path,
+            artifact_base_path=resolved_artifact_path,
+            default_symbol=data_settings.default_symbol,
+            default_interval=data_settings.default_interval,
+            sequence_length=data_settings.sequence_length,
+            feature_extractor=feature_extractor,
+            fusion_defaults=schemas.FusionConfig(
+                enable_news_features=fusion_defaults.enabled,
+                strategy=fusion_defaults.strategy,
+                confidence_threshold=fusion_defaults.confidence_threshold,
+                news_weight=fusion_defaults.news_weight,
+                news_model_version=fusion_defaults.news_model_version,
+            ),
+            news_signal_cache=news_cache,
+            news_signal_provider=news_signal_loader,
+        )
+
+    @property
+    def cache_path(self) -> Path:
+        return self._cache_path
+
+    @property
+    def artifact_base_path(self) -> Path:
+        return self._artifact_base_path
+
+    @property
+    def default_symbol(self) -> str:
+        return self._default_symbol
+
+    @property
+    def default_interval(self) -> str:
+        return self._default_interval
+
+    @property
+    def sequence_length(self) -> int:
+        return self._sequence_length
+
+    def prepare_split(
+        self,
+        raw_records: Sequence[Mapping[str, object]],
+        split: DatasetSplit,
+        *,
+        symbol: Optional[str] = None,
+        interval: Optional[str] = None,
+        fusion: Optional[schemas.FusionConfig | Mapping[str, object]] = None,
+    ) -> Sequence[Mapping[str, object]]:
+        """Extract features for a dataset split and cache the result in memory."""
+
+        target_symbol = symbol or self._default_symbol
+        target_interval = interval or self._default_interval
+        features = self._feature_extractor.transform(
+            raw_records,
+            symbol=target_symbol,
+            interval=target_interval,
+            fusion=fusion,
+            news_signals=self._news_signal_cache,
+        )
+        self._datasets[split.value] = list(features)
+        return tuple(features)
+
+    def get_split(self, split: DatasetSplit) -> Sequence[Mapping[str, object]]:
+        """Retrieve a prepared dataset split."""
+
+        data = self._datasets.get(split.value)
+        if data is None:
+            raise KeyError(f"split '{split.value}' has not been prepared")
+        return tuple(data)
+
+    def list_splits(self) -> Sequence[DatasetSplit]:
+        """Return a tuple of available splits."""
+
+        return tuple(DatasetSplit(split) for split in self._datasets.keys())
+
+    def to_artifact(self, job_id: str, split: DatasetSplit) -> DatasetArtifact:
+        """Persist a prepared dataset split under the job artifacts directory."""
+
+        dataset = self._datasets.get(split.value)
+        if dataset is None:
+            raise KeyError(f"split '{split.value}' has not been prepared")
+
+        target_dir = self._artifact_base_path / job_id / "datasets"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_path = target_dir / f"{split.value}.json"
+        with target_path.open("w", encoding="utf-8") as stream:
+            json.dump(dataset, stream, ensure_ascii=False, indent=2)
+        return DatasetArtifact(split=split, path=target_path)
+
+    def cache_split(self, split: DatasetSplit) -> Path:
+        """Persist a prepared split into the dataset cache."""
+
+        dataset = self._datasets.get(split.value)
+        if dataset is None:
+            raise KeyError(f"split '{split.value}' has not been prepared")
+
+        target_path = self._cache_path / f"{split.value}.json"
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with target_path.open("w", encoding="utf-8") as stream:
+            json.dump(dataset, stream, ensure_ascii=False, indent=2)
+        return target_path
+
+    def load_cached_split(self, split: DatasetSplit) -> Sequence[Mapping[str, object]]:
+        """Load a split from the on-disk cache into memory."""
+
+        target_path = self._cache_path / f"{split.value}.json"
+        if not target_path.exists():
+            raise FileNotFoundError(f"cached split '{split.value}' not found at {target_path}")
+
+        with target_path.open("r", encoding="utf-8") as stream:
+            loaded: List[Mapping[str, object]] = json.load(stream)
+        self._datasets[split.value] = list(loaded)
+        return tuple(loaded)
+
+    def iter_cached_splits(self) -> Iterable[DatasetSplit]:
+        """Iterate over cached splits available on disk."""
+
+        for path in sorted(self._cache_path.glob("*.json")):
+            yield DatasetSplit(path.stem)
