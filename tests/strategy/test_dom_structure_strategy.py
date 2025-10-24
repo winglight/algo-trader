@@ -50,6 +50,25 @@ class DummyDomService:
         self.stopped_symbols.append(symbol)
 
 
+class DummyPubSub:
+    def __init__(self) -> None:
+        self.channels: list[str] = []
+
+    async def listen(self, channel: str):
+        self.channels.append(channel)
+
+        async def _generator():
+            try:
+                while True:
+                    await asyncio.sleep(3600)
+                    if False:  # pragma: no cover - generator placeholder
+                        yield {}
+            except asyncio.CancelledError:
+                raise
+
+        return _generator()
+
+
 class FlakyDomService(DummyDomService):
     def __init__(self) -> None:
         super().__init__()
@@ -124,7 +143,7 @@ async def _run_subscription_retry(caplog, monkeypatch) -> None:
         sleep_delays.append(delay)
         await original_sleep(0)
 
-    monkeypatch.setattr("src.strategies.templates.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("src.strategies.dom.asyncio.sleep", fake_sleep)
 
     assert strategy.start() is True
     await asyncio.sleep(0)
@@ -135,7 +154,7 @@ async def _run_subscription_retry(caplog, monkeypatch) -> None:
         await asyncio.sleep(0)
 
     assert service.attempts >= 2
-    assert strategy._subscription_active is True
+    assert strategy._dom_subscription_active is True
     assert sleep_delays
 
     warning_messages = [
@@ -149,6 +168,42 @@ async def _run_subscription_retry(caplog, monkeypatch) -> None:
 
     assert strategy.stop() is True
     await asyncio.sleep(0)
+
+
+def test_dom_subscription_strategy_uses_dom_service() -> None:
+    asyncio.run(_run_dom_subscription_strategy_service())
+
+
+async def _run_dom_subscription_strategy_service() -> None:
+    service = DummyDomService()
+    pubsub = DummyPubSub()
+
+    async def dispatcher(*_args, **_kwargs) -> None:
+        return None
+
+    strategy = DOMSubscriptionStrategy(name="dom-sub", symbol="ES", depth_levels=7)
+    strategy.set_dependencies(
+        pubsub=pubsub,
+        event_dispatcher=dispatcher,
+        dom_service=service,
+    )
+
+    assert strategy.start() is True
+    for _ in range(5):
+        await asyncio.sleep(0)
+        if service.started_symbols:
+            break
+    assert service.started_symbols
+    config = service.started_symbols[-1]
+    assert config.symbol == "ES"
+    assert config.depth_levels == 7
+    metadata = config.metadata or {}
+    assert metadata.get("strategy") == "dom-sub"
+    assert strategy._dom_subscription_active is True
+
+    assert strategy.stop() is True
+    await asyncio.sleep(0)
+    assert service.stopped_symbols == ["ES"]
 
 
 def test_strategy_emits_signal_when_conditions_met() -> None:
