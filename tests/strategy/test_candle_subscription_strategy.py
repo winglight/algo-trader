@@ -76,7 +76,11 @@ class FakeEventBus:
 
 
 class FakeDataLayerManager:
-    def __init__(self, history: Sequence[Mapping[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        history: Sequence[Mapping[str, Any]] | None = None,
+        history_error: Exception | None = None,
+    ) -> None:
         self.event_bus = FakeEventBus()
         self.history_calls: List[DataSubscriptionRequest] = []
         self.subscribe_calls: List[DataSubscriptionRequest] = []
@@ -84,6 +88,7 @@ class FakeDataLayerManager:
         self._history = list(history or [])
         self._available = True
         self._counter = 0
+        self._history_error = history_error
 
     @property
     def available(self) -> bool:
@@ -96,8 +101,13 @@ class FakeDataLayerManager:
     def set_history(self, history: Sequence[Mapping[str, Any]]) -> None:
         self._history = list(history)
 
+    def set_history_error(self, error: Exception | None) -> None:
+        self._history_error = error
+
     async def history(self, request: DataSubscriptionRequest) -> Sequence[Mapping[str, Any]]:
         self.history_calls.append(request)
+        if self._history_error is not None:
+            raise self._history_error
         return list(self._history)
 
     async def subscribe(self, request: DataSubscriptionRequest) -> DataSubscriptionToken:
@@ -210,6 +220,75 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         snapshot = telemetry.snapshot(strategy_id)
         _assert_candle_label(snapshot)
         assert snapshot["summary"]["is_receiving_data"] is False
+
+    asyncio.run(_run())
+
+
+def test_unified_subscription_continues_when_history_unavailable(
+    monkeypatch, caplog
+):
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        manager = FakeDataLayerManager(
+            history_error=DataSourceError("historical service unavailable")
+        )
+        events: List[Mapping[str, Any]] = []
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
+
+        async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+            events.append(dict(payload))
+
+        strategy = RecordingCandleStrategy(name="live-only", symbol="ES")
+        strategy.set_dependencies(
+            event_dispatcher=dispatcher,
+            data_layer_manager=manager,
+            runtime_telemetry=telemetry,
+        )
+
+        caplog.set_level(logging.WARNING)
+        assert strategy.start() is True
+        assert manager.subscribe_calls
+        assert manager.history_calls
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
+        subscription_phase = _phase(snapshot, "subscription")
+        assert subscription_phase["status"] == "warning"
+        assert (
+            subscription_phase["status_code"] == "historical_backfill_unavailable"
+        )
+        assert any(
+            "history unavailable" in record.message.lower()
+            for record in caplog.records
+        )
+        assert not strategy.get_candles()
+
+        bar_payload = {
+            "timestamp": datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc).isoformat(),
+            "open": 100.5,
+            "high": 102.0,
+            "low": 100.0,
+            "close": 101.0,
+            "volume": 8.0,
+            "is_closed": True,
+        }
+        manager.event_bus.emit(
+            topic=f"market.bar.{strategy.interval}",
+            payload={"symbol": "ES", "bar": bar_payload},
+            symbol="ES",
+        )
+        await asyncio.sleep(0)
+
+        assert events
+        snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
+        subscription_phase = _phase(snapshot, "subscription")
+        assert subscription_phase["status"] == "connected"
+        assert subscription_phase["status_code"] == "subscribed"
+
+        assert strategy.stop() is True
 
     asyncio.run(_run())
 
