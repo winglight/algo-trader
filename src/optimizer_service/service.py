@@ -210,6 +210,9 @@ class _ChunkTaskState:
     combination_count: int = 0
     market_segment: str | None = None
     completed_at: datetime | None = None
+    attempts: int = 0
+    last_error: str | None = None
+    last_error_at: datetime | None = None
 
     def to_metadata(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -225,6 +228,11 @@ class _ChunkTaskState:
             payload["completed_at"] = self.completed_at.isoformat()
         if self.market_segment:
             payload["market_segment_id"] = self.market_segment
+        payload["attempts"] = int(self.attempts)
+        if self.last_error is not None:
+            payload["last_error"] = self.last_error
+        if self.last_error_at is not None:
+            payload["last_error_at"] = self.last_error_at.isoformat()
         return payload
 
 class Publisher(Protocol):  # pragma: no cover - typing protocol
@@ -568,6 +576,10 @@ class OptimizerService:
         completed_at: datetime | None = None,
         market_segment: str | None = None,
         chunk_id: str | None = None,
+        attempts: int | None = None,
+        error: str | None = None,
+        clear_error: bool = False,
+        error_timestamp: datetime | None = None,
     ) -> _ChunkTaskState | None:
         tracker_key, tracker = self._resolve_chunk_task_tracker(job_key, record)
         if tracker is None:
@@ -599,6 +611,14 @@ class OptimizerService:
             state.market_segment = market_segment
         if chunk_id is not None:
             state.chunk_id = str(chunk_id)
+        if attempts is not None:
+            state.attempts = max(0, int(attempts))
+        if clear_error:
+            state.last_error = None
+            state.last_error_at = None
+        if error is not None:
+            state.last_error = str(error)
+            state.last_error_at = error_timestamp or datetime.now(timezone.utc)
         if record is not None and isinstance(record.metadata, Mapping):
             record.metadata = self._write_chunk_task_metadata(record.metadata, state)
         return state
@@ -828,19 +848,16 @@ class OptimizerService:
             record.updated_at = datetime.now(timezone.utc)
             if task.chunk_index is not None:
                 chunk_idx = int(task.chunk_index)
+                _tracker_key, tracker = self._resolve_chunk_task_tracker(
+                    job_key, record
+                )
+                existing_state = tracker.get(chunk_idx) if tracker is not None else None
                 combination_start = (
                     int(task.combination_start)
                     if task.combination_start is not None
                     else None
                 )
                 if combination_start is None:
-                    _, tracker = self._resolve_chunk_task_tracker(
-                        job_key, record
-                    )
-                    if tracker is not None:
-                        existing_state = tracker.get(chunk_idx)
-                    else:
-                        existing_state = None
                     combination_start = (
                         existing_state.combination_start
                         if existing_state is not None
@@ -855,6 +872,7 @@ class OptimizerService:
                     combination_end = combination_start + (
                         len(task.combinations) if task.combinations else 0
                     )
+                attempts = (existing_state.attempts + 1) if existing_state else 1
                 self._update_chunk_task_state_unlocked(
                     job_key,
                     record,
@@ -873,6 +891,8 @@ class OptimizerService:
                         if task.chunk_id is not None
                         else f"{job_key}-chunk-{chunk_idx}"
                     ),
+                    attempts=attempts,
+                    clear_error=True,
                 )
             if self._repository is not None:
                 record = await self._repository.update(record)
@@ -901,7 +921,25 @@ class OptimizerService:
             )
             result = await self._engine.evaluate(task, reporter, backend=backend)
         except Exception as exc:  # pragma: no cover - exceptions propagated for nack
-            await self._mark_failed(job_key or "", str(exc))
+            if task.chunk_count or task.chunk_index is not None:
+                await self._record_chunk_failure(
+                    job_key if job_key else None,
+                    record,
+                    task,
+                    message,
+                    exc,
+                )
+                max_attempts = self.queue.settings.retry_policy.max_attempts
+                if max_attempts > 0 and message.attempts >= max_attempts:
+                    LOGGER.error(
+                        "Chunk %s for job %s exhausted retries (%s attempts).",  # noqa: TRY400
+                        task.chunk_index,
+                        job_key,
+                        message.attempts,
+                    )
+                    await self._mark_failed(job_key or "", str(exc))
+            else:
+                await self._mark_failed(job_key or "", str(exc))
             raise
         finally:
             if backend is not None:
@@ -990,6 +1028,84 @@ class OptimizerService:
         if completed:
             final_result = self._finalize_chunk_results(job_id)
             await self._mark_completed(final_result)
+
+    async def _record_chunk_failure(
+        self,
+        job_key: str | None,
+        record: OptimizerJobEntity | None,
+        task: OptimizerTaskDefinition,
+        message: QueueMessage,
+        exc: Exception,
+    ) -> None:
+        chunk_index = task.chunk_index
+        if chunk_index is None:
+            return
+        attempts = max(1, int(message.attempts))
+        failure_time = datetime.now(timezone.utc)
+        error_text = str(exc)
+        max_attempts = self.queue.settings.retry_policy.max_attempts
+        identifier = job_key or ""
+
+        async with self._lock:
+            key = identifier or None
+            stored = self._jobs.get(key) if key is not None else None
+            if stored is None and record is not None:
+                key = record.id or record.legacy_job_id
+                if key:
+                    identifier = str(key)
+                stored = record
+            if stored is None:
+                LOGGER.warning(
+                    "Chunk failure recorded for unknown job %s chunk %s", identifier, chunk_index
+                )
+                return
+            state = self._update_chunk_task_state_unlocked(
+                identifier,
+                stored,
+                int(chunk_index),
+                status="failed",
+                completed_at=failure_time,
+                attempts=attempts,
+                error=error_text,
+                error_timestamp=failure_time,
+            )
+            metadata = dict(stored.metadata)
+            chunk_state = dict(metadata.get("_chunks") or {})
+            failure_map: dict[str, Any] = dict(chunk_state.get("failures") or {})
+            hint = "Chunk will be retried automatically until retry limit is reached."
+            if max_attempts > 0 and attempts >= max_attempts:
+                hint = (
+                    "Retries exhausted for chunk; inspect optimizer worker logs and input parameters."
+                )
+            failure_entry: dict[str, Any] = {
+                "message": error_text,
+                "attempt": attempts,
+                "timestamp": failure_time.isoformat(),
+                "hint": hint,
+            }
+            if state is not None:
+                failure_entry["attempts"] = state.attempts
+            failure_map[str(int(chunk_index))] = failure_entry
+            chunk_state["failures"] = failure_map
+            chunk_state["last_failure"] = {
+                "chunk": int(chunk_index),
+                **failure_entry,
+            }
+            metadata["_chunks"] = chunk_state
+            stored.metadata = metadata
+            stored.updated_at = failure_time
+            if identifier:
+                self._jobs[identifier] = stored
+            record_ref = stored
+
+        LOGGER.warning(
+            "Chunk %s for job %s failed on attempt %s: %s",  # noqa: TRY400
+            chunk_index,
+            identifier,
+            attempts,
+            error_text,
+        )
+        await self._publish_progress(record_ref)
 
     def _finalize_chunk_results(self, job_id: str) -> OptimizerJobResult:
         accumulator = self._chunk_results.pop(job_id, None)
@@ -1184,6 +1300,7 @@ class OptimizerService:
             completed_at=completed_at,
             market_segment=market_segment_value,
             chunk_id=chunk_identifier,
+            clear_error=True,
         )
         if state is not None and state.combination_end < state.combination_start:
             state.combination_end = state.combination_start + result.samples
@@ -1194,6 +1311,15 @@ class OptimizerService:
         chunk_state["completed_chunks"] = completed_chunks
         chunk_state["completed"] = len(completed_chunks)
         chunk_state.setdefault("size", self.settings.chunk_max_combinations)
+        failure_map = dict(chunk_state.get("failures") or {})
+        failure_map.pop(str(int(chunk_index)), None)
+        if failure_map:
+            chunk_state["failures"] = failure_map
+        elif "failures" in chunk_state:
+            chunk_state.pop("failures", None)
+        last_failure = chunk_state.get("last_failure")
+        if isinstance(last_failure, Mapping) and last_failure.get("chunk") == int(chunk_index):
+            chunk_state.pop("last_failure", None)
 
         last_progress = metadata.get("_last_progress")
         if isinstance(last_progress, Mapping):
@@ -1392,6 +1518,9 @@ class OptimizerService:
         )
 
     async def _mark_failed(self, job_id: str, error: str) -> None:
+        cleanup_plan_id: str | None = None
+        cleanup_job_id: str | None = None
+        removed_chunks = 0
         async with self._lock:
             self._chunk_tasks.pop(job_id, None)
             record = self._jobs.get(job_id)
@@ -1409,12 +1538,32 @@ class OptimizerService:
             record.progress = 1.0
             record.error = error
             record.updated_at = datetime.now(timezone.utc)
+            cleanup_plan_id = record.plan_id
+            cleanup_job_id = record.id or record.legacy_job_id or job_id
             if self._repository is not None:
                 record = await self._repository.update(record)
                 key = record.id or record.legacy_job_id
                 if key:
                     self._jobs[key] = record
             snapshot = record.snapshot()
+
+        if cleanup_plan_id and cleanup_job_id:
+            try:
+                removed_chunks = combinations_store.cleanup_task_chunk_files(
+                    cleanup_plan_id,
+                    cleanup_job_id,
+                )
+                if removed_chunks:
+                    LOGGER.info(
+                        "Removed %s temporary chunk files for failed job %s.",
+                        removed_chunks,
+                        cleanup_job_id,
+                    )
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to cleanup temporary chunk files for failed job %s.",
+                    cleanup_job_id,
+                )
 
         await self._publish_progress(record)
         last_progress_detail = None
