@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Mapping
 
@@ -23,6 +24,7 @@ class ScannerScheduler:
         event_dispatcher: Callable[..., Awaitable[Any] | Any] | Any | None = None,
         logger: logging.Logger | None = None,
         defaults: Mapping[str, Any] | None = None,
+        monitor: Any | None = None,
     ) -> None:
         self._logger = logger or logging.getLogger(__name__)
         self._event_dispatcher = event_dispatcher
@@ -33,6 +35,7 @@ class ScannerScheduler:
         self._lock = asyncio.Lock()
         self._stopped = asyncio.Event()
         self._stopped.set()
+        self._monitor = monitor
 
     # ------------------------------------------------------------------
     def set_event_dispatcher(self, dispatcher: Any) -> None:
@@ -150,6 +153,7 @@ class ScannerScheduler:
         *,
         reason: str,
     ) -> None:
+        monitor = self._monitor
         metadata = self._metadata.get(strategy_id, {})
         payload: Dict[str, Any] = {
             "type": "scanner.tick",
@@ -160,20 +164,54 @@ class ScannerScheduler:
         }
         dispatcher = self._event_dispatcher
         if dispatcher is None:
+            if monitor is not None:
+                try:
+                    monitor.record_scheduler_tick(
+                        strategy_id,
+                        reason=reason,
+                        duration=0.0,
+                        success=False,
+                        failure_reason="dispatcher_unconfigured",
+                    )
+                except Exception:  # pragma: no cover - defensive metrics path
+                    self._logger.debug("Failed to record scheduler metrics", exc_info=True)
             self._logger.debug("No event dispatcher configured; skipping tick for %s", strategy_id)
             return
-        send = getattr(dispatcher, "send", None)
-        if callable(send):
-            result = send("scanner.tick", strategy_id=strategy_id, payload=payload)
-            if inspect.isawaitable(result):
-                await result
-            return
-        if callable(dispatcher):
-            try:
-                result = dispatcher(strategy_id, payload)
-            except TypeError:
-                result = dispatcher("scanner.tick", payload)
-            if inspect.isawaitable(result):
-                await result
-            return
-        self._logger.warning("Unsupported dispatcher type for scanner scheduler: %r", dispatcher)
+
+        start = time.perf_counter()
+        success = False
+        failure_reason: str | None = None
+        try:
+            send = getattr(dispatcher, "send", None)
+            if callable(send):
+                result = send("scanner.tick", strategy_id=strategy_id, payload=payload)
+                if inspect.isawaitable(result):
+                    await result
+            elif callable(dispatcher):
+                try:
+                    result = dispatcher(strategy_id, payload)
+                except TypeError:
+                    result = dispatcher("scanner.tick", payload)
+                if inspect.isawaitable(result):
+                    await result
+            else:
+                self._logger.warning("Unsupported dispatcher type for scanner scheduler: %r", dispatcher)
+                failure_reason = "unsupported_dispatcher"
+                return
+            success = True
+        except Exception as exc:
+            failure_reason = exc.__class__.__name__
+            raise
+        finally:
+            if monitor is not None:
+                duration = time.perf_counter() - start
+                try:
+                    monitor.record_scheduler_tick(
+                        strategy_id,
+                        reason=reason,
+                        duration=duration,
+                        success=success,
+                        failure_reason=failure_reason,
+                    )
+                except Exception:  # pragma: no cover - defensive metrics path
+                    self._logger.debug("Failed to record scheduler metrics", exc_info=True)

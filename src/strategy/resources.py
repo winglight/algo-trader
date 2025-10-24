@@ -56,6 +56,7 @@ from ..risk.strategy_manager import (
     StrategyRiskConfig,
     StrategyRiskManager,
 )
+from ..strategy_service.monitoring import StrategyServiceMonitor
 from src.dom.service import DomSymbolConfig
 
 __all__ = ["StrategyServiceResources", "ProtectiveStopHandler"]
@@ -727,6 +728,7 @@ class StrategyServiceResources:
     child_strategy_controller: Any | None = None
     strategy_hierarchy: Any | None = None
     scanner_event_publisher: ScannerEventPublisher | None = None
+    monitor: StrategyServiceMonitor = field(default_factory=StrategyServiceMonitor)
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -793,6 +795,7 @@ class StrategyServiceResources:
             self.shared_dependencies.setdefault(
                 "market_data_bootstrapper", self.market_data_bootstrapper
             )
+        self.shared_dependencies.setdefault("service_monitor", self.monitor)
 
         session_factory = None
         if self.repository is not None:
@@ -1102,6 +1105,7 @@ class StrategyServiceResources:
             "read_only": gateway.read_only,
             "readonly": gateway.read_only,
             "logger": LOGGER.getChild("scanner.ib"),
+            "monitor": self.monitor,
         }
         return self._instantiate_scanner_component(cls, candidates)
 
@@ -1122,6 +1126,7 @@ class StrategyServiceResources:
             "scanner_defaults": settings.scanner_defaults,
             "max_children": settings.scanner_defaults.max_children,
             "ib_client": self.ib_scanner_client,
+            "monitor": self.monitor,
         }
         scheduler = self._instantiate_scanner_component(cls, candidates)
         if scheduler is None:
@@ -1156,6 +1161,7 @@ class StrategyServiceResources:
             "risk_manager": self.risk_manager,
             "logger": LOGGER.getChild("scanner.controller"),
             "event_publisher": self.scanner_event_publisher,
+            "monitor": self.monitor,
         }
         controller = self._instantiate_scanner_component(cls, candidates)
         if controller is None:
