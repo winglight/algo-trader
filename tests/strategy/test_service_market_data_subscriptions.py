@@ -4,6 +4,12 @@ from src.common.market_data.bootstrap import (
     SubscriptionEnsureResult,
     SubscriptionReleaseResult,
 )
+from src.market_data.config import (
+    MarketDataSubscription,
+    load_market_data_example_defaults,
+    load_market_data_settings,
+)
+from src.market_data.service import MarketDataService
 from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
@@ -106,3 +112,65 @@ async def test_strategy_resources_coordinate_market_data(strategy_settings_facto
 
     await runner._dispatch_stopped(beta)
     assert helper.released == [("strategy-service", "ES", "bar_1m")]
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_strategy_resources_infer_futures_metadata(strategy_settings_factory) -> None:
+    helper = RecordingBootstrapper()
+    settings = strategy_settings_factory({})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+    resources.market_data_throttles = {"dom": 0.25}
+    resources.set_market_data_dependencies(bootstrapper=helper)
+
+    resources._strategy_configs["futures"] = StrategyConfigModel(
+        strategy_id="futures",
+        strategy_type="dom_structure",
+        title="Futures Strategy",
+        primary_symbol="ES",
+    )
+
+    coordinator = resources.subscription_coordinator
+    assert coordinator is not None
+
+    metadata = resources._strategy_metadata_payload("futures")
+    ensured = await coordinator.ensure(
+        "futures",
+        "ES",
+        "1s",
+        metadata=metadata,
+    )
+    assert ensured is True
+    assert helper.ensured, "expected futures subscription to be requested"
+
+    _, symbol, timeframe, _, payload = helper.ensured[-1]
+    assert symbol == "ES"
+    assert timeframe == "bar_1s"
+    assert payload.get("sec_type") == "FUT"
+    assert payload.get("exchange") == "CME"
+    assert payload.get("tradingClass") == "ES"
+    assert payload.get("localSymbol", "").startswith("ES")
+    assert payload.get("multiplier") == "50"
+
+    expiry = payload.get("lastTradeDateOrContractMonth")
+    assert isinstance(expiry, str) and expiry.isdigit() and len(expiry) in {6, 8}
+    contract_month = payload.get("contractMonth")
+    assert isinstance(contract_month, str) and contract_month.isdigit()
+
+    env = load_market_data_example_defaults()
+    md_settings = load_market_data_settings(env)
+    service = MarketDataService(md_settings)
+    subscription = MarketDataSubscription(
+        symbol=symbol,
+        sec_type="FUT",
+        exchange=payload.get("exchange"),
+        enable_dom=False,
+        enable_bars=False,
+        metadata=payload,
+    )
+
+    contract = service._default_contract_factory(subscription)
+
+    assert contract.secType == "FUT"
+    assert contract.tradingClass == "ES"
+    assert contract.lastTradeDateOrContractMonth
