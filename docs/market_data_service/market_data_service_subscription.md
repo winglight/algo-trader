@@ -118,6 +118,16 @@
 
 3. **调用方自定义**：
    - Web/API 层的 `SubscriptionRequest` 已公开上述节流参数，页面可以在发起订阅请求时直接传值。
+
+## 7. Streaming 模式日志与告警
+- `_SubscriptionHandle` 在启动与停止时会输出结构化日志事件：
+  - `market.subscription.started`：记录订阅 ID、标的、启用的特性（bars/dom/ticker），用于确认流式模式已经建立；
+  - `market.subscription.stopped`：除了订阅元数据外，还会包含 `duration_seconds` 与 `reason` 字段，分别表示本次订阅持续时长及取消原因（例如 `owner_release:<owner>`、`replaced_subscription`、`service_shutdown`）。
+- 结合新的日志字段可以在告警平台中建立以下监控：
+  - 某订阅在 5 分钟内重复出现 `reason=owner_release` 与 `duration_seconds < 10`，提示上游快速启停或异常重试；
+  - `reason=replaced_subscription`、`features` 中包含 `dom`/`ticker` 时可触发变更通知，确保运维确认升级行为；
+  - `duration_seconds` 持续超过 24 小时可触发健康检查，提醒确认 IB 会话是否仍然稳定。
+- 建议同时订阅 `market.subscription.stopped` 日志中的 `reason=service_shutdown`，确保计划内重启期间不会误触报警。
    - 内部服务若通过 `MarketSubscriptionCoordinator` 聚合请求，可在 `metadata` 中标注消费者类型并据此下发不同节流值，实现多消费者共用单一 IB 订阅。
 
 4. **节流验证**：`MarketDataService` 在推送前会根据订阅节流配置检查距离上次推送的时间差，符合需求的更新才会发布到 Redis/WebSocket，可通过调整对应参数来达到目标频率。

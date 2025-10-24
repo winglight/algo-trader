@@ -10,6 +10,7 @@ from contextlib import suppress, aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 import math
+from time import monotonic
 import re
 from typing import Any, Iterable, Mapping
 
@@ -426,6 +427,17 @@ class _SubscriptionHandle:
     last_bar_monotonic: float = 0.0
     last_dom_monotonic: float = 0.0
     last_ticker_monotonic: float = 0.0
+    started_at: float | None = field(default=None, init=False, repr=False)
+
+    def _enabled_features(self) -> list[str]:
+        features: list[str] = []
+        if self.config.enable_bars:
+            features.append("bars")
+        if self.config.enable_dom:
+            features.append("dom")
+        if self.config.enable_ticker:
+            features.append("ticker")
+        return features
 
     async def ensure_contract(self) -> Any:
         """Ensure a resolved contract is available for streaming."""
@@ -456,6 +468,16 @@ class _SubscriptionHandle:
             )
 
     async def start(self) -> None:
+        self.started_at = monotonic()
+        LOGGER.info(
+            "market.subscription.started",
+            extra={
+                "event": "market.subscription.started",
+                "subscription_id": self.config.subscription_id,
+                "symbol": self.config.symbol,
+                "features": self._enabled_features(),
+            },
+        )
         if self.config.enable_bars:
             self.bar_task = asyncio.create_task(
                 self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
@@ -469,7 +491,7 @@ class _SubscriptionHandle:
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
             )
 
-    async def stop(self) -> None:
+    async def stop(self, *, reason: str | None = None) -> None:
         tasks = [
             task
             for task in (self.bar_task, self.dom_task, self.ticker_task)
@@ -480,6 +502,20 @@ class _SubscriptionHandle:
         for task in tasks:
             with suppress(asyncio.CancelledError):
                 await task
+        duration = None
+        if self.started_at is not None:
+            duration = monotonic() - self.started_at
+        log_payload: dict[str, Any] = {
+            "event": "market.subscription.stopped",
+            "subscription_id": self.config.subscription_id,
+            "symbol": self.config.symbol,
+            "features": self._enabled_features(),
+            "reason": reason or "unspecified",
+        }
+        if duration is not None:
+            log_payload["duration_seconds"] = round(duration, 6)
+        LOGGER.info("market.subscription.stopped", extra=log_payload)
+        self.started_at = None
 
     async def _run_bar_stream(self) -> None:
         while True:
@@ -681,7 +717,7 @@ class MarketDataService:
             self._subscriptions.clear()
             self._dom_processors.clear()
         for handle in handles:
-            await handle.stop()
+            await handle.stop(reason="service_shutdown")
         client = self._ib_client
         self._ib_client = None
         if client is not None:
@@ -709,12 +745,13 @@ class MarketDataService:
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
 
-        handles_to_stop: list[_SubscriptionHandle] = []
+        handles_to_stop: list[tuple[_SubscriptionHandle, str]] = []
         replaced_subscription_id: str | None = None
         upgrade_handle: _SubscriptionHandle | None = None
         upgrade_features: list[str] = []
         owners_to_assign: dict[str, int] | None = None
         existing_handle_to_stop: _SubscriptionHandle | None = None
+        existing_stop_reason: str = "replaced"
         plan_action: str | None = None
 
         async with self._subscriptions_lock:
@@ -722,7 +759,7 @@ class MarketDataService:
                 replaced_subscription_id = replace_subscription_id
                 replaced_handle = self._subscriptions.pop(replace_subscription_id, None)
                 if replaced_handle is not None:
-                    handles_to_stop.append(replaced_handle)
+                    handles_to_stop.append((replaced_handle, "replaced_subscription"))
                     self._subscription_owners.pop(replace_subscription_id, None)
                 self._passive_configs.pop(replace_subscription_id, None)
 
@@ -770,6 +807,7 @@ class MarketDataService:
                         owners_to_assign = dict(owners)
                         plan_action = "replace"
                         existing_handle_to_stop = existing_handle
+                        existing_stop_reason = "features_disabled"
                     else:
                         upgrade_handle = existing_handle
                         if config.enable_dom and not existing_config.enable_dom:
@@ -799,6 +837,7 @@ class MarketDataService:
                     owners_to_assign = dict(owners_existing)
                     plan_action = "replace"
                     existing_handle_to_stop = existing_handle
+                    existing_stop_reason = "configuration_changed"
             else:
                 plan_action = "start"
                 passive_record = self._passive_configs.pop(subscription_id, None)
@@ -843,7 +882,7 @@ class MarketDataService:
                     self._dom_processors.pop(subscription_id, None)
                     handle_to_start = new_handle
                     if existing_handle_to_stop is not None:
-                        handles_to_stop.append(existing_handle_to_stop)
+                        handles_to_stop.append((existing_handle_to_stop, existing_stop_reason))
             else:  # start
                 if current_handle is None:
                     self._subscriptions[subscription_id] = new_handle
@@ -871,9 +910,9 @@ class MarketDataService:
             await handle_to_start.start()
             created_new_stream = True
 
-        for previous_handle in handles_to_stop:
+        for previous_handle, stop_reason in handles_to_stop:
             if previous_handle is not handle_to_start:
-                await previous_handle.stop()
+                await previous_handle.stop(reason=stop_reason)
 
         return SubscriptionUpsertResult(
             subscription_id=subscription_id,
@@ -887,6 +926,7 @@ class MarketDataService:
 
         owner_key = _normalise_owner_id(owner_id)
         handle_to_stop: _SubscriptionHandle | None = None
+        stop_reason: str | None = None
 
         async with self._subscriptions_lock:
             handle = self._subscriptions.get(subscription_id)
@@ -906,6 +946,7 @@ class MarketDataService:
                     config=handle.config, owners={}
                 )
                 handle_to_stop = handle
+                stop_reason = f"owner_release:{owner_key}"
             else:
                 passive = self._passive_configs.get(subscription_id)
                 if passive is None:
@@ -922,7 +963,7 @@ class MarketDataService:
         if handle_to_stop is None:
             return
 
-        await handle_to_stop.stop()
+        await handle_to_stop.stop(reason=stop_reason or "owner_release")
         async with self._state_lock:
             self._latest_dom.pop(subscription_id, None)
             self._latest_price.pop(subscription_id, None)
