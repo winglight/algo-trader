@@ -452,10 +452,14 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         assert summary["processed_count"] == 1
         assert summary["threshold_hits"] == 1
         assert summary["buy_signals"] == 1
+        assert summary["data_label"] == "DOM"
+        assert summary["data_label_display"] == "DOM"
 
         data_push = payload["snapshot"]["data_push"]
         assert data_push["subscription"] == "ES"
         assert data_push["symbol"] == "ES"
+        assert data_push["data_label"] == "DOM"
+        assert data_push["data_label_display"] == "DOM"
         assert payload["snapshot"]["refreshed_at"]
 
         refreshed = client.get(
