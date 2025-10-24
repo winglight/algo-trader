@@ -35,6 +35,8 @@ import { addToast } from '@store/slices/toastSlice';
 import { startMarketSubscription } from '@services/marketApi';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
+import ScannerChildrenTab from './scanner/ScannerChildrenTab';
+import { useScannerChildren } from '../hooks/useScannerChildren';
 import {
   buildDomRuntimeMetrics,
   DomRuntimeMetricsViewModel,
@@ -47,7 +49,7 @@ import {
   RuntimeLogTone
 } from './runtimeMetrics';
 
-type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar';
+type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar' | 'children';
 
 type MetricValue = number | string | null | undefined;
 
@@ -1284,6 +1286,32 @@ function StrategyDetailPanel({
       normalizedRuntimeTemplate.includes('bar'),
     [normalizedRuntimeTemplate]
   );
+  const isScannerStrategy = useMemo(
+    () => normalizedRuntimeTemplate.includes('scanner'),
+    [normalizedRuntimeTemplate]
+  );
+  useEffect(() => {
+    if (activeTab === 'children' && !isScannerStrategy) {
+      setActiveTab('summary');
+    }
+  }, [activeTab, isScannerStrategy]);
+  const scannerStrategyId = strategy?.id ?? detail?.id ?? null;
+  const scannerStrategyName = detail?.name ?? strategy?.name ?? null;
+  const {
+    runtime: scannerRuntime,
+    children: scannerChildren,
+    selections: scannerSelections,
+    overrides: scannerOverrides,
+    loading: scannerChildrenLoading,
+    refreshing: scannerChildrenRefreshing,
+    submitting: scannerChildrenSubmitting,
+    error: scannerChildrenError,
+    refresh: refreshScannerChildren,
+    submitOverrides: submitScannerOverrides
+  } = useScannerChildren(isScannerStrategy ? scannerStrategyId : null, {
+    pollIntervalMs: 15000,
+    strategyName: scannerStrategyName
+  });
 
   const resolvedDataSourceLabel = useMemo(() => {
     const candidate =
@@ -2420,6 +2448,15 @@ function StrategyDetailPanel({
         >
           Visual Metrics
         </button>
+        {isScannerStrategy ? (
+          <button
+            type="button"
+            className={activeTab === 'children' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('children')}
+          >
+            子策略
+          </button>
+        ) : null}
         <button
           type="button"
           className={activeTab === 'candles' ? styles.activeTab : styles.tabButton}
@@ -2883,6 +2920,23 @@ function StrategyDetailPanel({
               )}
             </aside>
           </div>
+        ) : null}
+
+        {activeTab === 'children' && isScannerStrategy ? (
+          <ScannerChildrenTab
+            strategyId={scannerStrategyId}
+            strategyName={scannerStrategyName}
+            runtime={scannerRuntime}
+            children={scannerChildren}
+            selections={scannerSelections}
+            overrides={scannerOverrides}
+            loading={scannerChildrenLoading}
+            refreshing={scannerChildrenRefreshing}
+            submitting={scannerChildrenSubmitting}
+            error={scannerChildrenError}
+            onRefresh={refreshScannerChildren}
+            onSubmitOverrides={submitScannerOverrides}
+          />
         ) : null}
 
         {activeTab === 'risk' ? (
