@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Mapping
 
 import pytest
 
-from src.data_layer import DataSubscriptionRequest
+from src.data_layer import DataSubscriptionRequest, EventEnvelope
 from src.data_layer.redis_manager import RedisDataLayerManager
 from src.redis_client.manager import RedisClientManager
+from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.settings import RedisSettings
 from src.server.market_data import MarketDataBarPayload, MarketDataRangeResponse
 
@@ -76,6 +78,63 @@ class _StubMarketDataClient:
         self.resolver = resolver
 
 
+class _LoopAwarePubSub:
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.queue: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
+        self.patterns: list[str] = []
+        self.channels: list[str] = []
+        self.unsubscribed: list[str] = []
+        self.closed = False
+
+    async def subscribe(self, channel: str) -> None:
+        self.channels.append(channel)
+
+    async def psubscribe(self, pattern: str) -> None:
+        self.patterns.append(pattern)
+
+    async def unsubscribe(self, channel: str) -> None:
+        self.unsubscribed.append(channel)
+
+    async def punsubscribe(self, pattern: str) -> None:
+        self.unsubscribed.append(pattern)
+
+    def listen(self) -> AsyncIterator[Mapping[str, Any]]:
+        async def _iterator() -> AsyncIterator[Mapping[str, Any]]:
+            try:
+                while True:
+                    message = await self.queue.get()
+                    yield message
+            finally:
+                self.closed = True
+
+        return _iterator()
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _LoopAwareRedisClient:
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.pubsub_instances: list[_LoopAwarePubSub] = []
+        self.closed = False
+        self.close_calls: list[asyncio.AbstractEventLoop] = []
+
+    async def ping(self) -> bool:
+        return True
+
+    def pubsub(self) -> _LoopAwarePubSub:
+        loop = asyncio.get_running_loop()
+        pubsub = _LoopAwarePubSub(loop)
+        self.pubsub_instances.append(pubsub)
+        return pubsub
+
+    async def close(self) -> None:
+        self.closed = True
+        self.close_calls.append(asyncio.get_running_loop())
+
+
 @pytest.mark.anyio
 async def test_redis_data_layer_manager_history_and_events(anyio_backend) -> None:
     if anyio_backend != "asyncio":
@@ -127,3 +186,64 @@ async def test_redis_data_layer_manager_history_and_events(anyio_backend) -> Non
 
     await manager.aclose()
     assert client.closed is True
+
+
+@pytest.mark.anyio
+async def test_event_bus_subscribes_from_secondary_loop(anyio_backend) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Redis data layer manager tests require asyncio backend")
+
+    created_clients: list[_LoopAwareRedisClient] = []
+
+    def _factory(_: dict[str, Any]) -> _LoopAwareRedisClient:
+        loop = asyncio.get_running_loop()
+        client = _LoopAwareRedisClient(loop)
+        created_clients.append(client)
+        return client
+
+    settings = RedisSettings()
+    redis_manager = RedisClientManager(settings, client_factory=_factory)
+    pubsub_channel = PubSubChannel(redis_manager)
+    market_client = _StubMarketDataClient()
+    manager = RedisDataLayerManager(
+        redis_manager,
+        market_data_client=market_client,
+        pubsub=pubsub_channel,
+    )
+
+    received: list[EventEnvelope] = []
+
+    def _callback(envelope: EventEnvelope) -> None:
+        received.append(envelope)
+
+    token = manager.event_bus.subscribe("events.*", _callback)
+
+    await asyncio.sleep(0.05)
+    assert created_clients, "Expected loop-specific Redis client to be created"
+
+    client = created_clients[0]
+    assert client.loop is not asyncio.get_running_loop()
+    assert client.pubsub_instances, "Expected pubsub instance to be created for event loop"
+    pubsub = client.pubsub_instances[0]
+    payload = {
+        "type": "pmessage",
+        "channel": "events.foo",
+        "data": json.dumps({"symbol": "ES"}),
+    }
+    future = asyncio.run_coroutine_threadsafe(pubsub.queue.put(payload), pubsub.loop)
+    future.result(timeout=1)
+
+    await asyncio.sleep(0.05)
+    assert received, "Expected callback to receive message from secondary loop"
+    assert received[0].topic == "events.*"
+    assert received[0].payload["symbol"] == "ES"
+
+    manager.event_bus.unsubscribe(token)
+    await asyncio.sleep(0.05)
+
+    await manager.aclose()
+
+    assert pubsub.closed is True
+    assert client.closed is True
+    assert client.close_calls, "Expected Redis pubsub client to be closed"
+    assert all(call is client.loop for call in client.close_calls)
