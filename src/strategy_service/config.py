@@ -7,11 +7,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Tuple
 
+try:  # pragma: no cover - optional dependency
+    import yaml
+except Exception:  # pragma: no cover - executed when PyYAML is absent
+    yaml = None  # type: ignore[assignment]
+
 from scripts._env_shared import _parse_env_file
 
 __all__ = [
     "IBGatewaySettings",
     "ScannerDefaults",
+    "PredictiveFusionDefaults",
+    "PredictiveSettings",
     "StrategyServiceSettings",
     "load_strategy_service_settings",
     "load_strategy_example_defaults",
@@ -38,6 +45,29 @@ class ScannerDefaults:
     location_code: str = "STK.US.MAJOR"
     instrument: str = "STK"
     selection_limit: int = 3
+
+
+@dataclass(slots=True, frozen=True)
+class PredictiveFusionDefaults:
+    """Default fusion configuration applied by predictive strategies."""
+
+    strategy: str = "late"
+    news_weight: float = 0.5
+    confidence_threshold: float = 0.6
+    enable_news_features: bool = False
+    news_model_version: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class PredictiveSettings:
+    """Runtime configuration derived from ``strategy_service.yml``."""
+
+    result_channel: str = "ai_model_ops.result"
+    activation_channel: str = "ai_model_ops.model.activated"
+    model_name: str = "trend_probability"
+    fusion_defaults: PredictiveFusionDefaults = field(
+        default_factory=PredictiveFusionDefaults
+    )
 
 
 @dataclass(slots=True, frozen=True)
@@ -101,12 +131,92 @@ class StrategyServiceSettings:
     market_data_service_name: str = "market-data"
     ib_gateway: IBGatewaySettings = field(default_factory=IBGatewaySettings)
     scanner_defaults: ScannerDefaults = field(default_factory=ScannerDefaults)
+    predictive: PredictiveSettings = field(default_factory=PredictiveSettings)
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
     if not value:
         return tuple()
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _load_strategy_config_file(path: Path) -> Mapping[str, object]:
+    if yaml is None:
+        return {}
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        payload = yaml.safe_load(handle) or {}
+    if not isinstance(payload, Mapping):
+        raise ValueError("strategy_service.yml must contain a mapping at the top level")
+    return payload
+
+
+def _resolve_config_data(env: Mapping[str, str]) -> Mapping[str, object]:
+    raw_path = env.get("STRATEGY_SERVICE_CONFIG") or os.getenv("STRATEGY_SERVICE_CONFIG")
+    if raw_path:
+        config_path = Path(raw_path)
+        if not config_path.is_absolute():
+            config_path = (Path.cwd() / config_path).resolve()
+    else:
+        config_path = Path(__file__).resolve().parents[2] / "config" / "strategy_service.yml"
+    return _load_strategy_config_file(config_path)
+
+
+def _build_predictive_settings(
+    data: Mapping[str, object] | None,
+    defaults: PredictiveSettings,
+) -> PredictiveSettings:
+    if not isinstance(data, Mapping):
+        return defaults
+
+    result_channel = str(data.get("ai_model_ops_result_channel") or defaults.result_channel)
+    activation_channel = str(
+        data.get("ai_model_ops_activation_channel") or defaults.activation_channel
+    )
+    model_name = str(data.get("model_name") or defaults.model_name)
+
+    fusion_section = data.get("fusion_defaults")
+    fusion_defaults = defaults.fusion_defaults
+    if isinstance(fusion_section, Mapping):
+        strategy = fusion_section.get("strategy", fusion_defaults.strategy)
+        news_weight = fusion_section.get("news_weight", fusion_defaults.news_weight)
+        confidence = fusion_section.get(
+            "confidence_threshold", fusion_defaults.confidence_threshold
+        )
+        enabled = fusion_section.get(
+            "enable_news_features", fusion_defaults.enable_news_features
+        )
+        news_model_version = fusion_section.get(
+            "news_model_version", fusion_defaults.news_model_version
+        )
+        try:
+            news_weight_value = float(news_weight)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            news_weight_value = fusion_defaults.news_weight
+        try:
+            confidence_value = float(confidence)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            confidence_value = fusion_defaults.confidence_threshold
+
+        fusion_defaults = PredictiveFusionDefaults(
+            strategy=str(strategy) if strategy is not None else fusion_defaults.strategy,
+            news_weight=news_weight_value,
+            confidence_threshold=confidence_value,
+            enable_news_features=bool(enabled),
+            news_model_version=(
+                str(news_model_version).strip() or None
+                if news_model_version is not None
+                else None
+            ),
+        )
+
+    return PredictiveSettings(
+        result_channel=result_channel,
+        activation_channel=activation_channel,
+        model_name=model_name,
+        fusion_defaults=fusion_defaults,
+    )
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -302,6 +412,7 @@ def load_strategy_service_settings(
 
     env_map = _build_strategy_env(env)
     defaults = StrategyServiceSettings()
+    config_data = _resolve_config_data(env_map)
 
     app_name = env_map.get("STRATEGY_APP_NAME", defaults.app_name)
     version = env_map.get("STRATEGY_APP_VERSION", defaults.version)
@@ -586,6 +697,11 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_SCANNER_RESULTS_CHANNEL")
     ) or defaults.scanner_results_channel
 
+    predictive_settings = _build_predictive_settings(
+        config_data.get("predictive") if isinstance(config_data, Mapping) else None,
+        defaults.predictive,
+    )
+
     return StrategyServiceSettings(
         app_name=app_name,
         version=version,
@@ -657,4 +773,5 @@ def load_strategy_service_settings(
             instrument=scanner_instrument,
             selection_limit=scanner_selection_limit,
         ),
+        predictive=predictive_settings,
     )
