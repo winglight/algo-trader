@@ -1,0 +1,84 @@
+{
+  "generated_at": "2025-10-24T02:58:28.905729+00:00",
+  "hardware": {
+    "platform": "Linux-6.12.13-x86_64-with-glibc2.39",
+    "python_version": "3.12.10",
+    "processor": "x86_64",
+    "cpu_count": 3,
+    "memory_total_bytes": null,
+    "memory_available_bytes": null
+  },
+  "settings": {
+    "chunk_combination_threshold": 256,
+    "chunk_max_combinations": 128,
+    "execution_backend": "thread",
+    "execution_max_workers": 6,
+    "worker_concurrency": 2,
+    "vector_batch_target_memory_mb": 768.0,
+    "vector_batch_max_combinations": 96,
+    "topk_summary_limit": 40
+  },
+  "scenarios": [
+    {
+      "name": "small-grid",
+      "status": "completed",
+      "runtime_seconds": 0.051202915999965626,
+      "peak_memory_bytes": 10823,
+      "combination_count": 20,
+      "chunk_mode": false,
+      "started_at": "2025-10-24T02:58:28.666967+00:00",
+      "completed_at": "2025-10-24T02:58:28.718215+00:00",
+      "samples": 20,
+      "combinations_uri": null,
+      "top_combinations": [],
+      "best_combination": null,
+      "statistics": {
+        "samples": 20,
+        "combination_count": 20,
+        "objective": "sharpe"
+      },
+      "chunk_statistics": null,
+      "comparison": {
+        "baseline_status": "completed",
+        "top_match": true,
+        "best_match": true,
+        "baseline_top": [],
+        "baseline_best_combination": null,
+        "baseline_samples": 20
+      }
+    },
+    {
+      "name": "chunked-grid",
+      "status": "completed",
+      "runtime_seconds": 0.06217444499998237,
+      "peak_memory_bytes": 414737,
+      "combination_count": 500,
+      "chunk_mode": true,
+      "started_at": "2025-10-24T02:58:28.718579+00:00",
+      "completed_at": "2025-10-24T02:58:28.780877+00:00",
+      "samples": 500,
+      "combinations_uri": null,
+      "top_combinations": [],
+      "best_combination": null,
+      "statistics": {
+        "samples": 500,
+        "combination_count": 500,
+        "objective": "sharpe"
+      },
+      "chunk_statistics": {
+        "total": 4,
+        "completed": 4,
+        "success": 4,
+        "failed": 0
+      },
+      "comparison": {
+        "baseline_status": "completed",
+        "top_match": true,
+        "best_match": true,
+        "baseline_top": [],
+        "baseline_best_combination": null,
+        "baseline_samples": 500
+      }
+    }
+  ]
+}
