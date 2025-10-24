@@ -412,7 +412,7 @@ def test_default_contract_factory_promotes_index_future_symbol(
         ("RTY", "NYBOT", "CME"),
         ("ES", "CME", "CME"),
         ("MNQ", "", "CME"),
-        ("YM", "CBOT", "ECBOT"),
+        ("YM", "CBOT", "CBOT"),
     ),
 )
 def test_normalise_index_future_exchange(symbol: str, exchange: str, expected: str) -> None:
@@ -450,6 +450,7 @@ async def test_resolve_contract_retries_with_relaxed_future_contract(
         async def qualify_contract(self, candidate: Any) -> Any:
             attempts.append(
                 {
+                    "exchange": getattr(candidate, "exchange", None),
                     "expiry": getattr(candidate, "lastTradeDateOrContractMonth", None),
                     "localSymbol": getattr(candidate, "localSymbol", None),
                     "tradingClass": getattr(candidate, "tradingClass", None),
@@ -467,7 +468,9 @@ async def test_resolve_contract_retries_with_relaxed_future_contract(
     assert config.contract is qualified_contract
     assert contract.conId == 123456
     assert attempts[0]["expiry"] == "20251219"
-    assert any(item["expiry"] == "202512" for item in attempts[1:])
+    assert attempts[0]["exchange"] == "GLOBEX"
+    assert any(item["expiry"] == "202512" for item in attempts)
+    assert any((item["exchange"] or "").upper() == "CME" for item in attempts)
 
 
 @pytest.mark.anyio
