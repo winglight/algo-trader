@@ -1,0 +1,19 @@
+predictive:
+  # Channel that broadcasts structured results from the AI Model Ops service. The
+  # live runner listens to this feed to hydrate predictive model states.
+  ai_model_ops_result_channel: ai_model_ops.result
+  # Channel carrying activation notices when a trend probability model version is
+  # promoted to production.
+  ai_model_ops_activation_channel: ai_model_ops.model.activated
+  # Optional friendly label for the trend probability model family that should be
+  # tracked by default. Strategies may override this per instance when required.
+  model_name: trend_probability
+  # Default fusion configuration applied when the model result payload omits a
+  # field. Values are aligned with the integration defaults shipped with the AI
+  # Model Ops service.
+  fusion_defaults:
+    strategy: late
+    news_weight: 0.5
+    confidence_threshold: 0.6
+    enable_news_features: false
+    news_model_version: null
