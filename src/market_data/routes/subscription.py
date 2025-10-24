@@ -107,6 +107,7 @@ class SubscriptionRequest(BaseModel):
     auto_restart: bool | None = None
     restart_delay_seconds: float | None = Field(None, ge=0)
     metadata: dict[str, Any] | None = None
+    contract: dict[str, Any] | None = None
 
 
 class SubscriptionResponse(BaseModel):
@@ -164,6 +165,7 @@ async def start_subscription(
         auto_restart=payload.auto_restart,
         restart_delay_seconds=payload.restart_delay_seconds,
         metadata=payload.metadata,
+        contract=payload.contract,
     )
 
     upsert_result = await service.upsert_subscription(
