@@ -276,6 +276,11 @@
   min-width: 96px;
 }
 
+.detailValueLocked {
+  cursor: default;
+  opacity: 0.7;
+}
+
 .detailInlineInput {
   width: 100%;
   padding: 2px 6px;
