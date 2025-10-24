@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import httpx
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Mapping
+from typing import Any, AsyncIterator, Mapping, Sequence
 
 import pytest
 
@@ -12,7 +13,11 @@ from src.data_layer.redis_manager import RedisDataLayerManager
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.settings import RedisSettings
-from src.server.market_data import MarketDataBarPayload, MarketDataRangeResponse
+from src.server.market_data import (
+    MarketDataBarPayload,
+    MarketDataRangeResponse,
+    MarketDataServiceClient,
+)
 
 
 class _StubPubSub:
@@ -247,3 +252,53 @@ async def test_event_bus_subscribes_from_secondary_loop(anyio_backend) -> None:
     assert client.closed is True
     assert client.close_calls, "Expected Redis pubsub client to be closed"
     assert all(call is client.loop for call in client.close_calls)
+
+
+def test_history_across_sequential_event_loops() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "symbol": "ES",
+                "timeframe": "1m",
+                "count": 1,
+                "items": [
+                    {
+                        "timestamp": datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),
+                        "open": 10.0,
+                        "high": 11.0,
+                        "low": 9.5,
+                        "close": 10.5,
+                        "volume": 7.0,
+                    }
+                ],
+            },
+        )
+
+    transport = httpx.MockTransport(_handler)
+    client = MarketDataServiceClient("http://example.test", transport=transport)
+    settings = RedisSettings()
+    redis_manager = RedisClientManager(settings, client_factory=lambda _: None)
+    manager = RedisDataLayerManager(
+        redis_manager,
+        market_data_client=client,
+        pubsub=_StubPubSub(),  # type: ignore[arg-type]
+    )
+
+    request = DataSubscriptionRequest(
+        channel="market.bar",
+        symbol="ES",
+        interval="1m",
+    )
+
+    def _run_history() -> Sequence[Mapping[str, Any]]:
+        return asyncio.run(manager.history(request))
+
+    first = _run_history()
+    second = _run_history()
+
+    assert len(first) == 1
+    assert len(second) == 1
+    assert second == first
+
+    asyncio.run(manager.aclose())
