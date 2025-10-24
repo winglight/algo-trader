@@ -17,6 +17,7 @@ from src.data_layer import (
     DataSubscriptionRequest,
     DataSubscriptionToken,
     EventEnvelope,
+    reset_data_source_manager,
 )
 from src.strategy.runtime import DomRuntimeTelemetryService
 
@@ -284,6 +285,63 @@ def test_unified_subscription_initialisation_error(monkeypatch, caplog):
             entry["message"].startswith("Unified candle subscription failed")
             for entry in snapshot["logs"]
         )
+
+    asyncio.run(_run())
+
+
+def test_unified_mode_without_manager_falls_back_to_legacy(monkeypatch):
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        reset_data_source_manager()
+        pubsub = FakePubSub()
+        events: List[Mapping[str, Any]] = []
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
+
+        async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+            events.append(dict(payload))
+
+        strategy = RecordingCandleStrategy(name="fallback", symbol="ES")
+        strategy.set_dependencies(
+            pubsub=pubsub,
+            event_dispatcher=dispatcher,
+            runtime_telemetry=telemetry,
+        )
+
+        assert strategy.start() is True
+        assert strategy._use_unified_data is False
+
+        now = datetime.now(timezone.utc)
+        pubsub.publish(
+            {
+                "symbol": "ES",
+                "last": 100.0,
+                "last_size": 2.0,
+                "timestamp": now.isoformat(),
+            }
+        )
+        later = now + timedelta(minutes=1, seconds=1)
+        pubsub.publish(
+            {
+                "symbol": "ES",
+                "last": 101.0,
+                "last_size": 1.5,
+                "timestamp": later.isoformat(),
+            }
+        )
+
+        await asyncio.sleep(0.1)
+
+        assert any(event.get("is_closed") for event in events)
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        subscription_state = _phase(snapshot, "subscription")
+        assert subscription_state["metrics"]["mode"] == "legacy"
+        assert subscription_state["status"] in {"connected", "listening"}
+
+        assert strategy.stop() is True
+        await pubsub.close()
 
     asyncio.run(_run())
 
