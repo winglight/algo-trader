@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 from collections.abc import Mapping
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -15,7 +17,9 @@ from fastapi.testclient import TestClient
 from server import AppResources, AppSettings, create_app, load_app_settings
 from server.application import _sync_discovered_managed_services
 from server.discovery import ServiceDiscovery, ServiceInstance
+from server.security import AuthenticatedUser, get_current_user
 from server.services import ServiceRegistry, ServiceStatus
+from server.ai_model_ops import JobAcceptedResponse
 
 
 class DummyRedisManager:
@@ -667,3 +671,101 @@ async def test_manual_service_status_refresh_broadcasts_error() -> None:
     assert app.state.service_status_cache["services"] == []
     assert app.state.service_status_cache["status"] == "error"
     assert app.state.service_status_cache["error"] == error_message
+
+
+@pytest.mark.asyncio
+async def test_ai_model_ops_client_refreshes_when_discovery_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StubModelOpsServiceClient:
+        def __init__(
+            self,
+            base_url: str,
+            *,
+            timeout: float,
+            transport: object | None = None,
+        ) -> None:
+            self.base_url = base_url.rstrip("/")
+            self._timeout = timeout
+            self._transport = transport
+            self.closed = False
+            self.calls: list[str] = []
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        async def submit_training_job(self, payload: object) -> JobAcceptedResponse:
+            self.calls.append(self.base_url)
+            return JobAcceptedResponse(job_id="job-123", status="accepted")
+
+    monkeypatch.setattr(
+        "server.application.ModelOpsServiceClient",
+        StubModelOpsServiceClient,
+    )
+
+    discovery = InMemoryServiceDiscovery()
+    discovery.instances["ai-model-ops"] = ServiceInstance(
+        name="ai-model-ops",
+        url="http://ai-model-ops.initial",
+    )
+    resources = AppResources(service_discovery=discovery)
+    settings = AppSettings(service_discovery_enabled=True)
+
+    app = create_app(settings=settings, resources=resources)
+
+    async def override_user() -> AuthenticatedUser:
+        now = datetime.now(timezone.utc)
+        return AuthenticatedUser(
+            username="tester",
+            roles=(),
+            issued_at=now,
+            expires_at=now + timedelta(minutes=5),
+        )
+
+    app.dependency_overrides[get_current_user] = override_user
+
+    async with app.router.lifespan_context(app):
+        initial_client = app.state.ai_model_ops_client
+        assert isinstance(initial_client, StubModelOpsServiceClient)
+        initial_url = initial_client.base_url
+        assert initial_client.closed is False
+
+        discovery.instances["ai-model-ops"] = ServiceInstance(
+            name="ai-model-ops",
+            url="http://ai-model-ops.updated",
+        )
+        updated_settings = replace(
+            app.state.settings,
+            ai_model_ops_service_url="http://ai-model-ops.updated",
+        )
+        app.state.settings = updated_settings
+        app.state.ensure_runtime_dependencies()
+        await asyncio.sleep(0)
+
+        new_client = app.state.ai_model_ops_client
+        assert isinstance(new_client, StubModelOpsServiceClient)
+        assert new_client is not initial_client
+        assert resources.ai_model_ops_client is new_client
+        assert new_client.base_url == "http://ai-model-ops.updated"
+        assert app.state.ai_model_ops_client_url == "http://ai-model-ops.updated"
+        assert initial_client.closed is True
+        assert new_client.base_url != initial_url
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/ai-model-ops/train_jobs",
+                json={
+                    "symbol": "AAPL",
+                    "timeframe": "1h",
+                    "start_at": "2024-01-01T00:00:00Z",
+                    "end_at": "2024-01-01T12:00:00Z",
+                    "features": ["rsi"],
+                    "fusion": {"enable_news_features": False},
+                },
+            )
+
+        assert response.status_code == 202
+        assert new_client.calls == ["http://ai-model-ops.updated"]
+
+    app.dependency_overrides.clear()
