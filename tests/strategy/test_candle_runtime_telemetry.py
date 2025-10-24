@@ -129,6 +129,46 @@ def _phase(snapshot: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     return next(phase for phase in snapshot["phases"] if phase["name"] == name)
 
 
+def test_candle_initial_status_uses_custom_prompt(
+    clock: ManualClock, telemetry: RecordingTelemetryService
+) -> None:
+    strategy = RecordingCandleStrategy(name="initial-telemetry", symbol="ES")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    strategy_id = strategy._telemetry_strategy_id()
+    snapshot = telemetry.snapshot(strategy_id)
+
+    reason = snapshot["data_push"]["status_reason"]
+    cause = snapshot["data_push"]["status_cause"]
+
+    assert reason == "Awaiting first candle/bar data"
+    assert cause == "Awaiting first candle/bar data"
+    assert snapshot["data_push"]["status_cause_code"] == "awaiting_data"
+    assert "DOM" not in reason
+    assert "DOM" not in (cause or "")
+    assert all("DOM" not in entry["message"] for entry in snapshot["logs"])
+
+
+def test_candle_stale_status_uses_custom_template(
+    clock: ManualClock, telemetry: RecordingTelemetryService
+) -> None:
+    strategy = RecordingCandleStrategy(name="stale-telemetry", symbol="ES")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+    strategy_id = strategy._telemetry_strategy_id()
+
+    telemetry.record_data_event(strategy_id)
+    clock.tick(6)
+
+    snapshot = telemetry.snapshot(strategy_id)
+    message = snapshot["data_push"]["status_reason"]
+
+    assert message == "No candle/bar data received for 6.0 seconds"
+    assert "DOM" not in message
+    assert any("candle/bar" in entry["message"] for entry in snapshot["logs"])
+
+
 def test_unified_candle_telemetry_populates_phase_metrics_and_logs(
     monkeypatch: pytest.MonkeyPatch,
     clock: ManualClock,
