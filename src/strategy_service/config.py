@@ -69,7 +69,7 @@ class StrategyServiceSettings:
     market_data_dom_channel: str | None = None
     market_data_ticker_channel: str | None = None
     market_data_bar_channel: str | None = None
-    market_data_rest_base_url: str | None = None
+    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
     market_data_rest_timeout: float = 20.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
     market_data_dom_throttle_seconds: float | None = 0.05
@@ -194,6 +194,9 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_PERFORMANCE_PERIODS": defaults.performance_periods,
         "STRATEGY_SOURCE_DIR": defaults.strategy_source_dir,
         "STRATEGY_PACKAGE": defaults.strategy_package,
+        "STRATEGY_MARKET_DATA_BASE_URL": (
+            defaults.market_data_rest_base_url or ""
+        ),
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": (
             defaults.market_data_dom_throttle_seconds
         ),
