@@ -7,16 +7,18 @@ usage() {
 Usage: scripts/backend.sh [--reload|--no-reload] <command> [uvicorn-args...]
 
 Commands:
-  start           Start the API gateway and all backend microservices together
-  stop            Stop all backend microservices started via this script
-  api             Run only the API gateway
-  account         Run only the account service
-  orders          Run only the orders service
-  market-data     Run only the market data service
-  risk            Run only the risk service
-  strategy        Run only the strategy service
-  optimizer       Run only the optimizer service
-  -h, --help      Show this help message
+  start                 Start the API gateway and all backend microservices together
+  stop                  Stop all backend microservices started via this script
+  api                   Run only the API gateway
+  account               Run only the account service
+  orders                Run only the orders service
+  market-data           Run only the market data service
+  risk                  Run only the risk service
+  strategy              Run only the strategy service
+  optimizer             Run only the optimizer service
+  ai-model-ops          Run only the AI Model Ops service (alias: ai_model_ops)
+  news                  Run only the News service (alias: news_service)
+  -h, --help            Show this help message
 
 Options:
   --reload        Enable uvicorn autoreload (default)
@@ -26,15 +28,17 @@ Any additional arguments after the command are forwarded to the underlying
 "python -m uvicorn" invocation(s).
 
 Environment overrides:
-  BACKEND_PYTHON           Python interpreter to use (default: python)
-  BACKEND_BASE_ENV         Path to base .env file loaded for every service
-  BACKEND_HOST             Default bind host for services (default: 0.0.0.0)
-  BACKEND_<SERVICE>_HOST   Override bind host for a specific service
-  BACKEND_<SERVICE>_PORT   Override listen port for a specific service
-  BACKEND_<SERVICE>_ENV    Override env file for a specific service
+  BACKEND_PYTHON              Python interpreter to use (default: python)
+  BACKEND_BASE_ENV            Path to base .env file loaded for every service
+  BACKEND_HOST                Default bind host for services (default: 0.0.0.0)
+  BACKEND_<SERVICE>_HOST      Override bind host for a specific service
+  BACKEND_<SERVICE>_PORT      Override listen port for a specific service
+  BACKEND_<SERVICE>_ENV       Override env file for a specific service
+  BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
+  BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
 
 <SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
-RISK, STRATEGY, OPTIMIZER. Example: BACKEND_ACCOUNT_PORT=8200.
+RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS. Example: BACKEND_ACCOUNT_PORT=8200.
 USAGE
 }
 
@@ -65,6 +69,8 @@ SERVICE_ORDER=(
   risk
   strategy
   optimizer
+  ai_model_ops
+  news
 )
 
 PID_FILE="${project_root}/logs/backend.pids"
@@ -117,6 +123,8 @@ get_service_module() {
     risk) echo "src.risk_service.application:create_app" ;;
     strategy) echo "src.strategy_service.application:create_app" ;;
     optimizer) echo "src.optimizer_service.application:create_app" ;;
+    ai_model_ops) echo "src.ai_model_ops.main:create_app" ;;
+    news) echo "src.news_service.main:create_app" ;;
     *) return 1 ;;
   esac
 }
@@ -130,6 +138,8 @@ get_service_default_port() {
     risk) echo 8103 ;;
     strategy) echo 8104 ;;
     optimizer) echo 8105 ;;
+    ai_model_ops) echo 8106 ;;
+    news) echo 8107 ;;
     *) return 1 ;;
   esac
 }
@@ -143,6 +153,8 @@ get_service_display_name() {
     risk) echo "Risk Service" ;;
     strategy) echo "Strategy Service" ;;
     optimizer) echo "Optimizer Service" ;;
+    ai_model_ops) echo "AI Model Ops Service" ;;
+    news) echo "News Service" ;;
     *) echo "$1" ;;
   esac
 }
@@ -279,6 +291,25 @@ apply_env_files() {
     source "$service_env"
     set +a
   fi
+}
+
+apply_service_runtime_defaults() {
+  local key="$1"
+  case "$key" in
+    ai_model_ops)
+      if [ -z "${AI_MODEL_OPS_CONFIG:-}" ]; then
+        export AI_MODEL_OPS_CONFIG="${project_root}/config/ai_model_ops.yml"
+      fi
+      if [ -z "${AI_MODEL_OPS_INTEGRATION_CONFIG:-}" ]; then
+        export AI_MODEL_OPS_INTEGRATION_CONFIG="${project_root}/config/integration.yml"
+      fi
+      ;;
+    news)
+      if [ -z "${NEWS_SERVICE_CONFIG:-}" ]; then
+        export NEWS_SERVICE_CONFIG="${project_root}/config/news_service.yml"
+      fi
+      ;;
+  esac
 }
 
 get_service_port() {
@@ -570,6 +601,7 @@ run_service() {
     (
       set -euo pipefail
       apply_env_files "$env_file"
+      apply_service_runtime_defaults "$key"
       if command -v setsid >/dev/null 2>&1; then
         exec setsid "${uvicorn_cmd[@]}"
       else
@@ -583,6 +615,7 @@ run_service() {
     (
       set -euo pipefail
       apply_env_files "$env_file"
+      apply_service_runtime_defaults "$key"
       exec "${uvicorn_cmd[@]}"
     )
   fi
@@ -705,6 +738,12 @@ fi
 
 command="$(normalise_service_name "$command")"
 
+case "$command" in
+  news_service)
+    command="news"
+    ;;
+esac
+
 if [ "$command" = "stop" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
@@ -720,7 +759,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|account|orders|market_data|risk|strategy|optimizer)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -763,7 +802,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|account|orders|market_data|risk|strategy|optimizer)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
@@ -775,6 +814,9 @@ case "$command" in
     ;;
   strategy-service)
     run_service "strategy" foreground "$@"
+    ;;
+  ai-model-ops)
+    run_service "ai_model_ops" foreground "$@"
     ;;
   *)
     echo "Unknown command: $command" >&2
