@@ -177,4 +177,3 @@ class ScannerScheduler:
                 await result
             return
         self._logger.warning("Unsupported dispatcher type for scanner scheduler: %r", dispatcher)
-*** End Patch
