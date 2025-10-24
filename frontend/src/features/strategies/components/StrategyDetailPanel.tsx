@@ -51,6 +51,7 @@ import {
   formatStopPrice,
   RuntimeLogTone
 } from './runtimeMetrics';
+import { includesKeyword, KLINE_KEYWORDS } from './strategyKeywords';
 
 type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar' | 'children';
 
@@ -1614,10 +1615,7 @@ function StrategyDetailPanel({
   ]);
 
   const isKlineStrategy = useMemo(
-    () =>
-      normalizedRuntimeTemplate.includes('kline') ||
-      normalizedRuntimeTemplate.includes('candle') ||
-      normalizedRuntimeTemplate.includes('bar'),
+    () => includesKeyword(normalizedRuntimeTemplate, KLINE_KEYWORDS),
     [normalizedRuntimeTemplate]
   );
   const isScannerStrategy = useMemo(
