@@ -602,10 +602,26 @@ class OrderExecutionService:
                 )
             except (TypeError, ValueError):
                 existing_filled_value = None
+
+            merged_filled = updates.get("filled_quantity")
+            try:
+                merged_filled_value = (
+                    float(merged_filled) if merged_filled is not None else None
+                )
+            except (TypeError, ValueError):
+                merged_filled_value = None
+
+            candidate_filled = filled
             if existing_filled_value is not None and filled < existing_filled_value:
-                updates["filled_quantity"] = existing_filled_value
+                candidate_filled = existing_filled_value
+
+            if (
+                merged_filled_value is not None
+                and (candidate_filled is None or merged_filled_value > candidate_filled + 1e-9)
+            ):
+                updates["filled_quantity"] = merged_filled
             else:
-                updates["filled_quantity"] = filled
+                updates["filled_quantity"] = candidate_filled
         elif order.filled_quantity is not None:
             updates["filled_quantity"] = order.filled_quantity
 
@@ -617,13 +633,31 @@ class OrderExecutionService:
                 )
             except (TypeError, ValueError):
                 existing_remaining_value = None
+            merged_remaining = updates.get("remaining_quantity")
+            try:
+                merged_remaining_value = (
+                    float(merged_remaining) if merged_remaining is not None else None
+                )
+            except (TypeError, ValueError):
+                merged_remaining_value = None
+
+            candidate_remaining = remaining
             if (
                 existing_remaining_value is not None
                 and remaining > existing_remaining_value
             ):
-                updates["remaining_quantity"] = existing_remaining_value
+                candidate_remaining = existing_remaining_value
+
+            if (
+                merged_remaining_value is not None
+                and (
+                    candidate_remaining is None
+                    or merged_remaining_value < candidate_remaining - 1e-9
+                )
+            ):
+                updates["remaining_quantity"] = merged_remaining
             else:
-                updates["remaining_quantity"] = remaining
+                updates["remaining_quantity"] = candidate_remaining
         elif order.remaining_quantity is not None:
             updates["remaining_quantity"] = order.remaining_quantity
         if avg_fill_price is not None:
@@ -877,7 +911,9 @@ class OrderExecutionService:
             updates["status"] = new_status
             status_changed = new_status != order.status
 
-        event_time_raw = update.event_time or datetime.now(timezone.utc)
+        arrival_time = datetime.now(timezone.utc)
+
+        event_time_raw = update.event_time or arrival_time
         if event_time_raw.tzinfo is None:
             event_time = event_time_raw.replace(tzinfo=timezone.utc)
         else:
@@ -887,10 +923,10 @@ class OrderExecutionService:
         last_marker = self._last_trade_event.get(order_pk) if order_pk is not None else None
         out_of_order = False
         if order_pk is not None:
-            if last_marker is not None and event_time < last_marker:
+            if last_marker is not None and arrival_time < last_marker:
                 out_of_order = True
             else:
-                self._last_trade_event[order_pk] = event_time
+                self._last_trade_event[order_pk] = arrival_time
 
         def _coerce_float(value: Any) -> float | None:
             try:
