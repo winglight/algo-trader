@@ -944,6 +944,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 subscription_id=self.interval,
                 symbol=self.symbol or None,
             )
+            telemetry.set_initial_status(
+                self._telemetry_strategy_id(),
+                reason="Awaiting first candle/bar data",
+                cause="Awaiting first candle/bar data",
+                data_label="Candle",
+                stale_template="No candle/bar data received for {seconds} seconds",
+            )
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to start telemetry session")
 

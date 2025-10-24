@@ -43,6 +43,7 @@ class _Session:
     subscription_id: str | None
     symbol: str | None
     start_time: datetime
+    data_label: str = "DOM"
     active: bool = True
     last_dom_at: datetime | None = None
     processed_count: int = 0
@@ -53,6 +54,10 @@ class _Session:
     status_cause: str | None = None
     status_cause_code: str | None = None
     status_cause_at: datetime | None = None
+    initial_status_reason: str = "Awaiting first DOM snapshot"
+    initial_status_cause: str = "Awaiting first DOM snapshot"
+    initial_status_code: str = "awaiting_data"
+    stale_status_template: str = "No {data_label} data received for {seconds} seconds"
     stop_loss_enabled: bool = False
     stop_loss_price: float | None = None
     take_profit_enabled: bool = False
@@ -158,6 +163,10 @@ class DomRuntimeTelemetryService:
         self._stale_after = stale_after
         self._max_logs = max_logs
         self._sessions: MutableMapping[StrategyIdentifier, _Session] = {}
+        self._default_data_label = "DOM"
+        self._default_initial_status = "Awaiting first DOM snapshot"
+        self._default_stale_template = "No {data_label} data received for {seconds} seconds"
+        self._default_initial_code = "awaiting_data"
 
     @staticmethod
     def _default_clock() -> datetime:
@@ -188,15 +197,20 @@ class DomRuntimeTelemetryService:
             subscription_id=subscription_id,
             symbol=symbol,
             start_time=now,
-            status_reason="Awaiting first DOM snapshot",
-            status_cause="Awaiting first DOM snapshot",
-            status_cause_code="awaiting_data",
+            data_label=self._default_data_label,
+            status_reason=self._default_initial_status,
+            status_cause=self._default_initial_status,
+            status_cause_code=self._default_initial_code,
             status_cause_at=now,
+            initial_status_reason=self._default_initial_status,
+            initial_status_cause=self._default_initial_status,
+            initial_status_code=self._default_initial_code,
+            stale_status_template=self._default_stale_template,
         )
         self._sessions[key] = session
         self.log_event(
             key,
-            "DOM telemetry session started",
+            f"{session.data_label} telemetry session started",
             level="INFO",
             tone="neutral",
         )
@@ -207,7 +221,8 @@ class DomRuntimeTelemetryService:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         session.active = False
-        session.status_reason = reason or "DOM telemetry session stopped"
+        stop_reason = reason or f"{session.data_label} telemetry session stopped"
+        session.status_reason = stop_reason
         self.log_event(
             key,
             session.status_reason,
@@ -469,14 +484,17 @@ class DomRuntimeTelemetryService:
             return (
                 False,
                 True,
-                "Awaiting first DOM snapshot",
-                "Awaiting first DOM snapshot",
-                "awaiting_data",
+                session.initial_status_reason,
+                session.initial_status_cause,
+                session.initial_status_code,
             )
         delta = now - session.last_dom_at
         if delta > self._stale_after:
             seconds = round(delta.total_seconds(), 1)
-            message = f"No DOM data received for {seconds} seconds"
+            message = session.stale_status_template.format(
+                seconds=seconds,
+                data_label=session.data_label,
+            )
             return (
                 False,
                 True,
@@ -485,6 +503,62 @@ class DomRuntimeTelemetryService:
                 "stale_data",
             )
         return True, False, None, None, None
+
+    def set_initial_status(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        reason: str | None = None,
+        cause: str | None = None,
+        code: str | None = None,
+        stale_template: str | None = None,
+        data_label: str | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        previous_label = session.data_label
+        if reason is not None:
+            session.initial_status_reason = reason
+        if cause is not None:
+            session.initial_status_cause = cause
+        elif reason is not None:
+            session.initial_status_cause = reason
+        if code is not None:
+            session.initial_status_code = code
+        if stale_template is not None:
+            session.stale_status_template = stale_template
+        if data_label is not None:
+            session.data_label = data_label
+        if data_label is not None and data_label != previous_label:
+            self._update_session_label_logs(session, previous_label)
+        if session.last_dom_at is None:
+            ts = (
+                self._normalise_timestamp(timestamp)
+                if timestamp is not None
+                else self._now()
+            )
+            self._set_status_cause(
+                session,
+                session.initial_status_cause,
+                session.initial_status_code,
+                ts,
+            )
+            session.status_reason = session.initial_status_reason
+
+    def _update_session_label_logs(
+        self, session: _Session, previous_label: str
+    ) -> None:
+        old_start = f"{previous_label} telemetry session started"
+        new_start = f"{session.data_label} telemetry session started"
+        for entry in session._logs:
+            if entry.message == old_start:
+                entry.message = new_start
+        old_stop = f"{previous_label} telemetry session stopped"
+        new_stop = f"{session.data_label} telemetry session stopped"
+        for entry in session._logs:
+            if entry.message == old_stop:
+                entry.message = new_stop
 
     # Convenience for tests to clear sessions
     def reset(self) -> None:
