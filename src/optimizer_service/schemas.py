@@ -26,6 +26,12 @@ from .report_utils import (
     normalise_top_combinations,
 )
 
+PLAN_REPORT_SCHEMA_VERSION = "optimizer-plan-report.v2"
+PLAN_REPORT_COMPATIBILITY: Mapping[str, Any] = {
+    "minimum_client_version": "2024.05",
+    "notes": "Responses always include 'top_combinations' and 'combinations_uri' fields.",
+}
+
 __all__ = [
     "StrategyGenerationPayload",
     "StrategyGenerationResponse",
@@ -44,6 +50,8 @@ __all__ = [
     "OptimizerPlanReportModel",
     "OptimizerPlanReportListResponse",
     "OptimizerPlanRunResponse",
+    "PLAN_REPORT_SCHEMA_VERSION",
+    "PLAN_REPORT_COMPATIBILITY",
     "PlanCombinationEntry",
     "PlanCombinationListResponse",
     "OptimizerParameterSpaceModel",
@@ -140,8 +148,10 @@ def _normalise_report_payload(value: Any) -> dict[str, Any] | None:
         payload["horizons"] = horizons
 
     combinations_uri = ensure_uri(value.get("combinations_uri"))
-    if combinations_uri:
-        payload["combinations_uri"] = combinations_uri
+    payload["combinations_uri"] = combinations_uri
+
+    payload["schema_version"] = PLAN_REPORT_SCHEMA_VERSION
+    payload["compatibility"] = dict(PLAN_REPORT_COMPATIBILITY)
 
     fail_reasons = normalise_fail_reasons(value.get("fail_reasons"))
     if not fail_reasons and summary:
@@ -648,6 +658,21 @@ class OptimizerPlanDataRangeResponse(BaseModel):
     end_date: str | None
 
 
+def _build_report_meta(
+    *, service_version: str | None = None, top_limit: int | None = None
+) -> Mapping[str, Any]:
+    meta: dict[str, Any] = {"schema_version": PLAN_REPORT_SCHEMA_VERSION}
+    if service_version:
+        meta["service_version"] = service_version
+    if top_limit is not None:
+        try:
+            meta["top_combination_limit"] = int(top_limit)
+        except (TypeError, ValueError):
+            pass
+    meta["compatibility"] = dict(PLAN_REPORT_COMPATIBILITY)
+    return meta
+
+
 class OptimizerPlanReportModel(BaseModel):
     task_id: str
     state: str
@@ -658,9 +683,16 @@ class OptimizerPlanReportModel(BaseModel):
     runtime: Mapping[str, Any] | None = None
     message: str | None = None
     chunks: OptimizerChunkStateModel | None = None
+    meta: Mapping[str, Any] = Field(default_factory=dict)
 
     @classmethod
-    def from_domain(cls, report: OptimizerPlanReport) -> "OptimizerPlanReportModel":
+    def from_domain(
+        cls,
+        report: OptimizerPlanReport,
+        *,
+        service_version: str | None = None,
+        top_limit: int | None = None,
+    ) -> "OptimizerPlanReportModel":
         raw_report_payload = dict(report.report) if report.report else None
         runtime_payload = dict(report.runtime) if report.runtime else None
 
@@ -708,6 +740,9 @@ class OptimizerPlanReportModel(BaseModel):
             runtime=runtime_payload,
             message=report.message,
             chunks=chunk_state,
+            meta=_build_report_meta(
+                service_version=service_version, top_limit=top_limit
+            ),
         )
 
 
