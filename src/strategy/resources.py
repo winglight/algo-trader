@@ -813,6 +813,79 @@ class StrategyServiceResources:
                 runner.news_signal_provider
             )
 
+    def _resolve_market_data_endpoint_details(
+        self,
+    ) -> tuple[str | None, Callable[[], Awaitable[str | None]] | None]:
+        endpoint = self.shared_dependencies.get("market_data_service_endpoint")
+        if endpoint is None:
+            endpoint = self.shared_dependencies.get("market_data_endpoint")
+
+        base_url: str | None = None
+        resolver: Callable[[], Awaitable[str | None]] | None = None
+        if endpoint is not None:
+            current_attr = getattr(endpoint, "current", None)
+            if callable(current_attr):
+                try:
+                    current_value = current_attr()
+                except TypeError:
+                    current_value = None
+                if isinstance(current_value, str):
+                    candidate = current_value.strip()
+                    if candidate:
+                        base_url = candidate
+            resolve_attr = getattr(endpoint, "resolve", None)
+            if callable(resolve_attr):
+                resolver = resolve_attr  # type: ignore[assignment]
+
+        return base_url, resolver
+
+    def _ensure_market_data_bootstrapper(
+        self, settings: "StrategyServiceSettings | None"
+    ) -> None:
+        if self.redis_manager is None or not is_unified_mode():
+            return
+
+        bootstrapper = self.market_data_bootstrapper
+        coordinator = self.subscription_coordinator
+        endpoint_base_url, endpoint_resolver = self._resolve_market_data_endpoint_details()
+
+        configured_base_url: str | None = None
+        timeout: Any | None = None
+        if settings is not None:
+            raw_base_url = getattr(settings, "market_data_rest_base_url", None)
+            if isinstance(raw_base_url, str):
+                text = raw_base_url.strip()
+                if text:
+                    configured_base_url = text
+            timeout = getattr(settings, "market_data_rest_timeout", None)
+
+        base_url = endpoint_base_url or configured_base_url
+        if not base_url:
+            return
+
+        if bootstrapper is not None:
+            if endpoint_resolver is not None:
+                setter = getattr(bootstrapper, "set_base_url_resolver", None)
+                if callable(setter):
+                    try:
+                        setter(endpoint_resolver)
+                    except Exception:  # pragma: no cover - defensive bridge
+                        LOGGER.debug(
+                            "Failed to update market data bootstrapper resolver",
+                            exc_info=True,
+                        )
+            if coordinator is None:
+                self.set_market_data_dependencies(bootstrapper=bootstrapper)
+            return
+
+        effective_timeout = timeout if timeout is not None else 20.0
+        bootstrapper = MarketDataSubscriptionBootstrapper(
+            base_url,
+            timeout=effective_timeout,
+            base_url_resolver=endpoint_resolver,
+        )
+        self.set_market_data_dependencies(bootstrapper=bootstrapper)
+
     def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
         if settings is not None:
             self._settings = settings
@@ -862,15 +935,18 @@ class StrategyServiceResources:
                 self.market_data_throttles = throttles
             else:
                 self.market_data_throttles = {}
-        if self.market_data_bootstrapper is not None:
-            self.shared_dependencies.setdefault(
-                "market_data_bootstrapper", self.market_data_bootstrapper
-            )
         self.shared_dependencies.setdefault("service_monitor", self.monitor)
 
         active_settings = settings or self._settings
         if active_settings is not None:
             self._ensure_predictive_runner(active_settings)
+
+        self._ensure_market_data_bootstrapper(active_settings)
+
+        if self.market_data_bootstrapper is not None:
+            self.shared_dependencies.setdefault(
+                "market_data_bootstrapper", self.market_data_bootstrapper
+            )
 
         session_factory = None
         if self.repository is not None:
