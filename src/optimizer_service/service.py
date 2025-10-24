@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from queue_manager.queue import QueueMessage, TaskQueue
 from queue_manager.worker import QueueWorker
+from . import combinations_store
 from .config import OptimizerServiceSettings
 from .execution import BacktestExecutionBackend
 from .models import (
@@ -175,6 +176,8 @@ class _ChunkAccumulator:
     count: int = 0
     results: dict[int, OptimizerJobResult] = field(default_factory=dict)
     combination_uris: dict[int, str] = field(default_factory=dict)
+    plan_id: str | None = None
+    task_id: str | None = None
 
     def record(self, index: int, result: OptimizerJobResult) -> None:
         self.results[index] = result
@@ -1003,7 +1006,24 @@ class OptimizerService:
             samples,
             statistics,
         ) = self._summarize_chunk_results(accumulator)
-        combinations_uri = next((uri for uri in combination_uris if uri), None)
+        plan_id = accumulator.plan_id
+        task_identifier = accumulator.task_id or best.id or best.legacy_job_id
+        merged_uri: str | None = None
+        if plan_id and task_identifier:
+            try:
+                merged_uri = combinations_store.merge_task_combination_chunks(
+                    plan_id,
+                    task_identifier,
+                )
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to merge combination chunks for plan %s task %s",
+                    plan_id,
+                    task_identifier,
+                )
+        combinations_uri = merged_uri or next((uri for uri in combination_uris if uri), None)
+        if merged_uri:
+            combination_uris = [merged_uri]
         completed_at = max(result.completed_at for result in ordered)
         if statistics and "statistics" not in summary:
             summary["statistics"] = dict(statistics)
@@ -1104,6 +1124,10 @@ class OptimizerService:
         task: OptimizerTaskDefinition | None = None,
     ) -> tuple[str, Mapping[str, Any], float, bool]:
         job_key, accumulator = self._ensure_chunk_accumulator(job_id, record)
+        if record.plan_id:
+            accumulator.plan_id = record.plan_id
+        if job_key:
+            accumulator.task_id = str(job_key)
         chunk_total = chunk_count or 0
         if chunk_total <= 0:
             metadata_chunks = record.metadata.get("_chunks") if isinstance(
