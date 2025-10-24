@@ -58,22 +58,30 @@ _INDEX_FUTURE_DEFAULT_EXCHANGES: dict[str, str] = {
     "MES": "CME",
     "NQ": "CME",
     "MNQ": "CME",
-    "YM": "ECBOT",
-    "MYM": "ECBOT",
+    "YM": "CBOT",
+    "MYM": "CBOT",
     "RTY": "CME",
     "M2K": "CME",
 }
 
 _INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
-    "SMART": None,
-    "CME": "CME",
-    "CBOT": "ECBOT",
-    "NYBOT": None,
-    "ICE": None,
-    "ICEUS": None,
+    "SMART": "CME",
+    "NYBOT": "CME",
+    "ICE": "CME",
+    "ICEUS": "CME",
 }
 
 _INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_SYMBOLS, key=len, reverse=True))
+
+_FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "GLOBEX": ("GLOBEX", "CME"),
+    "CME": ("CME", "GLOBEX"),
+    "ECBOT": ("ECBOT", "CBOT"),
+    "CBOT": ("CBOT", "ECBOT"),
+    "NYBOT": ("NYBOT", "CME", "ICEUS", "ICE"),
+    "ICEUS": ("ICEUS", "CME", "NYBOT"),
+    "ICE": ("ICE", "CME", "NYBOT"),
+}
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
 
@@ -270,34 +278,78 @@ def _index_future_root(symbol: str) -> str | None:
 
 
 def _build_contract_qualification_candidates(contract: Contract) -> list[Contract]:
-    candidates: list[Contract] = [contract]
+    candidates: list[Contract] = []
+    seen: set[tuple[Any, ...]] = set()
+
+    def add_candidate(candidate: Contract) -> None:
+        key = (
+            _string_upper(getattr(candidate, "exchange", None)),
+            getattr(candidate, "primaryExchange", None),
+            getattr(candidate, "lastTradeDateOrContractMonth", None),
+            getattr(candidate, "localSymbol", None),
+            getattr(candidate, "tradingClass", None),
+        )
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(candidate)
+
+    def add_variations(base: Contract) -> None:
+        add_candidate(base)
+
+        expiry = getattr(base, "lastTradeDateOrContractMonth", None)
+        truncated_expiry = None
+        if isinstance(expiry, str) and expiry.isdigit() and len(expiry) > 6:
+            truncated_expiry = expiry[:6]
+            if truncated_expiry != expiry:
+                truncated = copy.copy(base)
+                truncated.lastTradeDateOrContractMonth = truncated_expiry
+                add_candidate(truncated)
+        else:
+            truncated_expiry = expiry
+
+        local_symbol = getattr(base, "localSymbol", None)
+        trading_class = getattr(base, "tradingClass", None)
+        sec_symbol = _string_upper(getattr(base, "symbol", None)) or ""
+        needs_relaxed = bool(local_symbol) or bool(trading_class)
+        if needs_relaxed:
+            relaxed = copy.copy(base)
+            if truncated_expiry is not None:
+                relaxed.lastTradeDateOrContractMonth = truncated_expiry
+            relaxed.localSymbol = ""  # type: ignore[attr-defined]
+            if sec_symbol:
+                relaxed.tradingClass = sec_symbol  # type: ignore[attr-defined]
+            add_candidate(relaxed)
+
+    add_variations(contract)
+
     sec_type = _string_upper(getattr(contract, "secType", None))
     if sec_type != "FUT":
         return candidates
 
-    base_symbol = _string_upper(getattr(contract, "symbol", None)) or ""
-    expiry = getattr(contract, "lastTradeDateOrContractMonth", None)
-    truncated_expiry: str | None = None
-    if isinstance(expiry, str) and expiry.isdigit() and len(expiry) > 6:
-        truncated_expiry = expiry[:6]
-        if truncated_expiry != expiry:
-            fallback = copy.copy(contract)
-            fallback.lastTradeDateOrContractMonth = truncated_expiry
-            candidates.append(fallback)
+    exchange = _string_upper(getattr(contract, "exchange", None))
+    fallbacks = _FUTURE_EXCHANGE_FALLBACKS.get(exchange or "", ())
+    if not fallbacks:
+        root = _index_future_root(_string_upper(getattr(contract, "symbol", None)) or "")
+        default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root or "", "")
+        if default_exchange and default_exchange != exchange:
+            fallbacks = (default_exchange,)
 
-    # Relax the local symbol/trading class if qualification still fails so IB can
-    # infer the correct identifiers.
-    local_symbol = getattr(contract, "localSymbol", None)
-    trading_class = getattr(contract, "tradingClass", None)
-    needs_relaxed = bool(local_symbol) or bool(trading_class)
-    if needs_relaxed:
-        relaxed = copy.copy(contract)
-        if truncated_expiry is not None:
-            relaxed.lastTradeDateOrContractMonth = truncated_expiry
-        relaxed.localSymbol = ""  # type: ignore[attr-defined]
-        if base_symbol:
-            relaxed.tradingClass = base_symbol  # type: ignore[attr-defined]
-        candidates.append(relaxed)
+    for alt_exchange in fallbacks:
+        alt_exchange_upper = _string_upper(alt_exchange)
+        if not alt_exchange_upper or alt_exchange_upper == exchange:
+            continue
+        variant = copy.copy(contract)
+        variant.exchange = alt_exchange_upper
+        primary_exchange = getattr(contract, "exchange", None)
+        existing_primary = getattr(contract, "primaryExchange", None)
+        if (
+            primary_exchange
+            and _string_upper(primary_exchange) != alt_exchange_upper
+            and not existing_primary
+        ):
+            variant.primaryExchange = primary_exchange  # type: ignore[attr-defined]
+        add_variations(variant)
 
     return candidates
 
