@@ -1,0 +1,288 @@
+"""Redis-backed implementation of the unified data source manager."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import logging
+import threading
+from typing import Any, Awaitable, Callable, Mapping, Sequence
+from uuid import uuid4
+
+from . import (
+    BusSubscriptionToken,
+    DataSourceError,
+    DataSourceManagerProtocol,
+    DataSubscriptionRequest,
+    DataSubscriptionToken,
+    EventBusProtocol,
+    EventEnvelope,
+)
+from ..redis_client.manager import RedisClientManager
+from ..redis_client.pubsub import PubSubChannel
+from ..server.market_data import (
+    MarketDataBarPayload,
+    MarketDataRangeResponse,
+    MarketDataServiceClient,
+    MarketDataServiceUnavailable,
+)
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _to_timestamp_ns(value: Any) -> int | None:
+    """Normalise *value* to a nanosecond timestamp when possible."""
+
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return int(float(value) * 1_000_000_000)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    else:
+        moment = moment.astimezone(timezone.utc)
+    return int(moment.timestamp() * 1_000_000_000)
+
+
+def _extract_timestamp_ns(payload: Mapping[str, Any]) -> int | None:
+    """Attempt to extract a timestamp from *payload* in nanoseconds."""
+
+    candidates: list[Any] = []
+    for key in ("ts_ns", "timestamp", "ts", "time"):
+        if key in payload:
+            candidates.append(payload.get(key))
+    bar_payload = payload.get("bar")
+    if isinstance(bar_payload, Mapping):
+        for key in ("timestamp", "end", "start"):
+            if key in bar_payload:
+                candidates.append(bar_payload.get(key))
+    for candidate in candidates:
+        ns_value = _to_timestamp_ns(candidate)
+        if ns_value is not None:
+            return ns_value
+    return None
+
+
+class _RedisEventBus(EventBusProtocol):
+    """Event bus implementation backed by Redis pub/sub."""
+
+    def __init__(self, pubsub: PubSubChannel) -> None:
+        self._pubsub = pubsub
+        self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._stopping = False
+
+    def subscribe(
+        self, pattern: str, callback: Callable[[EventEnvelope], Any]
+    ) -> BusSubscriptionToken:
+        identifier = uuid4().hex
+        loop = self._ensure_loop()
+        future = asyncio.run_coroutine_threadsafe(
+            self._start_listener(identifier, pattern, callback), loop
+        )
+        future.result()
+        return BusSubscriptionToken(topic=pattern, identifier=identifier)
+
+    def unsubscribe(self, token: BusSubscriptionToken) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+
+        def _cancel() -> None:
+            task = self._tasks.pop(token.identifier, None)
+            if task is not None:
+                task.cancel()
+
+        loop.call_soon_threadsafe(_cancel)
+
+    async def _start_listener(
+        self,
+        identifier: str,
+        pattern: str,
+        callback: Callable[[EventEnvelope], Any],
+    ) -> None:
+        async def _runner() -> None:
+            try:
+                stream = await self._pubsub.listen(pattern)
+                async for message in stream:
+                    if not isinstance(message, Mapping):
+                        continue
+                    symbol = message.get("symbol")
+                    ts_ns = _extract_timestamp_ns(message)
+                    envelope = EventEnvelope(
+                        topic=pattern,
+                        symbol=str(symbol).strip().upper() if symbol else None,
+                        payload=message,
+                        ts_ns=ts_ns,
+                    )
+                    try:
+                        callback(envelope)
+                    except Exception:  # pragma: no cover - defensive callback guard
+                        LOGGER.exception(
+                            "Event bus callback failed for pattern %s", pattern
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover - defensive runtime guard
+                LOGGER.exception("Redis event bus listener crashed for %s", pattern)
+
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(_runner())
+        self._tasks[identifier] = task
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._loop is not None:
+                return self._loop
+
+            loop = asyncio.new_event_loop()
+
+            def _run() -> None:
+                asyncio.set_event_loop(loop)
+                try:
+                    loop.run_forever()
+                finally:
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(
+                            asyncio.gather(*pending, return_exceptions=True)
+                        )
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                    loop.close()
+
+            thread = threading.Thread(target=_run, name="redis-event-bus", daemon=True)
+            thread.start()
+            self._loop = loop
+            self._thread = thread
+            return loop
+
+    def close(self) -> None:
+        loop = None
+        thread = None
+        with self._lock:
+            loop = self._loop
+            thread = self._thread
+            self._loop = None
+            self._thread = None
+        if loop is None:
+            return
+
+        def _shutdown() -> None:
+            for task in list(self._tasks.values()):
+                task.cancel()
+            self._tasks.clear()
+            loop.stop()
+
+        loop.call_soon_threadsafe(_shutdown)
+        if thread is not None:
+            thread.join(timeout=5.0)
+
+
+class RedisDataLayerManager(DataSourceManagerProtocol):
+    """Redis-backed unified data source manager implementation."""
+
+    def __init__(
+        self,
+        redis_manager: RedisClientManager,
+        *,
+        market_data_client: MarketDataServiceClient,
+        pubsub: PubSubChannel | None = None,
+    ) -> None:
+        self._redis_manager = redis_manager
+        self._client = market_data_client
+        self._pubsub = pubsub or PubSubChannel(redis_manager)
+        self.event_bus = _RedisEventBus(self._pubsub)
+        self._subscriptions: dict[str, DataSubscriptionRequest] = {}
+        self._subscriptions_lock = asyncio.Lock()
+
+    async def history(
+        self, request: DataSubscriptionRequest
+    ) -> Sequence[Mapping[str, Any]]:
+        interval = request.interval or (request.options or {}).get("interval")
+        if not interval:
+            raise DataSourceError("Historical requests require an interval")
+        try:
+            response = await self._client.fetch_historical(
+                symbol=request.symbol,
+                timeframe=str(interval),
+            )
+        except MarketDataServiceUnavailable as exc:
+            raise DataSourceError("Market data service unavailable") from exc
+        except Exception as exc:  # pragma: no cover - defensive guard
+            raise DataSourceError("Failed to load historical market data") from exc
+        if not isinstance(response, MarketDataRangeResponse):
+            return []
+        symbol = (response.symbol or request.symbol or "").upper()
+        history: list[Mapping[str, Any]] = []
+        for item in response.items:
+            if not isinstance(item, MarketDataBarPayload):
+                continue
+            payload = {
+                "symbol": symbol,
+                "interval": str(interval),
+                "start": item.timestamp.isoformat(),
+                "open": item.open,
+                "high": item.high,
+                "low": item.low,
+                "close": item.close,
+                "volume": item.volume or 0.0,
+                "is_closed": True,
+            }
+            history.append(payload)
+        return history
+
+    async def subscribe(
+        self, request: DataSubscriptionRequest
+    ) -> DataSubscriptionToken:
+        identifier = uuid4().hex
+        token = DataSubscriptionToken(
+            channel=request.channel,
+            symbol=request.symbol,
+            identifier=identifier,
+            options=request.options,
+        )
+        async with self._subscriptions_lock:
+            self._subscriptions[identifier] = request
+        return token
+
+    async def unsubscribe(self, token: DataSubscriptionToken) -> None:
+        async with self._subscriptions_lock:
+            self._subscriptions.pop(token.identifier, None)
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        """Proxy resolver updates to the underlying market data client."""
+
+        try:
+            self._client.set_base_url_resolver(resolver)
+        except Exception:  # pragma: no cover - defensive guard
+            LOGGER.debug("Failed to set base URL resolver on market data client")
+
+    async def aclose(self) -> None:
+        """Close managed resources."""
+
+        await self._client.aclose()
+        self.event_bus.close()
+
