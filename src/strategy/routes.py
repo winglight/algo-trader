@@ -14,7 +14,7 @@ from types import ModuleType
 from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
 from .runtime import DomRuntimeTelemetryService
@@ -29,6 +29,10 @@ from .repository import (
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources
+from .scanner.controller import ChildStrategyController
+from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
+from .scanner.models import ScannerSelection, ScannerSubscriptionSpec
+from .types import normalize_strategy_identifier
 from ..risk.strategy_manager import StrategyRiskConfig
 from ..server.market_data import (
     MarketDataServiceResponseError,
@@ -381,6 +385,150 @@ class StrategyRiskSettingsPayload(BaseModel):
         return StrategyRiskSettingsModel(strategy_ref_id=identifier, **payload)
 
 
+class ScannerChildSelectionPayload(BaseModel):
+    """Payload describing a scanner selection used to spawn a child strategy."""
+
+    model_config = ConfigDict(extra="allow")
+
+    symbol: str = Field(..., description="Symbol selected by the scanner")
+    rank: int = Field(..., ge=0, description="Rank assigned by the scanner feed")
+    score: float | None = Field(
+        None, description="Optional score returned by the scanner feed"
+    )
+    contract_id: int | None = Field(
+        None, description="Optional contract identifier returned by the scanner"
+    )
+    details: dict[str, Any] | None = Field(
+        default=None,
+        description="Additional metadata associated with the selection",
+    )
+
+    def to_selection(self) -> ScannerSelection:
+        symbol = (self.symbol or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol must be provided for scanner selections")
+        details = dict(self.details or {})
+        extra = getattr(self, "model_extra", None) or {}
+        for key, value in extra.items():
+            details[key] = value
+        return ScannerSelection(
+            symbol=symbol,
+            rank=int(self.rank),
+            score=self.score,
+            contract_id=self.contract_id,
+            details=details,
+        )
+
+
+class ScannerChildrenUpdatePayload(BaseModel):
+    """Payload accepted when synchronising scanner child strategies."""
+
+    selections: list[ScannerChildSelectionPayload] = Field(
+        default_factory=list,
+        description="Ordered collection of selections to activate",
+    )
+    metadata: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional metadata applied to the parent hierarchy entry",
+    )
+
+
+class ScannerChildStatusPayload(BaseModel):
+    """Representation of a scanner-managed child strategy."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    key: str = Field(..., description="Runtime key used to identify the child strategy")
+    strategy_id: str | None = Field(
+        None, description="Normalised strategy identifier used for metrics aggregation"
+    )
+    parent_key: str | None = Field(
+        None, description="Identifier of the parent strategy within the hierarchy"
+    )
+    parent_id: str | None = Field(
+        None, description="Normalised identifier of the parent strategy"
+    )
+    symbol: str | None = Field(
+        None, description="Symbol associated with the child strategy"
+    )
+    name: str | None = Field(
+        None, description="Runtime name reported by the child strategy"
+    )
+    title: str | None = Field(
+        None, description="Optional descriptive title for the child strategy"
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Additional metadata captured for the child",
+    )
+    metrics_owner_id: str | None = Field(
+        None, description="Identifier used when aggregating metrics for the child"
+    )
+    status: dict[str, Any] | None = Field(
+        default=None, description="Runtime status flags for the child strategy"
+    )
+
+
+class ScannerChildrenResponse(BaseModel):
+    """Envelope returned when listing scanner child strategies."""
+
+    strategy_id: int = Field(..., description="Identifier of the parent strategy")
+    name: str | None = Field(
+        None, description="Runtime name of the parent strategy"
+    )
+    parent: dict[str, Any] | None = Field(
+        default=None,
+        description="Metadata describing the parent strategy",
+    )
+    refreshed_at: str = Field(
+        ..., description="Timestamp when the response payload was generated"
+    )
+    children: list[ScannerChildStatusPayload] = Field(
+        default_factory=list,
+        description="Current set of active child strategies",
+    )
+    total: int = Field(0, description="Total number of tracked child strategies")
+
+
+class ScannerSummaryResponse(BaseModel):
+    """Response payload exposing the latest scanner execution snapshot."""
+
+    strategy_id: int = Field(..., description="Identifier of the parent strategy")
+    name: str | None = Field(
+        None, description="Runtime name of the parent strategy"
+    )
+    refreshed_at: str | None = Field(
+        None, description="Timestamp of the latest scanner snapshot"
+    )
+    scanner: dict[str, Any] | None = Field(
+        default=None,
+        description="Latest scanner execution metadata returned by the runtime",
+    )
+
+
+class ScannerProfileUpdatePayload(BaseModel):
+    """Payload accepted when updating a scanner subscription profile."""
+
+    model_config = ConfigDict(extra="allow")
+
+    instrument: str | None = Field(
+        default=None, description="Instrument type requested from the scanner"
+    )
+    location_code: str | None = Field(
+        default=None, description="Scanner location code to query"
+    )
+    scan_code: str | None = Field(
+        default=None, description="Scanner query code to execute"
+    )
+    number_of_rows: int | None = Field(
+        default=None,
+        ge=1,
+        description="Maximum number of rows to request from the scanner",
+    )
+    filters: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional filter overrides applied to the scanner request",
+    )
 def _isoformat(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -451,6 +599,157 @@ def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
         }
     )
     return payload
+
+
+def _parent_candidate_keys(
+    record: StrategyRecord, strategy: BaseStrategy | None
+) -> list[Any]:
+    candidates: list[Any] = []
+    if strategy is not None:
+        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+        if identifier is not None:
+            candidates.append(identifier)
+        name = getattr(strategy, "name", None)
+        if isinstance(name, str) and name:
+            candidates.append(name)
+    identifier = normalize_strategy_identifier(record.id)
+    if identifier is not None:
+        candidates.append(identifier)
+    if record.name:
+        candidates.append(record.name)
+    return [candidate for candidate in candidates if candidate not in (None, "")]
+
+
+def _resolve_children_for_parent(
+    hierarchy: StrategyHierarchy,
+    record: StrategyRecord,
+    strategy: BaseStrategy | None,
+) -> tuple[Any | None, tuple[StrategyOwnerContext, ...]]:
+    candidates = _parent_candidate_keys(record, strategy)
+    if not candidates:
+        return None, ()
+    for candidate in candidates:
+        contexts = hierarchy.children_of(candidate)
+        if contexts:
+            return candidate, contexts
+    return candidates[0], ()
+
+
+def _parent_metadata(
+    hierarchy: StrategyHierarchy | None, parent_key: Any
+) -> dict[str, Any]:
+    if hierarchy is None or parent_key is None:
+        return {}
+    try:
+        context = hierarchy.resolve_owner(parent_key)
+    except Exception:  # pragma: no cover - defensive lookup
+        context = None
+    if context is None:
+        return {}
+    metadata = _as_serializable_mapping(context.metadata)
+    return metadata or {}
+
+
+def _build_parent_payload(
+    record: StrategyRecord,
+    strategy: BaseStrategy | None,
+    parent_key: Any,
+    hierarchy: StrategyHierarchy | None,
+) -> dict[str, Any]:
+    identifier = None
+    if strategy is not None:
+        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+    if identifier is None:
+        identifier = normalize_strategy_identifier(record.id)
+    payload: dict[str, Any] = {
+        "id": identifier if identifier is not None else str(record.id),
+        "key": str(parent_key) if parent_key is not None else record.name,
+        "name": getattr(strategy, "name", record.name),
+        "title": getattr(strategy, "title", record.title if hasattr(record, "title") else record.name),
+        "strategy_type": getattr(strategy, "strategy_type", None) or record.strategy_type,
+    }
+    description = getattr(strategy, "description", None)
+    if not description:
+        description = record.description
+    if description:
+        payload["description"] = description
+    metadata = _parent_metadata(hierarchy, parent_key)
+    if metadata:
+        payload["metadata"] = metadata
+    return {key: value for key, value in payload.items() if value not in (None, "")}
+
+
+def _child_metadata(context: StrategyOwnerContext) -> dict[str, Any]:
+    metadata = _as_serializable_mapping(context.metadata)
+    return metadata or {}
+
+
+def _serialize_child_context(
+    context: StrategyOwnerContext, manager: StrategyManager
+) -> ScannerChildStatusPayload:
+    metadata = _child_metadata(context)
+    strategy_id = normalize_strategy_identifier(context.strategy_id)
+    parent_id = normalize_strategy_identifier(context.parent_id)
+    metrics_owner_id = normalize_strategy_identifier(context.metrics_owner_id)
+    status: dict[str, Any] | None = None
+    name: str | None = None
+    title: str | None = None
+    try:
+        strategy = manager.get(context.key)
+    except StrategyRegistrationError:
+        strategy = None
+    if strategy is not None:
+        name = getattr(strategy, "name", context.key)
+        title = getattr(strategy, "title", None)
+        status = {"active": bool(strategy.active), "enabled": bool(strategy.enabled)}
+        selection = getattr(strategy, "scanner_selection", None)
+        if isinstance(selection, Mapping):
+            metadata.setdefault("selection", dict(selection))
+        elif hasattr(selection, "serialize") and callable(selection.serialize):
+            try:
+                metadata.setdefault("selection", selection.serialize())
+            except Exception:  # pragma: no cover - defensive metadata copy
+                pass
+    else:
+        status = {"active": False, "enabled": False}
+    payload = {
+        "key": context.key,
+        "strategy_id": strategy_id,
+        "parent_key": context.parent_key,
+        "parent_id": parent_id,
+        "symbol": context.symbol,
+        "name": name,
+        "title": title,
+        "metadata": metadata,
+        "metrics_owner_id": metrics_owner_id,
+        "status": status,
+    }
+    return ScannerChildStatusPayload.model_validate(payload)
+
+
+def _build_children_response(
+    *,
+    manager: StrategyManager,
+    hierarchy: StrategyHierarchy,
+    performance: StrategyPerformanceService,
+    record: StrategyRecord,
+    strategy: BaseStrategy | None,
+) -> ScannerChildrenResponse:
+    parent_key, contexts = _resolve_children_for_parent(hierarchy, record, strategy)
+    children = [
+        _serialize_child_context(context, manager)
+        for context in contexts
+    ]
+    parent_payload = _build_parent_payload(record, strategy, parent_key, hierarchy)
+    refreshed_at = _current_time_iso(performance)
+    return ScannerChildrenResponse(
+        strategy_id=record.id,
+        name=record.name,
+        parent=parent_payload or None,
+        refreshed_at=refreshed_at,
+        children=children,
+        total=len(children),
+    )
 
 
 def _normalise_parameter_definitions(
@@ -633,6 +932,30 @@ def _get_manager(request: Request) -> StrategyManager:
     if manager is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy manager unavailable")
     return manager
+
+
+def _get_child_controller(
+    request: Request, *, required: bool = False
+) -> ChildStrategyController | Any | None:
+    controller = getattr(request.app.state, "child_strategy_controller", None)
+    if controller is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Child strategy controller unavailable",
+        )
+    return controller
+
+
+def _get_hierarchy(
+    request: Request, *, required: bool = False
+) -> StrategyHierarchy | None:
+    hierarchy = getattr(request.app.state, "strategy_hierarchy", None)
+    if hierarchy is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Strategy hierarchy unavailable",
+        )
+    return hierarchy
 
 
 def _get_registry(request: Request) -> StrategyRegistry:
@@ -1152,6 +1475,9 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         "trigger_count": config_model.trigger_count,
         "last_triggered_at": _isoformat(config_model.last_triggered_at),
     }
+    scanner_snapshot = runtime_payload.get("scanner")
+    if isinstance(scanner_snapshot, Mapping):
+        runtime_detail["scanner"] = dict(scanner_snapshot)
 
     return {
         "strategy": _describe_runtime_strategy(strategy, runtime_name, record.id),
@@ -1542,6 +1868,215 @@ async def update_strategy_summary(
             "message": f"Summary metadata updated for strategy '{runtime_name}' (in-memory only)",
             "summary": summary_payload,
         }
+
+
+@router.get(
+    "/{strategy_id:int}/children",
+    response_model=ScannerChildrenResponse,
+    summary="List scanner child strategies",
+)
+async def get_scanner_children(strategy_id: int, request: Request) -> ScannerChildrenResponse:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    hierarchy = _get_hierarchy(request, required=True)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    try:
+        strategy = manager.get(record.name)
+    except StrategyRegistrationError:
+        strategy = None
+
+    return _build_children_response(
+        manager=manager,
+        hierarchy=hierarchy,
+        performance=performance,
+        record=record,
+        strategy=strategy,
+    )
+
+
+@router.post(
+    "/{strategy_id:int}/children",
+    response_model=ScannerChildrenResponse,
+    summary="Synchronise scanner child strategies",
+)
+async def sync_scanner_children(
+    strategy_id: int,
+    request: Request,
+    payload: ScannerChildrenUpdatePayload,
+) -> ScannerChildrenResponse:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    controller = _get_child_controller(request, required=True)
+    hierarchy = _get_hierarchy(request, required=True)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    try:
+        strategy = manager.get(record.name)
+    except StrategyRegistrationError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if not hasattr(strategy, "scanner_spec"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="Strategy does not expose scanner functionality",
+        )
+
+    handler = getattr(controller, "sync_children", None)
+    if handler is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Child strategy controller does not support synchronisation",
+        )
+
+    selections: list[ScannerSelection] = []
+    for selection_payload in payload.selections:
+        try:
+            selections.append(selection_payload.to_selection())
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
+    metadata = dict(payload.metadata or {})
+    try:
+        result = handler(strategy, selections, metadata=metadata)
+    except TypeError:
+        result = handler(strategy, selections)
+    except Exception as exc:  # pragma: no cover - defensive bridge
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    if inspect.isawaitable(result):
+        await result
+
+    return _build_children_response(
+        manager=manager,
+        hierarchy=hierarchy,
+        performance=performance,
+        record=record,
+        strategy=strategy,
+    )
+
+
+@router.get(
+    "/{strategy_id:int}/scanner/summary",
+    response_model=ScannerSummaryResponse,
+    summary="Fetch latest scanner run summary",
+)
+async def get_scanner_summary(
+    strategy_id: int, request: Request
+) -> ScannerSummaryResponse:
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    snapshot = await performance.get_runtime_snapshot(record.id)
+    if snapshot is None:
+        snapshot = await performance.refresh_runtime_snapshot(record.id)
+
+    scanner_state = None
+    refreshed_at = None
+    if isinstance(snapshot, Mapping):
+        scanner_section = snapshot.get("scanner")
+        if isinstance(scanner_section, Mapping):
+            scanner_state = dict(scanner_section)
+        refreshed_at = snapshot.get("refreshed_at")
+    if not isinstance(refreshed_at, str):
+        refreshed_at = _current_time_iso(performance)
+
+    return ScannerSummaryResponse(
+        strategy_id=record.id,
+        name=record.name,
+        refreshed_at=refreshed_at,
+        scanner=scanner_state,
+    )
+
+
+@router.patch(
+    "/{strategy_id:int}/scanner/profile",
+    summary="Update scanner subscription profile",
+)
+async def update_scanner_profile(
+    strategy_id: int, request: Request, payload: ScannerProfileUpdatePayload
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    try:
+        strategy = manager.get(record.name)
+    except StrategyRegistrationError:
+        strategy = None
+
+    base_profile: dict[str, Any] = {}
+    if record.scanner_profile:
+        base_profile = dict(record.scanner_profile)
+    else:
+        spec_candidate = getattr(strategy, "scanner_spec", None)
+        if isinstance(spec_candidate, ScannerSubscriptionSpec):
+            base_profile = spec_candidate.to_ib_payload()
+        elif isinstance(spec_candidate, Mapping):
+            base_profile = dict(spec_candidate)
+        elif hasattr(spec_candidate, "to_ib_payload") and callable(
+            getattr(spec_candidate, "to_ib_payload")
+        ):
+            try:
+                base_profile = dict(spec_candidate.to_ib_payload())
+            except Exception:  # pragma: no cover - defensive profile extraction
+                base_profile = {}
+
+    updates = payload.model_dump(exclude_unset=True)
+    extra_updates = getattr(payload, "model_extra", None) or {}
+    for key, value in extra_updates.items():
+        updates.setdefault(key, value)
+    filters_update = updates.pop("filters", None)
+    for key in list(updates.keys()):
+        if updates[key] is None:
+            updates.pop(key, None)
+    base_profile.update(updates)
+    if filters_update is not None:
+        if not isinstance(filters_update, Mapping):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="filters must be provided as a mapping",
+            )
+        filters = dict(base_profile.get("filters") or {})
+        filters.update(dict(filters_update))
+        base_profile["filters"] = filters
+
+    try:
+        subscription = ScannerSubscriptionSpec.from_mapping(base_profile)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    profile_payload = subscription.to_ib_payload()
+
+    if strategy is not None:
+        try:
+            setattr(strategy, "scanner_spec", subscription)
+        except Exception:  # pragma: no cover - defensive bridge
+            LOGGER.debug(
+                "Failed to apply updated scanner profile to runtime strategy",
+                exc_info=True,
+            )
+
+    updated_record = record
+    if repository is not None:
+        config = record.to_config()
+        config.scanner_profile = profile_payload
+        updated_record = await repository.save(config)
+
+    response: dict[str, Any] = {
+        "message": f"Scanner profile updated for strategy '{record.name}'",
+        "profile": profile_payload,
+    }
+    if repository is not None:
+        response["config"] = _serialize_strategy_config(updated_record.to_config())
+    return response
 
 
 @router.get("/{strategy_id:int}/runtime", summary="Fetch strategy runtime snapshot")

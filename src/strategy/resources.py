@@ -6,11 +6,12 @@ import asyncio
 import importlib
 import importlib.util
 import inspect
-import re
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
@@ -28,6 +29,7 @@ from .performance_repository import (
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
 from .registry import StrategyConfigModel, StrategyRegistry
+from .scanner.events import ScannerEventPublisher
 from .repository import (
     StrategyRepository,
     StrategyRiskSettingsRecord,
@@ -35,7 +37,6 @@ from .repository import (
 )
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
-from .templates import DomMomentumStrategy, MeanReversionStrategy
 from .orders_client import AsyncOrdersClient, OrderSubmissionRequest, StrategyOrderExecutor
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
@@ -492,6 +493,7 @@ class StrategyServiceResources:
     scanner_scheduler: Any | None = None
     child_strategy_controller: Any | None = None
     strategy_hierarchy: Any | None = None
+    scanner_event_publisher: ScannerEventPublisher | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -648,11 +650,6 @@ class StrategyServiceResources:
             self.runner_factory = lambda manager: StrategyRunner(
                 manager, order_handler=handler
             )
-        for template in (DomMomentumStrategy, MeanReversionStrategy):
-            try:
-                self.registry.register(template)
-            except StrategyRegistrationError:  # pragma: no cover - already registered
-                continue
         self.refresh_templates()
         self._ensure_dom_service()
         active_settings = settings or self._settings
@@ -759,12 +756,13 @@ class StrategyServiceResources:
                 self.child_strategy_controller = controller
         if self.child_strategy_controller is not None:
             updates.setdefault("child_controller", self.child_strategy_controller)
+        if self.scanner_event_publisher is not None:
+            updates.setdefault("scanner_event_publisher", self.scanner_event_publisher)
 
         if updates:
             self.shared_dependencies.update(updates)
 
-    def _resolve_template_alias(self, template: type[BaseStrategy]) -> str | None:
-        name = getattr(template, "__name__", "")
+    def _normalise_identifier(self, name: str) -> str | None:
         if not name:
             return None
         alias = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
@@ -774,6 +772,17 @@ class StrategyServiceResources:
         alias = re.sub(r"__+", "_", alias)
         cleaned = alias.lower().strip("_")
         return cleaned or None
+
+    def _resolve_template_alias(self, template: type[BaseStrategy]) -> str | None:
+        name = getattr(template, "__name__", "")
+        return self._normalise_identifier(name)
+
+    def _resolve_module_identifier(self, template: type[BaseStrategy]) -> str | None:
+        try:
+            file_path = Path(inspect.getfile(template))
+        except (TypeError, OSError):
+            return None
+        return self._normalise_identifier(file_path.stem)
 
     def _resolve_scanner_class(self, module_name: str, class_name: str) -> type[Any] | None:
         try:
@@ -913,12 +922,31 @@ class StrategyServiceResources:
             "hierarchy": self.strategy_hierarchy,
             "risk_manager": self.risk_manager,
             "logger": LOGGER.getChild("scanner.controller"),
+            "event_publisher": self.scanner_event_publisher,
         }
         controller = self._instantiate_scanner_component(cls, candidates)
         if controller is None:
             fallback_candidates = dict(candidates)
             fallback_candidates.pop("strategy_runner", None)
             controller = self._instantiate_scanner_component(cls, fallback_candidates)
+        if controller is not None and self.scanner_event_publisher is not None:
+            setter = getattr(controller, "set_event_publisher", None)
+            if callable(setter):
+                try:
+                    setter(self.scanner_event_publisher)
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.debug(
+                        "Child controller rejected event publisher assignment",
+                        exc_info=True,
+                    )
+            elif hasattr(controller, "event_publisher"):
+                try:
+                    setattr(controller, "event_publisher", self.scanner_event_publisher)
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.debug(
+                        "Failed to set event_publisher attribute on child controller",
+                        exc_info=True,
+                    )
         return controller
 
     def _build_strategy_hierarchy(self) -> Any | None:
@@ -1238,32 +1266,37 @@ class StrategyServiceResources:
             self._settings = settings
 
         package = getattr(settings, "strategy_package", "src.strategies")
+        resolved_templates: dict[str, type[BaseStrategy]] = {}
         for template in discover_strategy_templates(package):
-            try:
-                self.registry.register(template)
-            except StrategyRegistrationError:
-                alias_identifier = self._resolve_template_alias(template)
-                if not alias_identifier:
-                    continue
-                if alias_identifier in getattr(self.registry, "_templates", {}):
-                    continue
-                alias_cls = type(
-                    f"{template.__name__}Alias",
-                    (template,),
-                    {"strategy_type": alias_identifier},
-                )
-                try:
-                    self.registry.register(alias_cls)
-                except StrategyRegistrationError:
-                    continue
-                except Exception as exc:  # pragma: no cover - defensive logging
-                    LOGGER.exception(
-                        "Failed to register strategy template alias %s: %s",
-                        alias_identifier,
-                        exc,
+            identifier = getattr(template, "strategy_type", None)
+            if not identifier:
+                continue
+            target_identifier = identifier
+            if target_identifier in resolved_templates:
+                fallback_identifier = self._resolve_module_identifier(template)
+                if not fallback_identifier:
+                    LOGGER.warning(
+                        "Skipping strategy template %s; identifier '%s' already registered",
+                        getattr(template, "__name__", repr(template)),
+                        identifier,
                     )
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.exception("Failed to register strategy template %s: %s", template, exc)
+                    continue
+                if fallback_identifier in resolved_templates:
+                    LOGGER.warning(
+                        "Strategy template %s fallback identifier '%s' collides; skipping",
+                        getattr(template, "__name__", repr(template)),
+                        fallback_identifier,
+                    )
+                    continue
+                target_identifier = fallback_identifier
+            resolved_templates[target_identifier] = template
+
+        try:
+            self.registry.reset(resolved_templates)
+        except StrategyRegistrationError as exc:
+            LOGGER.warning("Failed to reset strategy registry: %s", exc)
+        except Exception as exc:  # pragma: no cover - defensive logging
+            LOGGER.exception("Unexpected error while resetting strategy registry: %s", exc)
 
     async def _default_order_handler(
         self, strategy, orders: list[Mapping[str, Any]]

@@ -1,18 +1,8 @@
-"""Application factory for running the AI Model Ops API standalone."""
+"""Compatibility module exposing the AI Model Ops application factory."""
 
 from __future__ import annotations
 
-from fastapi import FastAPI
-
-from .api import router
-
-
-def create_app() -> FastAPI:
-    """Create a FastAPI application with the AI Model Ops router mounted."""
-
-    app = FastAPI(title="AI Model Ops", version="0.1.0")
-    app.include_router(router)
-    return app
+from .application import create_app
 
 
 app = create_app()

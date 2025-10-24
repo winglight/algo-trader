@@ -407,21 +407,35 @@ class IBAsyncClient:
                     }
                 )
 
-            update_event = getattr(subscription, "updateEvent", None)
+            pnl_event = getattr(ib, "pnlEvent", None)
             remove_callback: Callable[[], Any] | None = None
-            if update_event is not None:
+            if pnl_event is not None:
+                expected_account = cancel_account or ""
+                expected_model = model_code or ""
+
+                def _listener(pnl_obj: Any) -> None:
+                    if future.done():
+                        return
+                    account_value = getattr(pnl_obj, "account", None) or ""
+                    if account_value != expected_account:
+                        return
+                    model_value = getattr(pnl_obj, "modelCode", None) or ""
+                    if model_code is not None and model_value != expected_model:
+                        return
+                    _resolve(pnl_obj)
+
                 try:
-                    update_event += _resolve
+                    pnl_event += _listener  # type: ignore[operator]
 
                     def _remove() -> None:
                         try:
-                            update_event -= _resolve
+                            pnl_event -= _listener  # type: ignore[operator]
                         except Exception:  # pragma: no cover - cleanup failure
                             LOGGER.debug("Failed to remove PnL update handler", exc_info=True)
 
                     remove_callback = _remove
                 except Exception:  # pragma: no cover - event subscription failure
-                    LOGGER.exception("Failed to register PnL update handler")
+                    LOGGER.exception("Failed to register pnlEvent handler")
                     remove_callback = None
 
             try:

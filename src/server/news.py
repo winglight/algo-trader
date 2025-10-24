@@ -1,0 +1,369 @@
+"""Async client wrappers for the news sentiment service gateway."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+__all__ = [
+    "NewsQueryParams",
+    "NewsArticle",
+    "NewsQueryResponse",
+    "SentimentSignal",
+    "RecentSignalsResponse",
+    "PredictionItem",
+    "PredictionRequestPayload",
+    "PredictionResponsePayload",
+    "TrainNewsModelRequest",
+    "TrainJobAcceptedResponse",
+    "ModelMetadata",
+    "NewsOverviewResponse",
+    "NewsServiceClient",
+    "NewsServiceError",
+    "NewsServiceResponseError",
+    "NewsServiceUnavailable",
+]
+
+
+class NewsQueryParams(BaseModel):
+    """Query string parameters accepted by the news listing endpoint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str | None = None
+    limit: int | None = Field(default=None, ge=1)
+
+    def to_params(self) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if self.symbol:
+            params["symbol"] = self.symbol
+        if self.limit is not None:
+            params["limit"] = str(self.limit)
+        return params
+
+
+class NewsArticle(BaseModel):
+    """Representation of a news article entry."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    source: str | None = None
+    title: str
+    summary: str | None = None
+    symbols: Sequence[str] = Field(default_factory=list)
+    sentiment: float = 0.0
+    published_at: str = Field(alias="published_at")
+
+
+class NewsQueryResponse(BaseModel):
+    """Response returned when listing news articles."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: Sequence[NewsArticle] = Field(default_factory=list)
+    total: int = 0
+
+
+class SentimentSignal(BaseModel):
+    """Representation of a published sentiment signal."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    probability: float = 0.0
+    rating: int = 0
+    symbols: Sequence[str] = Field(default_factory=list)
+    model_version: str = Field(alias="model_version")
+    created_at: str = Field(alias="created_at")
+    published_at: str | None = Field(default=None, alias="published_at")
+    text: str | None = None
+
+
+class RecentSignalsResponse(BaseModel):
+    """Response returned when fetching recent sentiment signals."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    signals: Sequence[SentimentSignal] = Field(default_factory=list)
+
+
+class PredictionItem(BaseModel):
+    """Single item included in a batch prediction request."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    text: str
+    symbols: Sequence[str] = Field(default_factory=list)
+    published_at: str | None = Field(default=None, alias="published_at")
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+class PredictionRequestPayload(BaseModel):
+    """Payload submitted to generate sentiment predictions."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    items: Sequence[PredictionItem] = Field(default_factory=list)
+    model_version: str | None = Field(default=None, alias="model_version")
+    publish: bool = True
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        payload["items"] = [item.to_payload() for item in self.items]
+        return payload
+
+
+class PredictionResponsePayload(BaseModel):
+    """Response returned after running sentiment inference."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    model_version: str = Field(alias="model_version")
+    signals: Sequence[SentimentSignal] = Field(default_factory=list)
+
+
+class TrainNewsModelRequest(BaseModel):
+    """Request payload when submitting a news model training job."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    dataset: str
+    notes: str | None = None
+    hyperparameters: Mapping[str, Any] | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
+class TrainJobAcceptedResponse(BaseModel):
+    """Response returned after accepting a training job."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    job_id: str = Field(alias="job_id")
+    status: str = Field(default="accepted")
+
+
+class ModelMetadata(BaseModel):
+    """Metadata describing a news model version."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    version: str
+    registered_at: str = Field(alias="registered_at")
+    description: str | None = None
+    metrics: Mapping[str, float] = Field(default_factory=dict)
+
+
+class SymbolHeatEntry(BaseModel):
+    """Aggregated statistics for a symbol."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    symbol: str
+    articles: int = 0
+    avg_sentiment: float = Field(default=0.0, alias="avg_sentiment")
+
+
+class NewsHeadlineSummary(BaseModel):
+    """Summary describing a notable news headline."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    title: str
+    sentiment: float
+    published_at: str = Field(alias="published_at")
+    source: str | None = None
+    symbols: Sequence[str] = Field(default_factory=list)
+
+
+class SentimentSignalSummary(BaseModel):
+    """Lightweight representation of a news sentiment signal."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    probability: float
+    rating: int
+    symbols: Sequence[str] = Field(default_factory=list)
+    model_version: str = Field(alias="model_version")
+    created_at: str = Field(alias="created_at")
+
+
+class NewsOverviewResponse(BaseModel):
+    """Aggregated overview returned by the news service."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    active_model: ModelMetadata | None = Field(default=None, alias="active_model")
+    symbol_heat: Sequence[SymbolHeatEntry] = Field(
+        default_factory=list, alias="symbol_heat"
+    )
+    top_headlines: Sequence[NewsHeadlineSummary] = Field(
+        default_factory=list, alias="top_headlines"
+    )
+    recent_signals: Sequence[SentimentSignalSummary] = Field(
+        default_factory=list, alias="recent_signals"
+    )
+    pending_training_jobs: int = Field(
+        default=0, alias="pending_training_jobs"
+    )
+
+
+class NewsServiceError(RuntimeError):
+    """Base exception raised when the news service proxy fails."""
+
+
+@dataclass(slots=True)
+class NewsServiceResponseError(NewsServiceError):
+    """Raised when the downstream news service returns an error response."""
+
+    status_code: int
+    detail: str | None = None
+
+    def __str__(self) -> str:  # pragma: no cover - formatting helper
+        message = self.detail or "News service returned an error"
+        return f"{message} (status={self.status_code})"
+
+
+class NewsServiceUnavailable(NewsServiceError):
+    """Raised when the news service cannot be reached."""
+
+
+class NewsServiceClient:
+    """HTTP client wrapper communicating with the news sentiment service."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def list_news(self, params: NewsQueryParams) -> NewsQueryResponse:
+        response = await self._request(
+            "GET", "/news-service/news", params=params.to_params()
+        )
+        return NewsQueryResponse.model_validate(response)
+
+    async def list_recent_signals(
+        self, *, limit: int | None = None
+    ) -> RecentSignalsResponse:
+        query: dict[str, Any] = {}
+        if limit is not None:
+            query["limit"] = str(limit)
+        response = await self._request(
+            "GET", "/news-service/news/signals", params=query or None
+        )
+        return RecentSignalsResponse.model_validate(response)
+
+    async def submit_training_job(
+        self, payload: TrainNewsModelRequest
+    ) -> TrainJobAcceptedResponse:
+        response = await self._request(
+            "POST",
+            "/news-service/news/train_jobs",
+            json=payload.to_payload(),
+            expected_status={202, 200},
+        )
+        return TrainJobAcceptedResponse.model_validate(response)
+
+    async def predict(
+        self, payload: PredictionRequestPayload
+    ) -> PredictionResponsePayload:
+        response = await self._request(
+            "POST", "/news-service/news/predict", json=payload.to_payload()
+        )
+        return PredictionResponsePayload.model_validate(response)
+
+    async def get_model_metadata(self, version: str) -> ModelMetadata:
+        response = await self._request(
+            "GET", f"/news-service/news/models/{version}"
+        )
+        return ModelMetadata.model_validate(response)
+
+    async def activate_model(self, version: str) -> ModelMetadata:
+        response = await self._request(
+            "POST",
+            f"/news-service/news/models/{version}/activate",
+            expected_status={200, 202},
+        )
+        return ModelMetadata.model_validate(response)
+
+    async def get_overview(self) -> NewsOverviewResponse:
+        response = await self._request("GET", "/news-service/news/overview")
+        return NewsOverviewResponse.model_validate(response)
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+        expected_status: set[int] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json)
+        except httpx.RequestError as exc:  # pragma: no cover - network errors
+            raise NewsServiceUnavailable("News service request failed") from exc
+
+        allowed = expected_status or {200}
+        if response.status_code not in allowed and response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise NewsServiceResponseError(response.status_code, detail)
+
+        if response.status_code in {204}:
+            return {}
+
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise NewsServiceResponseError(
+                response.status_code,
+                "News service returned invalid JSON",
+            ) from exc
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None
