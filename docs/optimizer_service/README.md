@@ -19,7 +19,7 @@ validate the deployment quickly:
   response schema identifier (`optimizer-plan-report.v2`).
 
 The banner appears in the application logs during startup and on `stderr` when
-running `python -m src.optimizer_service.cli --dom-coverage …`, making it easy
+running `PYTHONPATH=src python -m optimizer_service.cli --dom-coverage …`, making it easy
 for both service operators and data consumers to inspect the runtime profile.
 
 ## Configuration highlights and recommended values
@@ -51,3 +51,33 @@ of combinations exposed over the API and CLI.
 
 Clients pinned to older schemas can check the `meta.schema_version` or
 `report.compatibility` values to decide whether they need to upgrade.
+
+## Local validation matrix
+
+The following combinations cover the most common configuration questions when
+operating the CLI locally. Each scenario records the environment overrides and
+the expected banner to confirm that scheduling knobs are wired correctly.
+
+| Scenario | Overrides | Expected banner summary |
+| -------- | --------- | ----------------------- |
+| Baseline sanity check | _(none)_ | `backend=synchronous`, `workers=3`, `gpu=disabled`, estimated batch `<=128`, Top-N `50`.【e7f71d†L3-L6】 |
+| GPU toggle smoke test | `OPTIMIZER_ENABLE_GPU=1` | Same as baseline but with `gpu=enabled` to verify GPU mode is advertised in the banner.【4404e6†L3-L6】 |
+| Memory/batch throttling | `OPTIMIZER_VECTOR_BATCH_TARGET_MEMORY_MB=256`, `OPTIMIZER_CHUNK_MAX_COMBINATIONS=64`, `OPTIMIZER_VECTOR_BATCH_MAX_COMBINATIONS=32` | Banner reports a `<=32` batch cap and a reduced Top-N limit of `32`, confirming both constraints are enforced.【3fbd3e†L3-L6】 |
+| Threaded backend with unbounded vector batches | `OPTIMIZER_EXECUTION_BACKEND=thread`, `OPTIMIZER_EXECUTION_MAX_WORKERS=6`, `OPTIMIZER_VECTOR_BATCH_MAX_COMBINATIONS=none` | Banner switches to `backend=thread`, raises worker count to `6`, and marks `vector_max=unbounded` with the batch estimator capped by `chunk_max=200`.【cf1e07†L3-L6】 |
+
+Record the outcome of these runs whenever deployment parameters change so that
+future adjustments (e.g. raising the worker pool size) have a baseline for
+comparison.
+
+### CLI usage example
+
+Run the following command from the repository root to inspect DOM coverage and
+emit the diagnostics banner:
+
+```bash
+PYTHONPATH=src python -m optimizer_service.cli --dom-coverage --dom-limit 0
+```
+
+The command prints the runtime banner to `stderr` followed by the JSON coverage
+payload on `stdout`. With no DOM snapshots on disk the coverage payload is an
+empty list, matching the examples captured above.【e7f71d†L3-L6】
