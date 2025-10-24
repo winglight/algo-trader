@@ -17,6 +17,14 @@ from .models import (
 )
 from .plan_store import OptimizerPlan, OptimizerPlanReport
 from .chunk_utils import normalise_chunk_payload
+from .report_utils import (
+    TOP_COMBINATION_LIMIT,
+    ensure_uri,
+    normalise_fail_reasons,
+    normalise_mapping,
+    normalise_summary,
+    normalise_top_combinations,
+)
 
 __all__ = [
     "StrategyGenerationPayload",
@@ -86,6 +94,64 @@ def _load_chunk_state(value: Any) -> "OptimizerChunkStateModel | None":
     if payload is None:
         return None
     return OptimizerChunkStateModel.model_validate(payload)
+
+
+def _normalise_report_payload(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+
+    summary = normalise_summary(value.get("summary"))
+    details = normalise_summary(value.get("details"))
+    horizons = normalise_mapping(value.get("horizons"))
+
+    top_candidates: Any = value.get("top_combinations")
+    if top_candidates is None:
+        top_candidates = summary.get("top_combinations")
+    if top_candidates is None:
+        top_candidates = value.get("results")
+    if top_candidates is None:
+        top_candidates = value.get("combinations")
+
+    top_combinations = normalise_top_combinations(
+        top_candidates, limit=TOP_COMBINATION_LIMIT
+    )
+
+    summary.pop("top_combinations", None)
+    if details is not None:
+        details.pop("top_combinations", None)
+
+    payload: dict[str, Any] = {}
+    if summary:
+        payload["summary"] = summary
+
+    if top_combinations:
+        payload["top_combinations"] = top_combinations
+        payload["results"] = list(top_combinations)
+    else:
+        payload["top_combinations"] = []
+        payload["results"] = []
+
+    best_parameters = normalise_mapping(value.get("best_parameters"))
+    payload["best_parameters"] = best_parameters
+
+    if details:
+        payload["details"] = details
+    if horizons:
+        payload["horizons"] = horizons
+
+    combinations_uri = ensure_uri(value.get("combinations_uri"))
+    if combinations_uri:
+        payload["combinations_uri"] = combinations_uri
+
+    fail_reasons = normalise_fail_reasons(value.get("fail_reasons"))
+    if not fail_reasons and summary:
+        fail_reasons = normalise_fail_reasons(summary.pop("fail_reasons", None))
+    if not fail_reasons and details:
+        fail_reasons = normalise_fail_reasons(details.pop("fail_reasons", None))
+    if fail_reasons:
+        payload["fail_reasons"] = fail_reasons
+
+    return payload
 
 
 class OptimizerChunkResultModel(BaseModel):
@@ -595,29 +661,42 @@ class OptimizerPlanReportModel(BaseModel):
 
     @classmethod
     def from_domain(cls, report: OptimizerPlanReport) -> "OptimizerPlanReportModel":
-        report_payload = dict(report.report) if report.report else None
+        raw_report_payload = dict(report.report) if report.report else None
         runtime_payload = dict(report.runtime) if report.runtime else None
 
         chunk_state = None
         if runtime_payload and "chunks" in runtime_payload:
             chunk_state = _load_chunk_state(runtime_payload.get("chunks"))
-        if chunk_state is None and report_payload and "chunks" in report_payload:
-            chunk_state = _load_chunk_state(report_payload.get("chunks"))
+        if chunk_state is None and raw_report_payload and "chunks" in raw_report_payload:
+            chunk_state = _load_chunk_state(raw_report_payload.get("chunks"))
         if chunk_state is not None:
             chunk_dump = chunk_state.model_dump(mode="json")
             if runtime_payload and "chunks" in runtime_payload:
                 runtime_payload["chunks"] = chunk_dump
-            if report_payload and "chunks" in report_payload:
-                report_payload["chunks"] = chunk_dump
+            if raw_report_payload and "chunks" in raw_report_payload:
+                raw_report_payload["chunks"] = chunk_dump
         else:
             if runtime_payload and "chunks" in runtime_payload:
                 normalised_runtime = normalise_chunk_payload(runtime_payload.get("chunks"))
                 if normalised_runtime is not None:
                     runtime_payload["chunks"] = normalised_runtime
-            if report_payload and "chunks" in report_payload:
-                normalised_report = normalise_chunk_payload(report_payload.get("chunks"))
+            if raw_report_payload and "chunks" in raw_report_payload:
+                normalised_report = normalise_chunk_payload(
+                    raw_report_payload.get("chunks")
+                )
                 if normalised_report is not None:
-                    report_payload["chunks"] = normalised_report
+                    raw_report_payload["chunks"] = normalised_report
+
+        report_payload = (
+            _normalise_report_payload(raw_report_payload)
+            if raw_report_payload
+            else None
+        )
+        if report_payload is not None:
+            if chunk_state is not None:
+                report_payload["chunks"] = chunk_state.model_dump(mode="json")
+            elif raw_report_payload and "chunks" in raw_report_payload:
+                report_payload["chunks"] = raw_report_payload["chunks"]
 
         return cls(
             task_id=report.task_id,
