@@ -430,11 +430,24 @@ class StrategyMarketDataCoordinator:
                 self._subscription_counts.pop(key, None)
                 self._strategy_targets.pop(strategy_id, None)
             else:
+                reason = "rejected"
+                if isinstance(result.error, MarketDataServiceUnavailable):
+                    reason = "unavailable"
+                elif result.error is not None:
+                    reason = "unexpected_error"
                 LOGGER.warning(
                     "Failed to release strategy market data for %s (%s): %s",
                     symbol,
                     timeframe,
                     result.error,
+                    extra={
+                        "event": "strategy.market_data.release_failure",
+                        "strategy_id": strategy_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "reason": reason,
+                        "attempts": result.attempts,
+                    },
                 )
                 self._subscription_counts[key] = 1
                 self._strategy_targets[strategy_id] = key
