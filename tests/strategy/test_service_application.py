@@ -1,10 +1,17 @@
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from src.data_layer import (
+    BusSubscriptionToken,
+    DataSubscriptionToken,
+    reset_data_source_manager,
+    set_data_source_manager,
+)
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings
 from src.server.market_data import (
@@ -16,8 +23,10 @@ from src.strategy.repository import (
     StrategyRecord,
     StrategyRiskSettingsRepository as BaseRiskRepository,
 )
+from src.strategy.registry import StrategyConfigModel
 from src.strategy_service.application import create_app
 from src.strategy.resources import StrategyServiceResources
+from src.strategies.candle import CandleSubscriptionStrategy
 
 
 class _StubPubSub:
@@ -360,6 +369,161 @@ async def test_restart_starts_persisted_dom_strategy(
         assert recorded_name == "Alpha"
         assert recorded_orders
         assert recorded_orders[0]["side"] == "BUY"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_unified_startup_preserves_unified_candle_subscription(
+    monkeypatch, caplog, strategy_settings_factory, anyio_backend
+) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Unified candle startup test requires asyncio backend")
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+    reset_data_source_manager()
+
+    class _StubEventBus:
+        def __init__(self) -> None:
+            self.subscriptions: list[str] = []
+
+        def subscribe(self, pattern: str, callback):  # noqa: D401 - simple stub
+            token = BusSubscriptionToken(
+                topic=pattern, identifier=f"token-{len(self.subscriptions)}"
+            )
+            self.subscriptions.append(pattern)
+            return token
+
+        def unsubscribe(self, token: BusSubscriptionToken) -> None:
+            self.subscriptions = [
+                pattern for pattern in self.subscriptions if pattern != token.topic
+            ]
+
+    class _StubUnifiedManager:
+        def __init__(self) -> None:
+            self.event_bus = _StubEventBus()
+            self.history_calls: list[object] = []
+            self.subscribe_requests: list[object] = []
+            self.unsubscribe_tokens: list[DataSubscriptionToken] = []
+            self.resolver = None
+
+        def set_base_url_resolver(self, resolver) -> None:  # noqa: D401 - simple stub
+            self.resolver = resolver
+
+        async def history(self, request):
+            self.history_calls.append(request)
+            return []
+
+        async def subscribe(self, request):
+            self.subscribe_requests.append(request)
+            return DataSubscriptionToken(
+                channel=getattr(request, "channel", "market.bar"),
+                symbol=getattr(request, "symbol", ""),
+                identifier=f"sub-{len(self.subscribe_requests)}",
+                options=getattr(request, "options", None),
+            )
+
+        async def unsubscribe(self, token: DataSubscriptionToken) -> None:
+            self.unsubscribe_tokens.append(token)
+
+    class _StubOrderExecutor:
+        def __init__(self) -> None:
+            self.orders: list[tuple[str, list[dict[str, object]]]] = []
+
+        async def handle_orders(self, strategy, orders) -> None:
+            payload = [dict(order) for order in orders]
+            self.orders.append((strategy.name, payload))
+
+    class _StubRepository:
+        session_factory = None
+
+        async def list(self) -> list[StrategyRecord]:
+            return []
+
+        async def get_record(self, key):  # noqa: ARG002
+            return None
+
+    class _StubRiskRepository:
+        session_factory = None
+
+        async def list(self):
+            return []
+
+    order_executor = _StubOrderExecutor()
+    stub_manager = _StubUnifiedManager()
+    repository = _StubRepository()
+    risk_repository = _StubRiskRepository()
+
+    resources = StrategyServiceResources(
+        repository=repository,
+        risk_repository=risk_repository,
+        order_executor=order_executor,
+    )
+
+    def _fake_ensure_manager(self, settings=None) -> None:  # noqa: D401 - simple stub
+        self.shared_dependencies["data_layer_manager"] = stub_manager
+        self.data_layer_manager = stub_manager
+        set_data_source_manager(stub_manager)
+
+    monkeypatch.setattr(
+        StrategyServiceResources,
+        "ensure_data_layer_manager",
+        _fake_ensure_manager,
+        raising=False,
+    )
+
+    async def _fake_load(self) -> list[str]:  # noqa: D401 - simple stub
+        strategy = CandleSubscriptionStrategy(
+            name="Unified Candle",
+            symbol="ES",
+            interval="1m",
+        )
+        self.manager.register(strategy, auto_start=False)
+        config = StrategyConfigModel(
+            id=1,
+            strategy_type="CandleSubscriptionStrategy",
+            title="Unified Candle",
+            description="Unified Candle",
+            enabled=True,
+            parameters={},
+            primary_symbol="ES",
+        )
+        self._strategy_configs[strategy.name] = config
+        self._record_strategy_identity(strategy.name, config.id)
+        return [strategy.name]
+
+    monkeypatch.setattr(
+        StrategyServiceResources,
+        "load_persisted_strategies",
+        _fake_load,
+        raising=False,
+    )
+
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "publish_metric_events": False,
+            "service_registry_enabled": False,
+            "service_discovery_enabled": False,
+            "market_data_rest_base_url": "http://market-data",  # avoid resolver lookups
+        }
+    )
+    app = create_app(settings=settings, resources=resources)
+
+    caplog.set_level(logging.WARNING, logger="strategy.Unified Candle")
+
+    try:
+        async with app.router.lifespan_context(app):
+            manager = app.state.strategy_manager
+            strategy = manager.get("Unified Candle")
+            assert getattr(strategy, "_use_unified_data") is True
+            assert getattr(strategy, "_data_layer_subscription") is not None
+            assert stub_manager.subscribe_requests
+            warning_messages = [
+                message
+                for message in caplog.messages
+                if "Unified candle subscription" in message
+            ]
+            assert not warning_messages
+    finally:
+        reset_data_source_manager()
 
 
 def _install_resolver_stub(monkeypatch, config_map):
