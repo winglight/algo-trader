@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from urllib.parse import quote
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 StrategyIdentifier = int | str
 
@@ -166,7 +166,13 @@ class StrategyRecordPayload(BaseModel):
         None, description="Filesystem path of the strategy implementation",
     )
     enabled: bool = Field(..., description="Whether the strategy is enabled")
-    active: bool = Field(..., description="Whether the strategy is currently running")
+    active: bool = Field(
+        False,
+        description=(
+            "Whether the strategy is currently running. Defaults to ``False`` when "
+            "the upstream payload omits the field."
+        ),
+    )
     skip_weekends: bool | None = Field(
         None, description="Whether weekends are skipped by the schedule"
     )
@@ -178,6 +184,33 @@ class StrategyRecordPayload(BaseModel):
         default_factory=list,
         description="Editable parameter descriptions with current values",
     )
+
+    @field_validator("parameters", mode="before")
+    @classmethod
+    def _coerce_parameters(
+        cls, value: Any
+    ) -> list[dict[str, Any]] | list[Mapping[str, Any]] | Any:
+        """Normalise parameter payloads returned by the downstream service.
+
+        Historical versions of the strategy service returned parameter data as a
+        mapping of parameter name to value. Recent versions expose a list of
+        dictionaries containing metadata for each parameter. This validator
+        coerces the legacy mapping format into the list-based representation
+        expected by the rest of the application while remaining a no-op for the
+        modern payload structure.
+        """
+
+        if isinstance(value, Mapping):
+            normalised: list[dict[str, Any]] = []
+            for key, entry in value.items():
+                if isinstance(entry, Mapping):
+                    payload = dict(entry)
+                    payload.setdefault("name", key)
+                    normalised.append(payload)
+                    continue
+                normalised.append({"name": key, "value": entry})
+            return normalised
+        return value
 
 
 class StrategyListResponse(BaseModel):
