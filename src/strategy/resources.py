@@ -627,6 +627,7 @@ class StrategyServiceResources:
                 risk_evaluator=evaluator_callable,
                 metadata_provider=metadata_provider,
                 position_provider=position_provider,
+                strategy_hierarchy=self.strategy_hierarchy,
             )
         if (
             self.stop_handler is None
@@ -910,6 +911,7 @@ class StrategyServiceResources:
             "max_children": settings.scanner_defaults.max_children,
             "strategy_hierarchy": self.strategy_hierarchy,
             "hierarchy": self.strategy_hierarchy,
+            "risk_manager": self.risk_manager,
             "logger": LOGGER.getChild("scanner.controller"),
         }
         controller = self._instantiate_scanner_component(cls, candidates)
