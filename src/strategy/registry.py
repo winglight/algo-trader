@@ -98,11 +98,22 @@ class StrategyRegistry:
     def __init__(self) -> None:
         self._templates: Dict[str, Type[BaseStrategy]] = {}
 
-    def register(self, strategy_cls: Type[BaseStrategy]) -> None:
-        identifier = getattr(strategy_cls, "strategy_type", None) or strategy_cls.__name__
+    def register(
+        self, strategy_cls: Type[BaseStrategy], *, identifier: str | None = None
+    ) -> None:
+        identifier = identifier or getattr(strategy_cls, "strategy_type", None)
+        if not identifier:
+            identifier = strategy_cls.__name__
         if identifier in self._templates:
             raise StrategyRegistrationError(f"Strategy template '{identifier}' already registered")
         self._templates[identifier] = strategy_cls
+
+    def reset(self, templates: Mapping[str, Type[BaseStrategy]] | None = None) -> None:
+        self._templates.clear()
+        if not templates:
+            return
+        for identifier, strategy_cls in templates.items():
+            self.register(strategy_cls, identifier=identifier)
 
     def unregister(self, identifier: str) -> None:
         self._templates.pop(identifier, None)
