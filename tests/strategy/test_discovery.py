@@ -80,3 +80,31 @@ def test_refresh_templates_registers_generated_strategy(strategy_settings_factor
         assert result.strategy_type in identifiers
     finally:
         _cleanup_generated_strategy(result.file_path, result.module)
+
+
+def test_refresh_templates_is_idempotent(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+
+    initial_templates = resources.registry.list_templates()
+    initial_count = len(initial_templates)
+
+    resources.refresh_templates()
+    after_first = resources.registry.list_templates()
+    resources.refresh_templates()
+    after_second = resources.registry.list_templates()
+
+    assert len(after_first) == initial_count
+    assert len(after_second) == initial_count
+
+
+def test_refresh_templates_names_do_not_include_alias(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+
+    resources.refresh_templates()
+    names = [info.name for info in resources.registry.list_templates()]
+
+    assert all("Alias" not in name for name in names)
