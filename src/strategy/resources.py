@@ -6,11 +6,12 @@ import asyncio
 import importlib
 import importlib.util
 import inspect
-import re
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
@@ -757,8 +758,7 @@ class StrategyServiceResources:
         if updates:
             self.shared_dependencies.update(updates)
 
-    def _resolve_template_alias(self, template: type[BaseStrategy]) -> str | None:
-        name = getattr(template, "__name__", "")
+    def _normalise_identifier(self, name: str) -> str | None:
         if not name:
             return None
         alias = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
@@ -768,6 +768,17 @@ class StrategyServiceResources:
         alias = re.sub(r"__+", "_", alias)
         cleaned = alias.lower().strip("_")
         return cleaned or None
+
+    def _resolve_template_alias(self, template: type[BaseStrategy]) -> str | None:
+        name = getattr(template, "__name__", "")
+        return self._normalise_identifier(name)
+
+    def _resolve_module_identifier(self, template: type[BaseStrategy]) -> str | None:
+        try:
+            file_path = Path(inspect.getfile(template))
+        except (TypeError, OSError):
+            return None
+        return self._normalise_identifier(file_path.stem)
 
     def _resolve_scanner_class(self, module_name: str, class_name: str) -> type[Any] | None:
         try:
@@ -1232,32 +1243,37 @@ class StrategyServiceResources:
             self._settings = settings
 
         package = getattr(settings, "strategy_package", "src.strategies")
+        resolved_templates: dict[str, type[BaseStrategy]] = {}
         for template in discover_strategy_templates(package):
-            try:
-                self.registry.register(template)
-            except StrategyRegistrationError:
-                alias_identifier = self._resolve_template_alias(template)
-                if not alias_identifier:
-                    continue
-                if alias_identifier in getattr(self.registry, "_templates", {}):
-                    continue
-                alias_cls = type(
-                    f"{template.__name__}Alias",
-                    (template,),
-                    {"strategy_type": alias_identifier},
-                )
-                try:
-                    self.registry.register(alias_cls)
-                except StrategyRegistrationError:
-                    continue
-                except Exception as exc:  # pragma: no cover - defensive logging
-                    LOGGER.exception(
-                        "Failed to register strategy template alias %s: %s",
-                        alias_identifier,
-                        exc,
+            identifier = getattr(template, "strategy_type", None)
+            if not identifier:
+                continue
+            target_identifier = identifier
+            if target_identifier in resolved_templates:
+                fallback_identifier = self._resolve_module_identifier(template)
+                if not fallback_identifier:
+                    LOGGER.warning(
+                        "Skipping strategy template %s; identifier '%s' already registered",
+                        getattr(template, "__name__", repr(template)),
+                        identifier,
                     )
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.exception("Failed to register strategy template %s: %s", template, exc)
+                    continue
+                if fallback_identifier in resolved_templates:
+                    LOGGER.warning(
+                        "Strategy template %s fallback identifier '%s' collides; skipping",
+                        getattr(template, "__name__", repr(template)),
+                        fallback_identifier,
+                    )
+                    continue
+                target_identifier = fallback_identifier
+            resolved_templates[target_identifier] = template
+
+        try:
+            self.registry.reset(resolved_templates)
+        except StrategyRegistrationError as exc:
+            LOGGER.warning("Failed to reset strategy registry: %s", exc)
+        except Exception as exc:  # pragma: no cover - defensive logging
+            LOGGER.exception("Unexpected error while resetting strategy registry: %s", exc)
 
     async def _default_order_handler(
         self, strategy, orders: list[Mapping[str, Any]]
