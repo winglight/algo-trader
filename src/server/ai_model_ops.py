@@ -1,0 +1,448 @@
+"""Async client wrappers for the AI Model Ops gateway service."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+__all__ = [
+    "FusionConfigPayload",
+    "TrainingJobRequestPayload",
+    "OptimizeJobRequestPayload",
+    "JobAcceptedResponse",
+    "JobStatusResponse",
+    "ModelVersionSummary",
+    "ModelVersionListResponse",
+    "ActivateModelRequest",
+    "NewsModelRegistrationRequest",
+    "NewsModelRegistrationResponse",
+    "NewsModelSummary",
+    "NewsModelListResponse",
+    "AiModelOpsOverviewResponse",
+    "ModelOpsServiceClient",
+    "ModelOpsServiceError",
+    "ModelOpsServiceResponseError",
+    "ModelOpsServiceUnavailable",
+]
+
+
+class FusionConfigPayload(BaseModel):
+    """Configuration describing how news fusion should be applied."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    enable_news_features: bool = Field(False, alias="enable_news_features")
+    strategy: str | None = Field(
+        None, description="Optional fusion strategy identifier when supported."
+    )
+    confidence_threshold: float | None = Field(
+        None, alias="confidence_threshold", description="Confidence threshold override"
+    )
+    news_weight: float | None = Field(
+        None, alias="news_weight", description="Relative contribution of news features"
+    )
+    weights: Mapping[str, float] | None = Field(
+        default=None, description="Optional weight mapping used for individual signals"
+    )
+    news_model_version: str | None = Field(
+        default=None,
+        alias="news_model_version",
+        serialization_alias="news_model_version",
+        description="Identifier of the selected news sentiment model",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        return payload
+
+
+class TrainingJobRequestPayload(BaseModel):
+    """Payload submitted when creating training jobs."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    symbol: str
+    timeframe: str
+    start_at: str = Field(alias="start_at")
+    end_at: str = Field(alias="end_at")
+    features: Sequence[str]
+    resource_template: str | None = Field(default=None, alias="resource_template")
+    fusion: FusionConfigPayload = Field(default_factory=FusionConfigPayload)
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        payload["fusion"] = self.fusion.to_payload()
+        return payload
+
+
+class HyperParameterSpacePayload(BaseModel):
+    """Definition of the hyper-parameter search space."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    algorithm: str = Field(default="grid")
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+class OptimizeJobRequestPayload(BaseModel):
+    """Payload accepted when creating optimisation jobs."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    base_job_id: str | None = Field(default=None, alias="base_job_id")
+    search_space: HyperParameterSpacePayload = Field(
+        default_factory=HyperParameterSpacePayload, alias="search_space"
+    )
+    fusion: FusionConfigPayload = Field(default_factory=FusionConfigPayload)
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        payload["fusion"] = self.fusion.to_payload()
+        payload["search_space"] = self.search_space.to_payload()
+        return payload
+
+
+class JobAcceptedResponse(BaseModel):
+    """Response returned when the downstream service accepts a job."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    job_id: str = Field(alias="job_id")
+    status: str = Field(default="accepted")
+
+
+class JobStatusResponse(BaseModel):
+    """Representation of a job status snapshot."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    job_id: str = Field(alias="job_id")
+    status: str
+    job_type: str = Field(alias="job_type")
+    detail: Mapping[str, Any] | None = None
+
+
+class ModelVersionSummary(BaseModel):
+    """Summary describing a registered trend model version."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    version: str
+    metrics: Mapping[str, float] = Field(default_factory=dict)
+    job_id: str | None = Field(default=None, alias="job_id")
+    metadata: Mapping[str, Any] | None = None
+
+
+class ModelVersionListResponse(BaseModel):
+    """Container for model version listings."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    versions: Sequence[ModelVersionSummary] = Field(default_factory=list)
+
+
+class ActivateModelRequest(BaseModel):
+    """Request body used when activating a model version."""
+
+    model_config = ConfigDict(extra="allow")
+
+    reason: str | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
+class NewsModelMetadataPayload(BaseModel):
+    """Metadata describing a news sentiment model registration."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    embedding_dimension: int = Field(alias="embedding_dimension")
+    score_min: float = Field(alias="score_min")
+    score_max: float = Field(alias="score_max")
+    latency_ms: int | None = Field(default=None, alias="latency_ms")
+    description: str | None = None
+
+
+class NewsModelRegistrationRequest(BaseModel):
+    """Request payload submitted when registering a news model."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    version: str
+    metrics: Mapping[str, float] = Field(default_factory=dict)
+    artifact_path: str | None = Field(default=None, alias="artifact_path")
+    metadata: NewsModelMetadataPayload
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+class NewsModelRegistrationResponse(BaseModel):
+    """Response returned when registering a news sentiment model."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    model_id: str = Field(alias="model_id")
+    version: str
+    active: bool | None = None
+
+
+class NewsModelSummary(BaseModel):
+    """Summary describing a registered news sentiment model."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    label: str
+    latency_ms: int | None = Field(default=None, alias="latency_ms")
+    active: bool | None = None
+
+
+class NewsModelListResponse(BaseModel):
+    """Container returned when listing news sentiment models."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    models: Sequence[NewsModelSummary] = Field(default_factory=list)
+    active_version: str | None = Field(default=None, alias="active_version")
+
+
+class FusionOverview(BaseModel):
+    """Overview describing fusion defaults."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    enabled: bool
+    strategy: str
+    confidence_threshold: float = Field(alias="confidence_threshold")
+    news_weight: float = Field(alias="news_weight")
+    news_model_version: str | None = Field(
+        default=None, alias="news_model_version"
+    )
+
+
+class JobOverviewSummary(BaseModel):
+    """Summary of recently submitted jobs."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    job_id: str = Field(alias="job_id")
+    job_type: str = Field(alias="job_type")
+    status: str
+    submitted_at: str | None = Field(default=None, alias="submitted_at")
+    symbol: str | None = None
+    timeframe: str | None = None
+
+
+class JobResultSummary(BaseModel):
+    """Summary describing a recent job result event."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    job_id: str = Field(alias="job_id")
+    job_type: str = Field(alias="job_type")
+    status: str
+    timestamp: str | None = None
+    metrics: Mapping[str, float] = Field(default_factory=dict)
+
+
+class ActivationOverview(BaseModel):
+    """Snapshot describing the currently active model version."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    model_name: str = Field(alias="model_name")
+    version: str
+    activated_at: str | None = Field(default=None, alias="activated_at")
+    reason: str | None = None
+    metrics: Mapping[str, float] = Field(default_factory=dict)
+    news_model_version: str | None = Field(
+        default=None, alias="news_model_version"
+    )
+
+
+class AiModelOpsOverviewResponse(BaseModel):
+    """Aggregated overview response returned by the downstream service."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    model_name: str = Field(alias="model_name")
+    fusion: FusionOverview
+    active_model: ActivationOverview | None = Field(
+        default=None, alias="active_model"
+    )
+    recent_jobs: Sequence[JobOverviewSummary] = Field(
+        default_factory=list, alias="recent_jobs"
+    )
+    recent_results: Sequence[JobResultSummary] = Field(
+        default_factory=list, alias="recent_results"
+    )
+
+
+class ModelOpsServiceError(RuntimeError):
+    """Base exception raised when the AI Model Ops service proxy fails."""
+
+
+@dataclass(slots=True)
+class ModelOpsServiceResponseError(ModelOpsServiceError):
+    """Raised when the downstream AI Model Ops service returns an error response."""
+
+    status_code: int
+    detail: str | None = None
+
+    def __str__(self) -> str:  # pragma: no cover - formatting helper
+        message = self.detail or "AI Model Ops service returned an error"
+        return f"{message} (status={self.status_code})"
+
+
+class ModelOpsServiceUnavailable(ModelOpsServiceError):
+    """Raised when the AI Model Ops service cannot be reached."""
+
+
+class ModelOpsServiceClient:
+    """HTTP client wrapper for interacting with the AI Model Ops service."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def submit_training_job(
+        self, payload: TrainingJobRequestPayload
+    ) -> JobAcceptedResponse:
+        response = await self._request(
+            "POST", "/ai-model-ops/train_jobs", json=payload.to_payload()
+        )
+        return JobAcceptedResponse.model_validate(response)
+
+    async def submit_optimize_job(
+        self, payload: OptimizeJobRequestPayload
+    ) -> JobAcceptedResponse:
+        response = await self._request(
+            "POST", "/ai-model-ops/optimize_jobs", json=payload.to_payload()
+        )
+        return JobAcceptedResponse.model_validate(response)
+
+    async def get_job(self, job_id: str) -> JobStatusResponse:
+        response = await self._request("GET", f"/ai-model-ops/jobs/{job_id}")
+        return JobStatusResponse.model_validate(response)
+
+    async def list_model_versions(
+        self, model_name: str
+    ) -> ModelVersionListResponse:
+        response = await self._request(
+            "GET", f"/ai-model-ops/models/{model_name}/versions"
+        )
+        return ModelVersionListResponse.model_validate(response)
+
+    async def activate_model_version(
+        self, model_name: str, version: str, payload: ActivateModelRequest
+    ) -> None:
+        await self._request(
+            "POST",
+            f"/ai-model-ops/models/{model_name}/{version}/activate",
+            json=payload.to_payload() or None,
+            expected_status={202, 200, 204},
+        )
+
+    async def get_overview(self) -> AiModelOpsOverviewResponse:
+        response = await self._request("GET", "/ai-model-ops/overview")
+        return AiModelOpsOverviewResponse.model_validate(response)
+
+    async def register_news_model(
+        self, payload: NewsModelRegistrationRequest
+    ) -> NewsModelRegistrationResponse:
+        response = await self._request(
+            "POST",
+            "/ai-model-ops/news-models/register",
+            json=payload.to_payload(),
+            expected_status={201, 202},
+        )
+        return NewsModelRegistrationResponse.model_validate(response)
+
+    async def list_news_models(self) -> NewsModelListResponse:
+        response = await self._request("GET", "/ai-model-ops/news-models")
+        return NewsModelListResponse.model_validate(response)
+
+    async def activate_news_model(self, version: str) -> None:
+        await self._request(
+            "POST",
+            f"/ai-model-ops/news-models/{version}/activate",
+            expected_status={202, 200, 204},
+        )
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Mapping[str, Any] | None = None,
+        expected_status: set[int] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, json=json)
+        except httpx.RequestError as exc:  # pragma: no cover - network errors
+            raise ModelOpsServiceUnavailable(
+                "AI Model Ops service request failed"
+            ) from exc
+
+        allowed = expected_status or {200}
+        if response.status_code not in allowed and response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise ModelOpsServiceResponseError(response.status_code, detail)
+
+        if response.status_code in {204}:
+            return {}
+
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ModelOpsServiceResponseError(
+                response.status_code,
+                "AI Model Ops service returned invalid JSON",
+            ) from exc
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None

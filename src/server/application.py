@@ -45,6 +45,8 @@ from .orders_stream import OrdersSnapshotBroadcaster
 from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
+from .ai_model_ops import ModelOpsServiceClient
+from .news import NewsServiceClient
 from .config import (
     AppSettings,
     ServiceDocConfig,
@@ -429,6 +431,13 @@ def _merge_settings_with_discovery(
             settings.optimizer_service_url,
             discovered_settings.optimizer_service_url,
         ),
+        ai_model_ops_service_url=_pick(
+            settings.ai_model_ops_service_url,
+            discovered_settings.ai_model_ops_service_url,
+        ),
+        news_service_url=_pick(
+            settings.news_service_url, discovered_settings.news_service_url
+        ),
         service_docs=tuple(merged_service_docs.values()),
         websocket_channels=_pick(
             settings.websocket_channels, discovered_settings.websocket_channels
@@ -484,6 +493,8 @@ def create_app(
             "risk",
             "strategy",
             "optimizer",
+            "ai-model-ops",
+            "news-service",
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -777,6 +788,16 @@ def create_app(
             current_optimizer_client = getattr(app.state, "optimizer_client", None)
             if current_optimizer_client is not None:
                 await current_optimizer_client.aclose()
+            current_ai_model_ops_client = getattr(
+                app.state, "ai_model_ops_client", None
+            )
+            if current_ai_model_ops_client is not None:
+                await current_ai_model_ops_client.aclose()
+            current_news_service_client = getattr(
+                app.state, "news_service_client", None
+            )
+            if current_news_service_client is not None:
+                await current_news_service_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             snapshot_broadcaster = getattr(
@@ -1194,6 +1215,44 @@ def create_app(
             )
             resources.optimizer_client = optimizer_client
         app.state.optimizer_client = optimizer_client
+
+        ai_model_ops_client = resources.ai_model_ops_client
+        if ai_model_ops_client is None and settings.ai_model_ops_service_url:
+            ai_model_ops_client = ModelOpsServiceClient(
+                settings.ai_model_ops_service_url,
+                timeout=settings.ai_model_ops_request_timeout,
+            )
+            resources.ai_model_ops_client = ai_model_ops_client
+        app.state.ai_model_ops_client = ai_model_ops_client
+        if ai_model_ops_client is not None:
+            app.state.ai_model_ops_client_url = ai_model_ops_client.base_url
+            app.state.ai_model_ops_client_timeout = getattr(
+                ai_model_ops_client,
+                "_timeout",
+                settings.ai_model_ops_request_timeout,
+            )
+        else:
+            app.state.ai_model_ops_client_url = None
+            app.state.ai_model_ops_client_timeout = None
+
+        news_service_client = resources.news_service_client
+        if news_service_client is None and settings.news_service_url:
+            news_service_client = NewsServiceClient(
+                settings.news_service_url,
+                timeout=settings.news_service_request_timeout,
+            )
+            resources.news_service_client = news_service_client
+        app.state.news_service_client = news_service_client
+        if news_service_client is not None:
+            app.state.news_service_client_url = news_service_client.base_url
+            app.state.news_service_client_timeout = getattr(
+                news_service_client,
+                "_timeout",
+                settings.news_service_request_timeout,
+            )
+        else:
+            app.state.news_service_client_url = None
+            app.state.news_service_client_timeout = None
 
         if backfill_worker is not None and not backfill_handlers_registered:
             app.add_event_handler("startup", _start_backfill_worker)

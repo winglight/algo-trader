@@ -157,8 +157,14 @@ class AppSettings:
     strategy_service_url: str | None = None
     strategy_request_timeout: float = 5.0
     strategy_long_request_timeout: float = 30.0
+    strategy_scanner_children_channel: str = "scanner_children"
+    strategy_scanner_results_channel: str = "scanner_results"
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
+    ai_model_ops_service_url: str | None = None
+    ai_model_ops_request_timeout: float = 5.0
+    news_service_url: str | None = None
+    news_service_request_timeout: float = 5.0
     risk_defaults: RiskDefaults = field(default_factory=RiskDefaults)
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
@@ -245,6 +251,16 @@ class AppSettings:
         websocket_channels.add("strategy.metric")
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
+        if self.strategy_scanner_children_channel:
+            websocket_channels.add(self.strategy_scanner_children_channel)
+            channel_mappings.setdefault(
+                self.strategy_scanner_children_channel, "scanner_children"
+            )
+        if self.strategy_scanner_results_channel:
+            websocket_channels.add(self.strategy_scanner_results_channel)
+            channel_mappings.setdefault(
+                self.strategy_scanner_results_channel, "scanner_results"
+            )
 
         websocket_channels.add("services.status")
         channel_mappings.setdefault("services.status", "services.status")
@@ -261,6 +277,34 @@ class AppSettings:
         websocket_channels.add("optimizer.result")
         channel_mappings.setdefault("optimizer.progress", "optimizer.progress")
         channel_mappings.setdefault("optimizer.result", "optimizer.result")
+
+        if self.ai_model_ops_service_url:
+            base_url = self.ai_model_ops_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "ai-model-ops" for doc in docs):
+                    docs.append(
+                        ServiceDocConfig(name="ai-model-ops", openapi_url=openapi_url)
+                    )
+        websocket_channels.add("ai_model_ops.progress")
+        websocket_channels.add("ai_model_ops.result")
+        channel_mappings.setdefault("ai_model_ops.progress", "ai_model_ops.progress")
+        channel_mappings.setdefault("ai_model_ops.result", "ai_model_ops.result")
+
+        if self.news_service_url:
+            base_url = self.news_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "news-service" for doc in docs):
+                    docs.append(
+                        ServiceDocConfig(name="news-service", openapi_url=openapi_url)
+                    )
+        websocket_channels.add("news_service.signals")
+        websocket_channels.add("news_service.model.activated")
+        channel_mappings.setdefault("news_service.signals", "news_service.signals")
+        channel_mappings.setdefault(
+            "news_service.model.activated", "news_service.model.activated"
+        )
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -737,6 +781,14 @@ def load_app_settings(
         env.get("STRATEGY_SERVICE_LONG_TIMEOUT"),
         defaults.strategy_long_request_timeout,
     )
+    strategy_scanner_children_channel = _coerce_str(
+        env.get("STRATEGY_SCANNER_CHILDREN_CHANNEL"),
+        defaults.strategy_scanner_children_channel,
+    )
+    strategy_scanner_results_channel = _coerce_str(
+        env.get("STRATEGY_SCANNER_RESULTS_CHANNEL"),
+        defaults.strategy_scanner_results_channel,
+    )
     optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
     optimizer_service_url = _service_url_from_discovery(
         "optimizer", discovered_services, optimizer_fallback
@@ -744,6 +796,22 @@ def load_app_settings(
     optimizer_request_timeout = _coerce_float(
         env.get("OPTIMIZER_SERVICE_TIMEOUT"),
         defaults.optimizer_request_timeout,
+    )
+    ai_model_ops_fallback = env.get("AI_MODEL_OPS_SERVICE_URL") or None
+    ai_model_ops_service_url = _service_url_from_discovery(
+        "ai-model-ops", discovered_services, ai_model_ops_fallback
+    )
+    ai_model_ops_request_timeout = _coerce_float(
+        env.get("AI_MODEL_OPS_SERVICE_TIMEOUT"),
+        defaults.ai_model_ops_request_timeout,
+    )
+    news_service_fallback = env.get("NEWS_SERVICE_URL") or None
+    news_service_url = _service_url_from_discovery(
+        "news-service", discovered_services, news_service_fallback
+    )
+    news_service_request_timeout = _coerce_float(
+        env.get("NEWS_SERVICE_TIMEOUT"),
+        defaults.news_service_request_timeout,
     )
 
     price_normalization_rules = _parse_price_normalization_rules(
@@ -883,8 +951,14 @@ def load_app_settings(
         strategy_service_url=strategy_service_url,
         strategy_request_timeout=strategy_request_timeout,
         strategy_long_request_timeout=strategy_long_request_timeout,
+        strategy_scanner_children_channel=strategy_scanner_children_channel,
+        strategy_scanner_results_channel=strategy_scanner_results_channel,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,
+        ai_model_ops_service_url=ai_model_ops_service_url,
+        ai_model_ops_request_timeout=ai_model_ops_request_timeout,
+        news_service_url=news_service_url,
+        news_service_request_timeout=news_service_request_timeout,
         risk_defaults=risk_defaults,
         price_normalization_rules=price_normalization_rules,
     )

@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, Optional
 
 try:
     import yaml
@@ -63,6 +63,24 @@ class InferenceSettings:
 
 
 @dataclass(frozen=True)
+class ServiceRegistrySettings:
+    """Registration settings for service discovery."""
+
+    enabled: bool = True
+    name: str = "news-service"
+    scheme: str = "http"
+    host: str = "127.0.0.1"
+    port: int = 8107
+    url: Optional[str] = None
+    key: str = "services:registry"
+    heartbeat: float = 30.0
+    registration_attempts: int = 10
+    restart_mode: Optional[str] = None
+    docker_container: Optional[str] = None
+    docker_host: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class NewsServiceSettings:
     """Aggregated settings used throughout the news service."""
 
@@ -73,6 +91,7 @@ class NewsServiceSettings:
     publisher: PublisherSettings = PublisherSettings()
     inference: InferenceSettings = InferenceSettings()
     model_registry_path: str = "data/models/news"
+    service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
 
 
 def _load_yaml(path: Path) -> Mapping[str, object]:
@@ -88,7 +107,11 @@ def _load_yaml(path: Path) -> Mapping[str, object]:
     return payload
 
 
-def _build_settings_from_mapping(data: Mapping[str, object]) -> NewsServiceSettings:
+def _build_settings_from_mapping(
+    data: Mapping[str, object],
+    *,
+    env: Mapping[str, str] | None = None,
+) -> NewsServiceSettings:
     ingestion_section = data.get("ingestion", {}) if isinstance(data.get("ingestion"), Mapping) else {}
     sources_section = ingestion_section.get("sources", []) if isinstance(ingestion_section, Mapping) else []
 
@@ -128,6 +151,120 @@ def _build_settings_from_mapping(data: Mapping[str, object]) -> NewsServiceSetti
         ),
     )
 
+    service_registry_section = (
+        data.get("service_registry", {})
+        if isinstance(data.get("service_registry"), Mapping)
+        else {}
+    )
+
+    env_map = env or os.environ
+
+    def _coerce_bool(value: object, default: bool) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if not text:
+            return default
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off"}:
+            return False
+        return default
+
+    def _coerce_int(value: object, default: int) -> int:
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            try:
+                return int(str(value).strip())
+            except (TypeError, ValueError):
+                return default
+
+    def _coerce_float(value: object, default: float) -> float:
+        if value is None:
+            return default
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            try:
+                return float(str(value).strip())
+            except (TypeError, ValueError):
+                return default
+
+    defaults = ServiceRegistrySettings()
+    registry_enabled = _coerce_bool(
+        env_map.get("NEWS_SERVICE_REGISTRY_ENABLED"),
+        _coerce_bool(service_registry_section.get("enabled"), defaults.enabled),
+    )
+    registry_name = env_map.get("NEWS_SERVICE_REGISTRY_NAME") or service_registry_section.get(
+        "name", defaults.name
+    )
+    registry_scheme = env_map.get("NEWS_SERVICE_REGISTRY_SCHEME") or service_registry_section.get(
+        "scheme", defaults.scheme
+    )
+    registry_host = env_map.get("NEWS_SERVICE_REGISTRY_HOST") or service_registry_section.get(
+        "host", defaults.host
+    )
+    registry_port = _coerce_int(
+        env_map.get("NEWS_SERVICE_REGISTRY_PORT"),
+        _coerce_int(service_registry_section.get("port"), defaults.port),
+    )
+    registry_url = env_map.get("NEWS_SERVICE_REGISTRY_URL")
+    if registry_url is None:
+        registry_url = service_registry_section.get("url") or defaults.url
+    if registry_url is not None:
+        registry_url = str(registry_url).strip()
+    registry_key = env_map.get("NEWS_SERVICE_REGISTRY_KEY") or service_registry_section.get(
+        "key", defaults.key
+    )
+    registry_heartbeat = _coerce_float(
+        env_map.get("NEWS_SERVICE_REGISTRY_HEARTBEAT"),
+        _coerce_float(service_registry_section.get("heartbeat"), defaults.heartbeat),
+    )
+    registry_attempts = _coerce_int(
+        env_map.get("NEWS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+        _coerce_int(
+            service_registry_section.get("registration_attempts"),
+            defaults.registration_attempts,
+        ),
+    )
+    registry_restart_mode = env_map.get("NEWS_SERVICE_REGISTRY_RESTART_MODE")
+    if registry_restart_mode is None:
+        registry_restart_mode = service_registry_section.get("restart_mode") or defaults.restart_mode
+    if registry_restart_mode is not None:
+        registry_restart_mode = str(registry_restart_mode).strip()
+    registry_container = env_map.get("NEWS_SERVICE_REGISTRY_DOCKER_CONTAINER")
+    if registry_container is None:
+        registry_container = (
+            service_registry_section.get("docker_container") or defaults.docker_container
+        )
+    if registry_container is not None:
+        registry_container = str(registry_container).strip()
+    registry_docker_host = env_map.get("NEWS_SERVICE_REGISTRY_DOCKER_HOST")
+    if registry_docker_host is None:
+        registry_docker_host = service_registry_section.get("docker_host") or defaults.docker_host
+    if registry_docker_host is not None:
+        registry_docker_host = str(registry_docker_host).strip()
+
+    service_registry = ServiceRegistrySettings(
+        enabled=registry_enabled,
+        name=str(registry_name or defaults.name),
+        scheme=str(registry_scheme or defaults.scheme),
+        host=str(registry_host or defaults.host),
+        port=registry_port,
+        url=(registry_url or None) or None,
+        key=str(registry_key or defaults.key),
+        heartbeat=registry_heartbeat,
+        registration_attempts=registry_attempts,
+        restart_mode=(registry_restart_mode or None) or None,
+        docker_container=(registry_container or None) or None,
+        docker_host=(registry_docker_host or None) or None,
+    )
+
     return NewsServiceSettings(
         namespace=str(data.get("namespace", "news_service")),
         api_prefix=str(data.get("api_prefix", "/news-service")),
@@ -136,6 +273,7 @@ def _build_settings_from_mapping(data: Mapping[str, object]) -> NewsServiceSetti
         publisher=publisher_settings,
         inference=inference_settings,
         model_registry_path=str(data.get("model_registry_path", "data/models/news")),
+        service_registry=service_registry,
     )
 
 
@@ -156,7 +294,9 @@ def load_settings() -> NewsServiceSettings:
     else:
         raw = {}
 
-    return _build_settings_from_mapping(raw)
+    env_map = dict(os.environ)
+
+    return _build_settings_from_mapping(raw, env=env_map)
 
 
 __all__ = [
@@ -166,5 +306,6 @@ __all__ = [
     "PublisherSettings",
     "CacheSettings",
     "InferenceSettings",
+    "ServiceRegistrySettings",
     "load_settings",
 ]

@@ -63,6 +63,8 @@ class StrategyServiceSettings:
     performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
+    scanner_children_channel: str = "scanner_children"
+    scanner_results_channel: str = "scanner_results"
     market_data_channel_prefix: str | None = None
     market_data_dom_channel: str | None = None
     market_data_ticker_channel: str | None = None
@@ -577,6 +579,12 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_SCANNER_SELECTION_LIMIT"),
         default=scanner_defaults.selection_limit,
     )
+    scanner_children_channel = _coerce_optional_str(
+        env_map.get("STRATEGY_SCANNER_CHILDREN_CHANNEL")
+    ) or defaults.scanner_children_channel
+    scanner_results_channel = _coerce_optional_str(
+        env_map.get("STRATEGY_SCANNER_RESULTS_CHANNEL")
+    ) or defaults.scanner_results_channel
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -600,6 +608,8 @@ def load_strategy_service_settings(
         performance_periods=performance_periods,
         strategy_source_dir=strategy_source_dir,
         strategy_package=strategy_package,
+        scanner_children_channel=scanner_children_channel,
+        scanner_results_channel=scanner_results_channel,
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
