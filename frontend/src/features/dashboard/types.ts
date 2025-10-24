@@ -343,12 +343,51 @@ export interface StrategyRuntimeSummary {
   [key: string]: unknown;
 }
 
+export interface ScannerSelectionLite {
+  symbol: string;
+  rank?: number | null;
+  score?: number | null;
+  contract_id?: number | string | null;
+  details?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+export interface ScannerChildRuntime {
+  id: string;
+  name?: string | null;
+  symbol?: string | null;
+  status?: string | null;
+  pnl?: number | null;
+  updated_at?: string | null;
+  created_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface ScannerRuntimeState {
+  status?: string | null;
+  trigger_reason?: string | null;
+  last_run?: string | null;
+  last_error?: string | null;
+  metadata?: Record<string, unknown> | null;
+  total_candidates?: number | null;
+  last_updated?: string | null;
+  last_stopped?: string | null;
+  child_strategy_type?: string | null;
+  max_children?: number | null;
+  selection_limit?: number | null;
+  selections?: ScannerSelectionLite[] | null;
+  active_children?: ScannerChildRuntime[] | null;
+  last_child_event?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
 export interface StrategyRuntimeSnapshotData {
   summary: StrategyRuntimeSummary;
   refreshedAt?: string | null;
   data_push?: StrategyRuntimeDataPush | null;
   stop_levels?: StrategyRuntimeStopLevels | null;
   logs?: StrategyRuntimeLogEntry[] | null;
+  scanner?: ScannerRuntimeState | null;
   [key: string]: unknown;
 }
 
@@ -375,6 +414,12 @@ export interface StrategyDetailSummary {
   dataSource?: string | null;
   strategyOrigin?: string | null;
   filePath?: string | null;
+  scannerProfile?: Record<string, unknown> | null;
+  scannerSchedule?: Record<string, unknown> | null;
+  childStrategyType?: string | null;
+  childParameters?: Record<string, unknown> | null;
+  maxChildren?: number | null;
+  selectionLimit?: number | null;
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
   schedule?: StrategyScheduleConfig | null;

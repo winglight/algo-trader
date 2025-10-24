@@ -104,6 +104,12 @@ export interface StrategyRecordPayload {
   primary_symbol?: string | null;
   data_source?: string | null;
   strategy_origin?: string | null;
+  scanner_profile?: Record<string, unknown> | null;
+  scanner_schedule?: Record<string, unknown> | null;
+  child_strategy_type?: string | null;
+  child_parameters?: Record<string, unknown> | null;
+  max_children?: number | string | null;
+  selection_limit?: number | string | null;
   trigger_count?: number | string | null;
   last_triggered_at?: string | null;
 }
@@ -198,6 +204,12 @@ export interface StrategyConfigResponsePayload {
     windows?: Array<Record<string, unknown>> | null;
   } | null;
   strategy_origin?: string | null;
+  scanner_profile?: Record<string, unknown> | null;
+  scanner_schedule?: Record<string, unknown> | null;
+  child_strategy_type?: string | null;
+  child_parameters?: Record<string, unknown> | null;
+  max_children?: number | string | null;
+  selection_limit?: number | string | null;
   primary_symbol?: string | null;
   data_source?: string | null;
   trigger_count?: number | null;
@@ -438,6 +450,13 @@ const toNumber = (value: unknown): number | null => {
     }
   }
   return null;
+};
+
+const toRecordOrNull = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
 };
 
 const toBoolean = (value: unknown, fallback: boolean): boolean => {
@@ -1116,6 +1135,15 @@ const mapStrategyDetailSummary = (
       ? payload.file_path.trim()
       : null;
   const triggerCount = toNumber(payload.trigger_count);
+  const scannerProfile = toRecordOrNull(payload.scanner_profile);
+  const scannerSchedule = toRecordOrNull(payload.scanner_schedule);
+  const childParameters = toRecordOrNull(payload.child_parameters);
+  const childStrategyType =
+    typeof payload.child_strategy_type === 'string' && payload.child_strategy_type.trim()
+      ? payload.child_strategy_type.trim()
+      : null;
+  const maxChildren = toNumber(payload.max_children);
+  const selectionLimit = toNumber(payload.selection_limit);
   const recordId =
     toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
   const summary: StrategyDetailSummary = {
@@ -1128,6 +1156,12 @@ const mapStrategyDetailSummary = (
     dataSource,
     strategyOrigin,
     filePath,
+    scannerProfile,
+    scannerSchedule,
+    childStrategyType,
+    childParameters,
+    maxChildren,
+    selectionLimit,
     triggerCount,
     lastTriggeredAt: typeof payload.last_triggered_at === 'string' ? payload.last_triggered_at : null,
     schedule: mapScheduleFromConfig(payload),
@@ -1263,6 +1297,133 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
   return entries.length ? entries : null;
 };
 
+const mapScannerSelections = (payload: unknown): ScannerSelectionLite[] | null => {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const selections = payload
+    .map((item, index) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as Record<string, unknown>;
+      const symbol = toStringOrNull(record.symbol ?? record.ticker ?? record.contract_symbol);
+      if (!symbol) {
+        return null;
+      }
+      const entry: ScannerSelectionLite = {
+        symbol,
+        rank: toNumber(record.rank),
+        score: toNumber(record.score),
+        contract_id:
+          toNumber(record.contract_id ?? record.contractId) ??
+          (typeof record.contract_id === 'string' ? record.contract_id : null),
+        details: toRecordOrNull(record.details)
+      };
+      for (const [key, value] of Object.entries(record)) {
+        if (!(key in entry)) {
+          entry[key] = value;
+        }
+      }
+      entry.rank = entry.rank ?? index + 1;
+      return entry;
+    })
+    .filter((entry): entry is ScannerSelectionLite => Boolean(entry));
+  return selections.length ? selections : null;
+};
+
+const mapScannerChildren = (payload: unknown): ScannerChildRuntime[] | null => {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const children = payload
+    .map((item, index) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as Record<string, unknown>;
+      const id =
+        toStringOrNull(record.id ?? record.identifier) ??
+        toStringOrNull(record.name ?? record.symbol) ??
+        `child-${index}`;
+      const entry: ScannerChildRuntime = {
+        id,
+        name: toStringOrNull(record.name),
+        symbol: toStringOrNull(record.symbol ?? record.ticker),
+        status: toStringOrNull(record.status ?? record.state),
+        pnl: toNumber(record.pnl ?? record.unrealized_pnl ?? record.realized_pnl),
+        updated_at: toStringOrNull(record.updated_at ?? record.updatedAt),
+        created_at: toStringOrNull(record.created_at ?? record.createdAt)
+      };
+      for (const [key, value] of Object.entries(record)) {
+        if (!(key in entry)) {
+          entry[key] = value;
+        }
+      }
+      return entry;
+    })
+    .filter((entry): entry is ScannerChildRuntime => Boolean(entry));
+  return children.length ? children : null;
+};
+
+const mapScannerRuntimeState = (payload: unknown): ScannerRuntimeState | null => {
+  const record = toRecordOrNull(payload);
+  if (!record) {
+    return null;
+  }
+  const state: ScannerRuntimeState = {
+    status: toStringOrNull(record.status),
+    trigger_reason: toStringOrNull(record.trigger_reason ?? record.reason),
+    last_run: toStringOrNull(record.last_run ?? record.lastExecutedAt),
+    last_error: toStringOrNull(record.last_error ?? record.error),
+    metadata: toRecordOrNull(record.metadata),
+    total_candidates: toNumber(record.total_candidates ?? record.totalCandidates),
+    last_updated: toStringOrNull(record.last_updated ?? record.lastUpdated),
+    last_stopped: toStringOrNull(record.last_stopped ?? record.lastStopped),
+    child_strategy_type: toStringOrNull(record.child_strategy_type ?? record.childStrategyType),
+    max_children: toNumber(record.max_children ?? record.maxChildren),
+    selection_limit: toNumber(record.selection_limit ?? record.selectionLimit),
+    selections: mapScannerSelections(record.selections),
+    active_children: mapScannerChildren(record.active_children ?? record.children),
+    last_child_event: toRecordOrNull(record.last_child_event)
+  };
+  const handled = new Set(
+    [
+      'status',
+      'trigger_reason',
+      'reason',
+      'last_run',
+      'lastExecutedAt',
+      'last_error',
+      'error',
+      'metadata',
+      'total_candidates',
+      'totalCandidates',
+      'last_updated',
+      'lastUpdated',
+      'last_stopped',
+      'lastStopped',
+      'child_strategy_type',
+      'childStrategyType',
+      'max_children',
+      'maxChildren',
+      'selection_limit',
+      'selectionLimit',
+      'selections',
+      'active_children',
+      'children',
+      'last_child_event'
+    ]
+  );
+  for (const [key, value] of Object.entries(record)) {
+    if (handled.has(key)) {
+      continue;
+    }
+    state[key] = value;
+  }
+  return state;
+};
+
 const mapRuntimeSnapshot = (
   payload: Record<string, unknown> | null | undefined
 ): StrategyRuntimeSnapshotData => {
@@ -1287,6 +1448,9 @@ const mapRuntimeSnapshot = (
     if ('logs' in payload) {
       snapshot.logs = mapRuntimeLogs(payload.logs);
     }
+    if ('scanner' in payload) {
+      snapshot.scanner = mapScannerRuntimeState(payload.scanner);
+    }
 
     for (const [key, value] of Object.entries(payload)) {
       if (
@@ -1295,7 +1459,8 @@ const mapRuntimeSnapshot = (
         key === 'updated_at' ||
         key === 'data_push' ||
         key === 'stop_levels' ||
-        key === 'logs'
+        key === 'logs' ||
+        key === 'scanner'
       ) {
         continue;
       }
