@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { JSDOM } from 'jsdom';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import StrategyDetailPanel from './StrategyDetailPanel';
 import strategiesReducer, {
   setStrategies,
@@ -22,7 +22,13 @@ import type {
   StrategyRiskSettings,
   StrategyRuntimeDetail
 } from '@features/dashboard/types';
-import { loadStrategyDetail, loadStrategyPerformance } from '@store/thunks/strategies';
+import {
+  loadScannerChildren,
+  loadScannerSelections,
+  submitScannerOverrides,
+  loadStrategyDetail,
+  loadStrategyPerformance
+} from '@store/thunks/strategies';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
 
@@ -106,13 +112,13 @@ const dependenciesFactory = () => {
     id: strategyId,
     name: 'Orders Guard',
     symbol: 'BTCUSDT',
-    status: 'running',
+    status: 'stopped',
     mode: 'live',
     returnRate: 0,
     triggerCount: 0,
     lastTriggeredAt: '2024-05-01T00:00:00Z',
     description: 'Guard strategy',
-    templateId: 'guard-template',
+    templateId: 'scanner-orders-guard',
     schedule: null,
     parameters: [],
     dataSource: 'market-data:push',
@@ -124,6 +130,37 @@ const dependenciesFactory = () => {
 
   const originalDispatch = store.dispatch;
   let ordersPendingCount = 0;
+  let scannerChildrenLoadCount = 0;
+  let scannerSelectionLoadCount = 0;
+  let scannerOverrideSubmitCount = 0;
+  let scannerChildrenInvocation = 0;
+  let scannerSelectionInvocation = 0;
+
+  const dispatchThunkLifecycle = <Payload>(params: {
+    pendingType: string;
+    fulfilledType: string;
+    meta: { arg: { strategyId: string; symbols?: string[] } };
+    payload: Payload;
+  }) => {
+    originalDispatch({ type: params.pendingType, meta: params.meta });
+    const fulfilledAction = {
+      type: params.fulfilledType,
+      payload: params.payload,
+      meta: params.meta
+    };
+    const promise = new Promise<typeof fulfilledAction>((resolve) => {
+      Promise.resolve().then(() => {
+        originalDispatch(fulfilledAction);
+        resolve(fulfilledAction);
+      });
+    }) as Promise<typeof fulfilledAction> & { unwrap: () => Promise<Payload> };
+    promise.unwrap = () =>
+      new Promise<Payload>((resolve) => {
+        Promise.resolve().then(() => resolve(params.payload));
+      });
+    return promise;
+  };
+
   const wrappedDispatch: typeof store.dispatch = ((action: unknown) => {
     if (typeof action === 'function') {
       const thunkAction = action as (
@@ -131,6 +168,69 @@ const dependenciesFactory = () => {
         getState: typeof store.getState,
         extra: unknown
       ) => unknown;
+      const typePrefix = (thunkAction as { typePrefix?: string }).typePrefix;
+
+      if (typePrefix === loadScannerChildren.typePrefix) {
+        const arg = ((thunkAction as { arg?: { strategyId: string } }).arg) ?? { strategyId };
+        const meta = { arg };
+        const payload =
+          scannerChildrenSnapshots[Math.min(scannerChildrenInvocation, scannerChildrenSnapshots.length - 1)];
+        scannerChildrenInvocation += 1;
+        scannerChildrenLoadCount += 1;
+        return dispatchThunkLifecycle({
+          pendingType: loadScannerChildren.pending.type,
+          fulfilledType: loadScannerChildren.fulfilled.type,
+          meta,
+          payload
+        });
+      }
+
+      if (typePrefix === loadScannerSelections.typePrefix) {
+        const arg = ((thunkAction as { arg?: { strategyId: string } }).arg) ?? { strategyId };
+        const meta = { arg };
+        const payload =
+          scannerSelectionsSnapshots[Math.min(scannerSelectionInvocation, scannerSelectionsSnapshots.length - 1)];
+        scannerSelectionInvocation += 1;
+        scannerSelectionLoadCount += 1;
+        return dispatchThunkLifecycle({
+          pendingType: loadScannerSelections.pending.type,
+          fulfilledType: loadScannerSelections.fulfilled.type,
+          meta,
+          payload
+        });
+      }
+
+      if (typePrefix === submitScannerOverrides.typePrefix) {
+        const arg =
+          ((thunkAction as { arg?: { strategyId: string; symbols?: string[] } }).arg) ?? {
+            strategyId,
+            symbols: []
+          };
+        const meta = { arg };
+        const submissionIndex = Math.min(
+          2 + scannerOverrideSubmitCount,
+          scannerChildrenSnapshots.length - 1
+        );
+        const selectionIndex = Math.min(
+          2 + scannerOverrideSubmitCount,
+          scannerSelectionsSnapshots.length - 1
+        );
+        const payload = {
+          id: arg.strategyId,
+          overrides: scannerSelectionsSnapshots[selectionIndex].overrides,
+          children: scannerChildrenSnapshots[submissionIndex].children,
+          parent: scannerChildrenSnapshots[submissionIndex].parent,
+          refreshedAt: scannerChildrenSnapshots[submissionIndex].refreshedAt,
+          total: scannerChildrenSnapshots[submissionIndex].total
+        };
+        scannerOverrideSubmitCount += 1;
+        return dispatchThunkLifecycle({
+          pendingType: submitScannerOverrides.pending.type,
+          fulfilledType: submitScannerOverrides.fulfilled.type,
+          meta,
+          payload
+        });
+      }
 
       return originalDispatch(((dispatch: typeof store.dispatch, getState: typeof store.getState, extra: unknown) => {
         return thunkAction(wrappedDispatch, getState, extra);
@@ -177,6 +277,213 @@ const dependenciesFactory = () => {
     },
     updated_at: '2024-05-01T00:00:00Z'
   };
+  const baseScannerMetadata = {
+    streaming: false,
+    note: '策略暂停，等待手动触发',
+    interval: 'Daily',
+    timezone: 'America/New_York',
+    schedule_interval: 'Daily 09:00',
+    overrides: ['TSLA', 'NVDA'],
+    last_run: '2024-05-01T09:00:00Z',
+    last_updated: '2024-05-01T09:01:00Z',
+    total_candidates: 12
+  } as const;
+  const scannerRuntimeSnapshot = {
+    status: 'stopped',
+    trigger_reason: 'scheduled',
+    last_run: '2024-05-01T09:00:00Z',
+    last_updated: '2024-05-01T09:01:00Z',
+    total_candidates: 12,
+    max_children: 5,
+    selection_limit: 3,
+    metadata: { ...baseScannerMetadata },
+    selections: [
+      {
+        symbol: 'AAPL',
+        rank: 1,
+        score: 0.98,
+        change_percent: 1.2,
+        volume: 100000,
+        details: { sector: 'Tech' }
+      },
+      {
+        symbol: 'NVDA',
+        rank: 2,
+        score: 0.95,
+        change_percent: 1.1,
+        volume: 95000,
+        details: { sector: 'AI' }
+      },
+      {
+        symbol: 'TSLA',
+        rank: 3,
+        score: 0.93,
+        change_percent: -0.4,
+        volume: 88000,
+        details: { sector: 'Auto' }
+      }
+    ],
+    active_children: []
+  } as const;
+  const scannerChildrenSnapshots = [
+    {
+      id: strategyId,
+      children: [
+        {
+          id: 'scanner-child-1',
+          name: 'Momentum Watcher',
+          symbol: 'TSLA',
+          status: 'running',
+          pnl: 120.56,
+          trade_count: 3,
+          updated_at: '2024-05-01T09:05:00Z',
+          origin_file: 'strategies/momentum.py',
+          metadata: { status: 'running' }
+        }
+      ],
+      parent: { symbol: 'BTCUSDT', status: 'paused' },
+      refreshedAt: '2024-05-01T09:05:00Z',
+      total: 1
+    },
+    {
+      id: strategyId,
+      children: [
+        {
+          id: 'scanner-child-2',
+          name: 'Breakout Hunter',
+          symbol: 'GOOG',
+          status: 'running',
+          pnl: 220.1,
+          trade_count: 5,
+          updated_at: '2024-05-01T09:10:00Z',
+          origin_file: 'strategies/breakout.py',
+          metadata: { status: 'running' }
+        }
+      ],
+      parent: { symbol: 'BTCUSDT', status: 'running' },
+      refreshedAt: '2024-05-01T09:10:00Z',
+      total: 1
+    },
+    {
+      id: strategyId,
+      children: [
+        {
+          id: 'scanner-child-3',
+          name: 'Rebalance Guardian',
+          symbol: 'MSFT',
+          status: 'running',
+          pnl: 180.75,
+          trade_count: 7,
+          updated_at: '2024-05-01T09:20:00Z',
+          origin_file: 'strategies/rebalance.py',
+          metadata: { status: 'running' }
+        }
+      ],
+      parent: { symbol: 'BTCUSDT', status: 'running' },
+      refreshedAt: '2024-05-01T09:20:00Z',
+      total: 1
+    }
+  ] as const;
+  const scannerSelectionsSnapshots = [
+    {
+      id: strategyId,
+      runtime: {
+        ...scannerRuntimeSnapshot,
+        metadata: { ...baseScannerMetadata },
+        selections: scannerRuntimeSnapshot.selections
+      },
+      selections: [
+        {
+          symbol: 'AAPL',
+          rank: 1,
+          score: 0.98,
+          change_percent: 1.2,
+          volume: 100000,
+          details: { sector: 'Tech' }
+        },
+        {
+          symbol: 'NVDA',
+          rank: 2,
+          score: 0.95,
+          change_percent: 1.1,
+          volume: 95000,
+          details: { sector: 'AI' }
+        }
+      ],
+      overrides: ['TSLA', 'NVDA'],
+      refreshedAt: '2024-05-01T09:01:00Z'
+    },
+    {
+      id: strategyId,
+      runtime: {
+        ...scannerRuntimeSnapshot,
+        last_run: '2024-05-01T09:15:00Z',
+        last_updated: '2024-05-01T09:15:00Z',
+        total_candidates: 8,
+        metadata: { ...baseScannerMetadata, last_run: '2024-05-01T09:15:00Z', total_candidates: 8 },
+        selections: [
+          {
+            symbol: 'GOOG',
+            rank: 1,
+            score: 0.99,
+            change_percent: 1.5,
+            volume: 110000,
+            details: { sector: 'Tech' }
+          }
+        ]
+      },
+      selections: [
+        {
+          symbol: 'GOOG',
+          rank: 1,
+          score: 0.99,
+          change_percent: 1.5,
+          volume: 110000,
+          details: { sector: 'Tech' }
+        }
+      ],
+      overrides: ['TSLA', 'NVDA'],
+      refreshedAt: '2024-05-01T09:15:00Z'
+    },
+    {
+      id: strategyId,
+      runtime: {
+        ...scannerRuntimeSnapshot,
+        last_run: '2024-05-01T09:25:00Z',
+        last_updated: '2024-05-01T09:25:00Z',
+        total_candidates: 6,
+        metadata: {
+          ...baseScannerMetadata,
+          streaming: true,
+          last_run: '2024-05-01T09:25:00Z',
+          total_candidates: 6,
+          overrides: ['AMZN', 'NFLX']
+        },
+        selections: [
+          {
+            symbol: 'AMZN',
+            rank: 1,
+            score: 0.93,
+            change_percent: -0.3,
+            volume: 88000,
+            details: { sector: 'Retail' }
+          }
+        ]
+      },
+      selections: [
+        {
+          symbol: 'AMZN',
+          rank: 1,
+          score: 0.93,
+          change_percent: -0.3,
+          volume: 88000,
+          details: { sector: 'Retail' }
+        }
+      ],
+      overrides: ['AMZN', 'NFLX'],
+      refreshedAt: '2024-05-01T09:25:00Z'
+    }
+  ] as const;
   const detailResponse = {
     config: {
       strategy_id: strategyId,
@@ -187,13 +494,43 @@ const dependenciesFactory = () => {
       last_triggered_at: '2024-05-01T00:00:00Z',
       schedule: { skip_weekends: false, windows: [] },
       parameters: {},
-      parameter_definitions: []
+      parameter_definitions: [],
+      strategy_type: 'scanner_orders_guard',
+      scanner_profile: {
+        instrument: 'STK',
+        location_code: 'SMART',
+        scan_code: 'TOP_PERC_GAIN',
+        number_of_rows: 10,
+        filters: {
+          marketCapAbove: 200_000_000_000,
+          priceAbove: 10
+        }
+      },
+      scanner_schedule: {
+        frequency: 'daily',
+        time_of_day: '09:00',
+        timezone: 'America/New_York',
+        offset_seconds: 60,
+        weekdays: [0, 1, 2, 3, 4]
+      },
+      child_strategy_type: 'child-momentum',
+      child_parameters: {
+        max_position: 2,
+        take_profit: '3%'
+      },
+      max_children: 5,
+      selection_limit: 3
     },
     runtime: {
       id: strategyId,
       strategy_id: strategyId,
-      status: { active: true, enabled: true },
-      trigger_count: 0
+      status: { active: false, enabled: false },
+      trigger_count: 0,
+      snapshot: {
+        summary: { buy_signals: 0, sell_signals: 0 },
+        refreshedAt: '2024-05-01T09:01:00Z',
+        scanner: scannerRuntimeSnapshot
+      }
     },
     risk: {
       id: 1,
@@ -242,9 +579,10 @@ const dependenciesFactory = () => {
   };
 
   let rendered = false;
+  let renderResult: ReturnType<typeof render> | null = null;
   try {
     await act(async () => {
-      render(
+      renderResult = render(
         <Provider store={store as unknown as AppStore}>
           <StrategyDetailPanel
             strategy={strategy}
@@ -263,6 +601,96 @@ const dependenciesFactory = () => {
       await waitForMicrotask();
       await waitForMicrotask();
     });
+
+    assert(renderResult !== null, 'Strategy detail panel should render successfully');
+    const panel = renderResult!;
+    await act(async () => {
+      fireEvent.click(panel.getByRole('button', { name: 'Summary' }));
+    });
+    await waitFor(() => {
+      panel.getByText('Scanner 调度');
+    });
+    panel.getByText('执行频率');
+    panel.getByText('最新扫描');
+    panel.getByText('AAPL');
+    const disabledHint = panel.getByText('启动策略后可手动触发扫描。');
+    assert(Boolean(disabledHint), 'Scanner summary should show disabled hint when strategy is stopped');
+    const runScanButton = panel.getByRole('button', { name: 'Run Scan' }) as HTMLButtonElement;
+    const streamingButton = panel.getByRole('button', { name: 'Start Streaming' }) as HTMLButtonElement;
+    assert(runScanButton.disabled && streamingButton.disabled, 'Scanner controls should be disabled for stopped strategies');
+
+    await act(async () => {
+      fireEvent.click(panel.getByRole('button', { name: '子策略' }));
+    });
+    const loadingBanner = panel.queryByText('加载中...') ?? panel.queryByText('刷新中…');
+    assert(loadingBanner !== null, 'Children tab should display a loading indicator while fetching data');
+    await waitFor(() => {
+      panel.getByText('运行概览');
+      panel.getByText('Momentum Watcher');
+    });
+    panel.getByText('筛选结果（Top 10）');
+    panel.getByText('手动覆盖子策略');
+    panel.getByText('TSLA');
+    panel.getByText('NVDA');
+
+    const refreshButton = panel.getByRole('button', { name: '刷新' }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(refreshButton);
+    });
+    await waitFor(() => {
+      panel.getByText('GOOG');
+    });
+    const refreshedState = store.getState() as RootState;
+    const refreshedChildrenEntry = refreshedState.strategies.scannerChildren[strategyId];
+    assert(
+      refreshedChildrenEntry?.refreshedAt === '2024-05-01T09:10:00Z',
+      'Manual refresh should update scanner children refreshedAt timestamp'
+    );
+    assert(
+      scannerChildrenLoadCount >= 2,
+      'Scanner children loader should run on initial mount and refresh'
+    );
+    assert(
+      scannerSelectionLoadCount >= 2,
+      'Scanner selections loader should run on initial mount and refresh'
+    );
+
+    const overrideInput = panel.getByLabelText('输入 Symbol 列表（逗号或空格分隔）') as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(overrideInput, { target: { value: 'AMZN NFLX' } });
+    });
+    const submitButton = panel.getByRole('button', { name: '提交覆盖列表' }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(submitButton);
+    });
+    await waitFor(() => {
+      panel.getByText('AMZN');
+      panel.getByText('NFLX');
+    });
+    await waitFor(() => {
+      panel.getByText('MSFT');
+    });
+    const submittedState = store.getState() as RootState;
+    const submittedSelectionsEntry = submittedState.strategies.scannerSelections[strategyId];
+    assert(
+      Array.isArray(submittedSelectionsEntry?.overrides) &&
+        submittedSelectionsEntry.overrides.includes('AMZN') &&
+        submittedSelectionsEntry.overrides.includes('NFLX'),
+      'Submitting overrides should update stored override symbols'
+    );
+    assert(
+      submittedSelectionsEntry?.submitStatus === 'succeeded',
+      'Submitting overrides should mark submit status as succeeded'
+    );
+    assert(
+      scannerSelectionLoadCount >= 3,
+      'Submitting overrides should trigger a follow-up selections load'
+    );
+    assert(
+      scannerOverrideSubmitCount === 1,
+      'Submit overrides thunk should be dispatched exactly once'
+    );
+    console.log('Strategy detail panel scanner integration test passed');
 
     const state = store.getState() as RootState;
     const snapshot = state.strategies.performance[strategyId]?.day ?? null;
