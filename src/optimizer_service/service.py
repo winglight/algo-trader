@@ -844,7 +844,8 @@ class OptimizerService:
                 LOGGER.warning("Received task for unknown job %s", key)
                 return
             record.status = OptimizerJobStatus.RUNNING
-            record.progress = 0.1
+            current_progress = float(record.progress or 0.0)
+            record.progress = max(current_progress, 0.1)
             record.updated_at = datetime.now(timezone.utc)
             if task.chunk_index is not None:
                 chunk_idx = int(task.chunk_index)
