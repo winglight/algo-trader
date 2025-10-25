@@ -263,6 +263,53 @@ await run('fetchStreamedCombinationsPage 兼容 rows-only payload', async () => 
   }
 });
 
+await run('fetchStreamedCombinationsPage 为缺失组合序号补齐索引', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = {
+    total: 3,
+    offset: 200,
+    limit: 3,
+    data: [
+      {
+        taskId: 'task-a',
+        combinationIndex: null,
+        score: 1.11
+      },
+      {
+        taskId: 'task-b',
+        combinationIndex: undefined,
+        score: 1.1
+      },
+      {
+        taskId: 'task-c',
+        combinationIndex: 205,
+        score: 0.9
+      }
+    ]
+  };
+
+  globalThis.fetch = ((input: RequestInfo | URL) =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: async () => payload,
+      text: async () => JSON.stringify(payload)
+    })) as typeof fetch;
+
+  try {
+    const aggregate = await fetchStreamedCombinationsPage('token', 'https://example.com/data');
+    expectEqual(aggregate.entries.length === 3, '应生成全部组合记录');
+    expectEqual(
+      aggregate.entries[0].combinationIndex === 201 &&
+        aggregate.entries[1].combinationIndex === 202 &&
+        aggregate.entries[2].combinationIndex === 205,
+      '应按照 offset 顺序补齐缺失的组合序号'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 await run('downloadOptimizerPlanDataset 缺少地址时抛出错误', async () => {
   let thrown: Error | null = null;
   try {
