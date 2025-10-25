@@ -1657,7 +1657,19 @@ async def start_strategy(
             config=config_model,
         )
 
-    await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
+    try:
+        await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
+    except StrategyError as exc:
+        detail = str(exc)
+        if not ignore_schedule:
+            schedule = getattr(strategy.runtime_config, "schedule", None)
+            moment = getattr(manager, "_clock", datetime.now)()
+            skip_weekends = bool(getattr(schedule, "skip_weekends", False))
+            if skip_weekends and moment.weekday() >= 5:
+                detail = "周末不能执行策略"
+            elif "outside configured schedule" in detail:
+                detail = "当前不在策略允许的运行时间内，请稍后再试"
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=detail) from exc
 
     strategy = manager.get(runtime_name)
     payload = _describe_runtime_strategy(strategy, runtime_name, record.id)
