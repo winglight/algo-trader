@@ -6,6 +6,7 @@ import type {
 import {
   OptimizerApiError,
   downloadOptimizerPlanDataset,
+  fetchStreamedCombinationsPage,
   mapOptimizerJobResultPayload,
   mapOptimizerPlanPayload,
   mapOptimizerPlanReportPayload,
@@ -211,6 +212,55 @@ await run('downloadOptimizerPlanDataset 透传 chunk 与 downloadId 参数', asy
   expectEqual(urlString.includes('download_id=download-2'), '请求地址应包含下载标识');
 
   globalThis.fetch = originalFetch;
+});
+
+await run('fetchStreamedCombinationsPage 兼容 rows-only payload', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = {
+    total: '2',
+    offset: 0,
+    limit: '50',
+    sortBy: 'score',
+    sortOrder: 'desc',
+    rows: [
+      {
+        taskId: 'task-1',
+        jobId: 'job-1',
+        combinationIndex: '1',
+        feature: 'ema',
+        score: '1.23',
+        metrics: { score: '1.23' }
+      },
+      {
+        taskId: 'task-2',
+        jobId: 'job-2',
+        combinationIndex: 2,
+        feature: 'rsi',
+        score: 0.98,
+        metrics: { score: 0.98 }
+      }
+    ]
+  };
+
+  globalThis.fetch = ((input: RequestInfo | URL) =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: async () => payload,
+      text: async () => JSON.stringify(payload)
+    })) as typeof fetch;
+
+  try {
+    const aggregate = await fetchStreamedCombinationsPage('token', 'https://example.com/data');
+    expectEqual(aggregate.total === 2, 'rows-only 响应应保留 total 元信息');
+    expectEqual(aggregate.entries.length === 2, 'rows-only 响应应生成组合条目');
+    expectEqual(
+      aggregate.entries[0].taskId === 'task-1' && Math.abs((aggregate.entries[0].score ?? 0) - 1.23) < 1e-6,
+      'rows-only 响应应正确映射组合明细'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 await run('downloadOptimizerPlanDataset 缺少地址时抛出错误', async () => {
