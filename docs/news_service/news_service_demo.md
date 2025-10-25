@@ -24,42 +24,37 @@ Keep this terminal open; subsequent steps assume the API is reachable at `http:/
 
 ## 3. Seed demo news articles
 
-The service ships with an in-memory repository and a simple `NewsIngestor` that normalises incoming records.【F:src/news_service/dependencies.py†L23-L156】【F:src/news_service/background/ingestor.py†L25-L113】 Because the repository only lives inside the running Python process, the easiest way to inject demo stories is to run a short script _inside the same environment_ while the server is live. Open a second terminal and execute:
+The service ships with an in-memory repository and a simple `NewsIngestor` that normalises incoming records.【F:src/news_service/dependencies.py†L23-L205】【F:src/news_service/background/ingestor.py†L25-L113】 Because that repository only lives inside the Python process that is running FastAPI, you must seed it _through the service itself_. Use the dedicated demo endpoint to push a batch of stories:
 
 ```bash
-python - <<'PY'
-from datetime import UTC, datetime, timedelta
-from src.news_service.background.ingestor import RawNewsRecord
-from src.news_service.dependencies import get_ingestor, get_repository
-
-repository = get_repository()
-repository.clear()
-ingestor = get_ingestor()
-now = datetime.now(UTC)
-records = [
-    RawNewsRecord(
-        source="mock-feed",
-        title="Central bank hints at policy pivot",
-        summary="Markets rally on expectations of easing.",
-        symbols=["BTC-USDT", "ETH-USDT"],
-        sentiment=0.72,
-        published_at=now - timedelta(minutes=10),
-    ),
-    RawNewsRecord(
-        source="macro-news",
-        title="Risk appetite declines after geopolitical shock",
-        summary="Safe haven flows return as volatility spikes.",
-        symbols=["BTC-USDT"],
-        sentiment=-0.34,
-        published_at=now - timedelta(minutes=3),
-    ),
-]
-ingestor.ingest_batch("mock-feed", records)
-print(f"Seeded {len(repository.list_news(symbol=None, limit=10))} demo articles.")
-PY
+curl -s -X POST http://localhost:8107/news-service/news/demo/seed \
+  -H 'Content-Type: application/json' \
+  -d @- <<'JSON'
+{
+  "clear_existing": true,
+  "items": [
+    {
+      "source": "mock-feed",
+      "title": "Central bank hints at policy pivot",
+      "summary": "Markets rally on expectations of easing.",
+      "symbols": ["BTC-USDT", "ETH-USDT"],
+      "sentiment": 0.72,
+      "published_at": "2024-02-01T10:00:00Z"
+    },
+    {
+      "source": "mock-feed",
+      "title": "Risk appetite declines after geopolitical shock",
+      "summary": "Safe haven flows return as volatility spikes.",
+      "symbols": ["BTC-USDT"],
+      "sentiment": -0.34,
+      "published_at": "2024-02-01T10:07:00Z"
+    }
+  ]
+}
+JSON
 ```
 
-`ingest_batch` enforces the ingestion batch size and normalisation rules, while `InMemoryNewsRepository.add_news_items` keeps only unique article IDs and returns them in reverse chronological order for the `/news` endpoint.【F:src/news_service/background/ingestor.py†L38-L59】【F:src/news_service/dependencies.py†L39-L53】
+The endpoint responds with `202 Accepted` after piping the payload through the running service’s `NewsIngestor`, ensuring normalisation rules and source whitelists are honoured before items reach `InMemoryNewsRepository` for storage.【F:src/news_service/api.py†L24-L90】【F:src/news_service/background/ingestor.py†L38-L59】【F:src/news_service/dependencies.py†L39-L53】
 
 Verify the seed by querying the API:
 
@@ -103,29 +98,22 @@ If the AI Model Ops service is also running, append `--submit-to-ai-model-ops` t
 
 ## 5. Register the new model inside the News service
 
-With the training artefacts in place, let the running service know about the freshly trained version by injecting its metadata into the in-memory repository:
+With the training artefacts in place, let the running service know about the freshly trained version by posting its metadata to the management endpoint:
 
 ```bash
-python - <<'PY'
-import json
-from pathlib import Path
-from src.news_service.dependencies import get_repository
-
-registry_root = Path("data/models/news")
-# Replace with the actual version printed by train_news_model.py
-version_dir = max(registry_root.iterdir(), key=lambda p: p.stat().st_mtime)
-metadata = json.loads((version_dir / "metrics.json").read_text())
-repository = get_repository()
-repository.register_model_version(
-    version_dir.name,
-    description="demo sentiment refresh",
-    metrics=metadata,
-)
-print(f"Registered {version_dir.name} with in-memory repository")
-PY
+VERSION_DIR=$(ls -td data/models/news/*/ | head -n1)
+curl -s -X POST http://localhost:8107/news-service/news/models/register \
+  -H 'Content-Type: application/json' \
+  -d @- <<JSON
+{
+  "version": "$(basename "$VERSION_DIR")",
+  "description": "demo sentiment refresh",
+  "metrics": $(cat "$VERSION_DIR/metrics.json")
+}
+JSON
 ```
 
-`InMemoryNewsRepository.register_model_version` captures the metrics and description while marking the new version available for activation.【F:src/news_service/dependencies.py†L68-L105】 Because the repository is process-local, run this script from the same virtual environment as the service (for example, inside the same virtualenv or Docker container) so it touches the live singleton.
+`/news/models/register` writes the supplied metadata into the repository owned by the active FastAPI process so that follow-up reads and activation calls interact with the same in-memory state.【F:src/news_service/api.py†L92-L119】【F:src/news_service/dependencies.py†L68-L105】 The response echoes the stored `ModelMetadata` payload, confirming the version is now available to `/news/models/<VERSION>`.
 
 Confirm it is visible:
 

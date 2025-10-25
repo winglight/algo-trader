@@ -8,26 +8,58 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from .config import load_settings
 from .dependencies import (
+    IngestorDependency,
     RepositoryDependency,
     SignalPublisherDependency,
 )
 from .inference.router import router as inference_router
 from .schemas import (
     ModelMetadata,
+    ModelRegistrationRequest,
     NewsHeadlineSummary,
     NewsItem,
     NewsOverviewResponse,
     NewsQuery,
     NewsQueryResponse,
+    NewsSeedRequest,
     SentimentSignalSummary,
     SymbolHeatEntry,
     TrainJobRequest,
     TrainJobResponse,
 )
+from .background.ingestor import RawNewsRecord
 
 _SETTINGS = load_settings()
 router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
 router.include_router(inference_router)
+
+
+@router.post("/news/demo/seed", status_code=status.HTTP_202_ACCEPTED)
+def seed_demo_news(
+    request: NewsSeedRequest,
+    repository=RepositoryDependency,
+    ingestor=IngestorDependency,
+) -> None:
+    """Seed the in-memory repository with demo news items via the running service."""
+
+    if request.clear_existing:
+        repository.clear()
+
+    grouped: dict[str, list[RawNewsRecord]] = {}
+    for item in request.items:
+        grouped.setdefault(item.source, []).append(
+            RawNewsRecord(
+                source=item.source,
+                title=item.title,
+                summary=item.summary,
+                symbols=item.symbols,
+                sentiment=item.sentiment,
+                published_at=item.published_at,
+            )
+        )
+
+    for source, records in grouped.items():
+        ingestor.ingest_batch(source, records)
 
 
 @router.get("/news", response_model=NewsQueryResponse)
@@ -57,6 +89,24 @@ def submit_training_job(
     job_id = repository.create_training_job(request.model_dump())
     publisher.publish_training_submission(job_id, request.dataset)
     return TrainJobResponse(job_id=job_id)
+
+
+@router.post("/news/models/register", response_model=ModelMetadata, status_code=status.HTTP_201_CREATED)
+def register_model_version(
+    request: ModelRegistrationRequest,
+    repository=RepositoryDependency,
+) -> ModelMetadata:
+    """Register a model version with the repository owned by the running service."""
+
+    repository.register_model_version(
+        request.version,
+        description=request.description,
+        metrics=request.metrics,
+    )
+    model = repository.get_model(request.version)
+    if model is None:  # pragma: no cover - defensive branch
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to register model")
+    return ModelMetadata.model_validate(model.model_dump())
 
 
 @router.get("/news/models/{version}", response_model=ModelMetadata)
