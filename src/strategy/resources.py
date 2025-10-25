@@ -50,10 +50,7 @@ from ..data_layer import (
 )
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
-from ..strategy_service.live_strategy_runner import (
-    PredictiveLiveStrategyRunner,
-    PredictiveRuntimeConfig,
-)
+
 from src.ai_model_ops import schemas
 from ..common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
@@ -68,7 +65,7 @@ from ..risk.strategy_manager import (
     StrategyRiskConfig,
     StrategyRiskManager,
 )
-from ..strategy_service.monitoring import StrategyServiceMonitor
+
 from src.dom.service import DomSymbolConfig
 
 __all__ = ["StrategyServiceResources", "ProtectiveStopHandler"]
@@ -108,6 +105,11 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
 
 if TYPE_CHECKING:  # pragma: no cover - import only for typing
     from src.strategy_service.config import StrategyServiceSettings
+    from src.strategy_service.live_strategy_runner import (
+        PredictiveLiveStrategyRunner,
+        PredictiveRuntimeConfig,
+    )
+    from ..strategy_service.monitoring import StrategyServiceMonitor
 
 
 class _EmptyPerformanceRepository:
@@ -741,8 +743,8 @@ class StrategyServiceResources:
     child_strategy_controller: Any | None = None
     strategy_hierarchy: Any | None = None
     scanner_event_publisher: ScannerEventPublisher | None = None
-    monitor: StrategyServiceMonitor = field(default_factory=StrategyServiceMonitor)
-    predictive_runner: PredictiveLiveStrategyRunner | None = None
+    monitor: "StrategyServiceMonitor" = field(default_factory=lambda: _create_strategy_service_monitor())
+    predictive_runner: "PredictiveLiveStrategyRunner | None" = None
     predictive_news_provider: Callable[[str, str, int | None], Any] | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
@@ -786,6 +788,11 @@ class StrategyServiceResources:
             news_model_version=fusion_defaults_cfg.news_model_version,
         )
 
+        from src.strategy_service.live_strategy_runner import (
+            PredictiveRuntimeConfig,
+            PredictiveLiveStrategyRunner,
+        )
+        
         runtime_config = PredictiveRuntimeConfig(
             result_channel=predictive_settings.result_channel,
             activation_channel=predictive_settings.activation_channel,
@@ -1863,6 +1870,12 @@ class StrategyServiceResources:
         )
         self.dom_service = service
         self.shared_dependencies["dom_service"] = service
+
+
+def _create_strategy_service_monitor() -> "StrategyServiceMonitor":
+    """Create a StrategyServiceMonitor instance with lazy import."""
+    from ..strategy_service.monitoring import StrategyServiceMonitor
+    return StrategyServiceMonitor()
 
 
 def _record_to_risk_config(
