@@ -120,6 +120,28 @@ def write_task_combinations(
     if parquet_uri is not None:
         source = _resolve_parquet_uri(parquet_uri)
         table = pq.read_table(str(source))  # type: ignore[union-attr]
+        schema_names = set(table.schema.names)
+
+        if "metrics_json" not in schema_names:
+            if normalised_chunk_index is not None:
+                target_path = target_directory / _chunk_file_name(
+                    task_id, normalised_chunk_index
+                )
+            else:
+                target_path = final_path
+
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            source_path = source
+            try:
+                source_resolved = source_path.resolve(strict=True)
+            except FileNotFoundError:
+                source_resolved = source_path.resolve()
+            target_resolved = target_path.resolve()
+            if source_resolved == target_resolved:
+                return target_resolved.as_uri()
+
+            shutil.copy2(source_resolved, target_path)
+            return target_path.resolve().as_uri()
 
         records: list[Mapping[str, Any]] = []
         for row in table.to_pylist():
