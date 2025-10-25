@@ -2261,7 +2261,40 @@ export const fetchStreamedCombinationsPage = async (
   } catch (error) {
     payload = null;
   }
-  return mapPlanCombinationAggregate((payload ?? {}) as OptimizerPlanCombinationListResponsePayload);
+
+  const hasEntriesArray =
+    payload && typeof payload === 'object' && Array.isArray((payload as { entries?: unknown }).entries);
+  if (hasEntriesArray) {
+    return mapPlanCombinationAggregate((payload ?? {}) as OptimizerPlanCombinationListResponsePayload);
+  }
+
+  const record = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const total = Math.max(0, Math.trunc(toNumber(record['total'], 0)));
+  const offset = Math.max(0, Math.trunc(toNumber(record['offset'], 0)));
+  const limit = Math.max(1, Math.trunc(toNumber(record['limit'], 1)));
+  const planId = normalizeString(record['planId']) ?? 'unknown-plan';
+  const sortBy = normalizeString(record['sortBy']) ?? 'score';
+  const sortOrder = normalizeString(record['sortOrder']) === 'asc' ? 'asc' : 'desc';
+  const metrics = normalizeStringArray(record['metrics'] ?? []);
+  const summaryFields = normalizeStringArray(record['summaryFields'] ?? []);
+  const horizonFields = mapHorizonFieldMap(record['horizonFields']);
+
+  const entries = extractCombinationArray(payload)
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+    .map((entry) => mapPlanCombinationEntry(entry as OptimizerPlanCombinationEntryPayload));
+
+  return {
+    planId,
+    total,
+    offset,
+    limit,
+    sortBy,
+    sortOrder,
+    metrics,
+    summaryFields,
+    horizonFields,
+    entries,
+  };
 };
 
 export const downloadStreamedCombinationsDataset = async (
