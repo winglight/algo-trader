@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 
 from src.database.engine import create_async_engine, create_session_factory
@@ -395,6 +395,38 @@ def test_create_strategy_warns_when_auto_start_blocked_by_weekend(strategy_setti
             assert warnings, "Expected auto-start warnings to be returned"
             assert warnings[0]["code"] == "auto_start_weekend_blocked"
             assert warnings[0]["message"] == "周末不能执行策略"
+    finally:
+        manager._clock = original_clock
+        asyncio.run(runner.shutdown())
+        asyncio.run(resources.metrics_scheduler.shutdown())
+        asyncio.run(app.state.strategy_engine.dispose())
+
+
+def test_start_strategy_returns_400_when_outside_schedule(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+    manager = app.state.strategy_manager
+    original_clock = getattr(manager, "_clock", datetime.now)
+
+    try:
+        with client:
+            manager._clock = lambda: datetime(2024, 3, 16, 10, 0, 0, tzinfo=timezone.utc)
+            create_payload = {
+                "strategy_type": "test_dom_1",
+                "title": "DOM Strategy",
+                "enabled": True,
+                "parameters": {"trend_threshold": 0.8},
+                "auto_start": False,
+            }
+            created = client.post("/strategies", json=create_payload)
+            assert created.status_code == 201
+            strategy = created.json()["strategy"]
+            strategy_id = strategy["id"]
+
+            response = client.post(f"/strategies/{strategy_id}/start")
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert response.json()["detail"] == "周末不能执行策略"
     finally:
         manager._clock = original_clock
         asyncio.run(runner.shutdown())
