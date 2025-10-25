@@ -115,16 +115,83 @@ def write_task_combinations(
         if normalised_chunk_index <= 0:
             raise ValueError("chunk_index must be positive")
 
+    summary_map = dict(summary or {})
+
     if parquet_uri is not None:
         source = _resolve_parquet_uri(parquet_uri)
         table = pq.read_table(str(source))  # type: ignore[union-attr]
+
+        records: list[Mapping[str, Any]] = []
+        for row in table.to_pylist():
+            parameters_payload = row.get("parameters_json")
+            parameters: Mapping[str, Any] | None = None
+            if isinstance(parameters_payload, (str, bytes)):
+                parameters_text = (
+                    parameters_payload.decode("utf-8")
+                    if isinstance(parameters_payload, bytes)
+                    else parameters_payload
+                )
+                try:
+                    loaded_parameters = json.loads(parameters_text)
+                except json.JSONDecodeError:
+                    loaded_parameters = {}
+                if isinstance(loaded_parameters, Mapping):
+                    parameters = loaded_parameters
+            elif isinstance(parameters_payload, Mapping):
+                parameters = parameters_payload
+
+            metrics_payload = row.get("metrics_json")
+            metrics: Mapping[str, Any] | None = None
+            if isinstance(metrics_payload, (str, bytes)):
+                metrics_text = (
+                    metrics_payload.decode("utf-8")
+                    if isinstance(metrics_payload, bytes)
+                    else metrics_payload
+                )
+                try:
+                    loaded_metrics = json.loads(metrics_text)
+                except json.JSONDecodeError:
+                    loaded_metrics = {}
+                if isinstance(loaded_metrics, Mapping):
+                    metrics = loaded_metrics
+            elif isinstance(metrics_payload, Mapping):
+                metrics = metrics_payload
+
+            combination: dict[str, Any] = {
+                "index": row.get("index"),
+                "feature": row.get("feature"),
+                "parameters": parameters or {},
+            }
+            if metrics is not None:
+                combination["metrics"] = metrics
+            score_value = row.get("score")
+            if score_value not in (None, ""):
+                combination["score"] = score_value
+
+            records.append(
+                _build_record(
+                    plan_id,
+                    task_id,
+                    job_id,
+                    combination,
+                    completed_at,
+                    summary_map,
+                    score,
+                )
+            )
+
+        if not records:
+            return None
+
+        transformed = pa.Table.from_pylist(records)  # type: ignore[union-attr]
+
         if normalised_chunk_index is not None:
             target_path = target_directory / _chunk_file_name(
                 task_id, normalised_chunk_index
             )
         else:
             target_path = final_path
-        pq.write_table(table, target_path)  # type: ignore[union-attr]
+        pq.write_table(transformed, target_path)  # type: ignore[union-attr]
         return target_path.resolve().as_uri()
 
     combination_entries = _resolve_combinations(result, combinations)
@@ -136,7 +203,6 @@ def write_task_combinations(
         )
         return None
 
-    summary_map = dict(summary or {})
     records = [
         _build_record(
             plan_id,
