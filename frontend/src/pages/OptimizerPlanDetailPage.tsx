@@ -4,7 +4,10 @@ import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
 import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
-import type { OptimizerPlanDetailReportView } from '@features/optimizerPlans/types';
+import type {
+  OptimizerPlanDetailReportView,
+  OptimizerPlanReport
+} from '@features/optimizerPlans/types';
 import { buildOptimizerPlanReportViews } from '@features/optimizerPlans/selectors';
 import OptimizerJobList from '@features/optimizer/components/OptimizerJobList';
 import OptimizerJobDetail from '@features/optimizer/components/OptimizerJobDetail';
@@ -31,6 +34,8 @@ import {
 import { selectOptimizerJob } from '@store/slices/optimizerSlice';
 import styles from './PageLayout.module.css';
 
+const EMPTY_REPORTS: OptimizerPlanReport[] = [];
+
 function OptimizerPlanDetailPage() {
   useOptimizerJobsSync();
   const { planId } = useParams<{ planId: string }>();
@@ -41,7 +46,10 @@ function OptimizerPlanDetailPage() {
   const plans = useAppSelector((state) => state.optimizerPlans.plans);
   const status = useAppSelector((state) => state.optimizerPlans.status);
   const error = useAppSelector((state) => state.optimizerPlans.error);
-  const reports = useAppSelector((state) => (planId ? state.optimizerPlans.reports[planId] ?? [] : []));
+  const planReports = useAppSelector((state) =>
+    planId ? state.optimizerPlans.reports[planId] : undefined
+  );
+  const reports = planReports ?? EMPTY_REPORTS;
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
