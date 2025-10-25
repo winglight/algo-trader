@@ -5,7 +5,10 @@ import RouteError from '@components/layout/RouteError';
 import OptimizerPlanList from '@features/optimizerPlans/OptimizerPlanList';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
 import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
-import type { OptimizerPlanDetailReportView } from '@features/optimizerPlans/types';
+import type {
+  OptimizerPlanDetailReportView,
+  OptimizerPlanReport
+} from '@features/optimizerPlans/types';
 import { buildOptimizerPlanReportViews } from '@features/optimizerPlans/selectors';
 import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
 import PageHeader from './components/PageHeader';
@@ -22,6 +25,8 @@ import {
 } from '@store/thunks/optimizerPlans';
 import { selectOptimizerPlan } from '@store/slices/optimizerPlansSlice';
 import styles from './PageLayout.module.css';
+
+const EMPTY_REPORTS: OptimizerPlanReport[] = [];
 
 function OptimizerPlansPage() {
   useOptimizerJobsSync();
@@ -56,7 +61,8 @@ function OptimizerPlansPage() {
   }, [dispatch, status, token]);
 
   const selectedPlan = plans.find((plan) => plan.id === selectedId) ?? null;
-  const reports = selectedId ? reportsMap[selectedId] ?? [] : [];
+  const selectedPlanReports = selectedId ? reportsMap[selectedId] : undefined;
+  const reports = selectedPlanReports ?? EMPTY_REPORTS;
   const reportViews = useMemo<OptimizerPlanDetailReportView[]>(
     () => buildOptimizerPlanReportViews(reports, jobs),
     [jobs, reports]
