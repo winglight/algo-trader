@@ -730,5 +730,5 @@ def _collect_candidate_combination_uris(
     return [
         _select_combination_uri(candidate)
         for candidate in candidates
-        if candidate not in {None, ""}
+        if candidate not in (None, "")
     ]
