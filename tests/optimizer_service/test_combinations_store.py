@@ -194,3 +194,59 @@ def test_write_task_combinations_transforms_streamed_dataset(tmp_path) -> None:
     assert row["metric_total_return"] == pytest.approx(metrics["total_return"])
     assert row["summary_best_score"] == pytest.approx(summary["best_score"])
     assert row["task_best_score"] == pytest.approx(0.9)
+
+
+def test_write_task_combinations_reuses_canonical_dataset(tmp_path) -> None:
+    _ = pytest.importorskip("pyarrow")
+    import pyarrow as pa
+    from pyarrow import parquet as pq
+
+    plan_id = "plan-canonical"
+    task_id = "task-canonical"
+    summary = {"best_score": 1.0, "tested_combinations": 1, "successful_combinations": 1}
+    metrics = {
+        "score": 1.0,
+        "sharpe_ratio": 1.25,
+        "total_return": 0.55,
+    }
+
+    source_table = pa.Table.from_pylist([_build_streaming_row(1, metrics=metrics)])
+    source_path = tmp_path / "stream.parquet"
+    pq.write_table(source_table, source_path)
+
+    first_uri = combinations_store.write_task_combinations(
+        plan_id,
+        task_id,
+        result={},
+        job_id="job-canonical",
+        completed_at=datetime(2024, 1, 4, tzinfo=timezone.utc),
+        summary=summary,
+        score=1.0,
+        base_path=tmp_path,
+        parquet_uri=str(source_path),
+    )
+
+    assert isinstance(first_uri, str)
+    first_path = Path(unquote(urlparse(first_uri).path))
+    assert first_path.exists()
+
+    # Reuse the canonical dataset without rewriting metrics or indices.
+    second_uri = combinations_store.write_task_combinations(
+        plan_id,
+        task_id,
+        result={},
+        base_path=tmp_path,
+        parquet_uri=str(first_path),
+    )
+
+    assert isinstance(second_uri, str)
+    assert second_uri == first_uri
+
+    stored_table = pq.read_table(first_path)
+    rows = stored_table.to_pylist()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["metric_score"] == pytest.approx(1.0)
+    assert row["metric_sharpe_ratio"] == pytest.approx(metrics["sharpe_ratio"])
+    assert row["metric_total_return"] == pytest.approx(metrics["total_return"])
+    assert row["combination_index"] == 1
