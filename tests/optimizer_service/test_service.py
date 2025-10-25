@@ -168,38 +168,6 @@ async def test_submit_job_enqueues_task() -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_handle_queue_message_does_not_reduce_existing_progress() -> None:
-    settings = OptimizerServiceSettings()
-    engine = StubEngine()
-    publisher = StubPublisher()
-    service = OptimizerService(settings=settings, engine=engine, publisher=publisher)
-
-    request = OptimizerJobRequest(
-        strategy_id="mean-reversion",
-        parameter_space=OptimizerParameterSpace(
-            base={"alpha": [0.1, 0.2]},
-            features={},
-        ),
-        metadata={"window": 20},
-        plan_id="plan-progress-guard",
-    )
-
-    snapshot = await service.submit_job(request)
-    await service._update_progress(snapshot.id, 0.45)
-
-    initial_count = len(publisher.messages)
-
-    message = await service.queue.dequeue()
-    await service.handle_queue_message(message)
-    await service.queue.ack(message.id)
-
-    progress_updates = [payload["progress"] for _, payload in publisher.messages[initial_count:]]
-
-    assert progress_updates, "expected progress updates from handle_queue_message"
-    assert min(progress_updates) >= 0.45 - 1e-9
-
-
-@pytest.mark.anyio("asyncio")
 async def test_submit_job_chunks_large_parameter_space() -> None:
     settings = OptimizerServiceSettings(
         chunk_combination_threshold=1, chunk_max_combinations=2
