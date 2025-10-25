@@ -747,3 +747,37 @@ def test_strategy_application_uses_fallback_config_when_discovery_missing(
         assert bridge._channel_prefix == "explicit.orders."  # type: ignore[attr-defined]
         assert bridge._status_channel == "explicit.orders.status"  # type: ignore[attr-defined]
         assert bridge._fill_channel == "explicit.orders.fill"  # type: ignore[attr-defined]
+
+
+def test_strategy_application_uses_default_orders_channels_when_unset(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    stub_redis = _configure_stub_redis(monkeypatch)
+    _install_resolver_stub(monkeypatch, {})
+
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "publish_metric_events": False,
+            "service_discovery_enabled": False,
+            "service_registry_enabled": False,
+            "orders_status_channel": None,
+            "orders_fill_channel": None,
+        }
+    )
+
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: stub_redis
+    )
+    resources = StrategyServiceResources(redis_manager=manager)
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        resolved = client.app.state.strategy_settings
+        assert resolved.orders_status_channel == "orders.status"
+        assert resolved.orders_fill_channel == "orders.fill"
+
+        bridge = client.app.state.orders_event_bridge
+        assert bridge is not None
+        assert bridge._status_channel == "orders.status"  # type: ignore[attr-defined]
+        assert bridge._fill_channel == "orders.fill"  # type: ignore[attr-defined]

@@ -110,8 +110,8 @@ class StrategyServiceSettings:
     orders_service_base_url: str | None = None
     orders_service_timeout: float = 10.0
     orders_channel_prefix: str | None = None
-    orders_status_channel: str | None = None
-    orders_fill_channel: str | None = None
+    orders_status_channel: str | None = "orders.status"
+    orders_fill_channel: str | None = "orders.fill"
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy"
     service_registry_scheme: str = "http"
@@ -340,6 +340,8 @@ def load_strategy_example_defaults() -> dict[str, str]:
             defaults.service_discovery_registry_key
         ),
         "STRATEGY_ORDERS_SERVICE_NAME": defaults.orders_service_name,
+        "STRATEGY_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
+        "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
         "STRATEGY_IB_HOST": defaults.ib_gateway.host,
@@ -567,7 +569,7 @@ def load_strategy_service_settings(
             "ORDERS_REDIS_STATUS_CHANNEL",
         )
     )
-    if orders_status_channel is None:
+    if not orders_status_channel:
         orders_status_channel = defaults.orders_status_channel
     orders_fill_channel = _coerce_optional_str(
         _select_env_value(
@@ -576,7 +578,7 @@ def load_strategy_service_settings(
             "ORDERS_REDIS_FILL_CHANNEL",
         )
     )
-    if orders_fill_channel is None:
+    if not orders_fill_channel:
         orders_fill_channel = defaults.orders_fill_channel
     service_registry_enabled = _coerce_bool(
         env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
