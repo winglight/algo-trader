@@ -1,12 +1,34 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from typing import Mapping
+
 import pytest
 
 from src.optimizer_service import combinations_store
+
+
+def _build_streaming_row(
+    index: int,
+    *,
+    feature: str | None = None,
+    parameters: Mapping[str, object] | None = None,
+    metrics: Mapping[str, object] | None = None,
+    score: float | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "index": index,
+        "feature": feature,
+        "parameters_json": json.dumps(parameters or {}, separators=(",", ":")),
+        "metrics_json": json.dumps(metrics or {}, separators=(",", ":")),
+    }
+    if score is not None:
+        payload["score"] = float(score)
+    return payload
 
 
 def _build_combination(index: int, score: float) -> dict[str, object]:
@@ -110,3 +132,65 @@ def test_merge_task_combination_chunks_merges_into_final_dataset(tmp_path) -> No
     plan_directory = tmp_path / plan_id
     leftover_chunks = list(plan_directory.glob(f"{task_id}.chunk*.parquet"))
     assert leftover_chunks == []
+
+
+def test_write_task_combinations_transforms_streamed_dataset(tmp_path) -> None:
+    _ = pytest.importorskip("pyarrow")
+    import pyarrow as pa
+    from pyarrow import parquet as pq
+
+    plan_id = "plan-stream"
+    task_id = "task-stream"
+    summary = {"best_score": 0.9, "tested_combinations": 1, "successful_combinations": 1}
+    metrics = {
+        "sharpe_ratio": 1.5,
+        "max_drawdown": -0.12,
+        "total_return": 0.42,
+        "win_rate": 0.6,
+        "objective": 0.75,
+    }
+
+    source_table = pa.Table.from_pylist(
+        [
+            _build_streaming_row(
+                1,
+                feature="alpha",
+                parameters={"alpha": 0.1, "beta": 0.2},
+                metrics=metrics,
+                score=0.75,
+            )
+        ]
+    )
+    source_path = tmp_path / "stream.parquet"
+    pq.write_table(source_table, source_path)
+
+    target_uri = combinations_store.write_task_combinations(
+        plan_id,
+        task_id,
+        result={},
+        job_id="job-stream",
+        completed_at=datetime(2024, 1, 3, tzinfo=timezone.utc),
+        summary=summary,
+        score=0.9,
+        base_path=tmp_path,
+        parquet_uri=str(source_path),
+    )
+
+    assert isinstance(target_uri, str)
+    parsed = urlparse(target_uri)
+    assert parsed.scheme == "file"
+    target_path = Path(unquote(parsed.path))
+    assert target_path.exists()
+
+    stored_table = pq.read_table(target_path)
+    rows = stored_table.to_pylist()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["plan_id"] == plan_id
+    assert row["task_id"] == task_id
+    assert row["job_id"] == "job-stream"
+    assert row["metric_score"] == pytest.approx(0.75)
+    assert row["metric_sharpe_ratio"] == pytest.approx(metrics["sharpe_ratio"])
+    assert row["metric_total_return"] == pytest.approx(metrics["total_return"])
+    assert row["summary_best_score"] == pytest.approx(summary["best_score"])
+    assert row["task_best_score"] == pytest.approx(0.9)
