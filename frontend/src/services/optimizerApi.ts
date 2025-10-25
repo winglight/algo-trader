@@ -1516,6 +1516,31 @@ const mapPlanCombinationEntry = (
   };
 };
 
+const ensureCombinationIndexes = (
+  entries: OptimizerPlanCombinationAggregateEntry[],
+  offset: number
+): OptimizerPlanCombinationAggregateEntry[] => {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return entries;
+  }
+  const baseIndex = Number.isFinite(offset) ? Math.max(0, Math.trunc(offset)) : 0;
+  let requiresNormalization = false;
+  for (const entry of entries) {
+    if (entry.combinationIndex == null) {
+      requiresNormalization = true;
+      break;
+    }
+  }
+  if (!requiresNormalization) {
+    return entries;
+  }
+  return entries.map((entry, index) =>
+    entry.combinationIndex == null
+      ? { ...entry, combinationIndex: baseIndex + index + 1 }
+      : entry
+  );
+};
+
 const mapCombinationEntries = (
   entries: OptimizerPlanCombinationEntryPayload[] | null | undefined
 ): OptimizerPlanCombinationAggregateEntry[] => {
@@ -1554,7 +1579,7 @@ const mapPlanCombinationAggregate = (
   const metrics = normalizeStringArray(payload.metrics ?? []);
   const summaryFields = normalizeStringArray(payload.summaryFields ?? []);
   const horizonFields = mapHorizonFieldMap(payload.horizonFields ?? {});
-  const entries = mapCombinationEntries(payload.entries ?? []);
+  const entries = ensureCombinationIndexes(mapCombinationEntries(payload.entries ?? []), offset);
   return {
     planId,
     total,
@@ -2279,9 +2304,12 @@ export const fetchStreamedCombinationsPage = async (
   const summaryFields = normalizeStringArray(record['summaryFields'] ?? []);
   const horizonFields = mapHorizonFieldMap(record['horizonFields']);
 
-  const entries = extractCombinationArray(payload)
+  const entries = ensureCombinationIndexes(
+    extractCombinationArray(payload)
     .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
-    .map((entry) => mapPlanCombinationEntry(entry as OptimizerPlanCombinationEntryPayload));
+    .map((entry) => mapPlanCombinationEntry(entry as OptimizerPlanCombinationEntryPayload)),
+    offset
+  );
 
   return {
     planId,
