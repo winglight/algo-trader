@@ -1,0 +1,12 @@
+.grid {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+
+.jobRow,
+.registryRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
