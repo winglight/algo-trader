@@ -24,12 +24,26 @@ class NewsModelRecord:
         return self.version
 
 
+@dataclass(frozen=True)
+class FusionProviderRecord:
+    """Metadata describing an external fusion provider configuration."""
+
+    provider_id: str
+    name: str
+    provider_type: str
+    metadata: Mapping[str, object]
+    description: str | None = None
+    active: bool = False
+
+
 class NewsModelCatalog:
     """In-memory catalog of registered news sentiment models."""
 
     def __init__(self) -> None:
         self._models: MutableMapping[str, NewsModelRecord] = {}
         self._active_version: Optional[str] = None
+        self._fusion_providers: MutableMapping[str, FusionProviderRecord] = {}
+        self._active_provider_id: Optional[str] = None
 
     def register(
         self,
@@ -75,6 +89,8 @@ class NewsModelCatalog:
     def clear(self) -> None:
         self._models.clear()
         self._active_version = None
+        self._fusion_providers.clear()
+        self._active_provider_id = None
 
     def as_summary(self) -> Sequence[Mapping[str, object]]:
         payloads: list[Dict[str, object]] = []
@@ -89,6 +105,63 @@ class NewsModelCatalog:
                 payload["active"] = True
             payloads.append(payload)
         return tuple(payloads)
+
+    def register_provider(
+        self,
+        provider_id: str,
+        *,
+        name: str,
+        provider_type: str,
+        metadata: Mapping[str, object],
+        description: str | None = None,
+    ) -> FusionProviderRecord:
+        record = FusionProviderRecord(
+            provider_id=provider_id,
+            name=name,
+            provider_type=provider_type,
+            metadata=dict(metadata),
+            description=description,
+            active=False,
+        )
+        self._fusion_providers[provider_id] = record
+        if self._active_provider_id is None:
+            self._active_provider_id = provider_id
+            record = FusionProviderRecord(
+                provider_id=record.provider_id,
+                name=record.name,
+                provider_type=record.provider_type,
+                metadata=record.metadata,
+                description=record.description,
+                active=True,
+            )
+            self._fusion_providers[provider_id] = record
+        return self._fusion_providers[provider_id]
+
+    def list_providers(self) -> Sequence[FusionProviderRecord]:
+        return tuple(self._fusion_providers.values())
+
+    def get_provider(self, provider_id: str) -> Optional[FusionProviderRecord]:
+        return self._fusion_providers.get(provider_id)
+
+    def activate_provider(self, provider_id: str) -> None:
+        if provider_id not in self._fusion_providers:
+            raise KeyError(f"fusion provider {provider_id!r} not registered")
+        self._active_provider_id = provider_id
+        updated: dict[str, FusionProviderRecord] = {}
+        for pid, record in self._fusion_providers.items():
+            updated[pid] = FusionProviderRecord(
+                provider_id=record.provider_id,
+                name=record.name,
+                provider_type=record.provider_type,
+                metadata=record.metadata,
+                description=record.description,
+                active=(pid == provider_id),
+            )
+        self._fusion_providers = updated
+
+    @property
+    def active_provider_id(self) -> Optional[str]:
+        return self._active_provider_id
 
 
 class NewsActivationBridge:
@@ -117,4 +190,9 @@ class NewsActivationBridge:
         self._catalog.mark_active(version)
 
 
-__all__ = ["NewsModelCatalog", "NewsModelRecord", "NewsActivationBridge"]
+__all__ = [
+    "FusionProviderRecord",
+    "NewsModelCatalog",
+    "NewsModelRecord",
+    "NewsActivationBridge",
+]

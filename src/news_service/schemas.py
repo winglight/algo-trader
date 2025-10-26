@@ -147,6 +147,14 @@ class SentimentSignalSummary(BaseModel):
     created_at: datetime
 
 
+class LabelDistributionEntry(BaseModel):
+    """Distribution entry representing aggregated label coverage."""
+
+    label: str
+    count: int
+    ratio: float = Field(ge=0.0, le=1.0)
+
+
 class NewsOverviewResponse(BaseModel):
     """Aggregated overview returned for the dashboard."""
 
@@ -156,6 +164,10 @@ class NewsOverviewResponse(BaseModel):
     recent_signals: List[SentimentSignalSummary] = Field(default_factory=list)
     pending_training_jobs: int = Field(
         0, ge=0, description="Number of queued training jobs awaiting execution."
+    )
+    label_distribution: List[LabelDistributionEntry] = Field(
+        default_factory=list,
+        description="Distribution of aggregated sentiment labels",
     )
 
 
@@ -200,6 +212,7 @@ __all__ = [
     "NewsHeadlineSummary",
     "SentimentSignalSummary",
     "NewsOverviewResponse",
+    "LabelDistributionEntry",
     "NewsSeedItem",
     "NewsSeedRequest",
 ]
