@@ -1290,9 +1290,25 @@ class GridSearchBacktestEngine:
             )
 
         if name in {"dask", "distributed"}:
+            dask_options = dict(options)
+            raw_max_workers = dask_options.pop("execution_max_workers", None)
+            max_workers: int | None = None
+            if raw_max_workers is not None:
+                try:
+                    max_workers = int(raw_max_workers)
+                except (TypeError, ValueError):
+                    max_workers = None
+                else:
+                    if max_workers <= 0:
+                        max_workers = None
+
+            address = dask_options.get("address")
+            if (address is None or str(address).strip() == "") and max_workers is not None:
+                dask_options.setdefault("n_workers", max_workers)
+
             return DaskExecutionBackend(
                 settings=ExecutionBackendSettings(
-                    name="dask", options=options, shared_data_key=shared_key
+                    name="dask", options=dask_options, shared_data_key=shared_key
                 )
             )
 

@@ -372,6 +372,20 @@ class DaskExecutionBackend:
 
         options = dict(self.settings.options or {})
         address = options.pop("address", None)
+        raw_max_workers = options.pop("execution_max_workers", None)
+
+        max_workers: int | None = None
+        if raw_max_workers is not None:
+            try:
+                max_workers = int(raw_max_workers)
+            except (TypeError, ValueError):
+                max_workers = None
+            else:
+                if max_workers <= 0:
+                    max_workers = None
+
+        if address is None and max_workers is not None:
+            options.setdefault("n_workers", max_workers)
 
         if address is not None:
             self._client = client_cls(address=address, **options)
