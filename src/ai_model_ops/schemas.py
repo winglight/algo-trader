@@ -461,3 +461,297 @@ class AiModelOpsOverviewResponse(BaseModel):
         default_factory=dict,
         description="Snapshot of GPU utilisation ratios recorded by recent jobs.",
     )
+
+
+class StageMetric(BaseModel):
+    """Metric summarising the outcome of a pipeline stage."""
+
+    name: str = Field(..., description="Metric identifier.")
+    value: float = Field(..., description="Numeric value associated with the metric.")
+    unit: Optional[str] = Field(
+        default=None,
+        description="Optional unit that contextualises the metric value.",
+    )
+
+
+class StageProgress(BaseModel):
+    """Progress state for a single pipeline stage."""
+
+    stage: str = Field(..., description="Stage identifier.")
+    status: Literal["pending", "running", "completed", "failed"] = Field(
+        ..., description="Normalised status for the stage."
+    )
+    metrics: List[StageMetric] = Field(
+        default_factory=list,
+        description="Metrics emitted as part of the latest progress event for the stage.",
+    )
+    updated_at: Optional[datetime] = Field(
+        default=None,
+        serialization_alias="updatedAt",
+        description="Timestamp for the latest update recorded for the stage.",
+    )
+
+
+class ExperimentProgress(BaseModel):
+    """Aggregated progress information for an experiment/job."""
+
+    id: str = Field(..., description="Identifier of the tracked job.")
+    job_name: str = Field(
+        ..., serialization_alias="jobName", description="Human readable label for the job."
+    )
+    job_type: Literal["train", "optimize"] = Field(
+        ..., serialization_alias="jobType", description="Job type displayed by the UI."
+    )
+    status: Literal["pending", "running", "completed", "failed"] = Field(
+        ..., description="Overall status derived from stage progress."
+    )
+    stages: List[StageProgress] = Field(
+        default_factory=list,
+        description="Ordered collection of stage progress snapshots.",
+    )
+    submitted_at: Optional[datetime] = Field(
+        default=None,
+        serialization_alias="submittedAt",
+        description="Timestamp when the job was submitted to the scheduler.",
+    )
+
+
+class ExperimentProgressResponse(BaseModel):
+    """Response container wrapping experiment progress listings."""
+
+    experiments: List[ExperimentProgress] = Field(
+        default_factory=list,
+        description="Collection of experiments visible to the dashboard.",
+    )
+
+
+class FusionDefaultsSummary(BaseModel):
+    """Presentation friendly summary of fusion defaults."""
+
+    horizon: str = Field(..., description="Forecast horizon used when training models.")
+    lookback: str = Field(..., description="Lookback window applied to dataset preparation.")
+    fusion_strategy: str = Field(
+        ..., serialization_alias="fusionStrategy", description="Default fusion strategy label."
+    )
+    window: str = Field(..., description="Temporal window applied during fusion aggregation.")
+
+
+class SyntheticControlSettings(BaseModel):
+    """Synthetic data generation defaults surfaced to the UI."""
+
+    max_rows: int = Field(
+        ..., serialization_alias="maxRows", description="Maximum synthetic rows permitted."
+    )
+    noise_level: float = Field(
+        ..., serialization_alias="noiseLevel", description="Noise ratio applied to synthetic rows."
+    )
+    seasonal_resample: Optional[str] = Field(
+        default=None,
+        serialization_alias="seasonalResample",
+        description="Optional resampling hint for seasonality adjustments.",
+    )
+
+
+class FusionDefaultsResponse(BaseModel):
+    """Response payload returned when fetching fusion defaults."""
+
+    defaults: FusionDefaultsSummary = Field(..., description="Fusion defaults summary.")
+    synthetic: SyntheticControlSettings = Field(
+        ..., description="Synthetic dataset control defaults."
+    )
+
+
+class TemplateResources(BaseModel):
+    """Resource allocation summary for a template."""
+
+    cpu: int = Field(..., description="Number of CPU cores provisioned.")
+    memory_gb: int = Field(
+        ..., serialization_alias="memoryGb", description="Memory allocated in gigabytes."
+    )
+    gpu: Optional[int] = Field(
+        default=None,
+        description="Optional GPU devices allocated to the template.",
+    )
+
+
+class ResourceTemplate(BaseModel):
+    """Descriptor surfaced to the job creation wizard."""
+
+    id: str = Field(..., description="Template identifier.")
+    name: str = Field(..., description="Human readable name for the template.")
+    description: Optional[str] = Field(
+        default=None, description="Optional description shown in the wizard."
+    )
+    resources: TemplateResources = Field(
+        ..., description="Resource allocation associated with the template."
+    )
+
+
+class ResourceTemplateListResponse(BaseModel):
+    """Response returned when listing resource templates."""
+
+    templates: List[ResourceTemplate] = Field(
+        default_factory=list,
+        description="Available resource templates.",
+    )
+
+
+class CachedDatasetSplit(BaseModel):
+    """Metadata describing a cached dataset split."""
+
+    id: str = Field(..., description="Dataset split identifier.")
+    symbol: str = Field(..., description="Symbol associated with the dataset.")
+    lookback_window: str = Field(
+        ..., serialization_alias="lookbackWindow", description="Lookback window summary."
+    )
+    created_at: datetime = Field(
+        ..., serialization_alias="createdAt", description="Creation timestamp."
+    )
+    rows: int = Field(..., description="Number of rows available in the split.")
+    feature_count: int = Field(
+        ..., serialization_alias="featureCount", description="Number of features in the split."
+    )
+
+
+class CachedDatasetSplitResponse(BaseModel):
+    """Collection returned when listing cached dataset splits."""
+
+    splits: List[CachedDatasetSplit] = Field(
+        default_factory=list,
+        description="Cached dataset splits known to the service.",
+    )
+    synthetic_enabled: Optional[bool] = Field(
+        default=None,
+        serialization_alias="syntheticEnabled",
+        description="Whether synthetic augmentation is enabled by default.",
+    )
+
+
+class DatasetSplitCreateRequest(BaseModel):
+    """Payload accepted when generating a cached dataset split."""
+
+    symbol: str = Field(..., description="Symbol to source historical data from.")
+    interval: str = Field(..., description="Interval associated with the cached dataset.")
+    lookback: int = Field(..., ge=1, description="Lookback window requested for the dataset.")
+    split: str = Field(..., description="Target dataset split identifier (e.g. train).")
+
+
+class SyntheticToggleRequest(BaseModel):
+    """Request body used when toggling synthetic dataset generation."""
+
+    enabled: bool = Field(..., description="Desired synthetic dataset toggle state.")
+
+
+class FeatureStatistic(BaseModel):
+    """Statistical summary for a feature column."""
+
+    feature: str = Field(..., description="Feature identifier.")
+    mean: float = Field(..., description="Mean of the feature across the split.")
+    std: float = Field(..., description="Standard deviation for the feature.")
+    min: float = Field(..., description="Minimum recorded value for the feature.")
+    max: float = Field(..., description="Maximum recorded value for the feature.")
+    missing_ratio: Optional[float] = Field(
+        default=None,
+        serialization_alias="missingRatio",
+        description="Ratio of missing values recorded for the feature.",
+    )
+
+
+class FeaturePreviewResponse(BaseModel):
+    """Response returned when previewing cached dataset features."""
+
+    statistics: List[FeatureStatistic] = Field(
+        default_factory=list,
+        description="Feature statistics derived from the cached split.",
+    )
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Warnings generated while summarising the dataset split.",
+    )
+
+
+class MetricPoint(BaseModel):
+    """Time series data point used for charting metrics."""
+
+    timestamp: datetime = Field(..., description="Timestamp for the data point.")
+    value: float = Field(..., description="Value recorded at the timestamp.")
+
+
+class TrendSeries(BaseModel):
+    """Series of metric points plotted on the dashboard."""
+
+    label: str = Field(..., description="Series label displayed in the UI.")
+    points: List[MetricPoint] = Field(
+        default_factory=list,
+        description="Ordered collection of points for the series.",
+    )
+
+
+class ArtifactSummary(BaseModel):
+    """Summary describing an exported artefact."""
+
+    name: str = Field(..., description="Display name for the artefact.")
+    path: str = Field(..., description="Filesystem path or URI to the artefact.")
+    size: Optional[int] = Field(
+        default=None,
+        description="Optional file size associated with the artefact in bytes.",
+    )
+
+
+class StructuredMetricsResponse(BaseModel):
+    """Structured representation of observability metrics."""
+
+    durations: List[TrendSeries] = Field(
+        default_factory=list,
+        description="Duration time series grouped by job type.",
+    )
+    failures: List[TrendSeries] = Field(
+        default_factory=list,
+        description="Failure counters grouped by job type.",
+    )
+    artifacts: List[ArtifactSummary] = Field(
+        default_factory=list,
+        description="Artefact catalogue derived from recent job outputs.",
+    )
+
+
+class DashboardJobSummary(BaseModel):
+    """Compact representation of a job surfaced on the overview dashboard."""
+
+    id: str = Field(..., description="Job identifier.")
+    name: str = Field(..., description="Display name for the job.")
+    status: Literal["queued", "running", "succeeded", "failed"] = Field(
+        ..., description="Simplified job status used by the dashboard."
+    )
+    updated_at: datetime = Field(
+        ..., serialization_alias="updatedAt", description="Last update timestamp for the job."
+    )
+
+
+class DashboardJobListResponse(BaseModel):
+    """Response container when listing recent jobs for the dashboard."""
+
+    jobs: List[DashboardJobSummary] = Field(
+        default_factory=list, description="Recent jobs known to the service."
+    )
+
+
+class RegistryEntrySummary(BaseModel):
+    """Summary entry describing a model registry record."""
+
+    id: str = Field(..., description="Identifier of the registry entry.")
+    name: str = Field(..., description="Display name for the registry entry.")
+    version: str = Field(..., description="Version associated with the registry entry.")
+    owner: str = Field(..., description="Owner recorded for the registry entry.")
+    status: Literal["active", "retired", "beta"] = Field(
+        ..., description="Lifecycle status for the registry entry."
+    )
+
+
+class RegistryOverviewResponse(BaseModel):
+    """Response payload returned when listing registry entries for the dashboard."""
+
+    registry: List[RegistryEntrySummary] = Field(
+        default_factory=list,
+        description="Registry entries summarised for the dashboard.",
+    )
