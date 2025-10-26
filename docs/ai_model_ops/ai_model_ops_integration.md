@@ -1,101 +1,72 @@
 # AI Model Ops Integration Guide
 
 ## Overview
-This document outlines how the AI model operations stack coordinates news-driven model activation, request brokering, and queued job execution in the production environment. It also highlights the runtime dependencies required for stable online execution.
 
-## News Model Activation and Fusion Defaults
-When breaking-news signals are ingested, the news activation service evaluates the relevance scores against existing market contexts. Activations that exceed the configured thresholds are published as `news.activation` events. The fusion engine consumes these events to recalibrate the default signal blend, temporarily boosting weights for responsive strategies while damping long-horizon models. This feedback loop ensures that the fusion defaults reflect the most recent market regime without requiring manual intervention.
+This guide describes how the current AI Model Ops implementation wires together the FastAPI proxy, scheduler, workers, and news fusion components. The system favours in-memory defaults for development while exposing hooks for Redis-backed production deployments.
 
-Key steps:
-- News ingestion pipelines emit enriched activation payloads with topic, urgency, and impact attributes.
-- The activation handler pushes the payloads onto the `redis://events:6379/news.activation` channel.
-- Fusion defaults are recomputed by applying weight multipliers declared in the service registry profile for each model.
-- Updated defaults are persisted back into the configuration store and broadcast to downstream consumers via the `fusion.defaults.updated` stream.
+## Event publishing architecture
 
-## Gateway Proxy Routing
-The AI gateway provides a single entry point for synchronous prediction and asynchronous job submissions. It terminates client authentication, enriches requests with tenant metadata, and routes them to the appropriate backend.
+- **Publisher:** [`StructuredEventPublisher`](../../src/ai_model_ops/runtime/event_publisher.py) wraps a pluggable backend. By default it uses [`InMemoryEventPublisher`](../../src/ai_model_ops/runtime/event_publisher.py) so local workers can emit progress without Redis.
+- **Channels:** Progress and result payloads flow through the channels configured in [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml) (`ai_model_ops.progress` / `ai_model_ops.result`). When a Redis URL is supplied via [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py), the same channel names are expected to exist in the external broker.
+- **Consumption:** The FastAPI server converts the published events into websocket notifications using [`WebSocketHub`](../../src/server/websocket.py). Frontend clients subscribe through `subscribeToModelOpsEvents`, which bridges the websocket feed into the workbench UI.【F:frontend/src/services/aiModelOps.ts†L1-L174】【F:src/server/websocket.py†L1-L120】
 
-Routing workflow:
-1. Incoming REST or WebSocket requests hit the gateway, which validates tokens using the service registry's identity provider URL.
-2. The gateway inspects the `model_group` field. Low-latency predictions are proxied to the dedicated inference pods, while batch jobs are enqueued for the scheduler cluster.
-3. For proxying, the gateway resolves service endpoints from the registry (`consul://registry:8500/services/ai-*`). Circuit breaker and retry policies are applied before forwarding.
-4. Response payloads are normalized into the platform-wide schema and returned to the client.
+## Server proxy surface
 
-## Scheduler Queue Consumption
-Batch executions rely on Celery workers backed by Redis queues. The scheduler component accepts job submissions, serializes task metadata, and enqueues them for workers.
+[`src/server/routes/ai_model_ops.py`](../../src/server/routes/ai_model_ops.py) exposes authenticated endpoints under `/ai-model-ops`. Each handler retrieves a `ModelOpsServiceClient` instance from `request.app.state` and forwards the payload to the scheduler service. Errors from the downstream service propagate as HTTP exceptions so the frontend can surface actionable messages. The same router also publishes model version and news model listings used by the workbench selectors.【F:src/server/routes/ai_model_ops.py†L1-L188】
 
-Processing steps:
-- Scheduler receives job requests (either directly or via the gateway) and stores state in the `model_jobs` table.
-- Tasks are published to the `celery` Redis queue with routing keys derived from the model family.
-- Celery workers start with the `scripts/celery_worker.py` entry point, loading configuration from environment secrets and the service registry.
-- Workers acknowledge jobs, stream progress events, and persist results before emitting completion signals.
+## Scheduler and workers
 
-## Sequence Diagrams
+- **Queues:** Training and optimisation jobs are routed to the `ai_model_ops.train` and `ai_model_ops.optimize` queues respectively. These names originate from [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml) and are shared with the worker CLI (`scripts/ai_model_ops_worker.py`).
+- **Execution:** Workers execute the orchestration defined in [`TrainingRunner`](../../src/ai_model_ops/runtime/training_runner.py) and [`HyperparameterPipeline`](../../src/ai_model_ops/pipelines/hyperparam_pipeline.py). During execution, workers persist checkpoints and publish structured progress records that the proxy fans out over websockets.
+- **Result handling:** Completion events include metrics and artifact references that are ingested by the frontend monitor and persisted inside [`InMemoryModelRegistry`](../../src/ai_model_ops/dependencies.py) for immediate activation.
 
-### Job Submission Lifecycle
+## News fusion integration
+
+The news dropdown and automatic fusion defaults are powered by [`NewsModelCatalog`](../../src/ai_model_ops/news_integration.py) and [`NewsActivationBridge`](../../src/ai_model_ops/news_integration.py). External news services register versions via `/ai-model-ops/news-models/register`; activations arriving on the configured channel (`news_service.model.activated`) update the catalog so subsequent training jobs inherit the active news model version. These settings live under the `news_integration` section of [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml).
+
+## Sequence diagrams
+
+### Job submission lifecycle
+
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Gateway
+    participant UI
+    participant FastAPI
     participant Scheduler
     participant Redis
     participant Worker
 
-    Client->>Gateway: Submit batch job request
-    Gateway->>Scheduler: Forward validated job payload
-    Scheduler->>Redis: Enqueue task on Celery queue
+    UI->>FastAPI: POST /ai-model-ops/train_jobs (Bearer token)
+    FastAPI->>Scheduler: Forward payload via ModelOpsServiceClient
+    Scheduler->>Redis: Enqueue task on ai_model_ops.train
     Worker-->>Redis: Poll for tasks
-    Worker->>Scheduler: Acknowledge task receipt
-    Worker->>Worker: Execute model batch inference
-    Worker->>Scheduler: Persist results metadata
-    Scheduler-->>Gateway: Notify completion
-    Gateway-->>Client: Send job completion response
+    Worker->>Worker: Run TrainingRunner stages
+    Worker->>Redis: Publish ai_model_ops.progress event
+    Worker->>Redis: Publish ai_model_ops.result event
+    Redis->>FastAPI: Stream forwarded to WebSocketHub
+    FastAPI-->>UI: Websocket progress + result updates
 ```
 
-### Progress and Result Events
+### Activation feedback loop
+
 ```mermaid
 sequenceDiagram
-    participant Worker
+    participant NewsSvc
     participant Redis
-    participant EventBus
-    participant Client
+    participant ModelOps
+    participant Frontend
 
-    loop Task execution
-        Worker->>Redis: Publish progress update (news.activation.job:progress)
-        Redis->>EventBus: Stream progress event to WebSocket topic
-        EventBus-->>Client: Push incremental progress payload
-    end
-    Worker->>Redis: Publish final result event
-    Redis->>EventBus: Broadcast completion message
-    EventBus-->>Client: Deliver result notification
+    NewsSvc->>Redis: Publish news_service.model.activated
+    Redis->>ModelOps: NewsActivationBridge updates catalog
+    ModelOps->>Frontend: GET /ai-model-ops/news-models
+    Frontend->>Frontend: Refresh JobCreator dropdown
 ```
 
-### Activation Feedback Loop
-```mermaid
-sequenceDiagram
-    participant NewsIngest
-    participant ActivationSvc
-    participant Redis
-    participant FusionEngine
-    participant Registry
+## Operational dependencies
 
-    NewsIngest->>ActivationSvc: Enriched news signal
-    ActivationSvc->>Redis: Publish news.activation event
-    Redis->>FusionEngine: Deliver activation payload
-    FusionEngine->>FusionEngine: Recompute model weights
-    FusionEngine->>Registry: Update fusion defaults profile
-    Registry->>Redis: Emit fusion.defaults.updated notification
-    Redis-->>ActivationSvc: Confirm update propagation
-```
+- **Redis (optional in dev):** Required for distributed workers and websocket fan-out in production. Ensure channels `ai_model_ops.progress`, `ai_model_ops.result`, and `news_service.model.activated` exist and that the configured `broker_url`/`result_backend` are reachable.【F:config/ai_model_ops.yml†L1-L23】
+- **Authentication:** All HTTP routes require a valid bearer token provided by the main application auth pipeline. Websocket connections inherit the same token for subscription filtering.
+- **Artifact storage:** Model checkpoints and metrics are written beneath the `artifact_base_path` directory defined in [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml). Persistent volumes should back this path in production to retain training history.
 
-## Operational Dependencies
-To maintain stable online execution, ensure the following dependencies are satisfied:
-
-- **Redis Channels:** Redis must expose both the Celery task queues and pub/sub channels (`news.activation`, `fusion.defaults.updated`, and progress topics). Connection settings are sourced from `REDIS_URL` environment variables shared across services.
-- **Service Registry:** The registry (Consul or equivalent) must register gateway, scheduler, worker, and fusion services with up-to-date health checks. Endpoint resolution and configuration overlays rely on these entries.
-- **Celery Worker Startup:** Celery workers should be orchestrated with readiness probes that wait for registry connectivity and configuration hydration before subscribing to queues. Use the provided startup script to load credentials, apply feature flags, and start the worker pool with autoscaling enabled.
-
-## Additional Notes
-- Coordinate maintenance windows to avoid simultaneous downtime of Redis and the registry, which would stall both activation feedback and queue consumption.
-- Monitor activation throughput metrics to tune fusion default decay rates and prevent runaway weight amplification.
+By aligning these integration touchpoints you can run the Model Ops workbench locally with in-memory services, or swap in Redis and external news publishers for a production-like topology.
 
