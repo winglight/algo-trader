@@ -2,6 +2,7 @@ import { Outlet } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import Breadcrumbs from '../components/Breadcrumbs';
 import UserBar from '../components/UserBar';
+import TrendNav from '../components/TrendNav';
 import shellStyles from './AppShell.module.css';
 
 function TrendLayout() {
@@ -14,6 +15,7 @@ function TrendLayout() {
           <UserBar />
         </header>
         <div className={shellStyles.content}>
+          <TrendNav />
           <Outlet />
         </div>
       </main>
