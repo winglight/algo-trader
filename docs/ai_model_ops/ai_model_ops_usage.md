@@ -44,8 +44,11 @@ Workers stream structured progress through [`StructuredEventPublisher`](../../sr
 ## Observability and manual inspection
 
 - **Progress channels:** Subscribe to `ai_model_ops.progress` and `ai_model_ops.result` via Redis or inspect the in-memory history exposed by `StructuredEventPublisher.events` for lightweight debugging.【F:src/ai_model_ops/runtime/event_publisher.py†L24-L94】
+- **Job timelines:** The `/ai-model-ops/jobs/{job_id}/events` endpoint paginates structured progress/result events captured by the event store. Combine it with websocket subscriptions to hydrate UI timelines or backfill historical context when reconnecting.【F:src/server/routes/ai_model_ops.py†L155-L238】【F:src/server/ai_model_ops_store/event_store.py†L1-L103】
 - **Artifacts and checkpoints:** Workers persist artifacts under `artifacts/<job_id>` through [`CheckpointManager`](../../src/ai_model_ops/runtime/checkpoint.py). Remove the directory to reset state between runs.
+- **Dataset management:** Use `/ai-model-ops/datasets/{job_id}` to enumerate materialised splits, `/ai-model-ops/datasets/{job_id}/{split}` to download/delete, and `/ai-model-ops/datasets/{job_id}/materialize` to promote cached splits under a job's artifact directory without shell access.【F:src/server/routes/ai_model_ops.py†L238-L389】 Cached splits remain accessible via `/ai-model-ops/datasets/cache`.
 - **News model catalog:** The News fusion dropdown is backed by [`NewsModelCatalog`](../../src/ai_model_ops/news_integration.py) and populated through the `/ai-model-ops/news-models` endpoint.
+- **Fusion providers:** External embedding or LLM-based fusion providers can be registered via `/ai-model-ops/fusion-providers/register`, listed under `/ai-model-ops/fusion-providers`, and activated with `/ai-model-ops/fusion-providers/{provider_id}/activate`. Activation webhooks (`/ai-model-ops/news-models/activation-webhook`) keep Model Ops and News services in sync when external services change the active provider or model version.【F:src/server/routes/ai_model_ops.py†L389-L457】【F:src/ai_model_ops/api.py†L320-L415】
 
 ## Optional API usage
 

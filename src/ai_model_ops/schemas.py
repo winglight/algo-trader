@@ -289,6 +289,64 @@ class NewsModelListResponse(BaseModel):
     )
 
 
+class FusionProviderRegistrationRequest(BaseModel):
+    """Request payload submitted when registering a fusion provider."""
+
+    provider_id: str = Field(..., description="Identifier of the provider.", alias="provider_id")
+    provider_type: str = Field(..., description="Type of the provider.", alias="provider_type")
+    name: str = Field(..., description="Display name for the provider.")
+    description: Optional[str] = Field(
+        default=None, description="Optional description of the provider."
+    )
+    metadata: Dict[str, Any] = Field(
+        default_factory=dict, description="Arbitrary metadata describing the provider."
+    )
+
+
+class FusionProviderRegistrationResponse(BaseModel):
+    """Response returned after registering a fusion provider."""
+
+    provider_id: str = Field(..., alias="provider_id")
+    active: bool = Field(..., description="Whether the provider is now active.")
+
+
+class FusionProviderSummary(BaseModel):
+    """Summary representation of a configured fusion provider."""
+
+    provider_id: str = Field(..., alias="provider_id")
+    name: str
+    provider_type: str = Field(..., alias="provider_type")
+    description: Optional[str] = Field(default=None)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    active: bool = False
+
+
+class FusionProviderListResponse(BaseModel):
+    """Response wrapper when listing fusion providers."""
+
+    providers: List[FusionProviderSummary] = Field(default_factory=list)
+    active_provider_id: Optional[str] = Field(
+        default=None, alias="active_provider_id"
+    )
+
+
+class FusionProviderActivationRequest(BaseModel):
+    """Request payload used when activating a fusion provider."""
+
+    provider_id: str = Field(..., alias="provider_id")
+
+
+class NewsActivationWebhook(BaseModel):
+    """Webhook payload notifying about news model activations."""
+
+    version: str = Field(..., description="Activated news model version.")
+    provider_id: Optional[str] = Field(
+        default=None,
+        description="Associated fusion provider identifier, if any.",
+        alias="provider_id",
+    )
+
+
 class FusionOverview(BaseModel):
     """Overview of the fusion defaults applied to new jobs."""
 
@@ -365,4 +423,8 @@ class AiModelOpsOverviewResponse(BaseModel):
     )
     recent_results: List[JobResultSummary] = Field(
         default_factory=list, description="Recent result events emitted by the pipelines."
+    )
+    gpu_utilisation: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Snapshot of GPU utilisation ratios recorded by recent jobs.",
     )

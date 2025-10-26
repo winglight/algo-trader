@@ -198,6 +198,16 @@ class SentimentSignalSummary(BaseModel):
     created_at: str = Field(alias="created_at")
 
 
+class LabelDistributionEntry(BaseModel):
+    """Distribution record describing sentiment labels."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    label: str
+    count: int
+    ratio: float
+
+
 class NewsOverviewResponse(BaseModel):
     """Aggregated overview returned by the news service."""
 
@@ -215,6 +225,9 @@ class NewsOverviewResponse(BaseModel):
     )
     pending_training_jobs: int = Field(
         default=0, alias="pending_training_jobs"
+    )
+    label_distribution: Sequence[LabelDistributionEntry] = Field(
+        default_factory=list, alias="label_distribution"
     )
 
 

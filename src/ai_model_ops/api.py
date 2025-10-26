@@ -17,7 +17,7 @@ from .dependencies import (
     SettingsDependency,
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
-from .metrics import CONTENT_TYPE_LATEST, collect_metrics
+from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
 
@@ -353,12 +353,15 @@ def get_overview(
             news_model_version=news_version,
         )
 
+    gpu_snapshot = snapshot_gpu_utilisation()
+
     return schemas.AiModelOpsOverviewResponse(
         model_name=settings.registry.model_name,
         fusion=fusion_overview,
         active_model=active_model,
         recent_jobs=recent_jobs,
         recent_results=recent_results,
+        gpu_utilisation=gpu_snapshot,
     )
 
 
@@ -450,4 +453,102 @@ def activate_news_model_version(
         bridge.mark_active(version)
     except KeyError as exc:  # pragma: no cover - defensive branch
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post(
+    "/fusion-providers/register",
+    response_model=schemas.FusionProviderRegistrationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def register_fusion_provider(
+    payload: schemas.FusionProviderRegistrationRequest,
+    *,
+    catalog=NewsCatalogDependency,
+) -> schemas.FusionProviderRegistrationResponse:
+    """Register configuration metadata for an external fusion provider."""
+
+    record = catalog.register_provider(
+        payload.provider_id,
+        name=payload.name,
+        provider_type=payload.provider_type,
+        metadata=payload.metadata,
+        description=payload.description,
+    )
+    return schemas.FusionProviderRegistrationResponse(
+        provider_id=record.provider_id,
+        active=record.active,
+    )
+
+
+@router.get(
+    "/fusion-providers",
+    response_model=schemas.FusionProviderListResponse,
+)
+def list_fusion_providers(
+    catalog=NewsCatalogDependency,
+) -> schemas.FusionProviderListResponse:
+    """List registered fusion providers along with activation state."""
+
+    providers = [
+        schemas.FusionProviderSummary(
+            provider_id=record.provider_id,
+            name=record.name,
+            provider_type=record.provider_type,
+            description=record.description,
+            metadata=dict(record.metadata),
+            active=record.active,
+        )
+        for record in catalog.list_providers()
+    ]
+    return schemas.FusionProviderListResponse(
+        providers=providers,
+        active_provider_id=catalog.active_provider_id,
+    )
+
+
+@router.post(
+    "/fusion-providers/{provider_id}/activate",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def activate_fusion_provider(
+    provider_id: str,
+    *,
+    catalog=NewsCatalogDependency,
+) -> Response:
+    """Mark a fusion provider configuration as the active selection."""
+
+    try:
+        catalog.activate_provider(provider_id)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post(
+    "/news-models/activation-webhook",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def news_activation_webhook(
+    payload: schemas.NewsActivationWebhook,
+    *,
+    bridge=NewsActivationBridgeDependency,
+    catalog=NewsCatalogDependency,
+) -> Response:
+    """Webhook keeping the catalog and fusion providers aligned with activations."""
+
+    try:
+        bridge.mark_active(payload.version)
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"news model version {payload.version!r} not registered",
+        ) from None
+    if payload.provider_id:
+        try:
+            catalog.activate_provider(payload.provider_id)
+        except KeyError:
+            pass
     return Response(status_code=status.HTTP_202_ACCEPTED)
