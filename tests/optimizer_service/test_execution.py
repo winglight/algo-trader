@@ -155,3 +155,93 @@ def test_dask_backend_uses_scattered_shared_payload(monkeypatch: pytest.MonkeyPa
     assert getattr(backend, "_client", None) is None
     assert getattr(backend, "_scattered_payload", None) is None
     assert client is not None and client.closed
+
+
+def test_dask_backend_translates_execution_max_workers_for_local_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("dask.distributed")
+
+    created_clients: list[_FakeClient] = []
+
+    @dataclass
+    class _FakeClient:
+        options: dict[str, Any] | None = None
+
+        def __init__(self, **kwargs: Any) -> None:
+            self.options = kwargs
+            created_clients.append(self)
+
+        def scatter(self, payload: Any, broadcast: bool = False) -> Any:  # pragma: no cover - defensive
+            return payload
+
+        def close(self) -> None:  # pragma: no cover - defensive
+            pass
+
+    def _fake_as_completed(futures: Iterable[Any]) -> Iterator[Any]:  # pragma: no cover - defensive
+        yield from list(futures)
+
+    monkeypatch.setattr(
+        "src.optimizer_service.execution._load_dask_components",
+        lambda: (_FakeClient, _fake_as_completed),
+    )
+
+    backend = DaskExecutionBackend(
+        settings=ExecutionBackendSettings(
+            name="dask", options={"execution_max_workers": 4}
+        )
+    )
+
+    try:
+        assert created_clients, "Fake client was not instantiated"
+        client = created_clients[-1]
+        assert client.options == {"n_workers": 4}
+    finally:
+        backend.close()
+
+
+def test_dask_backend_ignores_max_workers_for_remote_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("dask.distributed")
+
+    created_clients: list[_FakeClient] = []
+
+    @dataclass
+    class _FakeClient:
+        options: dict[str, Any] | None = None
+        address: str | None = None
+
+        def __init__(self, *, address: str, **kwargs: Any) -> None:
+            self.address = address
+            self.options = kwargs
+            created_clients.append(self)
+
+        def scatter(self, payload: Any, broadcast: bool = False) -> Any:  # pragma: no cover - defensive
+            return payload
+
+        def close(self) -> None:  # pragma: no cover - defensive
+            pass
+
+    def _fake_as_completed(futures: Iterable[Any]) -> Iterator[Any]:  # pragma: no cover - defensive
+        yield from list(futures)
+
+    monkeypatch.setattr(
+        "src.optimizer_service.execution._load_dask_components",
+        lambda: (_FakeClient, _fake_as_completed),
+    )
+
+    backend = DaskExecutionBackend(
+        settings=ExecutionBackendSettings(
+            name="dask",
+            options={"execution_max_workers": 8, "address": "tcp://cluster:8786"},
+        )
+    )
+
+    try:
+        assert created_clients, "Fake client was not instantiated"
+        client = created_clients[-1]
+        assert client.address == "tcp://cluster:8786"
+        assert client.options == {}
+    finally:
+        backend.close()
