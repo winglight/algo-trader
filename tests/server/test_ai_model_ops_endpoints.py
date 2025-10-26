@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Iterator, Tuple
 
 import pytest
@@ -13,10 +14,18 @@ from src.server.security import AuthenticatedUser, get_current_user
 from src.server.ai_model_ops_store import JobEventStore
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
 
+try:  # pragma: no cover - optional dependency guard mirrors production code
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+except ImportError:  # pragma: no cover - handled in runtime environments without pyarrow
+    pa = None  # type: ignore[assignment]
+    pq = None  # type: ignore[assignment]
+
 
 @pytest.fixture
-def ai_model_ops_app(tmp_path) -> Iterator[Tuple[TestClient, DatasetManager, JobEventStore]]:
-    settings = AppSettings()
+def ai_model_ops_app(tmp_path) -> Iterator[Tuple[TestClient, DatasetManager, JobEventStore, Path]]:
+    market_data_dir = tmp_path / "market-data"
+    settings = AppSettings(market_data_path=str(market_data_dir))
     application = create_app(settings=settings)
 
     async def override_user() -> AuthenticatedUser:
@@ -45,11 +54,13 @@ def ai_model_ops_app(tmp_path) -> Iterator[Tuple[TestClient, DatasetManager, Job
     application.state.ai_model_ops_event_store = store
 
     with TestClient(application) as client:
-        yield client, manager, store
+        yield client, manager, store, market_data_dir
 
 
-def test_job_event_history_pagination(ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore]) -> None:
-    client, _manager, store = ai_model_ops_app
+def test_job_event_history_pagination(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, store, _market_data_dir = ai_model_ops_app
     for index in range(5):
         store.append_event(
             "ai_model_ops.progress",
@@ -79,8 +90,10 @@ def test_job_event_history_pagination(ai_model_ops_app: Tuple[TestClient, Datase
     assert all(entry["event_type"] == "progress" for entry in payload["events"])
 
 
-def test_dataset_materialize_and_listing(ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore]) -> None:
-    client, manager, _store = ai_model_ops_app
+def test_dataset_materialize_and_listing(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, manager, _store, _market_data_dir = ai_model_ops_app
     cache_path = manager.cache_path
     cache_path.mkdir(parents=True, exist_ok=True)
     cached_split = cache_path / "train.json"
@@ -105,3 +118,81 @@ def test_dataset_materialize_and_listing(ai_model_ops_app: Tuple[TestClient, Dat
     payload = cache_listing.json()
     cache_entries = payload.get("splits", [])
     assert any(entry["split"] == DatasetSplit.TRAIN.value for entry in cache_entries)
+
+
+@pytest.mark.skipif(pa is None or pq is None, reason="pyarrow is required for parquet-backed datasets")
+def test_generate_dataset_split_from_local_cache(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    if pa is None or pq is None:  # pragma: no cover - handled by skip marker
+        pytest.skip("pyarrow is not available")
+
+    client, manager, _store, market_data_dir = ai_model_ops_app
+
+    dataset_dir = market_data_dir / "bar_1h" / "BTC-USDT" / "2024" / "01" / "01"
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+
+    start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+    records = [
+        {
+            "symbol": "BTC-USDT",
+            "timestamp": start + timedelta(hours=index),
+            "open": float(index + 1),
+            "high": float(index + 1.5),
+            "low": float(index + 0.5),
+            "close": float(index + 1),
+            "volume": float(100 + index),
+        }
+        for index in range(5)
+    ]
+
+    schema = pa.schema(
+        [
+            pa.field("symbol", pa.string()),
+            pa.field("timestamp", pa.timestamp("us", tz="UTC")),
+            pa.field("open", pa.float64()),
+            pa.field("high", pa.float64()),
+            pa.field("low", pa.float64()),
+            pa.field("close", pa.float64()),
+            pa.field("volume", pa.float64()),
+        ]
+    )
+    table = pa.Table.from_pylist(records, schema=schema)
+    file_path = dataset_dir / "20240101T000000-20240101T050000.parquet"
+    pq.write_table(table, file_path)
+
+    response = client.post(
+        "/ai-model-ops/datasets/splits",
+        json={
+            "symbol": "BTC-USDT",
+            "interval": "1h",
+            "lookback": 3,
+            "split": DatasetSplit.TRAIN.value,
+        },
+    )
+    assert response.status_code == 201
+    split_payload = response.json()
+    assert split_payload["id"] == DatasetSplit.TRAIN.value
+    assert split_payload["rows"] == 3
+    assert split_payload["featureCount"] > 0
+    assert split_payload["lookbackWindow"] == "3 bars"
+
+    listing = client.get("/ai-model-ops/datasets/splits")
+    assert listing.status_code == 200
+    listing_payload = listing.json()
+    assert listing_payload["syntheticEnabled"] is False
+    assert len(listing_payload["splits"]) == 1
+    listed_split = listing_payload["splits"][0]
+    assert listed_split["symbol"] == "BTC-USDT"
+    assert listed_split["rows"] == 3
+
+    feature_response = client.get(
+        f"/ai-model-ops/datasets/splits/{DatasetSplit.TRAIN.value}/features"
+    )
+    assert feature_response.status_code == 200
+    feature_payload = feature_response.json()
+    assert not feature_payload.get("warnings")
+    statistics = {entry["feature"]: entry for entry in feature_payload.get("statistics", [])}
+    assert "close" in statistics
+    close_stats = statistics["close"]
+    assert close_stats["max"] == pytest.approx(5.0, rel=1e-6)
