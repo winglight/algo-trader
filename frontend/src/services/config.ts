@@ -130,15 +130,33 @@ export const isOptimizerIntegrationEnabled = (): boolean => {
   return false;
 };
 
+const isLocalhost = (hostname: string): boolean =>
+  hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0';
+
+const isLikelyVitePort = (value?: string | null): boolean => {
+  if (!value) {
+    return false;
+  }
+
+  const knownPorts = new Set(['4173', '5173', '5174']);
+  if (knownPorts.has(value)) {
+    return true;
+  }
+
+  const numeric = Number.parseInt(value, 10);
+  if (!Number.isFinite(numeric)) {
+    return false;
+  }
+
+  return numeric >= 5100 && numeric < 5200;
+};
+
 const inferLocalBackendBaseUrl = (): string => {
   if (typeof window === 'undefined' || !window.location) {
     return '';
   }
   const { protocol, hostname, port, origin } = window.location;
-  if (
-    (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') &&
-    (port === '5173' || port === '4173')
-  ) {
+  if (isLocalhost(hostname) && isLikelyVitePort(port)) {
     const preferredProtocol = protocol === 'https:' ? 'https:' : 'http:';
     return `${preferredProtocol}//${hostname}:8000`;
   }
