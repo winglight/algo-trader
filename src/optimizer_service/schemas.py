@@ -449,6 +449,9 @@ class OptimizerJobModel(BaseModel):
     result: OptimizerJobResultModel | None = None
     error: str | None = None
     chunks: OptimizerChunkStateModel | None = None
+    processed_combinations: int | None = None
+    total_combinations: int | None = None
+    eta_seconds: float | None = None
 
     @classmethod
     def from_snapshot(cls, snapshot: OptimizerJobSnapshot) -> "OptimizerJobModel":
@@ -478,6 +481,9 @@ class OptimizerJobModel(BaseModel):
             result=result,
             error=snapshot.error,
             chunks=chunk_state,
+            processed_combinations=snapshot.processed_combinations,
+            total_combinations=snapshot.total_combinations,
+            eta_seconds=snapshot.eta_seconds,
         )
 
 
@@ -496,6 +502,9 @@ class OptimizerJobResultResponse(BaseModel):
     result: OptimizerJobResultModel
     error: str | None = None
     chunks: OptimizerChunkStateModel | None = None
+    processed_combinations: int | None = None
+    total_combinations: int | None = None
+    eta_seconds: float | None = None
 
     @classmethod
     def from_snapshot(cls, snapshot: OptimizerJobSnapshot) -> "OptimizerJobResultResponse":
@@ -514,6 +523,9 @@ class OptimizerJobResultResponse(BaseModel):
             ),
             error=snapshot.error,
             chunks=chunk_state,
+            processed_combinations=snapshot.processed_combinations,
+            total_combinations=snapshot.total_combinations,
+            eta_seconds=snapshot.eta_seconds,
         )
 
 
