@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator, Tuple
+from typing import Any, Iterator, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
@@ -55,6 +55,63 @@ def ai_model_ops_app(tmp_path) -> Iterator[Tuple[TestClient, DatasetManager, Job
 
     with TestClient(application) as client:
         yield client, manager, store, market_data_dir
+
+
+class StubModelOpsClient:
+    def __init__(self, jobs_payload: Any, registry_payload: Any) -> None:
+        self.jobs_payload = jobs_payload
+        self.registry_payload = registry_payload
+        self.jobs_calls = 0
+        self.registry_calls = 0
+
+    async def list_jobs(self) -> Any:
+        self.jobs_calls += 1
+        return self.jobs_payload
+
+    async def list_registry(self) -> Any:
+        self.registry_calls += 1
+        return self.registry_payload
+
+    async def aclose(self) -> None:  # pragma: no cover - simple stub cleanup
+        return None
+
+
+def test_list_jobs_proxy(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    payload = {"jobs": [{"job_id": "job-1", "status": "running"}]}
+    stub = StubModelOpsClient(jobs_payload=payload, registry_payload={})
+    client.app.state.ai_model_ops_client = stub
+
+    response = client.get("/ai-model-ops/jobs")
+    assert response.status_code == 200
+    assert response.json() == payload
+    assert stub.jobs_calls == 1
+
+    compat_response = client.get("/api/ai-model-ops/jobs")
+    assert compat_response.status_code == 200
+    assert compat_response.json() == payload
+    assert stub.jobs_calls == 2
+
+
+def test_get_registry_proxy(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    registry_payload = {"models": {"trend": {"latest": "1.0.0"}}}
+    stub = StubModelOpsClient(jobs_payload={}, registry_payload=registry_payload)
+    client.app.state.ai_model_ops_client = stub
+
+    response = client.get("/ai-model-ops/registry")
+    assert response.status_code == 200
+    assert response.json() == registry_payload
+    assert stub.registry_calls == 1
+
+    compat_response = client.get("/api/ai-model-ops/registry")
+    assert compat_response.status_code == 200
+    assert compat_response.json() == registry_payload
+    assert stub.registry_calls == 2
 
 
 def test_job_event_history_pagination(
