@@ -1149,3 +1149,64 @@ async def test_chunk_failure_exhausts_retries_and_cleans_up(monkeypatch) -> None
     assert failures.get("1", {}).get("attempt") == 2
     assert cleanup_calls == [(request.plan_id, snapshot.id)]
     assert service.queue.dead_letters
+
+
+@pytest.mark.anyio("asyncio")
+async def test_eta_monotonic_decrease_on_progress_updates() -> None:
+    settings = OptimizerServiceSettings()
+    service = OptimizerService(settings=settings)
+    parameter_space = OptimizerParameterSpace(base={"alpha": [0.1, 0.2]}, features={})
+    record = OptimizerJobEntity(
+        plan_id="plan-eta",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        parameter_space=parameter_space,
+        metadata={},
+    )
+    job_id = "job-eta"
+    record.id = job_id
+    start_time = datetime.now(timezone.utc) - timedelta(seconds=180)
+    async with service._lock:
+        service._jobs[job_id] = record
+        service._update_chunk_task_state_unlocked(
+            job_id,
+            record,
+            1,
+            status="running",
+            combination_count=100,
+            submitted_at=start_time - timedelta(seconds=5),
+            started_at=start_time,
+        )
+
+    await service._update_progress(
+        job_id,
+        {
+            "chunk": 1,
+            "chunks": 1,
+            "evaluated": 20,
+            "chunk_total": 100,
+        },
+    )
+
+    first_record = service._jobs[job_id]
+    first_eta = first_record.eta_seconds
+    assert first_eta is not None and first_eta > 0
+
+    await service._update_progress(
+        job_id,
+        {
+            "chunk": 1,
+            "chunks": 1,
+            "evaluated": 60,
+            "chunk_total": 100,
+        },
+    )
+
+    second_record = service._jobs[job_id]
+    second_eta = second_record.eta_seconds
+    assert second_eta is not None and second_eta <= first_eta
+
+    last_progress = second_record.metadata.get("_last_progress")
+    assert isinstance(last_progress, Mapping)
+    assert last_progress.get("eta_seconds") == second_eta
+    assert last_progress.get("processed_combinations") == second_record.processed_combinations
