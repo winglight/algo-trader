@@ -89,6 +89,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [loading, setLoading] = useState(false);
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -138,6 +139,24 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     () => symbols.find((item) => item.symbol === selectedSymbol) ?? null,
     [symbols, selectedSymbol]
   );
+
+  const derivedTimeframe = useMemo(
+    () => resolveBackfillWindow(currentSymbol?.secType ?? null),
+    [currentSymbol?.secType]
+  );
+
+  const derivedTimeframeDescription = useMemo(() => {
+    if (!currentSymbol?.secType) {
+      return `${derivedTimeframe}（默认窗口）`;
+    }
+    return `${derivedTimeframe}（依据 ${currentSymbol.secType} 推导）`;
+  }, [currentSymbol?.secType, derivedTimeframe]);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmOpen(false);
+    }
+  }, [open]);
 
   const loadCoverage = useCallback(
     async (symbol: string, refresh = false) => {
@@ -199,12 +218,19 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       });
   }, [token]);
 
-  const handleBackfill = useCallback(() => {
+  const handleConfirmModalClose = useCallback(() => {
+    if (backfilling) {
+      return;
+    }
+    setConfirmOpen(false);
+  }, [backfilling]);
+
+  const handleBackfillConfirm = useCallback(() => {
     if (!selectedSymbol || !token) {
       return;
     }
     const secType = currentSymbol?.secType ?? null;
-    const timeframe = BACKFILL_TIMEFRAME;
+    const timeframe = derivedTimeframe;
     setBackfilling(true);
     void requestHistoricalBackfill(token, { symbol: selectedSymbol, secType, timeframe })
       .then(() => {
@@ -215,6 +241,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             preventDuplicates: true
           })
         );
+        setConfirmOpen(false);
         return loadCoverage(selectedSymbol, true);
       })
       .then(() => {
@@ -233,7 +260,14 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       .finally(() => {
         setBackfilling(false);
       });
-  }, [currentSymbol, dispatch, loadCoverage, selectedSymbol, token]);
+  }, [currentSymbol, derivedTimeframe, dispatch, loadCoverage, selectedSymbol, token]);
+
+  const handleBackfillOpen = useCallback(() => {
+    if (!selectedSymbol || !token) {
+      return;
+    }
+    setConfirmOpen(true);
+  }, [selectedSymbol, token]);
 
   const renderStatsCard = (title: string, stats: MarketDataCoverageStats | null) => (
     <div className={styles.statCard}>
@@ -329,13 +363,57 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           <button
             type="button"
             className={styles.primaryButton}
-            onClick={handleBackfill}
+            onClick={handleBackfillOpen}
             disabled={backfilling || !selectedSymbol || !token}
           >
             {backfilling ? '补录中…' : '补录'}
           </button>
         </div>
       </div>
+      <Modal
+        open={confirmOpen}
+        onClose={handleConfirmModalClose}
+        title="确认补录请求"
+        size="sm"
+      >
+        <div className={styles.confirmContent}>
+          <div className={styles.confirmMessage}>
+            确认为 <span className={styles.confirmSymbol}>{selectedSymbol}</span> 发起历史补录请求？
+          </div>
+          <div className={styles.confirmDetails}>
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>Symbol</span>
+              <span className={styles.confirmDetailValue}>{selectedSymbol || '—'}</span>
+            </div>
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>Interval</span>
+              <span className={styles.confirmDetailValue}>1m</span>
+            </div>
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>Duration</span>
+              <span className={styles.confirmDetailValue}>{derivedTimeframeDescription}</span>
+            </div>
+          </div>
+          <div className={styles.confirmActions}>
+            <button
+              type="button"
+              className={styles.confirmCancelButton}
+              onClick={handleConfirmModalClose}
+              disabled={backfilling}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className={styles.confirmSubmitButton}
+              onClick={handleBackfillConfirm}
+              disabled={backfilling}
+            >
+              {backfilling ? '提交中…' : '确认'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </Modal>
   );
 }
