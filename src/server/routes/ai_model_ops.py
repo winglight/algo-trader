@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+import json
+import math
+from statistics import mean
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 from ..ai_model_ops import (
     ActivateModelRequest,
@@ -35,6 +38,8 @@ from ..security import AuthenticatedUser, get_current_user
 from ..ai_model_ops_store import JobEventStore, JobEvent
 
 from ...ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from ...market_data.storage import HistoricalDataProvider, LocalDataIndexer, DataUnavailableError
+from ...ai_model_ops.dependencies import AiModelOpsSettings
 
 __all__ = ["router", "compat_router"]
 
@@ -101,6 +106,56 @@ class DatasetMaterializeRequest(BaseModel):
     """Request payload used to materialise cached datasets for a job."""
 
     split: DatasetSplit
+
+
+class CachedDatasetSplit(BaseModel):
+    """Metadata about a cached dataset split exposed to the frontend."""
+
+    id: str
+    symbol: str
+    interval: str
+    lookback_window: str = Field(alias="lookbackWindow")
+    rows: int
+    feature_count: int = Field(alias="featureCount")
+    created_at: datetime = Field(alias="createdAt")
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class DatasetSplitListResponse(BaseModel):
+    """Response payload returned when listing prepared dataset splits."""
+
+    splits: Sequence[CachedDatasetSplit] = Field(default_factory=tuple)
+    synthetic_enabled: bool = Field(alias="syntheticEnabled", default=False)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class DatasetSplitFeatureStatistic(BaseModel):
+    """Describes aggregated statistics for a single feature column."""
+
+    feature: str
+    mean: float
+    std: float
+    min: float
+    max: float
+    missing_ratio: float | None = Field(alias="missingRatio", default=None)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class DatasetSplitFeatureResponse(BaseModel):
+    """Response payload for feature preview requests."""
+
+    statistics: Sequence[DatasetSplitFeatureStatistic] = Field(default_factory=tuple)
+    warnings: Sequence[str] = Field(default_factory=tuple)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class DatasetSplitGenerationRequest(BaseModel):
+    """Request payload for triggering dataset split generation from cached candles."""
+
+    symbol: str = Field(..., min_length=1)
+    interval: str = Field(..., min_length=1, description="Timeframe of cached parquet data (e.g. '1h')")
+    lookback: int = Field(256, ge=1, le=5000, description="Number of most recent rows to extract")
+    split: DatasetSplit = DatasetSplit.TRAIN
 
 
 def _get_client(request: Request) -> ModelOpsServiceClient:
@@ -180,6 +235,48 @@ def _get_dataset_manager(request: Request) -> DatasetManager:
     return manager
 
 
+def _get_app_settings(request: Request) -> AiModelOpsSettings:
+    settings = getattr(request.app.state, "ai_model_ops_settings", None)
+    if isinstance(settings, AiModelOpsSettings):
+        return settings
+    try:
+        from ...ai_model_ops.dependencies import get_settings
+    except Exception as exc:  # pragma: no cover - configuration guard
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI Model Ops settings are not configured",
+        ) from exc
+
+    settings = get_settings()
+    request.app.state.ai_model_ops_settings = settings
+    return settings
+
+
+def _get_market_data_provider(request: Request) -> HistoricalDataProvider:
+    provider = getattr(request.app.state, "historical_data_provider", None)
+    if isinstance(provider, HistoricalDataProvider):
+        return provider
+
+    settings = getattr(request.app.state, "settings", None)
+    base_path: str | Path
+    if settings is not None and getattr(settings, "market_data_path", None):
+        base_path = Path(settings.market_data_path)
+    else:
+        app_settings = _get_app_settings(request)
+        cache_base = Path(app_settings.data.cache_path)
+        parent = cache_base.parent
+        if parent != cache_base and parent != Path("."):
+            base_path = parent / "market-data"
+        else:
+            base_path = Path("data/market-data")
+
+    indexer = LocalDataIndexer(base_path)
+    provider = HistoricalDataProvider(base_path, indexer=indexer)
+    request.app.state.local_data_indexer = indexer
+    request.app.state.historical_data_provider = provider
+    return provider
+
+
 def _resolve_artifact_dir(manager: DatasetManager, job_id: str) -> Path:
     base_path = Path(manager.artifact_base_path).resolve()
     target = (base_path / job_id / "datasets").resolve()
@@ -229,6 +326,109 @@ def _build_cache_entry(path: Path, split: DatasetSplit) -> DatasetCacheEntry:
         size_bytes=stat_result.st_size,
         modified_at=modified_at,
     )
+
+
+_METADATA_SUFFIX = ".meta.json"
+
+
+def _metadata_path(cache_path: Path) -> Path:
+    return cache_path.with_suffix(_METADATA_SUFFIX)
+
+
+def _write_split_metadata(
+    cache_path: Path,
+    *,
+    symbol: str,
+    interval: str,
+    lookback: int,
+    rows: int,
+    feature_count: int,
+    created_at: datetime,
+) -> None:
+    payload = {
+        "id": cache_path.stem,
+        "symbol": symbol,
+        "interval": interval,
+        "lookbackWindow": f"{lookback} bars",
+        "rows": rows,
+        "featureCount": feature_count,
+        "createdAt": created_at.isoformat(),
+    }
+    try:
+        with _metadata_path(cache_path).open("w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+    except OSError:  # pragma: no cover - defensive persistence guard
+        return
+
+
+def _load_split_metadata(cache_path: Path) -> Mapping[str, Any] | None:
+    path = _metadata_path(cache_path)
+    if not path.exists():
+        return None
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            payload = json.load(stream)
+    except (OSError, ValueError, TypeError):  # pragma: no cover - defensive parsing guard
+        return None
+    if isinstance(payload, Mapping):
+        return payload
+    return None
+
+
+def _load_cached_split_records(path: Path) -> Sequence[Mapping[str, Any]]:
+    with path.open("r", encoding="utf-8") as stream:
+        payload = json.load(stream)
+    if not isinstance(payload, Sequence):
+        raise ValueError("cached split payload must be an array")
+    return tuple(
+        item
+        for item in payload
+        if isinstance(item, Mapping)
+    )
+
+
+def _compute_statistics(records: Sequence[Mapping[str, Any]]) -> Sequence[DatasetSplitFeatureStatistic]:
+    if not records:
+        return tuple()
+    feature_keys: set[str] = set()
+    for entry in records:
+        feature_keys.update(entry.keys())
+
+    statistics: list[DatasetSplitFeatureStatistic] = []
+    total_rows = len(records)
+    for feature in sorted(feature_keys):
+        values = [entry.get(feature) for entry in records]
+        numeric_values: list[float] = []
+        missing = 0
+        for value in values:
+            if value is None:
+                missing += 1
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                numeric_values.append(float(value))
+            else:
+                numeric_values = []
+                break
+        if not numeric_values:
+            continue
+        mean_value = mean(numeric_values)
+        variance = 0.0
+        if len(numeric_values) > 1:
+            variance = sum((value - mean_value) ** 2 for value in numeric_values) / len(numeric_values)
+        std_value = math.sqrt(variance)
+        missing_ratio = missing / total_rows if total_rows else None
+        statistics.append(
+            DatasetSplitFeatureStatistic(
+                feature=feature,
+                mean=mean_value,
+                std=std_value,
+                min=min(numeric_values),
+                max=max(numeric_values),
+                missing_ratio=missing_ratio,
+            )
+        )
+    return tuple(statistics)
+
 
 
 @router.post(
@@ -492,6 +692,59 @@ async def list_cached_datasets(
 
 
 @router.get(
+    "/datasets/splits",
+    response_model=DatasetSplitListResponse,
+    summary="List prepared dataset splits from cache",
+)
+async def list_dataset_splits(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> DatasetSplitListResponse:
+    manager = _get_dataset_manager(request)
+    cache_path = Path(manager.cache_path)
+    splits: list[CachedDatasetSplit] = []
+    if cache_path.exists():
+        for path in sorted(cache_path.glob("*.json")):
+            if not path.is_file():
+                continue
+            metadata = _load_split_metadata(path)
+            if metadata:
+                try:
+                    entry = CachedDatasetSplit.model_validate(metadata)
+                except ValueError:
+                    entry = None
+                if entry is not None:
+                    splits.append(entry)
+                    continue
+
+            try:
+                records = _load_cached_split_records(path)
+            except (OSError, ValueError):
+                continue
+
+            rows = len(records)
+            feature_count = len(records[0]) if records else 0
+            symbol = str(records[0].get("symbol", "")) if records else ""
+            interval = str(records[0].get("interval", manager.default_interval)) if records else manager.default_interval
+            stat_result = path.stat()
+            created_at = datetime.fromtimestamp(stat_result.st_mtime, tz=timezone.utc)
+            lookback_window = f"{rows} rows"
+            splits.append(
+                CachedDatasetSplit(
+                    id=path.stem,
+                    symbol=symbol,
+                    interval=interval,
+                    lookback_window=lookback_window,
+                    rows=rows,
+                    feature_count=feature_count,
+                    created_at=created_at,
+                )
+            )
+
+    return DatasetSplitListResponse(splits=tuple(splits), synthetic_enabled=False)
+
+
+@router.get(
     "/datasets/cache/{split}",
     response_class=FileResponse,
     summary="Download a cached dataset split",
@@ -507,6 +760,39 @@ async def download_cached_dataset(
     if not path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
     return FileResponse(path, media_type="application/json")
+
+
+@router.get(
+    "/datasets/splits/{split}/features",
+    response_model=DatasetSplitFeatureResponse,
+    summary="Return summary statistics for a cached dataset split",
+)
+async def get_dataset_split_features(
+    split: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> DatasetSplitFeatureResponse:
+    manager = _get_dataset_manager(request)
+    dataset_split = _parse_split(split)
+    path = _resolve_cache_path(manager, dataset_split)
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
+    try:
+        records = _load_cached_split_records(path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load cached dataset split",
+        ) from exc
+
+    statistics = _compute_statistics(records)
+    warnings: list[str] = []
+    if not records:
+        warnings.append("Cached split does not contain any rows")
+    elif not statistics:
+        warnings.append("Cached split does not contain numeric features to summarise")
+
+    return DatasetSplitFeatureResponse(statistics=statistics, warnings=tuple(warnings))
 
 
 @router.delete(
@@ -623,6 +909,87 @@ async def materialize_dataset(
     return _build_artifact_summary(artifact.path, payload.split)
 
 
+@router.post(
+    "/datasets/splits",
+    response_model=CachedDatasetSplit,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate a cached dataset split from local parquet data",
+)
+async def generate_dataset_split(
+    payload: DatasetSplitGenerationRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> CachedDatasetSplit:
+    manager = _get_dataset_manager(request)
+    provider = _get_market_data_provider(request)
+
+    try:
+        records = await provider.fetch_bars(payload.symbol, payload.interval)
+    except DataUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    if not records:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No cached candles were found for the requested symbol and interval",
+        )
+
+    limited = list(records)[-payload.lookback :]
+    if not limited:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Requested lookback exceeds the available candle history",
+        )
+
+    normalized_records: list[Mapping[str, Any]] = []
+    for entry in limited:
+        candidate = dict(entry)
+        timestamp_value = candidate.get("timestamp")
+        if isinstance(timestamp_value, datetime):
+            if timestamp_value.tzinfo is None:
+                normalized_ts = timestamp_value.replace(tzinfo=timezone.utc)
+            else:
+                normalized_ts = timestamp_value.astimezone(timezone.utc)
+            candidate["timestamp"] = int(normalized_ts.timestamp())
+        normalized_records.append(candidate)
+
+    try:
+        manager.prepare_split(
+            normalized_records,
+            payload.split,
+            symbol=payload.symbol,
+            interval=payload.interval,
+        )
+    except Exception as exc:  # pragma: no cover - defensive guard for feature extraction failures
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to prepare dataset split",
+        ) from exc
+
+    cache_path = manager.cache_split(payload.split)
+    dataset = manager.get_split(payload.split)
+    created_at = datetime.now(timezone.utc)
+    rows = len(dataset)
+    feature_count = len(dataset[0]) if dataset else 0
+    _write_split_metadata(
+        cache_path,
+        symbol=payload.symbol,
+        interval=payload.interval,
+        lookback=payload.lookback,
+        rows=rows,
+        feature_count=feature_count,
+        created_at=created_at,
+    )
+
+    return CachedDatasetSplit(
+        id=payload.split.value,
+        symbol=payload.symbol,
+        interval=payload.interval,
+        lookback_window=f"{payload.lookback} bars",
+        rows=rows,
+        feature_count=feature_count,
+        created_at=created_at,
+    )
 
 
 @router.post(
