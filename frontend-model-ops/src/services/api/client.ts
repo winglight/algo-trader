@@ -1,5 +1,22 @@
 export interface RequestOptions extends RequestInit {
   query?: Record<string, string | number | boolean | undefined>;
+  responseType?: 'json' | 'text' | 'blob';
+}
+
+function shouldApplyJsonContentType(body: RequestInit['body']) {
+  if (!body) {
+    return true;
+  }
+  if (typeof FormData !== 'undefined' && body instanceof FormData) {
+    return false;
+  }
+  if (typeof Blob !== 'undefined' && body instanceof Blob) {
+    return false;
+  }
+  if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) {
+    return false;
+  }
+  return true;
 }
 
 function resolveBaseUrl(baseUrl: string) {
@@ -30,13 +47,22 @@ export class ApiClient {
     return url.toString();
   }
 
+  resolve(path: string, query?: RequestOptions['query']) {
+    return this.buildUrl(path, query);
+  }
+
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-    const { query, headers, ...rest } = options;
+    const { query, headers, responseType = 'json', ...rest } = options;
+    const requestHeaders: HeadersInit = {
+      ...headers
+    };
+
+    if (shouldApplyJsonContentType(rest.body)) {
+      requestHeaders['Content-Type'] = requestHeaders['Content-Type'] ?? 'application/json';
+    }
+
     const response = await fetch(this.buildUrl(path, query), {
-      headers: {
-        'Content-Type': 'application/json',
-        ...headers
-      },
+      headers: requestHeaders,
       ...rest
     });
 
@@ -49,6 +75,14 @@ export class ApiClient {
       return undefined as T;
     }
 
+    if (responseType === 'text') {
+      return (await response.text()) as T;
+    }
+
+    if (responseType === 'blob') {
+      return (await response.blob()) as T;
+    }
+
     return (await response.json()) as T;
   }
 
@@ -57,10 +91,11 @@ export class ApiClient {
   }
 
   post<T>(path: string, body: unknown, options?: RequestOptions) {
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
     return this.request<T>(path, {
       ...options,
       method: 'POST',
-      body: JSON.stringify(body)
+      body: isFormData ? (body as FormData) : JSON.stringify(body)
     });
   }
 }
