@@ -53,6 +53,60 @@ const formatValue = (value: unknown): string => {
   return String(value);
 };
 
+const resolveEtaSeconds = (job: OptimizerJobItem | null): number | null => {
+  if (!job) {
+    return null;
+  }
+  if (typeof job.etaSeconds === 'number' && Number.isFinite(job.etaSeconds)) {
+    return Math.max(0, job.etaSeconds);
+  }
+  const tryResolve = (source: unknown): number | null => {
+    if (!source || typeof source !== 'object') {
+      return null;
+    }
+    const record = source as Record<string, unknown>;
+    const candidate = record['eta_seconds'] ?? record['etaSeconds'];
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return Math.max(0, candidate);
+    }
+    const numeric = Number(candidate);
+    if (Number.isFinite(numeric)) {
+      return Math.max(0, numeric);
+    }
+    return null;
+  };
+  return (
+    tryResolve(job.metadata?.['_progress']) ??
+    tryResolve(job.metadata?.['_last_progress']) ??
+    null
+  );
+};
+
+const formatEta = (seconds: number | null): string => {
+  if (seconds == null || !Number.isFinite(seconds)) {
+    return '—';
+  }
+  const totalSeconds = Math.max(0, Math.round(seconds));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  const parts: string[] = [];
+  if (days > 0) {
+    parts.push(`${days} 天`);
+  }
+  if (hours > 0) {
+    parts.push(`${hours} 小时`);
+  }
+  if (minutes > 0) {
+    parts.push(`${minutes} 分钟`);
+  }
+  if (parts.length === 0) {
+    parts.push(`${secs} 秒`);
+  }
+  return parts.join(' ');
+};
+
 const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) {
     return '—';
@@ -154,6 +208,8 @@ function OptimizerJobDetail({
   }
 
   const progressDetail = parseProgressDetail(job);
+  const etaSeconds = resolveEtaSeconds(job);
+  const etaLabel = formatEta(etaSeconds);
   const metadata = filterMetadata(job);
   const baseParameters = baseParameterEntries(job);
   const featureParameters = featureParameterEntries(job);
@@ -199,6 +255,10 @@ function OptimizerJobDetail({
               <div>
                 <dt>进度</dt>
                 <dd>{Math.round(Math.max(0, Math.min(1, job.progress)) * 100)}%</dd>
+              </div>
+              <div>
+                <dt>预计剩余时间</dt>
+                <dd>{etaLabel}</dd>
               </div>
               <div>
                 <dt>创建时间</dt>

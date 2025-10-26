@@ -235,11 +235,13 @@ class _ChunkTaskState:
     chunk_index: int
     status: str = "queued"
     enqueued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime | None = None
     combination_start: int = 0
     combination_end: int = 0
     combination_count: int = 0
     market_segment: str | None = None
     completed_at: datetime | None = None
+    duration_seconds: float | None = None
     attempts: int = 0
     last_error: str | None = None
     last_error_at: datetime | None = None
@@ -254,8 +256,12 @@ class _ChunkTaskState:
             "combination_count": int(self.combination_count),
             "submitted_at": self.enqueued_at.isoformat(),
         }
+        if self.started_at is not None:
+            payload["started_at"] = self.started_at.isoformat()
         if self.completed_at is not None:
             payload["completed_at"] = self.completed_at.isoformat()
+        if self.duration_seconds is not None:
+            payload["duration_seconds"] = float(self.duration_seconds)
         if self.market_segment:
             payload["market_segment_id"] = self.market_segment
         payload["attempts"] = int(self.attempts)
@@ -729,6 +735,76 @@ class OptimizerService:
             chunk_count_total or (len(tracker) if tracker else None),
         )
 
+    @staticmethod
+    def _estimate_eta_seconds(
+        processed: int | None,
+        total: int | None,
+        chunk_states: Mapping[int, _ChunkTaskState] | None,
+        chunk_progress: Mapping[int, Mapping[str, int]] | None,
+    ) -> float | None:
+        if processed is None or total is None or total <= 0:
+            return None
+        remaining = max(int(total) - int(processed), 0)
+        if remaining <= 0:
+            return 0.0
+        states = chunk_states or {}
+        progress_map = chunk_progress or {}
+        if not states:
+            return None
+        total_processed = 0.0
+        total_seconds = 0.0
+        now = datetime.now(timezone.utc)
+        for index, state in states.items():
+            progress_entry = progress_map.get(int(index))
+            chunk_processed: float | None = None
+            chunk_total: int | None = None
+            if progress_entry:
+                processed_value = progress_entry.get("processed")
+                if processed_value is not None:
+                    chunk_processed = float(processed_value)
+                chunk_total = progress_entry.get("total")
+            if chunk_processed is None:
+                if state.status == "completed":
+                    chunk_processed = float(
+                        chunk_total
+                        if chunk_total is not None
+                        else state.combination_count
+                        if state.combination_count
+                        else max(0, state.combination_end - state.combination_start)
+                    )
+                else:
+                    chunk_processed = float(progress_entry.get("processed", 0)) if progress_entry else 0.0
+            if chunk_processed is None or chunk_processed <= 0:
+                continue
+            if state.status == "completed":
+                duration = state.duration_seconds
+                if duration is None and state.completed_at is not None:
+                    start_reference = state.started_at or state.enqueued_at
+                    if start_reference is not None:
+                        duration = (state.completed_at - start_reference).total_seconds()
+                if duration is None or duration <= 0:
+                    continue
+                total_seconds += float(duration)
+                total_processed += float(chunk_processed)
+            elif state.status == "running":
+                start_reference = state.started_at or state.enqueued_at
+                if start_reference is None:
+                    continue
+                elapsed = (now - start_reference).total_seconds()
+                if elapsed <= 0:
+                    continue
+                total_seconds += float(elapsed)
+                total_processed += float(chunk_processed)
+        if total_processed <= 0 or total_seconds <= 0:
+            return None
+        throughput = total_processed / total_seconds
+        if throughput <= 0:
+            return None
+        eta = remaining / throughput
+        if not math.isfinite(eta):
+            return None
+        return max(0.0, float(eta))
+
     def _store_progress_metadata_unlocked(
         self,
         record: OptimizerJobEntity,
@@ -739,15 +815,20 @@ class OptimizerService:
         chunk_count: int | None,
         detail: Mapping[str, object] | None,
         progress_fraction: float,
+        eta_seconds: float | None,
     ) -> None:
         metadata = dict(record.metadata)
         if detail is not None:
             detail_payload = dict(detail)
             if processed is not None:
                 detail_payload.setdefault("processed", int(processed))
+                detail_payload.setdefault("processed_combinations", int(processed))
             if total is not None:
                 detail_payload.setdefault("total", int(total))
+                detail_payload.setdefault("total_combinations", int(total))
             detail_payload.setdefault("progress", progress_fraction)
+            if eta_seconds is not None:
+                detail_payload.setdefault("eta_seconds", float(eta_seconds))
             metadata["_last_progress"] = detail_payload
         elif isinstance(metadata.get("_last_progress"), Mapping) and (
             processed is not None or total is not None
@@ -755,18 +836,26 @@ class OptimizerService:
             previous = dict(metadata.get("_last_progress") or {})
             if processed is not None:
                 previous["processed"] = int(processed)
+                previous["processed_combinations"] = int(processed)
             if total is not None:
                 previous["total"] = int(total)
+                previous["total_combinations"] = int(total)
             previous["progress"] = progress_fraction
+            if eta_seconds is not None:
+                previous["eta_seconds"] = float(eta_seconds)
             metadata["_last_progress"] = previous
 
         if processed is not None or total is not None:
             progress_block: dict[str, Any] = dict(metadata.get("_progress") or {})
             if processed is not None:
                 progress_block["processed"] = int(processed)
+                progress_block["processed_combinations"] = int(processed)
             if total is not None:
                 progress_block["total"] = int(total)
+                progress_block["total_combinations"] = int(total)
             progress_block["fraction"] = progress_fraction
+            if eta_seconds is not None:
+                progress_block["eta_seconds"] = float(eta_seconds)
             metadata["_progress"] = progress_block
 
         chunk_state: dict[str, Any] = dict(metadata.get("_chunks") or {})
@@ -797,6 +886,11 @@ class OptimizerService:
             metadata["_chunks"] = chunk_state
 
         record.metadata = metadata
+        record.processed_combinations = (
+            int(processed) if processed is not None else None
+        )
+        record.total_combinations = int(total) if total is not None else None
+        record.eta_seconds = float(eta_seconds) if eta_seconds is not None else None
 
     def _resolve_chunk_task_tracker(
         self, job_key: str | None, record: OptimizerJobEntity | None
@@ -820,6 +914,7 @@ class OptimizerService:
         combination_end: int | None = None,
         combination_count: int | None = None,
         submitted_at: datetime | None = None,
+        started_at: datetime | None = None,
         completed_at: datetime | None = None,
         market_segment: str | None = None,
         chunk_id: str | None = None,
@@ -844,6 +939,13 @@ class OptimizerService:
             tracker[int(chunk_index)] = state
         if status is not None:
             state.status = status
+            if status == "queued":
+                state.started_at = None
+                state.completed_at = None
+                state.duration_seconds = None
+            elif status != "completed":
+                state.completed_at = None
+                state.duration_seconds = None
         if combination_start is not None:
             state.combination_start = int(combination_start)
         if combination_end is not None:
@@ -852,8 +954,16 @@ class OptimizerService:
             state.combination_count = int(combination_count)
         if submitted_at is not None:
             state.enqueued_at = submitted_at
+        if started_at is not None:
+            state.started_at = started_at
+        elif status == "running" and state.started_at is None:
+            state.started_at = datetime.now(timezone.utc)
         if completed_at is not None:
             state.completed_at = completed_at
+            start_reference = state.started_at or submitted_at or state.enqueued_at
+            if start_reference is not None:
+                duration = (completed_at - start_reference).total_seconds()
+                state.duration_seconds = max(duration, 0.0)
         if market_segment is not None:
             state.market_segment = market_segment
         if chunk_id is not None:
@@ -1138,6 +1248,7 @@ class OptimizerService:
                         if task.chunk_id is not None
                         else f"{job_key}-chunk-{chunk_idx}"
                     ),
+                    started_at=datetime.now(timezone.utc),
                     attempts=attempts,
                     clear_error=True,
                 )
@@ -1553,7 +1664,7 @@ class OptimizerService:
             state.combination_end = state.combination_start + result.samples
             record.metadata = self._write_chunk_task_metadata(record.metadata, state)
         metadata = dict(record.metadata)
-        chunk_state = dict(metadata.get("_chunks") or chunk_state)
+        chunk_state = dict(metadata.get("_chunks") or {})
         chunk_state["count"] = count
         chunk_state["completed_chunks"] = completed_chunks
         chunk_state["completed"] = len(completed_chunks)
@@ -1623,6 +1734,13 @@ class OptimizerService:
             chunk_states=chunk_states,
         )
 
+        eta_seconds = self._estimate_eta_seconds(
+            processed,
+            total,
+            chunk_states,
+            chunk_progress_map,
+        )
+
         fraction = record.progress
         if total:
             fraction = 0.0 if total <= 0 else float(processed) / float(total)
@@ -1636,6 +1754,7 @@ class OptimizerService:
             chunk_count=chunk_count_total,
             detail=None,
             progress_fraction=fraction,
+            eta_seconds=eta_seconds,
         )
         metadata = dict(record.metadata)
 
@@ -1847,6 +1966,8 @@ class OptimizerService:
                 LOGGER.warning("Progress update for unknown job %s", job_id)
                 return
 
+            _, tracker = self._resolve_chunk_task_tracker(job_id, record)
+            chunk_states = dict(tracker or {})
             processed, total, chunk_progress_map, chunk_count_total = self._calculate_job_progress(
                 job_id,
                 record,
@@ -1868,6 +1989,13 @@ class OptimizerService:
             if progress_fraction < record.progress:
                 progress_fraction = record.progress
 
+            eta_seconds = self._estimate_eta_seconds(
+                processed,
+                total,
+                chunk_states,
+                chunk_progress_map,
+            )
+
             record.progress = progress_fraction
             record.updated_at = datetime.now(timezone.utc)
             self._store_progress_metadata_unlocked(
@@ -1878,6 +2006,7 @@ class OptimizerService:
                 chunk_count=chunk_count_total,
                 detail=detail,
                 progress_fraction=progress_fraction,
+                eta_seconds=eta_seconds,
             )
             record_ref = record
         if repository is not None:
@@ -1902,6 +2031,12 @@ class OptimizerService:
             "plan_id": record.plan_id,
         }
         payload = dict(payload)
+        if record.processed_combinations is not None:
+            payload["processed_combinations"] = int(record.processed_combinations)
+        if record.total_combinations is not None:
+            payload["total_combinations"] = int(record.total_combinations)
+        if record.eta_seconds is not None:
+            payload["eta_seconds"] = float(record.eta_seconds)
         if record.legacy_job_id:
             payload["legacy_job_id"] = record.legacy_job_id
             payload.setdefault("job_id", record.legacy_job_id)
@@ -1929,6 +2064,12 @@ class OptimizerService:
             payload.setdefault("job_id", snapshot.legacy_job_id)
         else:
             payload.setdefault("job_id", snapshot.id)
+        if snapshot.processed_combinations is not None:
+            payload["processed_combinations"] = int(snapshot.processed_combinations)
+        if snapshot.total_combinations is not None:
+            payload["total_combinations"] = int(snapshot.total_combinations)
+        if snapshot.eta_seconds is not None:
+            payload["eta_seconds"] = float(snapshot.eta_seconds)
         if snapshot.result is not None:
             result_payload: MutableMapping[str, object] = {
                 "best_parameters": dict(snapshot.result.best_parameters),

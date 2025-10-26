@@ -427,6 +427,9 @@ class OptimizerJobEntity:
     objective: str
     parameter_space: OptimizerParameterSpace
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    processed_combinations: int | None = None
+    total_combinations: int | None = None
+    eta_seconds: float | None = None
     status: OptimizerJobStatus = OptimizerJobStatus.PENDING
     progress: float = 0.0
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -456,6 +459,9 @@ class OptimizerJobEntity:
             result=self.result,
             error=self.error,
             legacy_job_id=self.legacy_job_id,
+            processed_combinations=self.processed_combinations,
+            total_combinations=self.total_combinations,
+            eta_seconds=self.eta_seconds,
         )
 
     def to_task_definition(self) -> OptimizerTaskDefinition:
@@ -503,6 +509,9 @@ class OptimizerJobSnapshot:
     result: OptimizerJobResult | None = None
     error: str | None = None
     legacy_job_id: str | None = None
+    processed_combinations: int | None = None
+    total_combinations: int | None = None
+    eta_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.parameter_space, OptimizerParameterSpace):
@@ -523,6 +532,12 @@ class OptimizerJobSnapshot:
             "metadata": dict(self.metadata),
             "parameter_space": self.parameter_space.as_dict(),
         }
+        if self.processed_combinations is not None:
+            payload["processed_combinations"] = int(self.processed_combinations)
+        if self.total_combinations is not None:
+            payload["total_combinations"] = int(self.total_combinations)
+        if self.eta_seconds is not None:
+            payload["eta_seconds"] = float(self.eta_seconds)
         if self.legacy_job_id:
             payload["legacy_job_id"] = self.legacy_job_id
             payload.setdefault("job_id", self.legacy_job_id)
