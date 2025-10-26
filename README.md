@@ -181,6 +181,14 @@ npm run dev
 
 若后端暂未运行，上述页面会显示离线/错误状态，并在后台定期重试。生产部署可通过内置的多阶段 `frontend/Dockerfile` 构建镜像，或使用 `docker compose up -d frontend backend` 同时启动后端与前端容器。
 
+### AI Model Ops 前端工作台
+
+`frontend-model-ops/` 目录提供了模型运维工作台的独立前端。运行该项目时请注意：
+
+- 开发服务器会尝试读取 `VITE_MODEL_OPS_API_BASE_URL`，指向 FastAPI 暴露的 `/ai-model-ops` 根路径（示例：`http://localhost:8000/ai-model-ops`）。未显式配置时，前端会基于 `window.location` 回退到 `http://localhost:8000/ai-model-ops` 等绝对地址，避免请求落在 Vite 自身的 5173/5181 端口。
+- Vite 的 `dev` 服务器已经内置 `/ai-model-ops` 代理到 `http://localhost:8000`，因此在本地同时启动后端（默认 8000 端口）即可直接访问，无需额外配置反向代理。
+- 部署到其他环境时务必显式设置 `VITE_MODEL_OPS_API_BASE_URL`（或生成对应的 `.env.local`），确保请求能够路由到正确的后端域名与端口。
+
 ### 仪表盘 QA 与文档
 
 - [Dashboard 前端 QA 记录](docs/frontend/dashboard_qa_report.md)：列出了自动化检查与手动验证用例，可用于回归测试与交接培训。
