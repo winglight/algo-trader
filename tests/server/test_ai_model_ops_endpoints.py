@@ -58,11 +58,19 @@ def ai_model_ops_app(tmp_path) -> Iterator[Tuple[TestClient, DatasetManager, Job
 
 
 class StubModelOpsClient:
-    def __init__(self, jobs_payload: Any, registry_payload: Any) -> None:
+    def __init__(
+        self,
+        jobs_payload: Any,
+        registry_payload: Any,
+        *,
+        synthetic_enabled: bool = False,
+    ) -> None:
         self.jobs_payload = jobs_payload
         self.registry_payload = registry_payload
         self.jobs_calls = 0
         self.registry_calls = 0
+        self.synthetic_enabled = synthetic_enabled
+        self.toggle_calls: list[bool] = []
 
     async def list_jobs(self) -> Any:
         self.jobs_calls += 1
@@ -71,6 +79,14 @@ class StubModelOpsClient:
     async def list_registry(self) -> Any:
         self.registry_calls += 1
         return self.registry_payload
+
+    async def get_synthetic_dataset_enabled(self) -> bool:
+        return self.synthetic_enabled
+
+    async def toggle_synthetic_dataset(self, enabled: bool) -> bool:
+        self.synthetic_enabled = bool(enabled)
+        self.toggle_calls.append(self.synthetic_enabled)
+        return self.synthetic_enabled
 
     async def aclose(self) -> None:  # pragma: no cover - simple stub cleanup
         return None
@@ -151,6 +167,8 @@ def test_dataset_materialize_and_listing(
     ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
 ) -> None:
     client, manager, _store, _market_data_dir = ai_model_ops_app
+    stub = StubModelOpsClient(jobs_payload={}, registry_payload={})
+    client.app.state.ai_model_ops_client = stub
     cache_path = manager.cache_path
     cache_path.mkdir(parents=True, exist_ok=True)
     cached_split = cache_path / "train.json"
@@ -177,6 +195,24 @@ def test_dataset_materialize_and_listing(
     assert any(entry["split"] == DatasetSplit.TRAIN.value for entry in cache_entries)
 
 
+def test_toggle_synthetic_dataset_updates_flag(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    stub = StubModelOpsClient(jobs_payload={}, registry_payload={}, synthetic_enabled=False)
+    client.app.state.ai_model_ops_client = stub
+
+    response = client.post("/ai-model-ops/datasets/synthetic", json={"enabled": True})
+    assert response.status_code == 200
+    assert response.json() is True
+    assert stub.toggle_calls == [True]
+
+    listing = client.get("/ai-model-ops/datasets/splits")
+    assert listing.status_code == 200
+    listing_payload = listing.json()
+    assert listing_payload["syntheticEnabled"] is True
+
+
 @pytest.mark.skipif(pa is None or pq is None, reason="pyarrow is required for parquet-backed datasets")
 def test_generate_dataset_split_from_local_cache(
     ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
@@ -185,6 +221,8 @@ def test_generate_dataset_split_from_local_cache(
         pytest.skip("pyarrow is not available")
 
     client, manager, _store, market_data_dir = ai_model_ops_app
+    stub = StubModelOpsClient(jobs_payload={}, registry_payload={})
+    client.app.state.ai_model_ops_client = stub
 
     dataset_dir = market_data_dir / "bar_1h" / "BTC-USDT" / "2024" / "01" / "01"
     dataset_dir.mkdir(parents=True, exist_ok=True)
