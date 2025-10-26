@@ -190,6 +190,17 @@ def activate_model(
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
+@router.get("/models", response_model=schemas.ModelRegistryResponse)
+def list_models(registry=ModelRegistryDependency) -> schemas.ModelRegistryResponse:
+    """List registered models and their latest versions."""
+
+    entries = [
+        schemas.ModelSummary.model_validate(model)
+        for model in registry.list_models()
+    ]
+    return schemas.ModelRegistryResponse(models=entries)
+
+
 def _parse_timestamp(value: object) -> Optional[datetime]:
     if isinstance(value, datetime):
         return value
