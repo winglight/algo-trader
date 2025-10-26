@@ -215,10 +215,17 @@ frontend/dist/
 frontend/*.tsbuildinfo
 frontend/vite.config.d.ts
 frontend/vite.config.js
+frontend/.tests-dist
+
+frontend-model-ops/node_modules/
+frontend-model-ops/dist/
+frontend-model-ops/*.tsbuildinfo
+frontend-model-ops/vite.config.d.ts
+frontend-model-ops/vite.config.js
+
 
 *.pids
 logs/*
 data/market-data/
 data/optimizer/
 
-frontend/.tests-dist
