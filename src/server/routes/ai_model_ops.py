@@ -499,6 +499,30 @@ async def create_optimize_job_compat(
     return await create_optimize_job(payload, request, user)
 
 
+@router.get("/jobs", summary="List jobs")
+async def list_jobs(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_client(request)
+    try:
+        return await client.list_jobs()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get("/jobs", include_in_schema=False)
+async def list_jobs_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    return await list_jobs(request, user)
+
+
 @router.get(
     "/models",
     response_model=ModelRegistryResponse,
@@ -529,6 +553,30 @@ async def list_models_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> ModelRegistryResponse:
     return await list_models(request, user)
+
+
+@router.get("/registry", summary="Fetch registry overview")
+async def get_registry(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_client(request)
+    try:
+        return await client.list_registry()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get("/registry", include_in_schema=False)
+async def get_registry_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    return await get_registry(request, user)
 
 
 @router.get(
