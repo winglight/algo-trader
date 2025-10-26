@@ -4,7 +4,7 @@ The Model Ops workbench is exposed through the authenticated web application. Th
 
 ## Prerequisites
 
-- **Configuration:** Review [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml). The default dataset focuses on the Micro E-mini Nasdaq futures contract (`MNQ`) with an hourly interval (`1h`). Update these settings if you need to target a different market. The UI currently seeds the symbol input with `ESM4` until the defaults are aligned, so adjust the first submission accordingly.
+- **Configuration:** Review [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml). The default dataset focuses on the Micro E-mini Nasdaq futures contract (`MNQ`) with an hourly interval (`1h`). Update these settings if you need to target a different market.
 - **Authentication:** Requests issued from the workbench include the signed-in user's bearer token (`Authorization: Bearer …`) as implemented in [`ModelOpsWorkbenchPage`](../../frontend/src/pages/ModelOpsWorkbench/index.tsx). Ensure the FastAPI backend is running with the same identity provider configuration used by the rest of the app so the token is accepted.
 - **Services:** Start the AI Model Ops API and websocket bridge:
   ```bash
@@ -29,7 +29,7 @@ Workers stream structured progress through [`StructuredEventPublisher`](../../sr
 1. **Open `/model-ops`.** After signing in, navigate to the Model Ops workbench. The page mounts `JobCreator` and `JobMonitor` panels with real-time subscriptions to model ops events via [`subscribeToModelOpsEvents`](../../frontend/src/services/aiModelOps.ts).
 
 2. **Create a training job.** The Job Creator form mirrors the payload accepted by the API. Defaults include:
-   - Symbol input prefilled with `ESM4` (override to `MNQ` or your target instrument).
+   - Symbol input prefilled with `MNQ` (override to your target instrument as needed).
    - Timeframe options (`1d`, `4h`, `1h`, `15m`) mapped to the scheduler's `timeframe` field.
    - Start/end timestamps seeded with the last 30 days.
    - Feature checkboxes covering `price_trend`, `volume_spike`, `volatility`, and `kalman_signal`.
