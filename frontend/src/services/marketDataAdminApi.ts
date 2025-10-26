@@ -566,10 +566,8 @@ export const requestHistoricalBackfill = async (
   if (params.secType) {
     body.sec_type = params.secType;
   }
-  if (params.timeframe) {
-    body.timeframe = params.timeframe;
-  }
-  return fetchJson<Record<string, unknown>>('/data/market/backfill', token, {
+  body.timeframe = params.timeframe ?? 'bar_1m';
+  return fetchJson<Record<string, unknown>>('/data/market/backfill/history', token, {
     method: 'POST',
     body: JSON.stringify(body)
   });
