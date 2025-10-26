@@ -21,6 +21,11 @@ __all__ = [
     "NewsModelRegistrationResponse",
     "NewsModelSummary",
     "NewsModelListResponse",
+    "FusionProviderRegistrationRequest",
+    "FusionProviderRegistrationResponse",
+    "FusionProviderSummary",
+    "FusionProviderListResponse",
+    "NewsActivationWebhookPayload",
     "AiModelOpsOverviewResponse",
     "ModelOpsServiceClient",
     "ModelOpsServiceError",
@@ -214,6 +219,66 @@ class NewsModelListResponse(BaseModel):
     active_version: str | None = Field(default=None, alias="active_version")
 
 
+class FusionProviderRegistrationRequest(BaseModel):
+    """Request payload submitted when registering a fusion provider."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    provider_id: str = Field(alias="provider_id")
+    provider_type: str = Field(alias="provider_type")
+    name: str
+    description: str | None = None
+    metadata: Mapping[str, Any] = Field(default_factory=dict)
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        payload["metadata"] = dict(self.metadata)
+        return payload
+
+
+class FusionProviderRegistrationResponse(BaseModel):
+    """Response returned when registering a fusion provider."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    provider_id: str = Field(alias="provider_id")
+    active: bool
+
+
+class FusionProviderSummary(BaseModel):
+    """Summary describing a configured fusion provider."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    provider_id: str = Field(alias="provider_id")
+    name: str
+    provider_type: str = Field(alias="provider_type")
+    description: str | None = None
+    metadata: Mapping[str, Any] = Field(default_factory=dict)
+    active: bool = False
+
+
+class FusionProviderListResponse(BaseModel):
+    """Response returned when listing fusion providers."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    providers: Sequence[FusionProviderSummary] = Field(default_factory=list)
+    active_provider_id: str | None = Field(default=None, alias="active_provider_id")
+
+
+class NewsActivationWebhookPayload(BaseModel):
+    """Webhook payload used when syncing activations from external services."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    version: str
+    provider_id: str | None = Field(default=None, alias="provider_id")
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
 class FusionOverview(BaseModel):
     """Overview describing fusion defaults."""
 
@@ -283,6 +348,9 @@ class AiModelOpsOverviewResponse(BaseModel):
     )
     recent_results: Sequence[JobResultSummary] = Field(
         default_factory=list, alias="recent_results"
+    )
+    gpu_utilisation: Mapping[str, float] = Field(
+        default_factory=dict, alias="gpu_utilisation"
     )
 
 
@@ -391,6 +459,40 @@ class ModelOpsServiceClient:
         await self._request(
             "POST",
             f"/ai-model-ops/news-models/{version}/activate",
+            expected_status={202, 200, 204},
+        )
+
+    async def register_fusion_provider(
+        self, payload: FusionProviderRegistrationRequest
+    ) -> FusionProviderRegistrationResponse:
+        response = await self._request(
+            "POST",
+            "/ai-model-ops/fusion-providers/register",
+            json=payload.to_payload(),
+            expected_status={201},
+        )
+        return FusionProviderRegistrationResponse.model_validate(response)
+
+    async def list_fusion_providers(self) -> FusionProviderListResponse:
+        response = await self._request(
+            "GET", "/ai-model-ops/fusion-providers"
+        )
+        return FusionProviderListResponse.model_validate(response)
+
+    async def activate_fusion_provider(self, provider_id: str) -> None:
+        await self._request(
+            "POST",
+            f"/ai-model-ops/fusion-providers/{provider_id}/activate",
+            expected_status={202, 200, 204},
+        )
+
+    async def send_news_activation_webhook(
+        self, payload: NewsActivationWebhookPayload
+    ) -> None:
+        await self._request(
+            "POST",
+            "/ai-model-ops/news-models/activation-webhook",
+            json=payload.to_payload(),
             expected_status={202, 200, 204},
         )
 
