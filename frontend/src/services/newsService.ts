@@ -328,6 +328,38 @@ export const activateModelVersion = async (
   );
 };
 
+export const newsServiceDependencies = {
+  subscribeWebSocket
+};
+
+const DEFAULT_NEWS_TOPICS = ['news_service.signals', 'news_service.model.activated'] as const;
+
+const normalizeTopics = (topics: string[] | undefined): string[] => {
+  const base: string[] = [...DEFAULT_NEWS_TOPICS];
+  if (Array.isArray(topics)) {
+    for (const topic of topics) {
+      if (typeof topic !== 'string') {
+        continue;
+      }
+      const trimmed = topic.trim();
+      if (!trimmed) {
+        continue;
+      }
+      base.push(trimmed);
+    }
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const topic of base) {
+    if (seen.has(topic)) {
+      continue;
+    }
+    seen.add(topic);
+    normalized.push(topic);
+  }
+  return normalized;
+};
+
 interface SubscribeToNewsEventsOptions {
   tokenProvider: () => string | null;
   path?: string;
@@ -335,6 +367,7 @@ interface SubscribeToNewsEventsOptions {
   onError?: (event: Event) => void;
   onClose?: (event: CloseEvent) => void;
   onOpen?: (event: Event) => void;
+  topics?: string[];
 }
 
 interface RawEventEnvelope {
@@ -386,12 +419,49 @@ export const subscribeToNewsEvents = (
   options: SubscribeToNewsEventsOptions
 ): WebSocketSubscription => {
   const path = options.path ?? '/ws/news-service';
-  return subscribeWebSocket({
+  const topics = normalizeTopics(options.topics);
+  let subscription: WebSocketSubscription;
+  let subscribed = false;
+
+  const sendSubscribe = () => {
+    if (!topics.length) {
+      return;
+    }
+    const payload = { action: 'subscribe', topics };
+    const sent = subscription.send(payload);
+    if (!sent) {
+      console.warn('[NewsService] 发送订阅请求失败', payload);
+      return;
+    }
+    subscribed = true;
+  };
+
+  const sendUnsubscribe = () => {
+    if (!topics.length || !subscribed || !subscription.isOpen()) {
+      return;
+    }
+    const payload = { action: 'unsubscribe', topics };
+    const sent = subscription.send(payload);
+    if (!sent) {
+      console.warn('[NewsService] 发送取消订阅请求失败', payload);
+      return;
+    }
+    subscribed = false;
+  };
+
+  subscription = newsServiceDependencies.subscribeWebSocket({
     name: 'news-service',
     path,
     tokenProvider: options.tokenProvider,
-    onOpen: options.onOpen,
-    onClose: options.onClose,
+    onOpen: (event) => {
+      subscribed = false;
+      sendSubscribe();
+      options.onOpen?.(event);
+    },
+    onClose: (event) => {
+      subscribed = false;
+      options.onClose?.(event);
+    },
     onError: options.onError,
     onMessage: (message) => {
       const parsed = parseEventMessage(message);
@@ -412,5 +482,13 @@ export const subscribeToNewsEvents = (
       options.onEvent?.(event);
     }
   });
+  return {
+    send: subscription.send,
+    isOpen: subscription.isOpen,
+    dispose: () => {
+      sendUnsubscribe();
+      subscription.dispose();
+    }
+  };
 };
 
