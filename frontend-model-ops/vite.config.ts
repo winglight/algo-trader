@@ -17,5 +17,10 @@ export default defineConfig({
   server: {
     port: 5181,
     host: '0.0.0.0'
+  },
+  test: {
+    environment: 'jsdom',
+    setupFiles: path.resolve(__dirname, 'src/test/setup.ts'),
+    globals: true
   }
 });

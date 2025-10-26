@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PanelCard, Heading, Text } from '@ui-kit';
 import clsx from 'clsx';
 import { modelOpsClient } from '../../../services/api/client';
@@ -46,29 +46,37 @@ function DatasetWorkbench() {
   const [featurePreview, setFeaturePreview] = useState<FeatureStatistic[]>([]);
   const [featureWarnings, setFeatureWarnings] = useState<string[]>([]);
   const [syntheticEnabled, setSyntheticEnabled] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadResult, setUploadResult] = useState<string | null>(null);
+  const [symbolInput, setSymbolInput] = useState('BTC-USDT');
+  const [intervalInput, setIntervalInput] = useState('1h');
+  const [lookbackInput, setLookbackInput] = useState('256');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generationMessage, setGenerationMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function loadSplits() {
-      try {
-        const response = await modelOpsClient.get<CachedSplitResponse>('datasets/splits');
-        setSplits(response.splits ?? []);
-        if (typeof response.syntheticEnabled === 'boolean') {
-          setSyntheticEnabled(response.syntheticEnabled);
-        }
-        if (!selectedSplit && response.splits?.length) {
-          setSelectedSplit(response.splits[0].id);
-        }
-      } catch (error) {
-        console.warn('Failed to fetch cached splits', error);
-        setErrorMessage('Unable to load cached dataset splits. Connect to the model ops API.');
+  const loadSplits = useCallback(async () => {
+    try {
+      const response = await modelOpsClient.get<CachedSplitResponse>('datasets/splits');
+      const fetchedSplits = response.splits ?? [];
+      setSplits(fetchedSplits);
+      if (typeof response.syntheticEnabled === 'boolean') {
+        setSyntheticEnabled(response.syntheticEnabled);
       }
+      if (!selectedSplit && fetchedSplits.length > 0) {
+        setSelectedSplit(fetchedSplits[0].id);
+      } else if (selectedSplit && !fetchedSplits.some((split) => split.id === selectedSplit)) {
+        setSelectedSplit(fetchedSplits[0]?.id ?? '');
+      }
+      setErrorMessage(null);
+    } catch (error) {
+      console.warn('Failed to fetch cached splits', error);
+      setErrorMessage('Unable to load cached dataset splits. Connect to the model ops API.');
+      setSplits([]);
     }
-
-    void loadSplits();
   }, [selectedSplit]);
+
+  useEffect(() => {
+    void loadSplits();
+  }, [loadSplits]);
 
   useEffect(() => {
     if (!selectedSplit) {
@@ -110,38 +118,39 @@ function DatasetWorkbench() {
     }
   }
 
-  async function handleUpload(event: React.FormEvent<HTMLFormElement>) {
+  async function handleGenerate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const fileInput = form.elements.namedItem('candles') as HTMLInputElement | null;
-    const symbolInput = form.elements.namedItem('symbol') as HTMLInputElement | null;
-
-    if (!fileInput?.files?.length) {
-      setUploadResult('Select a CSV or Parquet file to upload.');
+    const lookback = Number.parseInt(lookbackInput, 10);
+    if (!Number.isFinite(lookback) || lookback <= 0) {
+      setGenerationMessage('Enter a positive lookback window.');
       return;
     }
 
-    const formData = new FormData();
-    formData.append('file', fileInput.files[0]);
-    if (symbolInput?.value) {
-      formData.append('symbol', symbolInput.value);
+    const payload = {
+      symbol: symbolInput.trim(),
+      interval: intervalInput.trim(),
+      lookback,
+      split: selectedSplit || 'train'
+    };
+
+    if (!payload.symbol || !payload.interval) {
+      setGenerationMessage('Symbol and interval are required.');
+      return;
     }
 
-    setIsUploading(true);
-    setUploadResult(null);
-    setErrorMessage(null);
-
+    setIsGenerating(true);
+    setGenerationMessage(null);
     try {
-      await modelOpsClient.post('datasets/raw-candles', formData);
-      setUploadResult('Upload scheduled. The dataset manager will index candles shortly.');
-      form.reset();
-      const response = await modelOpsClient.get<CachedSplitResponse>('datasets/splits');
-      setSplits(response.splits ?? []);
+      const response = await modelOpsClient.post<CachedSplit>('datasets/splits', payload);
+      setGenerationMessage('Dataset split generated from cached market data.');
+      setSelectedSplit(response.id);
+      setLookbackInput(String(lookback));
+      await loadSplits();
     } catch (error) {
-      console.error('Failed to upload candles', error);
-      setUploadResult('Failed to upload raw candles. Check API connectivity.');
+      console.error('Failed to generate dataset split from cache', error);
+      setGenerationMessage('Unable to generate dataset from local cache. Verify market data availability.');
     } finally {
-      setIsUploading(false);
+      setIsGenerating(false);
     }
   }
 
@@ -151,10 +160,10 @@ function DatasetWorkbench() {
         {errorMessage ? (
           <Text className={styles.error}>{errorMessage}</Text>
         ) : (
-          <div className={styles.splitList}>
-            {splits.length === 0 ? (
-              <Text tone="muted">No cached splits yet. Upload raw candles to generate splits.</Text>
-            ) : (
+            <div className={styles.splitList}>
+              {splits.length === 0 ? (
+                <Text tone="muted">No cached splits yet. Generate a split from local cache to begin.</Text>
+              ) : (
               splits.map((split) => (
                 <button
                   key={split.id}
@@ -174,20 +183,51 @@ function DatasetWorkbench() {
           </div>
         )}
       </PanelCard>
-      <PanelCard title="Raw candle ingestion">
-        <form className={styles.uploadForm} onSubmit={handleUpload}>
-          <label className={styles.label}>
-            Symbol
-            <input name="symbol" placeholder="e.g. BTC-USDT" className={styles.input} />
-          </label>
-          <label className={styles.label}>
-            Candle file
-            <input name="candles" type="file" accept=".csv,.parquet" className={styles.input} />
-          </label>
-          <button type="submit" className={styles.primaryButton} disabled={isUploading}>
-            {isUploading ? 'Uploading…' : 'Upload raw candles'}
+      <PanelCard title="Dataset preparation">
+        <form className={styles.generatorForm} onSubmit={handleGenerate}>
+          <div className={styles.formRow}>
+            <label className={styles.label} htmlFor="dataset-symbol">
+              Symbol
+            </label>
+            <input
+              id="dataset-symbol"
+              value={symbolInput}
+              onChange={(event) => setSymbolInput(event.target.value)}
+              placeholder="e.g. BTC-USDT"
+              className={styles.input}
+            />
+          </div>
+          <div className={styles.inlineFields}>
+            <div className={styles.formRow}>
+              <label className={styles.label} htmlFor="dataset-interval">
+                Interval
+              </label>
+              <input
+                id="dataset-interval"
+                value={intervalInput}
+                onChange={(event) => setIntervalInput(event.target.value)}
+                placeholder="e.g. 1h"
+                className={styles.input}
+              />
+            </div>
+            <div className={styles.formRow}>
+              <label className={styles.label} htmlFor="dataset-lookback">
+                Lookback (rows)
+              </label>
+              <input
+                id="dataset-lookback"
+                value={lookbackInput}
+                onChange={(event) => setLookbackInput(event.target.value)}
+                type="number"
+                min={1}
+                className={styles.input}
+              />
+            </div>
+          </div>
+          <button type="submit" className={styles.primaryButton} disabled={isGenerating}>
+            {isGenerating ? 'Generating…' : 'Generate from local cache'}
           </button>
-          {uploadResult && <Text tone="muted">{uploadResult}</Text>}
+          {generationMessage && <Text className={styles.statusText}>{generationMessage}</Text>}
         </form>
         <label className={styles.toggleRow}>
           <input type="checkbox" checked={syntheticEnabled} onChange={handleSyntheticToggle} />
