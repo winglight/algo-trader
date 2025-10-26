@@ -205,6 +205,39 @@ class ModelVersionListResponse(BaseModel):
     )
 
 
+class ModelSummary(BaseModel):
+    """Summary entry returned when listing registered models."""
+
+    name: str = Field(..., description="Registry identifier for the model.")
+    display_name: Optional[str] = Field(
+        default=None,
+        serialization_alias="displayName",
+        validation_alias=AliasChoices("displayName", "display_name"),
+        description="Optional human friendly label for the model.",
+    )
+    latest_version: Optional[str] = Field(
+        default=None,
+        serialization_alias="latestVersion",
+        validation_alias=AliasChoices("latestVersion", "latest_version"),
+        description="Identifier of the most recently registered version, when available.",
+    )
+    latest_version_metadata: Optional[ModelVersionSummary] = Field(
+        default=None,
+        serialization_alias="latestVersionMetadata",
+        validation_alias=AliasChoices("latestVersionMetadata", "latest_version_metadata"),
+        description="Metadata describing the latest version when available.",
+    )
+
+
+class ModelRegistryResponse(BaseModel):
+    """Response wrapper returned when listing registered models."""
+
+    models: List[ModelSummary] = Field(
+        default_factory=list,
+        description="Registered models known to the service.",
+    )
+
+
 class ActivateModelRequest(BaseModel):
     """Request body for model activation."""
 
