@@ -374,6 +374,26 @@ class OptimizerJobRepository(BaseRepository):
         metadata = _deserialize_metadata(row_map.get("metadata"))
         legacy_job_id_raw = metadata.get("legacy_job_id")
         legacy_job_id = str(legacy_job_id_raw) if legacy_job_id_raw is not None else None
+        processed_combinations = None
+        total_combinations = None
+        eta_seconds = None
+        progress_meta = metadata.get("_progress") if isinstance(metadata, Mapping) else None
+        if isinstance(progress_meta, Mapping):
+            processed_value = progress_meta.get("processed_combinations") or progress_meta.get("processed")
+            total_value = progress_meta.get("total_combinations") or progress_meta.get("total")
+            eta_value = progress_meta.get("eta_seconds")
+            try:
+                processed_combinations = int(processed_value)
+            except (TypeError, ValueError):
+                processed_combinations = None
+            try:
+                total_combinations = int(total_value)
+            except (TypeError, ValueError):
+                total_combinations = None
+            try:
+                eta_seconds = float(eta_value)
+            except (TypeError, ValueError):
+                eta_seconds = None
         strategy_raw = row_map.get("strategy_id")
         if not strategy_raw:
             strategy_candidate = metadata.get("strategy_id") or metadata.get("strategy")
@@ -388,6 +408,9 @@ class OptimizerJobRepository(BaseRepository):
             objective=str(row_map.get("objective")),
             parameter_space=_deserialize_parameter_space(row_map.get("parameter_space")),
             metadata=metadata,
+            processed_combinations=processed_combinations,
+            total_combinations=total_combinations,
+            eta_seconds=eta_seconds,
             status=status,
             progress=progress,
             created_at=_deserialize_datetime(row_map.get("created_at")),

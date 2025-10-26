@@ -39,7 +39,10 @@ const job: OptimizerJobItem = {
     },
     combinationCount: 1
   },
-  error: null
+  error: null,
+  etaSeconds: 5400,
+  processedCombinations: 1200,
+  totalCombinations: 2400
 };
 
 const html = renderToString(
@@ -52,7 +55,7 @@ const html = renderToString(
   />
 );
 
-if (!html.includes('导出 CSV')) {
-  throw new Error('任务详情应提供 CSV 导出按钮');
+if (!html.includes('预计剩余时间') || !html.includes('1 小时 30 分钟')) {
+  throw new Error('任务详情应展示预计剩余时间并正确格式化输出');
 }
 
