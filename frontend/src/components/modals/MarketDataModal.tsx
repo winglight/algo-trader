@@ -56,18 +56,20 @@ const formatBytes = (value: number | null | undefined): string => {
   return `${value.toFixed(0)} B`;
 };
 
+const BACKFILL_TIMEFRAME = 'bar_1m';
+
 const resolveBackfillWindow = (secType: string | null | undefined): string => {
   if (!secType) {
-    return '1y';
+    return '1 年';
   }
   const normalized = secType.trim().toUpperCase();
   if (STOCK_TYPES.has(normalized)) {
-    return '10y';
+    return '10 年';
   }
   if (FUTURES_TYPES.has(normalized)) {
-    return '3m';
+    return '3 个月';
   }
-  return '1y';
+  return '1 年';
 };
 
 const describeDataTypes = (stats: MarketDataCoverageStats | null): string => {
@@ -354,7 +356,9 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         </div>
         <div className={styles.footer}>
           <div className={styles.windowHint}>
-            {currentSymbol?.secType ? `根据 ${currentSymbol.secType} 推导窗口：${resolveBackfillWindow(currentSymbol.secType)}` : '将根据默认窗口触发补录'}
+            {currentSymbol?.secType
+              ? `根据 ${currentSymbol.secType} 推导窗口：${resolveBackfillWindow(currentSymbol.secType)}`
+              : '将根据默认窗口触发补录'}
           </div>
           <button
             type="button"

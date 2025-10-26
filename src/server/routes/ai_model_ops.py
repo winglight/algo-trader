@@ -37,9 +37,9 @@ from ..ai_model_ops import (
 from ..security import AuthenticatedUser, get_current_user
 from ..ai_model_ops_store import JobEventStore, JobEvent
 
-from ...ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from ...market_data.storage import HistoricalDataProvider, LocalDataIndexer, DataUnavailableError
-from ...ai_model_ops.dependencies import AiModelOpsSettings
+from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from src.market_data.storage import HistoricalDataProvider, LocalDataIndexer, DataUnavailableError
+from src.ai_model_ops.dependencies import AiModelOpsSettings
 
 __all__ = ["router", "compat_router"]
 
