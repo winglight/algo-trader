@@ -16,6 +16,7 @@ from .dependencies import (
     SchedulerDependency,
     SettingsDependency,
 )
+from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
@@ -89,6 +90,12 @@ def create_training_job(
 
     resource_template = payload.resource_template or settings.default_resource_template
     payload = payload.model_copy(update={"resource_template": resource_template})
+
+    data_settings = MarketDataSourceSettings.from_environment()
+    if data_settings.enabled and not payload.train_records:
+        resolver = HistoricalDataResolver(data_settings)
+        payload, _ = resolver.populate_request(payload)
+
     job_id = scheduler.submit_training_job(payload)
 
     publisher.publish(

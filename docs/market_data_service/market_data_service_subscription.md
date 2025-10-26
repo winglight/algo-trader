@@ -97,7 +97,7 @@
 1. **订阅级节流参数**：`MarketDataSubscription`（`src/market_data/config.py`）提供 `dom_throttle_seconds`、`ticker_throttle_seconds`、`bar_throttle_seconds` 字段。下游在创建订阅对象时按上述频率传入即可，例如：
    ```python
    MarketDataSubscription(
-       symbol="ESM4",
+       symbol="MNQM4",
        enable_dom=True,
        dom_throttle_seconds=0.1,   # DOM 10 Hz
        enable_ticker=True,

@@ -461,11 +461,35 @@ export const subscribeToModelOpsEvents = (
   options: SubscribeToModelOpsEventsOptions
 ): WebSocketSubscription => {
   const path = options.path ?? '/ws/events';
-  return subscribeWebSocket({
+  const topics = ['ai_model_ops.progress', 'ai_model_ops.result'];
+  let subscription: WebSocketSubscription;
+  let disposed = false;
+
+  const sendSubscribe = () => {
+    if (disposed) {
+      return false;
+    }
+    if (!subscription?.isOpen()) {
+      return false;
+    }
+    return subscription.send({ action: 'subscribe', topics });
+  };
+
+  const sendUnsubscribe = () => {
+    if (!subscription?.isOpen()) {
+      return false;
+    }
+    return subscription.send({ action: 'unsubscribe', topics });
+  };
+
+  const managedSubscription = subscribeWebSocket({
     name: 'ai-model-ops',
     path,
     tokenProvider: options.tokenProvider,
-    onOpen: options.onOpen,
+    onOpen: (event) => {
+      sendSubscribe();
+      options.onOpen?.(event);
+    },
     onClose: options.onClose,
     onError: options.onError,
     onMessage: (message) => {
@@ -491,5 +515,22 @@ export const subscribeToModelOpsEvents = (
       }
     }
   });
+  subscription = managedSubscription;
+
+  // Attempt to subscribe immediately if the connection is already open.
+  sendSubscribe();
+
+  return {
+    send: managedSubscription.send,
+    isOpen: managedSubscription.isOpen,
+    dispose: () => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      sendUnsubscribe();
+      managedSubscription.dispose();
+    }
+  };
 };
 
