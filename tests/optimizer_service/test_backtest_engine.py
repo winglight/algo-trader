@@ -602,3 +602,74 @@ def test_backtest_dataset_granularity_falls_back_to_explicit_value() -> None:
     )
     dataset.validate()
     assert _dataset_granularity_minutes(dataset) == pytest.approx(2.5)
+
+
+def test_engine_translates_max_workers_for_local_dask_backend(
+    monkeypatch: pytest.MonkeyPatch, dataset: BacktestDataset
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _FakeBackend:
+        def __init__(
+            self,
+            *,
+            settings: backtest_module.ExecutionBackendSettings,
+            shared_data: object | None = None,
+        ) -> None:
+            captured["settings"] = settings
+            captured["shared_data"] = shared_data
+
+    monkeypatch.setattr(backtest_module, "DaskExecutionBackend", _FakeBackend)
+
+    engine = GridSearchBacktestEngine(
+        {"mean-reversion": dataset},
+        settings=OptimizerServiceSettings(
+            execution_backend="dask", execution_max_workers=6
+        ),
+    )
+
+    backend = engine.create_execution_backend()
+    assert isinstance(backend, _FakeBackend)
+
+    settings = captured.get("settings")
+    assert isinstance(settings, backtest_module.ExecutionBackendSettings)
+    options = dict(settings.options or {})
+    assert options.get("n_workers") == 6
+    assert "execution_max_workers" not in options
+
+
+def test_engine_omits_max_workers_for_remote_dask_backend(
+    monkeypatch: pytest.MonkeyPatch, dataset: BacktestDataset
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _FakeBackend:
+        def __init__(
+            self,
+            *,
+            settings: backtest_module.ExecutionBackendSettings,
+            shared_data: object | None = None,
+        ) -> None:
+            captured["settings"] = settings
+            captured["shared_data"] = shared_data
+
+    monkeypatch.setattr(backtest_module, "DaskExecutionBackend", _FakeBackend)
+
+    engine = GridSearchBacktestEngine(
+        {"mean-reversion": dataset},
+        settings=OptimizerServiceSettings(
+            execution_backend="dask",
+            execution_max_workers=5,
+            execution_options={"address": "tcp://cluster:8786"},
+        ),
+    )
+
+    backend = engine.create_execution_backend()
+    assert isinstance(backend, _FakeBackend)
+
+    settings = captured.get("settings")
+    assert isinstance(settings, backtest_module.ExecutionBackendSettings)
+    options = dict(settings.options or {})
+    assert "execution_max_workers" not in options
+    assert "n_workers" not in options
+    assert options.get("address") == "tcp://cluster:8786"
