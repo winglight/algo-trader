@@ -1,118 +1,69 @@
 # AI Model Ops Usage Guide
 
-This runbook summarises how to operate the AI Model Ops workflow end to end. It references the FastAPI surface defined in [`src/ai_model_ops/api.py`](../../src/ai_model_ops/api.py) and the runtime orchestration utilities in [`src/ai_model_ops/runtime`](../../src/ai_model_ops/runtime).
+The Model Ops workbench is exposed through the authenticated web application. The flow below focuses on the `/model-ops` route powered by the React components in [`frontend/src/pages/ModelOpsWorkbench`](../../frontend/src/pages/ModelOpsWorkbench) and the FastAPI surface defined in [`src/ai_model_ops/api.py`](../../src/ai_model_ops/api.py).
 
-## End-to-end workflow
+## Prerequisites
 
-1. **Tweak service settings and environment**  
-   Update configuration in [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml) or generate local overrides with the helper CLI:  
-   ```bash
-   poetry run python scripts/generate_ai_model_ops_env.py --output config/ai_model_ops_service.env
-   ```  
-   The generator consumes [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py) so any change to data paths, registry URIs, or progress/result channels will propagate to the API and Celery workers. When running the microservice directly, `scripts/backend.sh ai-model-ops` launches [`src.ai_model_ops.main:create_app`](../../src/ai_model_ops/main.py) on the configured port (default `8106`).
+- **Configuration:** Review [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml). The default dataset focuses on the Micro E-mini Nasdaq futures contract (`MNQ`) with an hourly interval (`1h`). Update these settings if you need to target a different market. The UI currently seeds the symbol input with `ESM4` until the defaults are aligned, so adjust the first submission accordingly.
+- **Authentication:** Requests issued from the workbench include the signed-in user's bearer token (`Authorization: Bearer …`) as implemented in [`ModelOpsWorkbenchPage`](../../frontend/src/pages/ModelOpsWorkbench/index.tsx). Ensure the FastAPI backend is running with the same identity provider configuration used by the rest of the app so the token is accepted.
+- **Services:** Start the AI Model Ops API and websocket bridge:
+  ```bash
+  poetry run uvicorn src.ai_model_ops.main:app --port 8106
+  poetry run uvicorn src.server.main:app --reload  # exposes /model-ops proxy + websocket hub
+  ```
+  When running locally you can point the frontend dev server at these ports (`VITE_API_BASE_URL=http://localhost:8000`).
 
-2. **Load or synthesise training data**  
-   The `data` stage implemented by [`Trainer._data_stage`](../../src/ai/trend_probability/training/trainer.py) pulls cached rows through [`DatasetManager`](../../src/ai/trend_probability/data/dataset_manager.py) or synthesises them via `_generate_synthetic_records`. Submit a job with explicit dataset instructions and timeline bounds:  
-   ```bash
-   curl -X POST http://localhost:8106/ai-model-ops/train_jobs \
-     -H 'Content-Type: application/json' \
-     -d '{
-           "symbol": "BTC-USDT",
-           "timeframe": "1h",
-           "start_at": "2024-01-01T00:00:00Z",
-           "end_at": "2024-02-01T00:00:00Z",
-           "features": ["ohlcv", "returns"],
-           "synthetic_rows": 2048,
-           "fusion": {"enable_news_features": true, "strategy": "late"}
-         }'
-   ```  
-   If `train_records` or `validation_records` are omitted the stage expands synthetic rows deterministically, ensuring reproducibility when resuming from checkpoints.
+## Launching workers
 
-3. **Run trainer stages (data → BNN → RL → evaluation)**  
-   Stage sequencing is defined in [`Trainer.build_stage_definitions`](../../src/ai/trend_probability/training/trainer.py) and executed by [`TrainingRunner`](../../src/ai_model_ops/runtime/training_runner.py). The runner streams progress via [`StructuredEventPublisher`](../../src/ai_model_ops/runtime/event_publisher.py) so each stage emits metrics (row counts, BNN loss, RL policy reward, evaluation scores). Workers started with `python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2` execute the Celery task [`run_training_job`](../../src/ai_model_ops/scheduler/tasks.py) which wraps `TrainingPipeline.run`.
+The UI submits jobs to the scheduler queues defined in [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py). Launch at least one worker per queue before creating tasks:
 
-4. **Capture outputs and checkpoints**  
-   Checkpoints are managed by [`CheckpointManager`](../../src/ai_model_ops/runtime/checkpoint.py). Every completed stage writes metadata to `artifacts/<job_id>/checkpoint.json`, and result messages are published on the channels declared in [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py). Subscribe locally using Redis Streams or the in-memory publisher to capture artefacts:  
-   ```bash
-   redis-cli SUBSCRIBE ai_model_ops.progress ai_model_ops.result
-   ```  
-   Structured events report stage status, metrics, and final `TrainingResult` payloads for downstream automation.
+```bash
+python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2
+python scripts/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1
+```
 
-5. **Run hyper-parameter searches**  
-   The optimisation flow is encapsulated by [`HyperparameterPipeline`](../../src/ai_model_ops/pipelines/hyperparam_pipeline.py), which evaluates cartesian products of the request `search_space` and records every trial. Trigger a search through the API:  
-   ```bash
-   curl -X POST http://localhost:8106/ai-model-ops/optimize_jobs \
-     -H 'Content-Type: application/json' \
-     -d '{
-           "base_job_id": "train-job-id",
-           "search_space": {
-             "algorithm": "grid",
-             "parameters": {
-               "learning_rate": [0.0005, 0.001, 0.002],
-               "dropout": [0.1, 0.2],
-               "use_layer_norm": [true, false]
-             }
-           },
-           "fusion": {"enable_news_features": false}
-         }'
-   ```  
-   Optimisation progress is published on the `hyperparam` stage with `job_type="optimize"`. When the search converges, the pipeline can automatically dispatch a follow-up training run through its injected [`TrainingPipeline`](../../src/ai_model_ops/pipelines/training_pipeline.py).
+Workers stream structured progress through [`StructuredEventPublisher`](../../src/ai_model_ops/runtime/event_publisher.py). In local development the publisher defaults to the in-memory backend, while production deployments should point it at Redis using the same channel names (`ai_model_ops.progress` / `ai_model_ops.result`).
 
-6. **Resume interrupted jobs**  
-   `TrainingRunner.resume_from_checkpoint` and `HyperparameterPipeline.resume` consult checkpoint metadata and skip previously completed stages. While the public API exposes re-submission via `base_job_id`, local operators can resume directly against the pipelines:  
-   ```bash
-   poetry run python - <<'PY'
-   from datetime import UTC, datetime, timedelta
-   from src.ai_model_ops.scheduler.tasks import _build_training_pipeline
-   pipeline = _build_training_pipeline()
-   original_request = {
-       "symbol": "BTC-USDT",
-       "timeframe": "1h",
-       "start_at": (datetime.now(UTC) - timedelta(days=7)).isoformat(),
-       "end_at": datetime.now(UTC).isoformat(),
-       "features": ["ohlcv"],
-   }
-   pipeline.resume("existing-job-id", original_request)
-   PY
-   ```  
-   For optimisation jobs, replace `_build_training_pipeline()` with `_build_hyperparam_pipeline(_build_training_pipeline())` and call `resume`. Both flows reload progress from `CheckpointManager.get_stage_metadata` so only incomplete work is re-executed.
+## Using the Model Ops workbench
 
-7. **Activate trained models**  
-   Once evaluation metrics satisfy deployment criteria, push the model live through the activation API backed by [`ModelRegistryDependency`](../../src/ai_model_ops/dependencies.py):  
-   ```bash
-   curl -X POST http://localhost:8106/ai-model-ops/models/trend_probability/v1.2.3/activate \
-     -H 'Content-Type: application/json' \
-     -d '{"reason": "improved Sharpe ratio"}'
-   ```  
-   The registry writes metadata to `InMemoryModelRegistry` and emits `ai_model_ops.model.activated` events so dependent services (for example [`src.strategy_service.runtime.live_strategy_runner`](../../src/strategy_service/runtime/live_strategy_runner.py)) can hot-swap strategy versions.
+1. **Open `/model-ops`.** After signing in, navigate to the Model Ops workbench. The page mounts `JobCreator` and `JobMonitor` panels with real-time subscriptions to model ops events via [`subscribeToModelOpsEvents`](../../frontend/src/services/aiModelOps.ts).
 
-## Automating iterative optimisation locally
+2. **Create a training job.** The Job Creator form mirrors the payload accepted by the API. Defaults include:
+   - Symbol input prefilled with `ESM4` (override to `MNQ` or your target instrument).
+   - Timeframe options (`1d`, `4h`, `1h`, `15m`) mapped to the scheduler's `timeframe` field.
+   - Start/end timestamps seeded with the last 30 days.
+   - Feature checkboxes covering `price_trend`, `volume_spike`, `volatility`, and `kalman_signal`.
+   - Optional resource template and news model selectors when fusion is enabled.
 
-1. Start the API and dedicated workers:
-   ```bash
-   poetry run uvicorn src.ai_model_ops.main:app --port 8106 &
-   python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2 &
-   python scripts/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1 &
-   ```
+   Submitting the form triggers `createTrainingJob` with the current token, then fetches the initial job status for display.【F:frontend/src/pages/ModelOpsWorkbench/JobCreator.tsx†L40-L132】【F:frontend/src/pages/ModelOpsWorkbench/index.tsx†L23-L129】
 
-2. Loop over candidate configurations to run repeated optimisation/training cycles:
-   ```bash
-   for lr in 0.0005 0.001 0.002; do
-     curl -s -X POST http://localhost:8106/ai-model-ops/optimize_jobs \
-       -H 'Content-Type: application/json' \
-       -d "{\"search_space\": {\"algorithm\": \"grid\", \"parameters\": {\"learning_rate\": [$lr]}}, \"fusion\": {\"enable_news_features\": false}}" \
-       | jq -r '.job_id'
-   done
-   ```
-   Combine with `watch -n 15 redis-cli --csv XRANGE ai_model_ops.result - +` to observe completions. Because each job persists checkpoints, you can cancel and rerun the loop without losing evaluated trials.
+3. **Monitor execution.** The Job Monitor lists active and historical jobs, showing stage-level progress, emitted metrics, and registered model versions. It consumes the websocket feed provided by the backend and will automatically select the most recent job if no explicit selection exists.【F:frontend/src/pages/ModelOpsWorkbench/JobMonitor.tsx†L1-L173】【F:frontend/src/pages/ModelOpsWorkbench/index.tsx†L130-L219】
 
-3. To cleanly reset between cycles, clear checkpoints and registry state:
-   ```bash
-   rm -rf artifacts/*
-   poetry run python - <<'PY'
-   from src.ai_model_ops.dependencies import get_model_registry
-   get_model_registry().clear()
-   PY
-   ```
-   This guarantees subsequent runs start from a blank slate while keeping configuration tweaks intact.
+4. **Activate a model.** Once a result event arrives, the monitor enables inline activation by calling the FastAPI proxy. The button triggers `activateModelVersion` with the same bearer token and updates the version table after completion.【F:frontend/src/pages/ModelOpsWorkbench/index.tsx†L219-L239】
+
+## Observability and manual inspection
+
+- **Progress channels:** Subscribe to `ai_model_ops.progress` and `ai_model_ops.result` via Redis or inspect the in-memory history exposed by `StructuredEventPublisher.events` for lightweight debugging.【F:src/ai_model_ops/runtime/event_publisher.py†L24-L94】
+- **Artifacts and checkpoints:** Workers persist artifacts under `artifacts/<job_id>` through [`CheckpointManager`](../../src/ai_model_ops/runtime/checkpoint.py). Remove the directory to reset state between runs.
+- **News model catalog:** The News fusion dropdown is backed by [`NewsModelCatalog`](../../src/ai_model_ops/news_integration.py) and populated through the `/ai-model-ops/news-models` endpoint.
+
+## Optional API usage
+
+The REST endpoints remain available for scripting or automation. Refer to [`src/server/routes/ai_model_ops.py`](../../src/server/routes/ai_model_ops.py) for the proxied routes. Remember to include a valid bearer token; unauthenticated requests return HTTP 401 as enforced by the server integration layer.【F:frontend/src/services/aiModelOps.ts†L83-L147】【F:src/server/routes/ai_model_ops.py†L1-L118】
+
+## End-to-end pipeline overview
+
+The following stages highlight how components collaborate from data ingestion to activation:
+
+1. **Data acquisition:** [`Trainer._data_stage`](../../src/ai/trend_probability/training/trainer.py) loads cached bars via [`DatasetManager`](../../src/ai/trend_probability/data/dataset_manager.py) using the symbol and timeframe from the job payload.
+2. **Job submission:** The web client calls the FastAPI proxy, which forwards payloads to the Model Ops service client managed by [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py) and [`ModelOpsServiceClient`](../../src/server/routes/ai_model_ops.py). Jobs are enqueued on the configured Redis queues and mirrored in the in-memory scheduler for local runs.【F:src/server/routes/ai_model_ops.py†L1-L118】
+3. **Worker execution:** Celery workers execute `run_training_job` and related tasks, publishing structured progress via `StructuredEventPublisher`. The FastAPI server consumes these events and forwards them to websocket subscribers through [`WebSocketHub`](../../src/server/websocket.py), which powers the Job Monitor timeline.【F:src/server/websocket.py†L1-L120】【F:src/ai_model_ops/runtime/event_publisher.py†L24-L94】
+4. **Activation & news fusion:** Completed jobs register models through [`InMemoryModelRegistry`](../../src/ai_model_ops/dependencies.py), while news sentiment integrations rely on [`NewsActivationBridge`](../../src/ai_model_ops/news_integration.py) to sync active news models. Activations emitted on `news_service.model.activated` inform downstream consumers that the newly trained model and fused signals are ready for live trading.
+
+Cross-references:
+
+- Training orchestration: [`src/ai_model_ops/runtime/training_runner.py`](../../src/ai_model_ops/runtime/training_runner.py)
+- Hyper-parameter sweeps: [`src/ai_model_ops/pipelines/hyperparam_pipeline.py`](../../src/ai_model_ops/pipelines/hyperparam_pipeline.py)
+- Websocket relay and Redis bridge: [`src/server/websocket.py`](../../src/server/websocket.py)
+- News fusion schemas and defaults: [`src/ai_model_ops/schemas.py`](../../src/ai_model_ops/schemas.py)
 
