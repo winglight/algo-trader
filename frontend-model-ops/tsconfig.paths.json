@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "baseUrl": "./src",
+    "paths": {
+      "@app/*": ["app/*"],
+      "@store/*": ["store/*"],
+      "@services/*": ["services/*"],
+      "@ui-kit/*": ["../packages/ui-kit/src/*"],
+      "@ui-kit": ["../packages/ui-kit/src/index.ts"]
+    }
+  }
+}
