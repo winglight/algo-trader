@@ -53,12 +53,10 @@ export class ApiClient {
 
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const { query, headers, responseType = 'json', ...rest } = options;
-    const requestHeaders: HeadersInit = {
-      ...headers
-    };
+    const requestHeaders = new Headers(headers);
 
-    if (shouldApplyJsonContentType(rest.body)) {
-      requestHeaders['Content-Type'] = requestHeaders['Content-Type'] ?? 'application/json';
+    if (shouldApplyJsonContentType(rest.body) && !requestHeaders.has('Content-Type')) {
+      requestHeaders.set('Content-Type', 'application/json');
     }
 
     const response = await fetch(this.buildUrl(path, query), {

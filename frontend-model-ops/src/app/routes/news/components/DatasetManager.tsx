@@ -224,7 +224,10 @@ function DatasetManager({ onJobCreated, onDataMutated, overview }: DatasetManage
       });
       setUploadMessage(`Uploaded ${parsed.length} rows for ingestion.`);
       setCsvFile(null);
-      (event.currentTarget.elements.namedItem('csv') as HTMLInputElement | null)?.value = '';
+      const csvInput = event.currentTarget.elements.namedItem('csv') as HTMLInputElement | null;
+      if (csvInput) {
+        csvInput.value = '';
+      }
       await loadNews();
       await onDataMutated();
     } catch (error) {
