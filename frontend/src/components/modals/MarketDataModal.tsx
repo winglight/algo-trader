@@ -56,7 +56,6 @@ const formatBytes = (value: number | null | undefined): string => {
   return `${value.toFixed(0)} B`;
 };
 
-const BACKFILL_TIMEFRAME = 'bar_1m';
 
 const resolveBackfillWindow = (secType: string | null | undefined): string => {
   if (!secType) {
@@ -374,7 +373,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         open={confirmOpen}
         onClose={handleConfirmModalClose}
         title="确认补录请求"
-        size="sm"
+        size="md"
       >
         <div className={styles.confirmContent}>
           <div className={styles.confirmMessage}>
