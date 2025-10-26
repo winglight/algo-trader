@@ -1,0 +1,182 @@
+import React from 'react';
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { JSDOM } from 'jsdom';
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+const { window } = dom;
+
+(globalThis as unknown as Record<string, unknown>).window = window;
+(globalThis as unknown as Record<string, unknown>).document = window.document;
+(globalThis as unknown as Record<string, unknown>).navigator = window.navigator;
+(globalThis as unknown as Record<string, unknown>).HTMLElement = window.HTMLElement;
+(globalThis as unknown as Record<string, unknown>).Node = window.Node;
+(globalThis as unknown as Record<string, unknown>).getComputedStyle = window.getComputedStyle.bind(window);
+(globalThis as unknown as Record<string, unknown>).requestAnimationFrame =
+  window.requestAnimationFrame?.bind(window) ?? ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16));
+(globalThis as unknown as Record<string, unknown>).cancelAnimationFrame =
+  window.cancelAnimationFrame?.bind(window) ?? ((id: number) => clearTimeout(id));
+
+const docWithLegacyEvents = window.document as typeof window.document & {
+  attachEvent?: ((type: string, listener: EventListener) => void) | undefined;
+  detachEvent?: ((type: string, listener: EventListener) => void) | undefined;
+};
+docWithLegacyEvents.attachEvent ??= () => undefined;
+docWithLegacyEvents.detachEvent ??= () => undefined;
+
+const inputPrototype = window.HTMLInputElement.prototype as typeof window.HTMLInputElement.prototype & {
+  attachEvent?: ((type: string, listener: EventListener) => void) | undefined;
+  detachEvent?: ((type: string, listener: EventListener) => void) | undefined;
+};
+inputPrototype.attachEvent ??= () => undefined;
+inputPrototype.detachEvent ??= () => undefined;
+
+const { default: MarketDataModal } = await import('./MarketDataModal');
+
+interface FetchCall {
+  url: string;
+  init?: RequestInit;
+}
+
+const fetchCalls: FetchCall[] = [];
+
+const mockDirectoryItems = [
+  {
+    symbol: 'ES',
+    data_type: 'bar_1m',
+    sec_type: 'FUT',
+    exchange: 'CME'
+  }
+];
+
+const createJsonResponse = (payload: unknown) => ({
+  ok: true,
+  status: 200,
+  json: async () => payload,
+  text: async () => JSON.stringify(payload)
+});
+
+(globalThis as unknown as Record<string, unknown>).fetch = async (
+  input: RequestInfo | URL,
+  init?: RequestInit
+) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : '';
+  fetchCalls.push({ url, init });
+  if (url.includes('/data/market/ranges') && url.includes('symbol=')) {
+    return createJsonResponse({ items: [] });
+  }
+  if (url.includes('/data/market/ranges')) {
+    return createJsonResponse({ items: mockDirectoryItems });
+  }
+  if (url.includes('/data/market/backfill/history')) {
+    return createJsonResponse({ task_id: 'mock-task' });
+  }
+  return createJsonResponse({});
+};
+
+type Assertion = (condition: unknown, message: string) => asserts condition;
+
+const assert: Assertion = (condition, message) => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+const store = configureStore({
+  reducer: {
+    auth: () => ({ token: 'test-token' }),
+    market: (
+      state = {
+        symbols: [
+          {
+            symbol: 'ES',
+            secType: 'FUT',
+            exchange: 'CME',
+            currency: 'USD',
+            name: 'E-mini S&P'
+          }
+        ]
+      }
+    ) => state
+  }
+});
+
+await (async () => {
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+
+  await waitFor(() => {
+    const trigger = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('补录')
+    ) as HTMLButtonElement | undefined;
+    if (!trigger) {
+      throw new Error('Backfill button should be rendered');
+    }
+    if (trigger.disabled) {
+      throw new Error('Backfill button should become enabled after initial load');
+    }
+  });
+
+  const backfillButton = Array.from(document.querySelectorAll('button')).find((element) =>
+    element.textContent?.includes('补录')
+  ) as HTMLButtonElement | undefined;
+  assert(backfillButton, 'Backfill button should exist before opening confirmation');
+  await user.click(backfillButton);
+
+  const intervalSelect = (await waitFor(() => {
+    const element = Array.from(document.querySelectorAll('select')).find((item) => item.value === '1m');
+    if (!element) {
+      throw new Error('Interval select should appear in confirmation modal');
+    }
+    return element;
+  })) as HTMLSelectElement;
+  const durationInput = (await waitFor(() => {
+    const input = document.querySelector('input[type="number"]') as HTMLInputElement | null;
+    if (!input) {
+      throw new Error('Duration input should be present in confirmation modal');
+    }
+    return input;
+  })) as HTMLInputElement;
+
+  await user.selectOptions(intervalSelect, '5m');
+  await user.type(durationInput, '{Control>}a{/Control}3');
+
+  await waitFor(() => {
+    const hint = document.querySelector('.windowHint');
+    if (!hint || !hint.textContent?.includes('3 年')) {
+      throw new Error('Duration hint should reflect updated years');
+    }
+  });
+
+  const confirmButton = Array.from(document.querySelectorAll('button')).find((element) =>
+    element.textContent?.includes('确认')
+  ) as HTMLButtonElement | undefined;
+  assert(confirmButton, 'Confirmation button should exist');
+  fireEvent.click(confirmButton);
+
+  await waitFor(() => {
+    const backfillCall = fetchCalls.find((call) => call.url.includes('/data/market/backfill/history'));
+    if (!backfillCall) {
+      throw new Error('Backfill request was not dispatched');
+    }
+    const body = backfillCall.init?.body ?? null;
+    assert(typeof body === 'string', 'Backfill request body should be JSON encoded');
+    const parsed = JSON.parse(body as string) as Record<string, unknown>;
+    if (parsed.timeframe !== 'bar_5m') {
+      throw new Error(`Expected timeframe bar_5m, received ${String(parsed.timeframe)}`);
+    }
+    if (parsed.duration_years !== 3) {
+      throw new Error(`Expected duration_years 3, received ${String(parsed.duration_years)}`);
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal interval and duration interaction test passed');
