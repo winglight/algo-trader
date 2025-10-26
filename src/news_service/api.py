@@ -23,6 +23,7 @@ from .schemas import (
     NewsQueryResponse,
     NewsSeedRequest,
     SentimentSignalSummary,
+    LabelDistributionEntry,
     SymbolHeatEntry,
     TrainJobRequest,
     TrainJobResponse,
@@ -153,6 +154,28 @@ def get_overview(
     heat_entries.sort(key=lambda entry: entry.articles, reverse=True)
     heat_entries = heat_entries[:5]
 
+    label_counts = {"bullish": 0, "neutral": 0, "bearish": 0}
+    for count, sentiment in symbol_totals.values():
+        if not count:
+            continue
+        average = sentiment / count
+        if average >= 0.2:
+            label_counts["bullish"] += count
+        elif average <= -0.2:
+            label_counts["bearish"] += count
+        else:
+            label_counts["neutral"] += count
+
+    total_labelled = sum(label_counts.values())
+    label_distribution: list[LabelDistributionEntry] = []
+    if total_labelled:
+        for label in ("bullish", "neutral", "bearish"):
+            count = label_counts[label]
+            ratio = count / total_labelled if total_labelled else 0.0
+            label_distribution.append(
+                LabelDistributionEntry(label=label, count=count, ratio=round(ratio, 4))
+            )
+
     sorted_headlines = sorted(
         items,
         key=lambda item: (item.published_at, abs(item.sentiment)),
@@ -208,6 +231,7 @@ def get_overview(
         top_headlines=headlines,
         recent_signals=recent_signals,
         pending_training_jobs=len(repository.iter_training_jobs()),
+        label_distribution=label_distribution,
     )
 
 
