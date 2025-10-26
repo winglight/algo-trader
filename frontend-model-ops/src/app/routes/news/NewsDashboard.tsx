@@ -1,70 +1,130 @@
-import { useEffect } from 'react';
-import { PanelCard, Heading, Text } from '@ui-kit';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import DatasetManager from './components/DatasetManager';
+import TrainingJobsPanel, { DisplayJob } from './components/TrainingJobsPanel';
+import ModelRegistryPanel from './components/ModelRegistryPanel';
+import InferencePlayground from './components/InferencePlayground';
+import FusionInsightsPanel from './components/FusionInsightsPanel';
 import { newsClient } from '../../../services/api/client';
-import { useAppDispatch, useAppSelector } from '../../../store/hooks';
-import { appendEvent } from '../../../store/slices/eventsSlice';
+import type { CreatedTrainingJob, NewsOverviewResponse, ModelMetadata } from './types';
 import styles from './NewsDashboard.module.css';
 
-interface HeadlineResponse {
-  id: string;
-  title: string;
-  summary: string;
-  sentiment: 'bullish' | 'neutral' | 'bearish';
-}
-
 function NewsDashboard() {
-  const dispatch = useAppDispatch();
-  const headlines = useAppSelector((state) => state.events.buffer.headlines ?? []);
+  const [overview, setOverview] = useState<NewsOverviewResponse | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [trainingJobs, setTrainingJobs] = useState<DisplayJob[]>([]);
+  const timersRef = useRef<Map<string, number[]>>(new Map());
+
+  const pendingCount = overview?.pending_training_jobs ?? 0;
+
+  const refreshOverview = useCallback(async () => {
+    try {
+      const response = await newsClient.get<NewsOverviewResponse>('overview');
+      setOverview(response);
+      setOverviewError(null);
+    } catch (error) {
+      console.warn('Failed to load news overview', error);
+      setOverviewError('Unable to load aggregated overview from /news/overview.');
+    }
+  }, []);
 
   useEffect(() => {
-    async function fetchHeadlines() {
-      try {
-        const response = await newsClient.get<{ headlines: HeadlineResponse[] }>('headlines');
-        response.headlines?.forEach((headline) => {
-          dispatch(
-            appendEvent({
-              id: headline.id,
-              channel: 'headlines',
-              payload: headline,
-              receivedAt: new Date().toISOString()
-            })
-          );
-        });
-      } catch (error) {
-        console.warn('Failed to load headlines', error);
-      }
-    }
+    void refreshOverview();
+  }, [refreshOverview]);
 
-    if (!headlines.length) {
-      void fetchHeadlines();
-    }
-  }, [dispatch, headlines.length]);
+  useEffect(
+    () => () => {
+      timersRef.current.forEach((ids) => ids.forEach((timeoutId) => window.clearTimeout(timeoutId)));
+      timersRef.current.clear();
+    },
+    []
+  );
+
+  const upsertJobStatus = useCallback((id: string, status: DisplayJob['status']) => {
+    setTrainingJobs((current) =>
+      current.map((job) => (job.id === id ? { ...job, status } : job))
+    );
+  }, []);
+
+  const registerJob = useCallback(
+    (job: CreatedTrainingJob) => {
+      const submittedAt = new Date().toISOString();
+      setTrainingJobs((current) => [
+        {
+          ...job,
+          status: 'pending',
+          submittedAt
+        },
+        ...current
+      ]);
+
+      const activateId = window.setTimeout(() => {
+        upsertJobStatus(job.id, 'active');
+      }, 2500);
+      const completionId = window.setTimeout(() => {
+        upsertJobStatus(job.id, 'completed');
+      }, 6000);
+      timersRef.current.set(job.id, [activateId, completionId]);
+    },
+    [upsertJobStatus]
+  );
+
+  const handleJobCreated = useCallback(
+    async (job: CreatedTrainingJob) => {
+      registerJob(job);
+      await refreshOverview();
+    },
+    [refreshOverview, registerJob]
+  );
+
+  const handleModelActivated = useCallback(
+    async (model: ModelMetadata) => {
+      setOverview((current) =>
+        current
+          ? {
+              ...current,
+              active_model: model
+            }
+          : { active_model: model, symbol_heat: [], top_headlines: [], recent_signals: [], pending_training_jobs: 0 }
+      );
+      await refreshOverview();
+    },
+    [refreshOverview]
+  );
+
+  const dashboardColumns = useMemo(
+    () => (
+      <div className={styles.columns}>
+        <div className={styles.primaryColumn}>
+          <DatasetManager
+            onJobCreated={handleJobCreated}
+            onDataMutated={refreshOverview}
+            overview={overview}
+          />
+          <InferencePlayground overview={overview} onRefreshOverview={refreshOverview} />
+        </div>
+        <div className={styles.secondaryColumn}>
+          <TrainingJobsPanel
+            jobs={trainingJobs}
+            onJobCreated={handleJobCreated}
+            onDataMutated={refreshOverview}
+            pendingCount={pendingCount}
+          />
+          <ModelRegistryPanel
+            activeModel={overview?.active_model ?? null}
+            onModelActivated={handleModelActivated}
+            onRegistryMutated={refreshOverview}
+          />
+          <FusionInsightsPanel overview={overview} />
+        </div>
+      </div>
+    ),
+    [handleJobCreated, handleModelActivated, overview, pendingCount, refreshOverview, trainingJobs]
+  );
 
   return (
-    <div className={styles.grid}>
-      <PanelCard title="Market Headlines">
-        {headlines.length ? (
-          headlines.map((entry) => {
-            const payload = entry.payload as HeadlineResponse;
-            return (
-              <article key={entry.id} className={styles.headline}>
-                <Heading as="h3" level="subsection">
-                  {payload.title}
-                </Heading>
-                <Text tone="muted">{payload.summary}</Text>
-                <span className={styles.sentiment} data-tone={payload.sentiment}>
-                  {payload.sentiment}
-                </span>
-              </article>
-            );
-          })
-        ) : (
-          <Text tone="muted">Waiting for the first batch of news events.</Text>
-        )}
-      </PanelCard>
-      <PanelCard title="Streaming Channels">
-        <Text tone="muted">Connect your LLM event streams to populate this panel.</Text>
-      </PanelCard>
+    <div className={styles.dashboard}>
+      {overviewError ? <p className={styles.error}>{overviewError}</p> : null}
+      {dashboardColumns}
     </div>
   );
 }
