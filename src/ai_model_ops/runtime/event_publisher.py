@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Protocol
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,13 @@ class InMemoryEventPublisher(BaseEventPublisher):
         self._events.clear()
 
 
+class EventHistoryStore(Protocol):
+    """Protocol describing history stores used to persist job events."""
+
+    def append_event(self, channel: str, payload: Mapping[str, Any]) -> None:
+        ...
+
+
 class StructuredEventPublisher:
     """High level publisher that emits progress and result events."""
 
@@ -51,10 +58,12 @@ class StructuredEventPublisher:
         progress_channel: str,
         result_channel: str,
         backend: Optional[BaseEventPublisher] = None,
+        history_store: Optional[EventHistoryStore] = None,
     ) -> None:
         self._progress_channel = progress_channel
         self._result_channel = result_channel
         self._backend = backend or InMemoryEventPublisher()
+        self._history_store = history_store
 
     @property
     def backend(self) -> BaseEventPublisher:
@@ -72,6 +81,11 @@ class StructuredEventPublisher:
         """Publish a raw payload to the configured backend."""
 
         self._backend.publish(channel, payload)
+        if self._history_store is not None:
+            try:
+                self._history_store.append_event(channel, payload)
+            except Exception:  # pragma: no cover - defensive persistence guard
+                return
 
     def publish_progress(
         self,
@@ -118,4 +132,13 @@ class StructuredEventPublisher:
     @property
     def events(self) -> Iterable[tuple[str, Mapping[str, Any]]]:
         return tuple((event.channel, event.payload) for event in self.iter_events())
+
+
+__all__ = [
+    "BaseEventPublisher",
+    "EventHistoryStore",
+    "InMemoryEventPublisher",
+    "PublishedEvent",
+    "StructuredEventPublisher",
+]
 

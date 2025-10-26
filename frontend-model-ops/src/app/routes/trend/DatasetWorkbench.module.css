@@ -1,0 +1,127 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1.5rem;
+}
+
+.splitList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.splitButton {
+  all: unset;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  border: 1px solid transparent;
+  border-radius: 0.75rem;
+  padding: 0.75rem 1rem;
+  cursor: pointer;
+  background-color: rgba(63, 140, 255, 0.04);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.splitButton:hover,
+.splitButton:focus-visible {
+  border-color: var(--accent-400, #79aaff);
+  box-shadow: 0 0 0 2px rgba(63, 140, 255, 0.1);
+}
+
+.activeSplit {
+  border-color: var(--accent-600, #1f6fe5);
+  box-shadow: 0 0 0 2px rgba(31, 111, 229, 0.2);
+}
+
+.uploadForm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+}
+
+.input {
+  border: 1px solid var(--neutral-200, #dde2eb);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.9rem;
+}
+
+.primaryButton {
+  border: none;
+  border-radius: 0.75rem;
+  background-color: var(--accent-600, #1f6fe5);
+  color: #fff;
+  padding: 0.6rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+
+.primaryButton:disabled {
+  background-color: var(--neutral-300, #c9d2dc);
+  cursor: progress;
+}
+
+.primaryButton:not(:disabled):hover {
+  background-color: var(--accent-500, #3f8cff);
+  transform: translateY(-1px);
+}
+
+.toggleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.previewHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.warningList {
+  margin: 0 0 0.75rem;
+  padding-left: 1.5rem;
+  color: #b95000;
+  font-size: 0.85rem;
+}
+
+.tableWrapper {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.table th,
+.table td {
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--neutral-200, #dde2eb);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table tbody tr:hover {
+  background-color: rgba(31, 111, 229, 0.05);
+}
+
+.error {
+  color: #b3261e;
+  font-weight: 600;
+}
