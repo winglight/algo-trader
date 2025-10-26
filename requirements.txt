@@ -13,3 +13,4 @@ anyio>=4.11.0
 pytest>=8.4.2
 pytest-asyncio>=0.24.0
 numpy>=1.26.0
+greenlet
