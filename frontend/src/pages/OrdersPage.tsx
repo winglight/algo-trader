@@ -262,7 +262,7 @@ function OrdersPage() {
                 id="symbolFilter"
                 className={styles.input}
                 value={symbolInput}
-                placeholder="如：ESM4"
+                placeholder="如：MNQ"
                 onChange={(event) => setSymbolInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
