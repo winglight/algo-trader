@@ -8,7 +8,20 @@
     "moduleResolution": "Node",
     "declaration": false,
     "incremental": false,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "@components/*": ["components/*"],
+      "@features/*": ["features/*"],
+      "@pages/*": ["pages/*"],
+      "@router": ["router/index.tsx"],
+      "@router/*": ["router/*"],
+      "@services/*": ["services/*"],
+      "@store/*": ["store/*"],
+      "@styles/*": ["styles/*"],
+      "@utils/*": ["utils/*"],
+      "@ui-kit": ["types/ui-kit.d.ts"],
+      "@ui-kit/*": ["types/ui-kit.d.ts"]
+    }
   },
   "include": [
     "src/services/config.test.ts",
@@ -55,6 +68,7 @@
     "src/pages/ModelOpsWorkbench/__tests__/JobMonitor.test.tsx",
     "src/pages/NewsWorkbench/__tests__/NewsSearch.test.tsx",
     "src/pages/NewsWorkbench/__tests__/TrainingDashboard.test.tsx",
+    "src/components/modals/MarketDataModal.test.tsx",
     "src/components/OrderSummaryCard.test.tsx",
     "types/**/*.d.ts"
   ],

@@ -106,6 +106,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [selectedInterval, setSelectedInterval] = useState<'1s' | '1m' | '5m'>('1m');
+  const [durationYears, setDurationYears] = useState<number>(10);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -161,19 +163,21 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     [currentSymbol?.secType]
   );
 
-  const derivedBackfillWindowLabel = useMemo(
-    () => formatBackfillWindow(derivedBackfillWindow),
-    [derivedBackfillWindow.value, derivedBackfillWindow.unit]
-  );
-
-  const derivedBackfillWindowDescription = useMemo(() => {
+  const derivedTimeframeDescription = useMemo(() => {
+    const yearsLabel = `${durationYears} 年`;
     if (!currentSymbol?.secType) {
-      return `${derivedBackfillWindowLabel}（默认窗口）`;
+      return `${yearsLabel}（默认窗口）`;
     }
-    return `${derivedBackfillWindowLabel}（依据 ${currentSymbol.secType} 推导）`;
-  }, [currentSymbol?.secType, derivedBackfillWindowLabel]);
+    return `${yearsLabel}（${currentSymbol.secType} 推荐：${derivedTimeframe}）`;
+  }, [currentSymbol?.secType, derivedTimeframe, durationYears]);
 
-  const timeframe = useMemo(() => toTimeframe(interval), [interval]);
+  const recommendedWindowHint = useMemo(() => {
+    const yearsLabel = `${durationYears} 年`;
+    if (!currentSymbol?.secType) {
+      return `将尝试补录最近 ${yearsLabel} 数据（默认窗口）`;
+    }
+    return `将尝试补录最近 ${yearsLabel} 数据（依据 ${currentSymbol.secType} 推荐：${derivedTimeframe}）`;
+  }, [currentSymbol?.secType, derivedTimeframe, durationYears]);
 
   useEffect(() => {
     if (!open) {
@@ -253,8 +257,16 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       return;
     }
     const secType = currentSymbol?.secType ?? null;
+    const timeframe = `bar_${selectedInterval}`;
+    const normalizedDuration = Number.isFinite(durationYears) ? Math.max(1, Math.round(durationYears)) : 1;
+    const payload: Parameters<typeof requestHistoricalBackfill>[1] = {
+      symbol: selectedSymbol,
+      secType,
+      timeframe,
+      durationYears: normalizedDuration
+    };
     setBackfilling(true);
-    void requestHistoricalBackfill(token, { symbol: selectedSymbol, secType, timeframe })
+    void requestHistoricalBackfill(token, payload)
       .then(() => {
         dispatch(
           addToast({
@@ -282,7 +294,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       .finally(() => {
         setBackfilling(false);
       });
-  }, [currentSymbol, dispatch, loadCoverage, selectedSymbol, timeframe, token]);
+  }, [currentSymbol, dispatch, durationYears, loadCoverage, selectedInterval, selectedSymbol, token]);
 
   const handleBackfillOpen = useCallback(() => {
     if (!selectedSymbol || !token) {
@@ -377,11 +389,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           {renderStatsCard('DOM 数据', coverage?.dom ?? null)}
         </div>
         <div className={styles.footer}>
-          <div className={styles.windowHint}>
-            {currentSymbol?.secType
-              ? `根据 ${currentSymbol.secType} 推导窗口：${derivedBackfillWindowLabel}`
-              : '将根据默认窗口触发补录'}
-          </div>
+          <div className={styles.windowHint}>{recommendedWindowHint}</div>
           <button
             type="button"
             className={styles.primaryButton}
@@ -409,12 +417,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             </div>
             <div className={styles.confirmDetailRow}>
               <span className={styles.confirmDetailLabel}>Interval</span>
-              <span className={styles.confirmDetailValue}>{interval}</span>
+              <div className={styles.confirmDetailControl}>
+                <select
+                  className={styles.confirmSelect}
+                  value={selectedInterval}
+                  onChange={(event) => setSelectedInterval(event.target.value as '1s' | '1m' | '5m')}
+                  disabled={backfilling}
+                >
+                  <option value="1s">1s</option>
+                  <option value="1m">1m</option>
+                  <option value="5m">5m</option>
+                </select>
+              </div>
             </div>
             <div className={styles.confirmDetailRow}>
               <span className={styles.confirmDetailLabel}>Duration</span>
-              <span className={styles.confirmDetailValue}>{derivedBackfillWindowDescription}</span>
+              <div className={styles.confirmDetailControl}>
+                <input
+                  type="number"
+                  min={1}
+                  className={styles.confirmInput}
+                  value={durationYears}
+                  onChange={(event) => {
+                    const next = Number.parseInt(event.target.value, 10);
+                    setDurationYears(Number.isNaN(next) ? 1 : Math.max(1, next));
+                  }}
+                  disabled={backfilling}
+                />
+                <span className={styles.confirmDetailUnit}>年</span>
+              </div>
             </div>
+            <div className={styles.confirmDetailHint}>{derivedTimeframeDescription}</div>
           </div>
           <div className={styles.confirmActions}>
             <button
