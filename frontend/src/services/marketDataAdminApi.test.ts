@@ -1,4 +1,5 @@
 import { __TESTING__ } from './marketDataAdminApi.js';
+import { __TESTING__ as modalTesting } from '../components/modals/MarketDataModal.js';
 import type { MarketDataRangeEntryPayload } from './marketDataAdminApi';
 
 const assert = (condition: unknown, message: string): void => {
@@ -103,3 +104,28 @@ assertEqual(dom.totalVolume, 9_999, 'DOM stats should sum total volume');
 assertEqual(dom.recordCount, 1_200, 'DOM stats should sum record counts');
 
 console.log('marketDataAdminApi aggregation tests passed');
+
+const defaultWindow = modalTesting.resolveBackfillWindow(null);
+assertEqual(defaultWindow.value, 1, 'Default backfill window should be 1 year');
+assertEqual(defaultWindow.unit, 'year', 'Default backfill window should use year unit');
+
+const stockWindow = modalTesting.resolveBackfillWindow('STK');
+assertEqual(stockWindow.value, 10, 'Stock backfill window should be 10 years');
+assertEqual(stockWindow.unit, 'year', 'Stock backfill window should use year unit');
+
+const futuresWindow = modalTesting.resolveBackfillWindow('FUT');
+assertEqual(futuresWindow.value, 3, 'Futures backfill window should be 3 months');
+assertEqual(futuresWindow.unit, 'month', 'Futures backfill window should use month unit');
+
+assertEqual(
+  modalTesting.toTimeframe('1m'),
+  'bar_1m',
+  'Interval without prefix should be normalized to bar_ prefixed timeframe'
+);
+assertEqual(
+  modalTesting.toTimeframe('bar_5m'),
+  'bar_5m',
+  'Prefixed interval should remain unchanged when generating timeframe'
+);
+
+console.log('MarketDataModal helper tests passed');
