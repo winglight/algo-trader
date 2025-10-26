@@ -41,6 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .risk import RiskServiceClient
     from .strategy import StrategyServiceClient
     from .ai_model_ops import ModelOpsServiceClient
+    from .ai_model_ops_store import JobEventStore
     from .news import NewsServiceClient
 
 try:  # pragma: no cover - optional dependency
@@ -88,3 +89,4 @@ class AppResources:
     optimizer_client: "OptimizerServiceClient | None" = None
     ai_model_ops_client: "ModelOpsServiceClient | None" = None
     news_service_client: "NewsServiceClient | None" = None
+    ai_model_ops_event_store: "JobEventStore | None" = None

@@ -92,6 +92,12 @@ def reset_metrics() -> None:
     _gpu_utilisation.clear()
 
 
+def snapshot_gpu_utilisation() -> Dict[str, float]:
+    """Return a shallow copy of the latest recorded GPU utilisation ratios."""
+
+    return dict(_gpu_utilisation)
+
+
 def _collect_gpu_utilisation() -> Tuple[Tuple[str, float], ...]:
     try:
         import torch
@@ -121,5 +127,11 @@ def _format_bucket(value: float) -> str:
     return "+Inf" if math.isinf(value) else f"{value}"
 
 
-__all__ = ["CONTENT_TYPE_LATEST", "collect_metrics", "record_job_run", "reset_metrics"]
+__all__ = [
+    "CONTENT_TYPE_LATEST",
+    "collect_metrics",
+    "record_job_run",
+    "reset_metrics",
+    "snapshot_gpu_utilisation",
+]
 
