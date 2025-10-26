@@ -57,9 +57,14 @@ class StubEngine(OptimizerEngine):
         combo_count = len(combinations) or 1
         if reporter is not None:
             await reporter.report(
-                0.55, {"stage": "backtest", "evaluations": combo_count}
+                0.0,
+                {
+                    "stage": "backtest",
+                    "evaluated": combo_count,
+                    "total": combo_count,
+                },
             )
-            self.reported.append(0.55)
+            self.reported.append(float(combo_count))
         best_parameters: Mapping[str, object]
         if combinations:
             best_parameters = dict(combinations[0].parameters)
@@ -234,7 +239,13 @@ class ChunkingEngine(OptimizerEngine):
         combinations = list(task.iter_parameter_combinations())
         chunk_index = task.chunk_index or 1
         if reporter is not None:
-            await reporter.report(0.25 + 0.1 * chunk_index, {"evaluations": len(combinations)})
+            await reporter.report(
+                0.0,
+                {
+                    "evaluated": len(combinations),
+                    "chunk_total": len(combinations),
+                },
+            )
         summary = {
             "score": float(chunk_index),
             "tested_combinations": len(combinations),
@@ -256,6 +267,48 @@ class ChunkingEngine(OptimizerEngine):
             combinations=combination_entries,
             samples=len(combinations),
             completed_at=datetime.now(timezone.utc) + timedelta(seconds=chunk_index),
+        )
+
+
+class ProgressiveChunkEngine(OptimizerEngine):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def evaluate(self, task, reporter=None, *, backend=None):
+        chunk_index = task.chunk_index or 1
+        self.calls.append(f"{task.id}:{chunk_index}")
+        combinations = list(task.iter_parameter_combinations())
+        total = len(combinations)
+        if reporter is not None:
+            for count in range(1, total + 1):
+                await reporter.report(
+                    0.0,
+                    {
+                        "evaluated": count,
+                        "chunk_total": total,
+                    },
+                )
+        summary = {
+            "score": float(chunk_index),
+            "tested_combinations": total,
+            "successful_combinations": total,
+        }
+        combination_entries = [
+            {
+                "index": (task.combination_start or 0) + position,
+                "parameters": dict(combo.parameters),
+                "chunk": chunk_index,
+            }
+            for position, combo in enumerate(combinations, start=1)
+        ]
+        return OptimizerJobResult(
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
+            best_parameters={"chunk": chunk_index},
+            summary=summary,
+            combinations=combination_entries,
+            samples=total,
+            completed_at=datetime.now(timezone.utc) + timedelta(milliseconds=chunk_index),
         )
 
 
@@ -310,11 +363,20 @@ class FailOnceChunkEngine(OptimizerEngine):
         key = (task.id, chunk_index)
         attempt = self.attempts.get(key, 0) + 1
         self.attempts[key] = attempt
+        combinations = list(task.iter_parameter_combinations())
+        total = len(combinations)
         if reporter is not None:
-            await reporter.report(0.2 * attempt, {"attempt": attempt, "chunk": chunk_index})
+            await reporter.report(
+                0.0,
+                {
+                    "attempt": attempt,
+                    "evaluated": min(max(0, attempt - 1), total),
+                    "chunk_total": total,
+                    "chunk": chunk_index,
+                },
+            )
         if chunk_index == self.fail_chunk and attempt == 1:
             raise RuntimeError(f"synthetic failure for chunk {chunk_index}")
-        combinations = list(task.iter_parameter_combinations())
         summary = {
             "score": float(chunk_index),
             "attempt": attempt,
@@ -348,7 +410,15 @@ class AlwaysFailChunkEngine(OptimizerEngine):
         attempt = self.attempts.get(key, 0) + 1
         self.attempts[key] = attempt
         if reporter is not None:
-            await reporter.report(0.1, {"attempt": attempt, "chunk": chunk_index})
+            await reporter.report(
+                0.0,
+                {
+                    "attempt": attempt,
+                    "evaluated": 0,
+                    "chunk_total": 0,
+                    "chunk": chunk_index,
+                },
+            )
         if chunk_index == self.fail_chunk:
             raise RuntimeError(f"permanent failure for chunk {chunk_index}")
         raise RuntimeError("unexpected chunk executed")
@@ -386,8 +456,17 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     assert isinstance(progress_detail, Mapping)
     assert progress_detail.get("chunk") == 1
     assert progress_detail.get("chunks") == 2
+    assert progress_detail.get("processed") == 2
+    assert progress_detail.get("total") == 4
+    progress_state = interim.metadata.get("_progress")
+    assert isinstance(progress_state, Mapping)
+    assert progress_state.get("processed") == 2
+    assert progress_state.get("total") == 4
     progress_map = chunk_meta.get("progress", {})
-    assert progress_map.get("1", {}).get("chunk") == 1
+    first_progress = progress_map.get("1", {})
+    assert first_progress.get("chunk") == 1
+    assert first_progress.get("processed") == 2
+    assert first_progress.get("total") == 2
     staging = chunk_meta.get("staging")
     assert isinstance(staging, Mapping)
     assert staging.get("samples") == 2
@@ -415,8 +494,14 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     chunk_meta = completed.metadata.get("_chunks", {})
     assert chunk_meta.get("completed") == 2
     progress_map = chunk_meta.get("progress", {})
-    assert progress_map.get("1", {}).get("chunk") == 1
-    assert progress_map.get("2", {}).get("chunk") == 2
+    assert progress_map.get("1", {}).get("processed") == 2
+    assert progress_map.get("1", {}).get("total") == 2
+    assert progress_map.get("2", {}).get("processed") == 2
+    assert progress_map.get("2", {}).get("total") == 2
+    progress_state = completed.metadata.get("_progress")
+    assert isinstance(progress_state, Mapping)
+    assert progress_state.get("processed") == 4
+    assert progress_state.get("total") == 4
     staging = chunk_meta.get("staging", {})
     assert staging.get("summary", {}).get("tested_combinations") == 4
     assert len(staging.get("top_combinations", [])) == 4
@@ -455,10 +540,72 @@ async def test_chunk_metadata_persisted_to_repository() -> None:
     assert stored.status is OptimizerJobStatus.RUNNING
     chunk_meta = stored.metadata.get("_chunks", {})
     assert chunk_meta.get("completed") == 1
-    assert chunk_meta.get("progress", {}).get("1", {}).get("chunk") == 1
+    progress_entry = chunk_meta.get("progress", {}).get("1", {})
+    assert progress_entry.get("chunk") == 1
+    assert progress_entry.get("processed") == 2
+    assert progress_entry.get("total") == 2
+    progress_state = stored.metadata.get("_progress")
+    assert isinstance(progress_state, Mapping)
+    assert progress_state.get("processed") == 2
+    assert progress_state.get("total") == 4
     staging = chunk_meta.get("staging", {})
     assert staging.get("summary", {}).get("tested_combinations") == 2
     assert chunk_meta.get("results", {}).get("1", {}).get("samples") == 2
+
+
+@pytest.mark.anyio("asyncio")
+async def test_chunk_progress_reflects_combination_completion() -> None:
+    engine = ProgressiveChunkEngine()
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=1,
+        chunk_max_combinations=2,
+    )
+    service = OptimizerService(settings=settings, engine=engine)
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]},
+            features={},
+        ),
+        metadata={"window": 30},
+        plan_id="plan-progress",
+    )
+
+    snapshot = await service.submit_job(request)
+
+    first = await service.queue.dequeue()
+    await service.handle_queue_message(first)
+    await service.queue.ack(first.id)
+
+    state_one = await service.get_job(snapshot.id)
+    assert state_one is not None
+    progress_state = state_one.metadata.get("_progress", {})
+    assert progress_state.get("processed") == 2
+    assert progress_state.get("total") == 6
+    assert 0.0 < state_one.progress < 1.0
+
+    second = await service.queue.dequeue()
+    await service.handle_queue_message(second)
+    await service.queue.ack(second.id)
+
+    state_two = await service.get_job(snapshot.id)
+    assert state_two is not None
+    progress_two = state_two.metadata.get("_progress", {})
+    assert progress_two.get("processed") == 4
+    assert progress_two.get("total") == 6
+    assert state_two.progress > state_one.progress
+
+    third = await service.queue.dequeue()
+    await service.handle_queue_message(third)
+    await service.queue.ack(third.id)
+
+    final_state = await service.get_job(snapshot.id)
+    assert final_state is not None
+    assert final_state.status is OptimizerJobStatus.COMPLETED
+    progress_final = final_state.metadata.get("_progress", {})
+    assert progress_final.get("processed") == 6
+    assert progress_final.get("total") == 6
+    assert final_state.progress == 1.0
 
 
 @pytest.mark.anyio("asyncio")
@@ -579,7 +726,13 @@ class CompletingEngine(OptimizerEngine):
 
     async def evaluate(self, task, reporter=None, *, backend=None):
         if reporter is not None:
-            await reporter.report(0.6, {"index": 2, "total": 2})
+            await reporter.report(
+                0.0,
+                {
+                    "evaluated": 2,
+                    "total": 2,
+                },
+            )
         self.calls.append(task.id)
         combinations = [
             {

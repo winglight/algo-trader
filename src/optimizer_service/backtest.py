@@ -1463,14 +1463,13 @@ class GridSearchBacktestEngine:
                 failure_count += failure_delta
                 if reporter is not None:
                     for global_index, parameters, score in report_items:
-                        progress = 0.1 + 0.8 * (global_index / total)
                         await reporter.report(
-                            min(progress, 0.95),
+                            0.0,
                             {
                                 "parameters": dict(parameters),
                                 "score": score,
-                                "index": global_index,
-                                "total": total,
+                                "evaluated": global_index,
+                                "chunk_total": total,
                                 "objective": objective,
                             },
                         )
