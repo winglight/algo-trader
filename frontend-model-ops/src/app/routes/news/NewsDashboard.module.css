@@ -1,0 +1,32 @@
+.grid {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+}
+
+.headline {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.sentiment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  text-transform: capitalize;
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.sentiment[data-tone='bullish'] {
+  background: rgba(34, 197, 94, 0.18);
+  color: #047857;
+}
+
+.sentiment[data-tone='bearish'] {
+  background: rgba(239, 68, 68, 0.18);
+  color: #b91c1c;
+}
