@@ -228,4 +228,4 @@ frontend-model-ops/vite.config.js
 logs/*
 data/market-data/
 data/optimizer/
-
+data/cache/
