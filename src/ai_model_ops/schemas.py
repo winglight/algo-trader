@@ -115,6 +115,23 @@ class TrainingJobRequest(BaseModel):
         default_factory=FusionConfig,
         description="Fusion configuration specifying optional inputs like news features.",
     )
+    synthetic_rows: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Number of synthetic rows requested when fallback generation is required.",
+    )
+    train_records: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Preloaded training records resolved prior to scheduling.",
+    )
+    validation_records: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Preloaded validation records resolved prior to scheduling.",
+    )
+    data_fetch: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Metadata describing how the training dataset was assembled.",
+    )
 
     @model_validator(mode="after")
     def _validate_end_after_start(self) -> "TrainingJobRequest":
