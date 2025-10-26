@@ -441,6 +441,12 @@ class ModelOpsServiceClient:
         response = await self._request("GET", f"/ai-model-ops/jobs/{job_id}")
         return JobStatusResponse.model_validate(response)
 
+    async def list_jobs(self) -> Mapping[str, Any]:
+        """List recent jobs tracked by the Model Ops service."""
+
+        response = await self._request("GET", "/ai-model-ops/jobs")
+        return response
+
     async def list_models(self) -> ModelRegistryResponse:
         response = await self._request("GET", "/ai-model-ops/models")
         return ModelRegistryResponse.model_validate(response)
@@ -466,6 +472,12 @@ class ModelOpsServiceClient:
     async def get_overview(self) -> AiModelOpsOverviewResponse:
         response = await self._request("GET", "/ai-model-ops/overview")
         return AiModelOpsOverviewResponse.model_validate(response)
+
+    async def list_registry(self) -> Mapping[str, Any]:
+        """Return the model registry overview exposed by the service."""
+
+        response = await self._request("GET", "/ai-model-ops/registry")
+        return response
 
     async def register_news_model(
         self, payload: NewsModelRegistrationRequest
