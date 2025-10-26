@@ -157,6 +157,31 @@ class InMemoryModelRegistry:
         self._activation_records.clear()
         self._versions.clear()
 
+    def list_models(self) -> Iterable[Mapping[str, Any]]:
+        """Return registered model names and metadata about their latest versions."""
+
+        models: list[Mapping[str, Any]] = []
+        for model_name, versions in self._versions.items():
+            latest_entry: Optional[Mapping[str, Any]] = None
+            if versions:
+                latest_entry = dict(versions[-1])
+                metadata = latest_entry.get("metadata") or {}
+                latest_entry = {
+                    "version": latest_entry.get("version"),
+                    "metrics": dict(latest_entry.get("metrics") or {}),
+                    "job_id": latest_entry.get("job_id"),
+                    "metadata": dict(metadata),
+                }
+            models.append(
+                {
+                    "name": model_name,
+                    "latest_version": latest_entry["version"] if latest_entry else None,
+                    "latest_version_metadata": latest_entry,
+                }
+            )
+        models.sort(key=lambda entry: entry["name"].lower())
+        return tuple(models)
+
     def _register_version(
         self,
         model_name: str,
