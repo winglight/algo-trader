@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from numbers import Integral, Real
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import (
@@ -166,7 +167,36 @@ def _build_summary_statistics(
         statistics["score_statistics"] = {
             str(key): _ensure_plain_mapping(value) for key, value in score_stats.items()
         }
-    return statistics
+        return statistics
+
+
+def _coerce_int(value: Any) -> int | None:
+    """Best-effort conversion of ``value`` into an integer."""
+
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        if math.isnan(float(value)) or math.isinf(float(value)):
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            if any(separator in text for separator in (".", "e", "E")):
+                return int(float(text))
+            return int(text, 10)
+        except ValueError:
+            return None
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except Exception:  # pragma: no cover - defensive
+        return None
 
 
 @dataclass(slots=True)
@@ -281,8 +311,12 @@ class SimpleOptimizerEngine:
             best_parameters = dict(task.parameter_space.first_parameters())
         if reporter is not None:
             await reporter.report(
-                min(0.9, 0.1 + 0.8 * (1 / max(1, combos))),
-                {"evaluations": combos, "objective": task.objective},
+                0.0,
+                {
+                    "evaluated": combos,
+                    "total": combos,
+                    "objective": task.objective,
+                },
             )
         score = float(combos)
         summary: dict[str, object] = {
@@ -550,6 +584,219 @@ class OptimizerService:
         chunk_state["tasks"] = tasks
         mapping["_chunks"] = chunk_state
         return mapping
+
+    def _calculate_job_progress(
+        self,
+        job_id: str,
+        record: OptimizerJobEntity | None,
+        detail: Mapping[str, object] | None = None,
+        *,
+        chunk_states: Mapping[int, _ChunkTaskState] | None = None,
+    ) -> tuple[int | None, int | None, dict[int, dict[str, int]], int | None]:
+        """Aggregate job level progress counters.
+
+        Returns a tuple ``(processed, total, chunk_progress_map, chunk_count)``.
+        ``chunk_progress_map`` maps chunk indices to processed and total counts.
+        """
+
+        tracker = chunk_states
+        if tracker is None:
+            tracker = self._chunk_tasks.get(job_id)
+        tracker = dict(tracker or {})
+
+        metadata = record.metadata if isinstance(getattr(record, "metadata", None), Mapping) else {}
+        chunk_meta = metadata.get("_chunks") if isinstance(metadata, Mapping) else None
+        existing_progress: dict[int, dict[str, int]] = {}
+        if isinstance(chunk_meta, Mapping):
+            progress_block = chunk_meta.get("progress")
+            if isinstance(progress_block, Mapping):
+                for key, value in progress_block.items():
+                    index = _coerce_int(key)
+                    if index is None or not isinstance(value, Mapping):
+                        continue
+                    processed_hint = _coerce_int(value.get("processed"))
+                    total_hint = _coerce_int(
+                        value.get("total")
+                        if "total" in value
+                        else value.get("chunk_total")
+                    )
+                    if processed_hint is None and total_hint is None:
+                        continue
+                    existing_progress[int(index)] = {
+                        "processed": processed_hint or 0,
+                        "total": total_hint or 0,
+                    }
+
+        detail_chunk_index = _coerce_int(detail.get("chunk")) if isinstance(detail, Mapping) else None
+        detail_chunk_count = _coerce_int(detail.get("chunks")) if isinstance(detail, Mapping) else None
+        detail_processed_hint = None
+        detail_total_hint = None
+        if isinstance(detail, Mapping):
+            for key in ("evaluated", "evaluations", "processed", "index", "count"):
+                if key in detail:
+                    detail_processed_hint = _coerce_int(detail.get(key))
+                    if detail_processed_hint is not None:
+                        break
+            for key in ("chunk_total", "total", "combinations", "combination_count"):
+                if key in detail:
+                    detail_total_hint = _coerce_int(detail.get(key))
+                    if detail_total_hint is not None:
+                        break
+
+        processed_total = 0
+        total_combinations = 0
+        chunk_progress: dict[int, dict[str, int]] = {}
+        chunk_count_total = detail_chunk_count or 0
+        max_combination_end = 0
+
+        for index, state in sorted(tracker.items()):
+            chunk_count_total = max(chunk_count_total, int(state.chunk_index))
+            chunk_total = int(state.combination_count) if state.combination_count else 0
+            if chunk_total <= 0 and state.combination_end > state.combination_start:
+                chunk_total = int(state.combination_end - state.combination_start)
+            if chunk_total <= 0:
+                previous = existing_progress.get(int(index))
+                if previous:
+                    chunk_total = max(chunk_total, previous.get("total", 0))
+            if chunk_total <= 0 and detail_chunk_index is not None and int(index) == detail_chunk_index:
+                if detail_total_hint is not None:
+                    chunk_total = detail_total_hint
+            max_combination_end = max(max_combination_end, int(state.combination_end))
+            if chunk_total <= 0:
+                continue
+
+            chunk_processed = 0
+            previous = existing_progress.get(int(index))
+            if previous is not None:
+                chunk_processed = max(chunk_processed, min(chunk_total, previous.get("processed", 0)))
+            if state.status == "completed":
+                chunk_processed = chunk_total
+            if detail_chunk_index is not None and int(index) == detail_chunk_index:
+                if detail_processed_hint is not None:
+                    chunk_processed = max(
+                        chunk_processed,
+                        min(chunk_total, detail_processed_hint),
+                    )
+            chunk_processed = min(chunk_processed, chunk_total)
+
+            chunk_progress[int(index)] = {
+                "chunk": int(index),
+                "processed": int(chunk_processed),
+                "total": int(chunk_total),
+                "status": state.status,
+            }
+            processed_total += int(chunk_processed)
+            total_combinations += int(chunk_total)
+
+        if tracker:
+            if chunk_meta and isinstance(chunk_meta, Mapping):
+                count_hint = _coerce_int(chunk_meta.get("count"))
+                if count_hint is not None:
+                    chunk_count_total = max(chunk_count_total, count_hint)
+            total_combinations = max(total_combinations, max_combination_end)
+            if chunk_meta and isinstance(chunk_meta, Mapping):
+                total_hint = _coerce_int(chunk_meta.get("total_combinations"))
+                if total_hint is not None:
+                    total_combinations = max(total_combinations, total_hint)
+        else:
+            progress_meta = metadata.get("_progress") if isinstance(metadata, Mapping) else None
+            previous_processed = None
+            previous_total = None
+            if isinstance(progress_meta, Mapping):
+                previous_processed = _coerce_int(progress_meta.get("processed"))
+                previous_total = _coerce_int(progress_meta.get("total"))
+            if detail_processed_hint is not None:
+                processed_total = detail_processed_hint
+            elif previous_processed is not None:
+                processed_total = previous_processed
+            if detail_total_hint is not None:
+                total_combinations = detail_total_hint
+            elif previous_total is not None:
+                total_combinations = previous_total
+            elif isinstance(record, OptimizerJobEntity):
+                try:
+                    total_combinations = record.parameter_space.combinations_count()
+                except Exception:  # pragma: no cover - defensive
+                    total_combinations = max(total_combinations, 0)
+
+        if total_combinations and processed_total > total_combinations:
+            processed_total = total_combinations
+
+        return (
+            int(processed_total) if processed_total else int(processed_total or 0),
+            int(total_combinations) if total_combinations else int(total_combinations or 0),
+            chunk_progress,
+            chunk_count_total or (len(tracker) if tracker else None),
+        )
+
+    def _store_progress_metadata_unlocked(
+        self,
+        record: OptimizerJobEntity,
+        *,
+        processed: int | None,
+        total: int | None,
+        chunk_progress: Mapping[int, Mapping[str, Any]] | None,
+        chunk_count: int | None,
+        detail: Mapping[str, object] | None,
+        progress_fraction: float,
+    ) -> None:
+        metadata = dict(record.metadata)
+        if detail is not None:
+            detail_payload = dict(detail)
+            if processed is not None:
+                detail_payload.setdefault("processed", int(processed))
+            if total is not None:
+                detail_payload.setdefault("total", int(total))
+            detail_payload.setdefault("progress", progress_fraction)
+            metadata["_last_progress"] = detail_payload
+        elif isinstance(metadata.get("_last_progress"), Mapping) and (
+            processed is not None or total is not None
+        ):
+            previous = dict(metadata.get("_last_progress") or {})
+            if processed is not None:
+                previous["processed"] = int(processed)
+            if total is not None:
+                previous["total"] = int(total)
+            previous["progress"] = progress_fraction
+            metadata["_last_progress"] = previous
+
+        if processed is not None or total is not None:
+            progress_block: dict[str, Any] = dict(metadata.get("_progress") or {})
+            if processed is not None:
+                progress_block["processed"] = int(processed)
+            if total is not None:
+                progress_block["total"] = int(total)
+            progress_block["fraction"] = progress_fraction
+            metadata["_progress"] = progress_block
+
+        chunk_state: dict[str, Any] = dict(metadata.get("_chunks") or {})
+        if chunk_count is not None:
+            existing_count = _coerce_int(chunk_state.get("count"))
+            candidate = int(chunk_count)
+            if existing_count is None or candidate > existing_count:
+                chunk_state["count"] = candidate
+        if detail is not None and isinstance(detail, Mapping):
+            active_chunk = _coerce_int(detail.get("chunk"))
+            if active_chunk is not None:
+                chunk_state["active"] = int(active_chunk)
+            chunk_total_hint = _coerce_int(detail.get("chunks"))
+            if chunk_total_hint is not None:
+                chunk_state.setdefault("count", int(chunk_total_hint))
+
+        if chunk_progress:
+            progress_map: dict[str, Any] = dict(chunk_state.get("progress") or {})
+            for index, payload in chunk_progress.items():
+                entry = dict(payload)
+                entry.setdefault("chunk", int(index))
+                if chunk_count is not None:
+                    entry.setdefault("chunks", int(chunk_count))
+                progress_map[str(int(index))] = entry
+            chunk_state["progress"] = progress_map
+
+        if chunk_state:
+            metadata["_chunks"] = chunk_state
+
+        record.metadata = metadata
 
     def _resolve_chunk_task_tracker(
         self, job_key: str | None, record: OptimizerJobEntity | None
@@ -1321,16 +1568,6 @@ class OptimizerService:
         if isinstance(last_failure, Mapping) and last_failure.get("chunk") == int(chunk_index):
             chunk_state.pop("last_failure", None)
 
-        last_progress = metadata.get("_last_progress")
-        if isinstance(last_progress, Mapping):
-            detail = dict(last_progress)
-            detail.setdefault("chunk", int(chunk_index))
-            detail.setdefault("chunks", count)
-            metadata["_last_progress"] = detail
-            progress_map: dict[str, Any] = dict(chunk_state.get("progress") or {})
-            progress_map[str(chunk_index)] = dict(detail)
-            chunk_state["progress"] = progress_map
-
         results_payload = chunk_state.setdefault("results", {})
         chunk_payload: dict[str, Any] = {
             "best_parameters": dict(result.best_parameters),
@@ -1376,10 +1613,32 @@ class OptimizerService:
         chunk_state["staging"] = staging
 
         metadata["_chunks"] = chunk_state
+        record.metadata = metadata
+
+        chunk_states = self._chunk_tasks.get(job_key, {})
+        processed, total, chunk_progress_map, chunk_count_total = self._calculate_job_progress(
+            job_key,
+            record,
+            None,
+            chunk_states=chunk_states,
+        )
 
         fraction = record.progress
-        if count:
-            fraction = float(len(completed_chunks)) / float(count)
+        if total:
+            fraction = 0.0 if total <= 0 else float(processed) / float(total)
+        fraction = max(0.0, min(float(fraction), 1.0))
+
+        self._store_progress_metadata_unlocked(
+            record,
+            processed=processed,
+            total=total,
+            chunk_progress=chunk_progress_map,
+            chunk_count=chunk_count_total,
+            detail=None,
+            progress_fraction=fraction,
+        )
+        metadata = dict(record.metadata)
+
         completed = len(accumulator.results) >= count
         return job_key, metadata, fraction, completed
 
@@ -1577,38 +1836,49 @@ class OptimizerService:
     async def _update_progress(
         self,
         job_id: str,
-        progress: float,
         detail: Mapping[str, object] | None = None,
+        *,
+        raw_progress: float | None = None,
     ) -> None:
-        progress_value = max(0.0, min(float(progress), 1.0))
         repository = self._repository
         async with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
                 LOGGER.warning("Progress update for unknown job %s", job_id)
                 return
-            if progress_value <= record.progress and detail is None:
-                return
-            record.progress = max(record.progress, progress_value)
+
+            processed, total, chunk_progress_map, chunk_count_total = self._calculate_job_progress(
+                job_id,
+                record,
+                detail,
+            )
+
+            progress_fraction = record.progress
+            if total:
+                progress_fraction = 0.0 if total <= 0 else float(processed) / float(total)
+            elif raw_progress is not None:
+                progress_fraction = max(0.0, min(float(raw_progress), 1.0))
+
+            progress_fraction = max(0.0, min(float(progress_fraction), 1.0))
+            if record.status not in {
+                OptimizerJobStatus.COMPLETED,
+                OptimizerJobStatus.FAILED,
+            } and progress_fraction >= 1.0:
+                progress_fraction = 0.99
+            if progress_fraction < record.progress:
+                progress_fraction = record.progress
+
+            record.progress = progress_fraction
             record.updated_at = datetime.now(timezone.utc)
-            if detail is not None:
-                metadata = dict(record.metadata)
-                detail_payload = dict(detail)
-                metadata["_last_progress"] = detail_payload
-                chunk_value = detail_payload.get("chunk")
-                chunk_total = detail_payload.get("chunks")
-                if chunk_value is not None and chunk_total is not None:
-                    chunk_state: dict[str, object] = dict(metadata.get("_chunks") or {})
-                    try:
-                        chunk_state["active"] = int(chunk_value)
-                    except (TypeError, ValueError):
-                        pass
-                    try:
-                        chunk_state["count"] = int(chunk_total)
-                    except (TypeError, ValueError):
-                        pass
-                    metadata["_chunks"] = chunk_state
-                record.metadata = metadata
+            self._store_progress_metadata_unlocked(
+                record,
+                processed=processed,
+                total=total,
+                chunk_progress=chunk_progress_map,
+                chunk_count=chunk_count_total,
+                detail=detail,
+                progress_fraction=progress_fraction,
+            )
             record_ref = record
         if repository is not None:
             updated = await repository.update(record_ref)
@@ -1742,4 +2012,8 @@ class _ServiceProgressReporter:
             if self._chunk_count is not None:
                 merged.setdefault("chunks", int(self._chunk_count))
             detail_payload = merged
-        await self._service._update_progress(self._job_id, progress, detail_payload)
+        await self._service._update_progress(
+            self._job_id,
+            detail_payload,
+            raw_progress=progress,
+        )
