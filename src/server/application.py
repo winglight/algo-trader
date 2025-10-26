@@ -46,6 +46,7 @@ from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
 from .ai_model_ops import ModelOpsServiceClient
+from .ai_model_ops_store import JobEventStore
 from .news import NewsServiceClient
 from .config import (
     AppSettings,
@@ -461,6 +462,8 @@ def create_app(
     ensure_server_env_loaded()
     provided_resources = resources
     resources = resources or AppResources()
+    if resources.ai_model_ops_event_store is None:
+        resources.ai_model_ops_event_store = JobEventStore()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
     _auto_configure_redis_manager(resources, os.environ)
 
@@ -693,6 +696,7 @@ def create_app(
                     stop_event=redis_forward_stop,
                     channel_prefix=settings.websocket_channel_prefix,
                     channel_mappings=channel_mappings or None,
+                    event_store=resources.ai_model_ops_event_store,
                 )
             )
 
@@ -875,6 +879,7 @@ def create_app(
         dispatcher=notification_dispatcher,
     )
     app.state.notifications = notifications
+    app.state.ai_model_ops_event_store = resources.ai_model_ops_event_store
     app.state.notification_repository = None
     app.state.notification_settings_repository = None
 

@@ -17,6 +17,7 @@ from fastapi import status
 from fastapi.websockets import WebSocket
 from starlette.websockets import WebSocketState
 
+from .ai_model_ops_store import JobEventStore
 from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
 LOGGER = logging.getLogger(__name__)
@@ -342,6 +343,7 @@ async def forward_redis_events(
     channel_prefix: str = "",
     listen_timeout: float = 1.0,
     channel_mappings: Mapping[str, Any] | None = None,
+    event_store: JobEventStore | None = None,
 ) -> None:
     """Listen to Redis Pub/Sub channels and forward events to WebSocket clients."""
 
@@ -392,6 +394,11 @@ async def forward_redis_events(
             )
 
             payload = _decode_payload(data_raw)
+            if event_store is not None:
+                try:
+                    event_store.append_event(raw_event_type, payload)
+                except Exception:  # pragma: no cover - defensive persistence guard
+                    LOGGER.debug("Failed to persist job event for channel %s", raw_event_type)
             for target in targets:
                 LOGGER.info(
                     "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
