@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi.responses import StreamingResponse
 
-from src.ai_model_ops import router
+from src.ai_model_ops import api, router
 from src.ai_model_ops.dependencies import (
     get_event_publisher,
     get_news_model_catalog,
     get_model_registry,
+    get_scheduler,
     get_settings,
 )
 
@@ -28,6 +31,10 @@ def _reset_catalog() -> None:
 
 def _reset_registry() -> None:
     get_model_registry().clear()
+
+
+def _reset_datasets() -> None:
+    api._reset_dataset_state()
 
 
 def test_create_training_job_accepts_request() -> None:
@@ -261,3 +268,171 @@ def test_overview_returns_aggregated_snapshot() -> None:
     assert abs(metrics_entry["metrics"]["accuracy"] - 0.91) < 1e-6
     assert payload["active_model"]["version"] == "v1"
     assert payload["active_model"]["news_model_version"] == news_version
+
+
+def test_experiment_progress_and_stream() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _reset_registry()
+
+    start_at = datetime.now(tz=timezone.utc) - timedelta(days=1)
+    end_at = datetime.now(tz=timezone.utc)
+    response = client.post(
+        "/ai-model-ops/train_jobs",
+        json={
+            "symbol": "SOL-USDT",
+            "timeframe": "1h",
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+            "features": ["ohlcv"],
+        },
+    )
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+
+    progress_response = client.get("/ai-model-ops/experiments/progress")
+    assert progress_response.status_code == 200
+    experiments = progress_response.json()["experiments"]
+    assert experiments
+    assert any(experiment["id"] == job_id for experiment in experiments)
+
+    settings = get_settings()
+    scheduler = get_scheduler()
+    publisher = get_event_publisher()
+
+    async def _open_stream() -> StreamingResponse:
+        return await api.stream_experiment_events(settings, scheduler, publisher)
+
+    stream_response = asyncio.run(_open_stream())
+    assert isinstance(stream_response, StreamingResponse)
+
+
+def test_fusion_defaults_and_templates() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    defaults_response = client.get("/ai-model-ops/fusion/defaults")
+    assert defaults_response.status_code == 200
+    defaults_payload = defaults_response.json()
+    assert defaults_payload["defaults"]["fusionStrategy"]
+    assert defaults_payload["synthetic"]["maxRows"] > 0
+
+    templates_response = client.get("/ai-model-ops/resources/templates")
+    assert templates_response.status_code == 200
+    templates = templates_response.json()["templates"]
+    assert any(template["id"] == "standard-gpu" for template in templates)
+
+
+def test_dataset_endpoints_manage_state() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_datasets()
+
+    initial_response = client.get("/ai-model-ops/datasets/splits")
+    assert initial_response.status_code == 200
+    initial_payload = initial_response.json()
+    assert isinstance(initial_payload["splits"], list)
+    assert initial_payload["syntheticEnabled"] is False
+
+    toggle_response = client.post("/ai-model-ops/datasets/synthetic", json={"enabled": True})
+    assert toggle_response.status_code == 200
+    assert toggle_response.json()["syntheticEnabled"] is True
+
+    creation_payload = {
+        "symbol": "BTC-USDT",
+        "interval": "1h",
+        "lookback": 128,
+        "split": "train",
+    }
+    create_response = client.post("/ai-model-ops/datasets/splits", json=creation_payload)
+    assert create_response.status_code == 201
+    created_split = create_response.json()
+    assert created_split["symbol"] == "BTC-USDT"
+
+    listing = client.get("/ai-model-ops/datasets/splits")
+    assert listing.status_code == 200
+    payload = listing.json()
+    assert any(split["id"] == created_split["id"] for split in payload["splits"])
+
+    features = client.get(f"/ai-model-ops/datasets/splits/{created_split['id']}/features")
+    assert features.status_code == 200
+    stats_payload = features.json()
+    assert stats_payload["statistics"]
+
+
+def test_structured_metrics_and_overview_endpoints() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _reset_registry()
+
+    response = client.post(
+        "/ai-model-ops/train_jobs",
+        json={
+            "symbol": "ADA-USDT",
+            "timeframe": "1h",
+            "start_at": (datetime.now(tz=timezone.utc) - timedelta(hours=3)).isoformat(),
+            "end_at": datetime.now(tz=timezone.utc).isoformat(),
+            "features": ["ohlcv"],
+        },
+    )
+    job_id = response.json()["job_id"]
+
+    publisher = get_event_publisher()
+    publisher.publish_result(
+        job_id,
+        status="succeeded",
+        job_type="training",
+        result={
+            "duration_seconds": 120.0,
+            "artifacts": [
+                {"name": "model", "path": "/tmp/model.pt", "size": 1024},
+            ],
+        },
+    )
+
+    metrics_response = client.get("/ai-model-ops/metrics/structured")
+    assert metrics_response.status_code == 200
+    metrics_payload = metrics_response.json()
+    assert metrics_payload["durations"]
+    assert metrics_payload["artifacts"]
+
+
+def test_jobs_and_registry_overview_endpoints() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _reset_registry()
+
+    creation = client.post(
+        "/ai-model-ops/models/trend_probability/v2/activate",
+        json={"reason": "seed"},
+    )
+    assert creation.status_code == 202
+
+    job_response = client.post(
+        "/ai-model-ops/train_jobs",
+        json={
+            "symbol": "XRP-USDT",
+            "timeframe": "2h",
+            "start_at": (datetime.now(tz=timezone.utc) - timedelta(days=1)).isoformat(),
+            "end_at": datetime.now(tz=timezone.utc).isoformat(),
+            "features": ["ohlcv"],
+        },
+    )
+    assert job_response.status_code == 202
+
+    jobs_summary = client.get("/ai-model-ops/jobs")
+    assert jobs_summary.status_code == 200
+    jobs_payload = jobs_summary.json()
+    assert jobs_payload["jobs"]
+
+    registry_response = client.get("/ai-model-ops/registry")
+    assert registry_response.status_code == 200
+    registry_payload = registry_response.json()
+    assert registry_payload["registry"]
