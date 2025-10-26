@@ -39,7 +39,7 @@ With the API live, send a training request that exercises data ingestion, Bayesi
 curl -X POST http://localhost:8106/ai-model-ops/train_jobs \
   -H 'Content-Type: application/json' \
   -d '{
-        "symbol": "BTC-USDT",
+        "symbol": "MNQ",
         "timeframe": "1h",
         "start_at": "2024-01-01T00:00:00Z",
         "end_at": "2024-02-01T00:00:00Z",
