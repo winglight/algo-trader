@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping
 
-from .. import dependencies
+from .. import dependencies, schemas
 from ..runtime.checkpoint import CheckpointManager
 from ..runtime.event_publisher import StructuredEventPublisher
 from ..pipelines import (
@@ -14,6 +14,7 @@ from ..pipelines import (
     TrainingPipeline,
 )
 from ..runtime.training_runner import TrainingResult
+from ..data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from src.ai.trend_probability.registry import TrendModelRegistry
 
 
@@ -60,7 +61,19 @@ def run_training_job(job_id: str, request: Mapping[str, object]) -> TrainingResu
     """Entry point for executing a training job."""
 
     pipeline = _build_training_pipeline()
-    return pipeline.run(job_id, request)
+    payload = dict(request)
+    data_settings = MarketDataSourceSettings.from_environment()
+    if data_settings.enabled:
+        try:
+            model_request = schemas.TrainingJobRequest.model_validate(payload)
+        except Exception:  # pragma: no cover - defensive guard for malformed payloads
+            model_request = None
+        if model_request is not None and not model_request.train_records:
+            resolver = HistoricalDataResolver(data_settings)
+            model_request, _ = resolver.populate_request(model_request)
+            payload = model_request.model_dump()
+
+    return pipeline.run(job_id, payload)
 
 
 def run_optimize_job(job_id: str, request: Mapping[str, object]) -> HyperparameterSearchResult:

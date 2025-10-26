@@ -13,7 +13,7 @@ publishes progress and result events to the configured channels defined in
   ```
 - **Submit a smoke test job**
   ```bash
-  http POST http://localhost:8000/ai-model-ops/train_jobs symbol=BTC-USDT timeframe=1h start_at="$(date -Iseconds)" end_at="$(date -Iseconds)" features:='["ohlcv"]'
+  http POST http://localhost:8000/ai-model-ops/train_jobs symbol=MNQ timeframe=1h start_at="$(date -Iseconds)" end_at="$(date -Iseconds)" features:='["ohlcv"]'
   ```
 - **Inspect metrics**
   ```bash

@@ -15,7 +15,8 @@ export default defineConfig({
       '@styles': path.resolve(__dirname, 'src/styles'),
       '@features': path.resolve(__dirname, 'src/features'),
       '@services': path.resolve(__dirname, 'src/services'),
-      '@utils': path.resolve(__dirname, 'src/utils')
+      '@utils': path.resolve(__dirname, 'src/utils'),
+      '@ui-kit': path.resolve(__dirname, '../packages/ui-kit/src')
     }
   },
   server: {

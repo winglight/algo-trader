@@ -53,6 +53,16 @@ following sections:
   the Redis-backed registry (heartbeat cadence, registration attempts, restart
   hints, Docker metadata). Setting `AI_MODEL_OPS_SERVICE_REGISTRY_ENABLED=false`
   turns off registration entirely.
+* **Market data integration** – `AI_MODEL_OPS_MARKET_DATA_BASE_URL` points the
+  training service at the upstream market data API. When provided the API
+  downloads historical bars for each training request and fills
+  `train_records`/`validation_records` so workers do not have to fabricate
+  synthetic samples. `AI_MODEL_OPS_MARKET_DATA_TIMEOUT` controls the HTTP
+  timeout, while `AI_MODEL_OPS_MARKET_BACKFILL_ENABLED` and
+  `AI_MODEL_OPS_MARKET_BACKFILL_ENDPOINT` toggle automatic backfill submission
+  via the `/data/market/backfill` endpoints. Supply
+  `AI_MODEL_OPS_MARKET_BACKFILL_TOKEN` if the endpoint requires bearer
+  authentication.
 * **Logging** – `LOG_DIR`, `LOG_LEVEL`, and `LOG_STREAM` mirror other services.
 * **Redis connectivity** – `REDIS_URL` is the shared default. Two additional
   keys, `AI_MODEL_OPS_REDIS_URL` and `AI_MODEL_OPS_AUTO_CONFIGURE_REDIS`, allow
@@ -64,6 +74,26 @@ from `AiModelOpsSettings` so that defaults remain consistent with the Python
 configuration used by FastAPI and worker code. Any values already present in the
 root `.env` file or exported in the shell will override these computed defaults
 before the file is written.
+
+## Historical data bootstrap
+
+Setting `AI_MODEL_OPS_MARKET_DATA_BASE_URL` enables a pre-flight step inside the
+`/ai-model-ops/train_jobs` endpoint and worker tasks. The resolver calls
+`MarketDataServiceClient.fetch_historical()` to assemble the requested dataset,
+splitting it into `train_records` and `validation_records` before the job is
+submitted to the scheduler. When the upstream cache is incomplete or
+unreachable, the resolver falls back to the legacy synthetic generator so the
+pipeline continues to function. The generated metadata is stored in the
+`data_fetch` field, making it easier to inspect which source served each job.
+
+When `AI_MODEL_OPS_MARKET_BACKFILL_ENABLED=1` the resolver also monitors the
+availability response. Detected gaps trigger a POST to
+`AI_MODEL_OPS_MARKET_BACKFILL_ENDPOINT` (defaulting to `/data/market/backfill`)
+so the market service can enqueue a refresh job. Provide
+`AI_MODEL_OPS_MARKET_BACKFILL_TOKEN` if the endpoint expects a bearer token. The
+backfill trigger fires only when the remote dataset cannot satisfy the requested
+time window, ensuring synthetic data remains a last resort instead of the
+default.
 
 ## Redis and service registry expectations
 
