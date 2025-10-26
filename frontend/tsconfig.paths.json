@@ -10,7 +10,9 @@
       "@styles/*": ["styles/*"],
       "@features/*": ["features/*"],
       "@services/*": ["services/*"],
-      "@utils/*": ["utils/*"]
+      "@utils/*": ["utils/*"],
+      "@ui-kit": ["../packages/ui-kit/src/index.ts"],
+      "@ui-kit/*": ["../packages/ui-kit/src/*"]
     }
   }
 }
