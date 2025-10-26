@@ -1,0 +1,9 @@
+{
+  "id": "train",
+  "symbol": "MNQ",
+  "interval": "1m",
+  "lookbackWindow": "256 bars",
+  "rows": 256,
+  "featureCount": 17,
+  "createdAt": "2025-10-26T13:21:31.967077+00:00"
+}
