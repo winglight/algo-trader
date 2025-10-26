@@ -55,7 +55,7 @@ function JobCreator({
   }, [now]);
   const defaultEnd = useMemo(() => formatDateTimeLocal(now), [now]);
 
-  const [symbol, setSymbol] = useState('ESM4');
+  const [symbol, setSymbol] = useState('MNQ');
   const [timeframe, setTimeframe] = useState(TIMEFRAME_OPTIONS[2]?.id ?? '1h');
   const [startAt, setStartAt] = useState(defaultStart);
   const [endAt, setEndAt] = useState(defaultEnd);
@@ -91,7 +91,7 @@ function JobCreator({
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const payload: CreateTrainingJobPayload = {
-      symbol: symbol.trim() || 'ESM4',
+      symbol: symbol.trim() || 'MNQ',
       timeframe,
       startAt: toIsoString(startAt),
       endAt: toIsoString(endAt),
@@ -128,7 +128,7 @@ function JobCreator({
             className={styles.input}
             value={symbol}
             onChange={(event) => setSymbol(event.target.value)}
-            placeholder="例如：ESM4"
+            placeholder="例如：MNQ"
             required
           />
         </div>
