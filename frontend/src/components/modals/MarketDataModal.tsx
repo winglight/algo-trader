@@ -57,19 +57,35 @@ const formatBytes = (value: number | null | undefined): string => {
 };
 
 
-const resolveBackfillWindow = (secType: string | null | undefined): string => {
+type BackfillWindowUnit = 'year' | 'month';
+
+interface BackfillWindow {
+  value: number;
+  unit: BackfillWindowUnit;
+}
+
+const resolveBackfillWindow = (secType: string | null | undefined): BackfillWindow => {
+  const fallback: BackfillWindow = { value: 1, unit: 'year' };
   if (!secType) {
-    return '1 年';
+    return fallback;
   }
   const normalized = secType.trim().toUpperCase();
   if (STOCK_TYPES.has(normalized)) {
-    return '10 年';
+    return { value: 10, unit: 'year' };
   }
   if (FUTURES_TYPES.has(normalized)) {
-    return '3 个月';
+    return { value: 3, unit: 'month' };
   }
-  return '1 年';
+  return fallback;
 };
+
+const formatBackfillWindow = (window: BackfillWindow): string => {
+  const unitLabel = window.unit === 'year' ? '年' : '个月';
+  return `${window.value} ${unitLabel}`;
+};
+
+const toTimeframe = (interval: string): string =>
+  interval.startsWith('bar_') ? interval : `bar_${interval}`;
 
 const describeDataTypes = (stats: MarketDataCoverageStats | null): string => {
   if (!stats || stats.dataTypes.length === 0) {
@@ -84,6 +100,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const storeSymbols = useAppSelector((state) => state.market.symbols);
   const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
+  const [interval] = useState<string>('1m');
   const [coverage, setCoverage] = useState<MarketDataCoverageResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [directoryLoading, setDirectoryLoading] = useState(false);
@@ -141,7 +158,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     [symbols, selectedSymbol]
   );
 
-  const derivedTimeframe = useMemo(
+  const derivedBackfillWindow = useMemo(
     () => resolveBackfillWindow(currentSymbol?.secType ?? null),
     [currentSymbol?.secType]
   );
@@ -457,3 +474,9 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
 }
 
 export default MarketDataModal;
+
+export const __TESTING__ = {
+  resolveBackfillWindow,
+  formatBackfillWindow,
+  toTimeframe
+};
