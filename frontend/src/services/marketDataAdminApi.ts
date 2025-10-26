@@ -560,13 +560,16 @@ export const fetchMarketDataRangesBySymbol = async (
 
 export const requestHistoricalBackfill = async (
   token: string,
-  params: { symbol: string; secType?: string | null; timeframe?: string | null }
+  params: { symbol: string; secType?: string | null; timeframe?: string | null; durationYears?: number | null }
 ): Promise<Record<string, unknown>> => {
   const body: Record<string, unknown> = { symbol: params.symbol };
   if (params.secType) {
     body.sec_type = params.secType;
   }
   body.timeframe = params.timeframe ?? 'bar_1m';
+  if (params.durationYears && Number.isFinite(params.durationYears) && params.durationYears > 0) {
+    body.duration_years = Math.floor(params.durationYears);
+  }
   return fetchJson<Record<string, unknown>>('/data/market/backfill/history', token, {
     method: 'POST',
     body: JSON.stringify(body)
