@@ -50,6 +50,12 @@ interface OptimizerEventPayload {
   parameter_space?: unknown;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
+  processed_combinations?: number | string;
+  total_combinations?: number | string;
+  eta_seconds?: number | string;
+  processedCombinations?: number | string;
+  totalCombinations?: number | string;
+  etaSeconds?: number | string;
 }
 
 const DEFAULT_POLL_INTERVAL = 20000;
@@ -89,6 +95,19 @@ const toStringOrNull = (value: unknown): string | null | undefined => {
     return null;
   }
   return toStringOrUndefined(value);
+};
+
+const toNullableNumber = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
 };
 
 const toRecordOrUndefined = (value: unknown): Record<string, unknown> | undefined => {
@@ -370,6 +389,22 @@ export class OptimizerRealtimeClient {
       metadata,
       parameterSpace: toParameterSpaceOrUndefined(payload.parameter_space)
     };
+    const processedCombinations = toNullableNumber(
+      payload.processed_combinations ?? payload.processedCombinations
+    );
+    const totalCombinations = toNullableNumber(
+      payload.total_combinations ?? payload.totalCombinations
+    );
+    const etaSeconds = toNullableNumber(payload.eta_seconds ?? payload.etaSeconds);
+    if (processedCombinations !== null) {
+      changes.processedCombinations = processedCombinations;
+    }
+    if (totalCombinations !== null) {
+      changes.totalCombinations = totalCombinations;
+    }
+    if (etaSeconds !== null) {
+      changes.etaSeconds = Math.max(0, etaSeconds);
+    }
     if (legacyJobId !== undefined) {
       changes.legacyJobId = legacyJobId;
     }
@@ -400,6 +435,22 @@ export class OptimizerRealtimeClient {
       result,
       error: payload.error ?? null
     };
+    const processedCombinations = toNullableNumber(
+      payload.processed_combinations ?? payload.processedCombinations
+    );
+    const totalCombinations = toNullableNumber(
+      payload.total_combinations ?? payload.totalCombinations
+    );
+    const etaSeconds = toNullableNumber(payload.eta_seconds ?? payload.etaSeconds);
+    if (processedCombinations !== null) {
+      changes.processedCombinations = processedCombinations;
+    }
+    if (totalCombinations !== null) {
+      changes.totalCombinations = totalCombinations;
+    }
+    if (etaSeconds !== null) {
+      changes.etaSeconds = Math.max(0, etaSeconds);
+    }
     if (legacyJobId !== undefined) {
       changes.legacyJobId = legacyJobId;
     }

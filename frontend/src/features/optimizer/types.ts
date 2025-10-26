@@ -66,11 +66,15 @@ export interface OptimizerJobItem {
   parameterSpace: OptimizerParameterSpace;
   result: OptimizerJobResultSnapshot | null;
   error?: string | null;
+  processedCombinations?: number | null;
+  totalCombinations?: number | null;
+  etaSeconds?: number | null;
 }
 
 export interface OptimizerJobProgressDetail {
   samplesEvaluated?: number;
   lastParameters?: Record<string, unknown> | null;
+  etaSeconds?: number | null;
   [key: string]: unknown;
 }
 
