@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime
-from typing import Any, Mapping, Optional
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.responses import StreamingResponse
 
 from . import schemas
 from .dependencies import (
@@ -20,6 +25,266 @@ from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
+
+
+_DATASET_SPLITS: dict[str, schemas.CachedDatasetSplit] = {}
+_FEATURE_PREVIEWS: dict[str, list[schemas.FeatureStatistic]] = {}
+_SYNTHETIC_DATASET_ENABLED = False
+
+
+def _reset_dataset_state() -> None:
+    """Reset cached dataset metadata for test isolation."""
+
+    _DATASET_SPLITS.clear()
+    _FEATURE_PREVIEWS.clear()
+    global _SYNTHETIC_DATASET_ENABLED
+    _SYNTHETIC_DATASET_ENABLED = False
+
+
+def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
+    """Populate placeholder dataset metadata when none has been generated."""
+
+    if _DATASET_SPLITS:
+        return
+
+    now = datetime.now(UTC)
+    split_id = (
+        f"{settings.data.default_symbol.lower()}-"
+        f"{settings.data.default_interval}-"
+        f"{settings.data.sequence_length}"
+    )
+    summary = schemas.CachedDatasetSplit(
+        id=split_id,
+        symbol=settings.data.default_symbol,
+        lookback_window=f"{settings.data.sequence_length} rows",
+        created_at=now,
+        rows=settings.data.sequence_length,
+        feature_count=max(8, settings.data.sequence_length // 4),
+    )
+    _DATASET_SPLITS[summary.id] = summary
+    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(summary.rows)
+
+
+def _generate_feature_statistics(row_count: int) -> list[schemas.FeatureStatistic]:
+    """Return placeholder feature statistics for cached dataset splits."""
+
+    base = max(row_count, 1)
+    return [
+        schemas.FeatureStatistic(
+            feature="close",
+            mean=0.0,
+            std=1.2,
+            min=-3.0,
+            max=3.0,
+        ),
+        schemas.FeatureStatistic(
+            feature="volume",
+            mean=float(base) * 0.75,
+            std=float(base) * 0.2,
+            min=0.0,
+            max=float(base),
+        ),
+        schemas.FeatureStatistic(
+            feature="signal_strength",
+            mean=0.48,
+            std=0.1,
+            min=0.1,
+            max=0.9,
+            missing_ratio=0.02,
+        ),
+    ]
+
+
+def _register_dataset_split(
+    payload: schemas.DatasetSplitCreateRequest,
+) -> schemas.CachedDatasetSplit:
+    """Record metadata for a generated dataset split."""
+
+    created_at = datetime.now(UTC)
+    identifier = (
+        f"{payload.symbol.lower()}-"
+        f"{payload.interval}-"
+        f"{payload.split}-"
+        f"{payload.lookback}-{int(created_at.timestamp())}"
+    )
+    summary = schemas.CachedDatasetSplit(
+        id=identifier,
+        symbol=payload.symbol,
+        lookback_window=f"{payload.lookback} rows",
+        created_at=created_at,
+        rows=payload.lookback,
+        feature_count=max(8, payload.lookback // 5),
+    )
+    _DATASET_SPLITS[summary.id] = summary
+    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(payload.lookback)
+    return summary
+
+
+def _normalise_stage_status(raw_status: object) -> str:
+    mapping = {
+        "accepted": "completed",
+        "completed": "completed",
+        "done": "completed",
+        "running": "running",
+        "in_progress": "running",
+        "failed": "failed",
+        "error": "failed",
+        "pending": "pending",
+        "queued": "pending",
+    }
+    if isinstance(raw_status, str):
+        lowered = raw_status.lower()
+        return mapping.get(lowered, "pending")
+    return "pending"
+
+
+def _normalise_job_type(raw_type: object) -> str:
+    if isinstance(raw_type, str) and raw_type.lower() == "optimize":
+        return "optimize"
+    return "train"
+
+
+def _extract_stage_metrics(payload: Mapping[str, Any]) -> list[schemas.StageMetric]:
+    metrics: list[schemas.StageMetric] = []
+    excluded = {"job_id", "stage", "status", "job_type", "timestamp"}
+    for key, value in payload.items():
+        if key in excluded:
+            continue
+        if isinstance(value, (int, float)):
+            metrics.append(schemas.StageMetric(name=key, value=float(value)))
+        elif isinstance(value, Mapping):
+            for inner_key, inner_value in value.items():
+                if isinstance(inner_key, str) and isinstance(inner_value, (int, float)):
+                    metrics.append(
+                        schemas.StageMetric(
+                            name=f"{key}:{inner_key}",
+                            value=float(inner_value),
+                        )
+                    )
+    return metrics
+
+
+def _normalise_job_name(job: Mapping[str, Any]) -> str:
+    detail = job.get("request")
+    if not isinstance(detail, Mapping):
+        detail = {}
+
+    name = detail.get("name")
+    if isinstance(name, str) and name.strip():
+        base = name.strip()
+    else:
+        symbol = detail.get("symbol")
+        timeframe = detail.get("timeframe")
+        if isinstance(symbol, str) and isinstance(timeframe, str):
+            base = f"{symbol} · {timeframe}"
+        elif isinstance(symbol, str):
+            base = symbol
+        else:
+            base = str(job.get("type", "job")).replace("_", " ").title()
+    job_id = str(job.get("id", ""))
+    if job_id:
+        suffix = job_id[:8]
+        return f"{base} ({suffix})"
+    return base
+
+
+def _derive_job_status(stages: Iterable[schemas.StageProgress]) -> str:
+    seen = list(stages)
+    if any(stage.status == "failed" for stage in seen):
+        return "failed"
+    if any(stage.status == "running" for stage in seen):
+        return "running"
+    if seen and all(stage.status == "completed" for stage in seen):
+        return "completed"
+    return "pending"
+
+
+def _build_experiment_snapshot(
+    job: Mapping[str, Any],
+    events: Iterable[Mapping[str, Any]],
+) -> schemas.ExperimentProgress:
+    ordered: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    for event in events:
+        stage = str(event.get("stage") or "stage")
+        entry = ordered.setdefault(
+            stage,
+            {
+                "stage": stage,
+                "status": "pending",
+                "metrics": [],
+                "updated_at": None,
+            },
+        )
+        entry["status"] = _normalise_stage_status(event.get("status"))
+        entry["metrics"] = _extract_stage_metrics(event)
+        entry["updated_at"] = _parse_timestamp(event.get("timestamp")) or datetime.now(UTC)
+
+    stage_progress = [
+        schemas.StageProgress(
+            stage=payload["stage"],
+            status=payload["status"],
+            metrics=list(payload["metrics"]),
+            updated_at=payload.get("updated_at"),
+        )
+        for payload in ordered.values()
+    ]
+
+    job_status = _derive_job_status(stage_progress)
+    submitted_at = _parse_timestamp(job.get("submitted_at"))
+    return schemas.ExperimentProgress(
+        id=str(job.get("id")),
+        job_name=_normalise_job_name(job),
+        job_type=_normalise_job_type(job.get("type")),
+        status=job_status,
+        stages=stage_progress,
+        submitted_at=submitted_at,
+    )
+
+
+def _collect_experiment_progress(
+    scheduler,
+    publisher,
+    settings,
+) -> dict[str, schemas.ExperimentProgress]:
+    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for event in publisher.iter_events(settings.progress_channel):
+        payload = event.payload
+        job_id = payload.get("job_id")
+        if not isinstance(job_id, str) or not job_id:
+            continue
+        grouped[job_id].append(dict(payload))
+
+    snapshots: dict[str, schemas.ExperimentProgress] = {}
+    for job in scheduler.iter_jobs():
+        job_id = str(job.get("id"))
+        if not job_id:
+            continue
+        events = grouped.get(job_id, [])
+        snapshots[job_id] = _build_experiment_snapshot(job, events)
+    return snapshots
+
+
+def _build_dashboard_jobs(
+    snapshots: Mapping[str, schemas.ExperimentProgress]
+) -> list[schemas.DashboardJobSummary]:
+    jobs: list[schemas.DashboardJobSummary] = []
+    for snapshot in snapshots.values():
+        status_map = {
+            "pending": "queued",
+            "running": "running",
+            "completed": "succeeded",
+            "failed": "failed",
+        }
+        jobs.append(
+            schemas.DashboardJobSummary(
+                id=snapshot.id,
+                name=snapshot.job_name,
+                status=status_map.get(snapshot.status, "queued"),
+                updated_at=snapshot.submitted_at or datetime.now(UTC),
+            )
+        )
+    jobs.sort(key=lambda item: item.updated_at, reverse=True)
+    return jobs
 
 
 def _resolve_fusion_configuration(
@@ -194,11 +459,318 @@ def activate_model(
 def list_models(registry=ModelRegistryDependency) -> schemas.ModelRegistryResponse:
     """List registered models and their latest versions."""
 
-    entries = [
-        schemas.ModelSummary.model_validate(model)
-        for model in registry.list_models()
-    ]
+    entries: list[schemas.ModelSummary] = []
+    for model in registry.list_models():
+        summary = schemas.ModelSummary.model_validate(model)
+        if not summary.display_name and summary.name:
+            summary = summary.model_copy(
+                update={"display_name": summary.name.replace("_", " ").title()}
+            )
+        entries.append(summary)
     return schemas.ModelRegistryResponse(models=entries)
+
+
+@router.get(
+    "/experiments/progress",
+    response_model=schemas.ExperimentProgressResponse,
+)
+def list_experiment_progress(
+    settings=SettingsDependency,
+    scheduler=SchedulerDependency,
+    publisher=EventPublisherDependency,
+) -> schemas.ExperimentProgressResponse:
+    """Return aggregated experiment progress history."""
+
+    snapshots = _collect_experiment_progress(scheduler, publisher, settings)
+    experiments = sorted(
+        snapshots.values(),
+        key=lambda item: item.submitted_at or datetime.fromtimestamp(0, tz=UTC),
+        reverse=True,
+    )
+    return schemas.ExperimentProgressResponse(experiments=list(experiments))
+
+
+@router.get("/experiments/events")
+async def stream_experiment_events(
+    settings=SettingsDependency,
+    scheduler=SchedulerDependency,
+    publisher=EventPublisherDependency,
+):
+    """Stream experiment progress updates as server sent events."""
+
+    async def event_source():
+        index = 0
+        channel = settings.progress_channel
+        try:
+            while True:
+                events = tuple(publisher.iter_events(channel))
+                while index < len(events):
+                    event = events[index]
+                    index += 1
+                    job_id = event.payload.get("job_id")
+                    if not isinstance(job_id, str) or not job_id:
+                        continue
+                    snapshots = _collect_experiment_progress(scheduler, publisher, settings)
+                    snapshot = snapshots.get(job_id)
+                    if snapshot is None:
+                        continue
+                    data = snapshot.model_dump(mode="json", by_alias=True)
+                    yield f"data: {json.dumps(data)}\n\n"
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:  # pragma: no cover - cancellation triggered by client disconnect
+            return
+
+    return StreamingResponse(event_source(), media_type="text/event-stream")
+
+
+@router.get(
+    "/fusion/defaults",
+    response_model=schemas.FusionDefaultsResponse,
+)
+def get_fusion_defaults(settings=SettingsDependency) -> schemas.FusionDefaultsResponse:
+    """Return fusion defaults and synthetic controls for the UI."""
+
+    fusion_defaults = settings.integration.fusion
+    horizon = "24h"
+    window = f"{settings.data.default_interval} × 4"
+    lookback = f"{settings.data.sequence_length} rows"
+    defaults = schemas.FusionDefaultsSummary(
+        horizon=horizon,
+        lookback=lookback,
+        fusion_strategy=fusion_defaults.strategy.value,
+        window=window,
+    )
+    synthetic = schemas.SyntheticControlSettings(
+        max_rows=settings.data.sequence_length * 2,
+        noise_level=0.05,
+        seasonal_resample="1d",
+    )
+    return schemas.FusionDefaultsResponse(defaults=defaults, synthetic=synthetic)
+
+
+@router.get(
+    "/resources/templates",
+    response_model=schemas.ResourceTemplateListResponse,
+)
+def list_resource_templates(settings=SettingsDependency) -> schemas.ResourceTemplateListResponse:
+    """Return placeholder resource templates for job configuration."""
+
+    templates = [
+        schemas.ResourceTemplate(
+            id="standard-gpu",
+            name="Standard GPU",
+            description="Single GPU worker with balanced CPU and memory resources.",
+            resources=schemas.TemplateResources(cpu=8, memory_gb=32, gpu=1),
+        ),
+        schemas.ResourceTemplate(
+            id="high-memory",
+            name="High memory",
+            description="CPU optimised template suited for feature engineering stages.",
+            resources=schemas.TemplateResources(cpu=12, memory_gb=64, gpu=None),
+        ),
+        schemas.ResourceTemplate(
+            id="accelerated",
+            name="Accelerated",
+            description="Dual GPU configuration for large batch inference experiments.",
+            resources=schemas.TemplateResources(cpu=16, memory_gb=128, gpu=2),
+        ),
+    ]
+    templates.sort(key=lambda entry: entry.id != settings.default_resource_template)
+    return schemas.ResourceTemplateListResponse(templates=templates)
+
+
+@router.get(
+    "/datasets/splits",
+    response_model=schemas.CachedDatasetSplitResponse,
+)
+def list_cached_splits(settings=SettingsDependency) -> schemas.CachedDatasetSplitResponse:
+    """Return cached dataset splits known to the service."""
+
+    _ensure_default_dataset(settings)
+    splits = sorted(
+        _DATASET_SPLITS.values(),
+        key=lambda entry: entry.created_at,
+        reverse=True,
+    )
+    return schemas.CachedDatasetSplitResponse(
+        splits=list(splits),
+        synthetic_enabled=_SYNTHETIC_DATASET_ENABLED,
+    )
+
+
+@router.get(
+    "/datasets/splits/{split_id}/features",
+    response_model=schemas.FeaturePreviewResponse,
+)
+def get_split_features(split_id: str, settings=SettingsDependency) -> schemas.FeaturePreviewResponse:
+    """Return placeholder feature statistics for a cached split."""
+
+    _ensure_default_dataset(settings)
+    statistics = _FEATURE_PREVIEWS.get(split_id)
+    if statistics is None:
+        summary = _DATASET_SPLITS.get(split_id)
+        if summary is None:
+            summary = schemas.CachedDatasetSplit(
+                id=split_id,
+                symbol=settings.data.default_symbol,
+                lookback_window="256 rows",
+                created_at=datetime.now(UTC),
+                rows=settings.data.sequence_length,
+                feature_count=max(8, settings.data.sequence_length // 4),
+            )
+            _DATASET_SPLITS.setdefault(split_id, summary)
+        statistics = _generate_feature_statistics(summary.rows)
+        _FEATURE_PREVIEWS[split_id] = statistics
+    warnings: list[str] = []
+    if not statistics:
+        warnings.append("No features available for the selected split.")
+    return schemas.FeaturePreviewResponse(statistics=list(statistics), warnings=warnings)
+
+
+@router.post("/datasets/synthetic")
+def toggle_synthetic(payload: schemas.SyntheticToggleRequest) -> Mapping[str, bool]:
+    """Toggle synthetic dataset generation controls."""
+
+    global _SYNTHETIC_DATASET_ENABLED
+    _SYNTHETIC_DATASET_ENABLED = bool(payload.enabled)
+    return {"syntheticEnabled": _SYNTHETIC_DATASET_ENABLED}
+
+
+@router.post(
+    "/datasets/splits",
+    response_model=schemas.CachedDatasetSplit,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_dataset_split(
+    payload: schemas.DatasetSplitCreateRequest,
+    settings=SettingsDependency,
+) -> schemas.CachedDatasetSplit:
+    """Record a cached dataset split generated from local data."""
+
+    _ensure_default_dataset(settings)
+    summary = _register_dataset_split(payload)
+    return summary
+
+
+@router.get(
+    "/metrics/structured",
+    response_model=schemas.StructuredMetricsResponse,
+)
+def get_structured_metrics(
+    settings=SettingsDependency,
+    publisher=EventPublisherDependency,
+) -> schemas.StructuredMetricsResponse:
+    """Return structured observability metrics for dashboard visualisations."""
+
+    durations: dict[str, list[schemas.MetricPoint]] = defaultdict(list)
+    failures: dict[str, list[schemas.MetricPoint]] = defaultdict(list)
+    artifacts: list[schemas.ArtifactSummary] = []
+
+    for event in publisher.iter_events(settings.result_channel):
+        payload = event.payload
+        job_type = _normalise_job_type(payload.get("job_type"))
+        timestamp = _parse_timestamp(
+            payload.get("timestamp")
+            or payload.get("completed_at")
+            or payload.get("accepted_at")
+        ) or datetime.now(UTC)
+        result = payload.get("result")
+        if isinstance(result, Mapping):
+            duration = result.get("duration_seconds") or result.get("duration")
+            if isinstance(duration, (int, float)):
+                durations[job_type].append(
+                    schemas.MetricPoint(timestamp=timestamp, value=float(duration))
+                )
+            artefact_entries = result.get("artifacts") or result.get("artefacts")
+            if isinstance(artefact_entries, Iterable):
+                for entry in artefact_entries:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    name = entry.get("name") or entry.get("id")
+                    path = entry.get("path") or entry.get("uri")
+                    size = entry.get("size")
+                    if isinstance(name, str) and isinstance(path, str):
+                        artifacts.append(
+                            schemas.ArtifactSummary(
+                                name=name,
+                                path=path,
+                                size=int(size) if isinstance(size, (int, float)) else None,
+                            )
+                        )
+        status_value = str(payload.get("status", "")).lower()
+        if status_value in {"failed", "error"}:
+            failures[job_type].append(
+                schemas.MetricPoint(timestamp=timestamp, value=1.0)
+            )
+
+    duration_series = [
+        schemas.TrendSeries(label=f"{job_type.title()} jobs", points=points)
+        for job_type, points in durations.items()
+    ]
+    failure_series = [
+        schemas.TrendSeries(label=f"{job_type.title()} jobs", points=points)
+        for job_type, points in failures.items()
+    ]
+    if not artifacts:
+        artifact_root = Path(settings.artifact_base_path)
+        artifacts = [
+            schemas.ArtifactSummary(
+                name="Model checkpoint",
+                path=str(artifact_root / "trend" / "latest.ckpt"),
+            )
+        ]
+
+    return schemas.StructuredMetricsResponse(
+        durations=duration_series,
+        failures=failure_series,
+        artifacts=artifacts,
+    )
+
+
+@router.get("/jobs", response_model=schemas.DashboardJobListResponse)
+def list_jobs(
+    settings=SettingsDependency,
+    scheduler=SchedulerDependency,
+    publisher=EventPublisherDependency,
+) -> schemas.DashboardJobListResponse:
+    """Return lightweight job summaries for the overview dashboard."""
+
+    snapshots = _collect_experiment_progress(scheduler, publisher, settings)
+    jobs = _build_dashboard_jobs(snapshots)
+    return schemas.DashboardJobListResponse(jobs=jobs)
+
+
+@router.get("/registry", response_model=schemas.RegistryOverviewResponse)
+def list_registry_entries(
+    registry=ModelRegistryDependency,
+) -> schemas.RegistryOverviewResponse:
+    """Return placeholder registry entries for the dashboard overview."""
+
+    entries: list[schemas.RegistryEntrySummary] = []
+    for model in registry.list_models():
+        summary = schemas.ModelSummary.model_validate(model)
+        if summary.latest_version:
+            entries.append(
+                schemas.RegistryEntrySummary(
+                    id=f"{summary.name}:{summary.latest_version}",
+                    name=summary.display_name or summary.name,
+                    version=str(summary.latest_version),
+                    owner="model-ops",
+                    status="active",
+                )
+            )
+    if not entries:
+        entries.append(
+            schemas.RegistryEntrySummary(
+                id="trend-probability:v0",
+                name="Trend Probability",
+                version="0",
+                owner="model-ops",
+                status="beta",
+            )
+        )
+    entries.sort(key=lambda entry: entry.name)
+    return schemas.RegistryOverviewResponse(registry=entries)
 
 
 def _parse_timestamp(value: object) -> Optional[datetime]:
