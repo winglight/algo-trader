@@ -17,3 +17,8 @@ predictive:
     confidence_threshold: 0.6
     enable_news_features: false
     news_model_version: null
+
+# Orders event bridge publishes to ``orders.status`` and ``orders.fill`` by
+# default so deployments line up with the external Orders service redis schema.
+# Override ``STRATEGY_ORDERS_STATUS_CHANNEL`` / ``STRATEGY_ORDERS_FILL_CHANNEL``
+# in the environment only when the upstream channels use different names.

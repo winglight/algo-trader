@@ -61,6 +61,19 @@ class ModelMetadata(BaseModel):
     metrics: Mapping[str, float] = Field(default_factory=dict)
 
 
+class ModelRegistrationRequest(BaseModel):
+    """Request body for registering a model version with the service."""
+
+    version: str = Field(description="Unique identifier for the model version")
+    description: Optional[str] = Field(
+        default=None, description="Optional description of the model version"
+    )
+    metrics: Mapping[str, float] = Field(
+        default_factory=dict,
+        description="Evaluation metrics associated with the model version",
+    )
+
+
 class PredictionItemPayload(BaseModel):
     """Individual prediction request item."""
 
@@ -146,6 +159,30 @@ class NewsOverviewResponse(BaseModel):
     )
 
 
+class NewsSeedItem(BaseModel):
+    """Single news article used when seeding demo content."""
+
+    source: str = Field(description="Name of the ingestion source")
+    title: str = Field(description="Headline for the news article")
+    summary: str = Field(description="Summary describing the article contents")
+    symbols: list[str] = Field(
+        default_factory=list,
+        description="Symbols associated with the article",
+    )
+    sentiment: float = Field(description="Sentiment score between -1 and 1")
+    published_at: datetime = Field(description="Timestamp the article was published")
+
+
+class NewsSeedRequest(BaseModel):
+    """Payload accepted by the demo seeding endpoint."""
+
+    items: list[NewsSeedItem] = Field(default_factory=list)
+    clear_existing: bool = Field(
+        default=False,
+        description="Whether to clear previously stored news before seeding",
+    )
+
+
 __all__ = [
     "NewsQuery",
     "NewsItem",
@@ -153,6 +190,7 @@ __all__ = [
     "TrainJobRequest",
     "TrainJobResponse",
     "ModelMetadata",
+    "ModelRegistrationRequest",
     "PredictionItemPayload",
     "PredictionRequest",
     "PredictionResponse",
@@ -162,4 +200,6 @@ __all__ = [
     "NewsHeadlineSummary",
     "SentimentSignalSummary",
     "NewsOverviewResponse",
+    "NewsSeedItem",
+    "NewsSeedRequest",
 ]
