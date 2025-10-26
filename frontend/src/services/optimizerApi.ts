@@ -45,6 +45,12 @@ export interface OptimizerJobPayload {
   parameter_space?: OptimizerParameterSpacePayload | Record<string, unknown> | null;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
+  processed_combinations?: number | string | null;
+  total_combinations?: number | string | null;
+  eta_seconds?: number | string | null;
+  processedCombinations?: number | string | null;
+  totalCombinations?: number | string | null;
+  etaSeconds?: number | string | null;
 }
 
 export interface OptimizerJobResultPayload {
@@ -75,6 +81,12 @@ export interface OptimizerJobResultResponsePayload {
   status?: string;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
+  processed_combinations?: number | string | null;
+  total_combinations?: number | string | null;
+  eta_seconds?: number | string | null;
+  processedCombinations?: number | string | null;
+  totalCombinations?: number | string | null;
+  etaSeconds?: number | string | null;
 }
 
 export interface OptimizerDomCoveragePayload {
@@ -1141,6 +1153,31 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
   const strategyId = resolveStrategyId(payload.strategy_id, metadata, 'unknown-strategy');
   const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
+  const progressMeta =
+    metadata['_progress'] && typeof metadata['_progress'] === 'object'
+      ? (metadata['_progress'] as Record<string, unknown>)
+      : null;
+  const lastProgressMeta =
+    metadata['_last_progress'] && typeof metadata['_last_progress'] === 'object'
+      ? (metadata['_last_progress'] as Record<string, unknown>)
+      : null;
+  const processedCombinations =
+    toNullableNumber(payload.processed_combinations ?? payload.processedCombinations) ??
+    toNullableNumber(progressMeta?.['processed_combinations'] ?? progressMeta?.['processed']) ??
+    toNullableNumber(
+      lastProgressMeta?.['processed_combinations'] ?? lastProgressMeta?.['processed']
+    ) ??
+    null;
+  const totalCombinations =
+    toNullableNumber(payload.total_combinations ?? payload.totalCombinations) ??
+    toNullableNumber(progressMeta?.['total_combinations'] ?? progressMeta?.['total']) ??
+    toNullableNumber(lastProgressMeta?.['total_combinations'] ?? lastProgressMeta?.['total']) ??
+    null;
+  const etaSeconds =
+    toNullableNumber(payload.eta_seconds ?? payload.etaSeconds) ??
+    toNullableNumber(progressMeta?.['eta_seconds'] ?? progressMeta?.['etaSeconds']) ??
+    toNullableNumber(lastProgressMeta?.['eta_seconds'] ?? lastProgressMeta?.['etaSeconds']) ??
+    null;
   return {
     id: jobId,
     legacyJobId,
@@ -1154,7 +1191,10 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
     metadata,
     parameterSpace,
     result,
-    error: payload.error ?? null
+    error: payload.error ?? null,
+    processedCombinations,
+    totalCombinations,
+    etaSeconds
   };
 };
 
