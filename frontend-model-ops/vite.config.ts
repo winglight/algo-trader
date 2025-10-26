@@ -16,7 +16,13 @@ export default defineConfig({
   },
   server: {
     port: 5181,
-    host: '0.0.0.0'
+    host: '0.0.0.0',
+    proxy: {
+      '/ai-model-ops': {
+        target: 'http://localhost:8000',
+        changeOrigin: true
+      }
+    }
   },
   test: {
     environment: 'jsdom',
