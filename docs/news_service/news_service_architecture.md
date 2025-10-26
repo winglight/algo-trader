@@ -11,12 +11,12 @@ This document outlines the architecture of the news service, focusing on ingesti
 5. **Event notifications** – After persistence, change events are published to subscribers (strategy engine, alerting service) through dedicated channels.
 
 ```mermaid
-digraph ingestion_flow {
-  rankdir=LR;
-  Publishers -> Normalizer -> "Enrichment Workers" -> "In-memory Repository";
-  "In-memory Repository" -> "Redis Cache";
-  "In-memory Repository" -> "Downstream Subscribers";
-}
+flowchart LR
+    A[Publishers] --> B[Normalizer]
+    B --> C[Enrichment Workers]
+    C --> D[In-memory Repository]
+    D --> E[Redis Cache]
+    D --> F[Downstream Subscribers]
 ```
 
 ### Publisher Interfaces
@@ -51,11 +51,12 @@ The repository is a transient layer for low-latency reads and rapid writes:
 4. **Feedback loop** – Collects performance metrics via Prometheus, used to retrain or fine-tune models.
 
 ```mermaid
-digraph inference {
-  rankdir=LR;
-  "In-memory Repository" -> "Feature Builder" -> "Model Serving" -> "Scoring" -> "Repository Updates";
-  "Scoring" -> "Metrics Collector";
-}
+flowchart LR
+    A[In-memory Repository] --> B[Feature Builder]
+    B --> C[Model Serving]
+    C --> D[Scoring]
+    D --> E[Repository Updates]
+    D --> F[Metrics Collector]
 ```
 
 ## API Routers
