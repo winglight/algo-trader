@@ -16,6 +16,8 @@ __all__ = [
     "JobStatusResponse",
     "ModelVersionSummary",
     "ModelVersionListResponse",
+    "ModelSummary",
+    "ModelRegistryResponse",
     "ActivateModelRequest",
     "NewsModelRegistrationRequest",
     "NewsModelRegistrationResponse",
@@ -150,6 +152,27 @@ class ModelVersionListResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     versions: Sequence[ModelVersionSummary] = Field(default_factory=list)
+
+
+class ModelSummary(BaseModel):
+    """Summary describing a registered model."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str
+    display_name: str | None = Field(default=None, alias="displayName")
+    latest_version: str | None = Field(default=None, alias="latestVersion")
+    latest_version_metadata: ModelVersionSummary | None = Field(
+        default=None, alias="latestVersionMetadata"
+    )
+
+
+class ModelRegistryResponse(BaseModel):
+    """Response returned when listing registered models."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    models: Sequence[ModelSummary] = Field(default_factory=list)
 
 
 class ActivateModelRequest(BaseModel):
@@ -417,6 +440,10 @@ class ModelOpsServiceClient:
     async def get_job(self, job_id: str) -> JobStatusResponse:
         response = await self._request("GET", f"/ai-model-ops/jobs/{job_id}")
         return JobStatusResponse.model_validate(response)
+
+    async def list_models(self) -> ModelRegistryResponse:
+        response = await self._request("GET", "/ai-model-ops/models")
+        return ModelRegistryResponse.model_validate(response)
 
     async def list_model_versions(
         self, model_name: str

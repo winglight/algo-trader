@@ -20,6 +20,7 @@ from ..ai_model_ops import (
     ModelOpsServiceResponseError,
     ModelOpsServiceUnavailable,
     ModelVersionListResponse,
+    ModelRegistryResponse,
     FusionProviderRegistrationRequest,
     FusionProviderRegistrationResponse,
     FusionProviderListResponse,
@@ -296,6 +297,38 @@ async def create_optimize_job_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> JobAcceptedResponse:
     return await create_optimize_job(payload, request, user)
+
+
+@router.get(
+    "/models",
+    response_model=ModelRegistryResponse,
+    summary="List registered models",
+)
+async def list_models(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ModelRegistryResponse:
+    client = _get_client(request)
+    try:
+        return await client.list_models()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get(
+    "/models",
+    response_model=ModelRegistryResponse,
+    include_in_schema=False,
+)
+async def list_models_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ModelRegistryResponse:
+    return await list_models(request, user)
 
 
 @router.get(
