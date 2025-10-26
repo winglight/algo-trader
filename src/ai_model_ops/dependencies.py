@@ -172,9 +172,16 @@ class InMemoryModelRegistry:
                     "job_id": latest_entry.get("job_id"),
                     "metadata": dict(metadata),
                 }
+            metadata = latest_entry.get("metadata") if latest_entry else {}
+            display_name = None
+            if isinstance(metadata, Mapping):
+                display_name = metadata.get("display_name") or metadata.get("name")
+            if not display_name:
+                display_name = model_name.replace("_", " ").title()
             models.append(
                 {
                     "name": model_name,
+                    "display_name": display_name,
                     "latest_version": latest_entry["version"] if latest_entry else None,
                     "latest_version_metadata": latest_entry,
                 }
