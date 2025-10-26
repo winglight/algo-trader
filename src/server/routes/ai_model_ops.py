@@ -158,6 +158,12 @@ class DatasetSplitGenerationRequest(BaseModel):
     split: DatasetSplit = DatasetSplit.TRAIN
 
 
+class SyntheticDatasetToggleRequest(BaseModel):
+    """Request payload for toggling synthetic dataset generation."""
+
+    enabled: bool
+
+
 def _get_client(request: Request) -> ModelOpsServiceClient:
     client = getattr(request.app.state, "ai_model_ops_client", None)
     if client is None:
@@ -739,6 +745,27 @@ async def list_cached_datasets(
     return DatasetCacheListResponse(splits=tuple(entries))
 
 
+@router.post(
+    "/datasets/synthetic",
+    response_model=bool,
+    summary="Enable or disable synthetic dataset generation",
+)
+async def toggle_synthetic_dataset(
+    payload: SyntheticDatasetToggleRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> bool:
+    client = _get_client(request)
+    try:
+        return await client.toggle_synthetic_dataset(payload.enabled)
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
 @router.get(
     "/datasets/splits",
     response_model=DatasetSplitListResponse,
@@ -748,6 +775,16 @@ async def list_dataset_splits(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> DatasetSplitListResponse:
+    client = _get_client(request)
+    try:
+        synthetic_enabled = await client.get_synthetic_dataset_enabled()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
     manager = _get_dataset_manager(request)
     cache_path = Path(manager.cache_path)
     splits: list[CachedDatasetSplit] = []
@@ -789,7 +826,9 @@ async def list_dataset_splits(
                 )
             )
 
-    return DatasetSplitListResponse(splits=tuple(splits), synthetic_enabled=False)
+    return DatasetSplitListResponse(
+        splits=tuple(splits), synthetic_enabled=synthetic_enabled
+    )
 
 
 @router.get(

@@ -494,6 +494,18 @@ class ModelOpsServiceClient:
         response = await self._request("GET", "/ai-model-ops/news-models")
         return NewsModelListResponse.model_validate(response)
 
+    async def get_synthetic_dataset_enabled(self) -> bool:
+        response = await self._request("GET", "/ai-model-ops/datasets/synthetic")
+        return self._coerce_synthetic_enabled(response)
+
+    async def toggle_synthetic_dataset(self, enabled: bool) -> bool:
+        response = await self._request(
+            "POST",
+            "/ai-model-ops/datasets/synthetic",
+            json={"enabled": enabled},
+        )
+        return self._coerce_synthetic_enabled(response)
+
     async def activate_news_model(self, version: str) -> None:
         await self._request(
             "POST",
@@ -575,6 +587,19 @@ class ModelOpsServiceClient:
                 response.status_code,
                 "AI Model Ops service returned invalid JSON",
             ) from exc
+
+    @staticmethod
+    def _coerce_synthetic_enabled(response: Any) -> bool:
+        if isinstance(response, Mapping):
+            for key in ("syntheticEnabled", "enabled"):
+                if key in response:
+                    value = response[key]
+                    return bool(value)
+        if isinstance(response, bool):
+            return response
+        raise ModelOpsServiceResponseError(
+            200, "AI Model Ops service returned an unexpected synthetic dataset response"
+        )
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:
