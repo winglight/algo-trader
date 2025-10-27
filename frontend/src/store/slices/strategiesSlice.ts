@@ -7,6 +7,7 @@ import type {
   StrategyPerformanceSnapshot,
   StrategyTemplateItem,
   StrategyDetailSummary,
+  StrategyRiskLogsSnapshot,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyCandlesSnapshot,
@@ -30,6 +31,7 @@ import {
   loadStrategyRuntime,
   updateStrategySummarySettings,
   loadStrategyRiskSettings,
+  loadStrategyRiskLogs,
   saveStrategyRiskSettings,
   loadStrategyCandles,
   updateStrategyParameters,
@@ -93,6 +95,9 @@ interface StrategiesState {
   risk: Record<string, StrategyRiskSettings | null>;
   riskStatus: Record<string, RequestStatus>;
   riskError: Record<string, string | undefined>;
+  riskLogs: Record<string, StrategyRiskLogsSnapshot | null>;
+  riskLogsStatus: Record<string, RequestStatus>;
+  riskLogsError: Record<string, string | undefined>;
   summaryStatus: Record<string, RequestStatus>;
   summaryError: Record<string, string | undefined>;
   riskSaveStatus: Record<string, RequestStatus>;
@@ -173,6 +178,9 @@ const initialState: StrategiesState = {
   risk: {},
   riskStatus: {},
   riskError: {},
+  riskLogs: {},
+  riskLogsStatus: {},
+  riskLogsError: {},
   summaryStatus: {},
   summaryError: {},
   riskSaveStatus: {},
@@ -246,6 +254,9 @@ const strategiesSlice = createSlice({
       delete state.risk[action.payload];
       delete state.riskStatus[action.payload];
       delete state.riskError[action.payload];
+      delete state.riskLogs[action.payload];
+      delete state.riskLogsStatus[action.payload];
+      delete state.riskLogsError[action.payload];
       delete state.summaryStatus[action.payload];
       delete state.summaryError[action.payload];
       delete state.riskSaveStatus[action.payload];
@@ -516,6 +527,22 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.riskStatus[id] = 'failed';
         state.riskError[id] = action.error.message;
+      })
+      .addCase(loadStrategyRiskLogs.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.riskLogsStatus[id] = 'loading';
+        state.riskLogsError[id] = undefined;
+      })
+      .addCase(loadStrategyRiskLogs.fulfilled, (state, action) => {
+        const { id, logs } = action.payload;
+        state.riskLogs[id] = logs;
+        state.riskLogsStatus[id] = 'succeeded';
+        state.riskLogsError[id] = undefined;
+      })
+      .addCase(loadStrategyRiskLogs.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.riskLogsStatus[id] = 'failed';
+        state.riskLogsError[id] = action.error.message;
       })
       .addCase(saveStrategyRiskSettings.pending, (state, action) => {
         const id = action.meta.arg.strategyId;

@@ -40,10 +40,12 @@ import {
   saveStrategyRiskSettings,
   loadStrategyCandles,
   loadStrategyPerformance,
-  updateStrategyParameters
+  updateStrategyParameters,
+  loadStrategyRiskLogs
 } from '@store/thunks/strategies';
 import type {
   StrategyDetailSummary,
+  StrategyRiskLogsSnapshot,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyItem
@@ -129,6 +131,33 @@ const riskSnapshot: StrategyRiskSettings = {
   notifyOnBreach: true,
   createdAt: '2024-05-01T00:00:00Z',
   updatedAt: '2024-05-01T00:05:10Z'
+};
+
+const riskLogsSnapshot: StrategyRiskLogsSnapshot = {
+  strategyId: canonicalId,
+  page: 1,
+  pageSize: 5,
+  total: 2,
+  hasNext: false,
+  generatedAt: '2024-05-01T09:30:00Z',
+  entries: [
+    {
+      timestamp: '2024-05-01T09:25:00Z',
+      level: 'WARNING',
+      action: 'protective_stop',
+      status: 'triggered',
+      message: 'Protective stop triggered',
+      context: { event: 'strategy.protective_stop.triggered' }
+    },
+    {
+      timestamp: '2024-05-01T09:10:00Z',
+      level: 'INFO',
+      action: 'order_block',
+      status: 'blocked',
+      message: 'Order blocked by guard',
+      context: { event: 'strategy.order.blocked', reason: 'position_limit' }
+    }
+  ]
 };
 
 const refreshedRuntime: StrategyRuntimeDetail = {
@@ -593,3 +622,41 @@ assertDeepEqual(
 );
 
 console.log('strategiesSlice async detail flows tests passed');
+
+const riskLogsLoadState = reducer(
+  realtimeCandles,
+  loadStrategyRiskLogs.pending('req-logs', { strategyId: canonicalId })
+);
+assert(
+  getStatus(riskLogsLoadState.riskLogsStatus, canonicalId) === 'loading',
+  'risk logs status should be loading after dispatch'
+);
+
+const riskLogsSuccessState = reducer(
+  riskLogsLoadState,
+  loadStrategyRiskLogs.fulfilled({ id: canonicalId, logs: riskLogsSnapshot }, 'req-logs', {
+    strategyId: canonicalId
+  })
+);
+assert(
+  getStatus(riskLogsSuccessState.riskLogsStatus, canonicalId) === 'succeeded',
+  'risk logs status should succeed after fulfillment'
+);
+assertDeepEqual(
+  riskLogsSuccessState.riskLogs[canonicalId],
+  riskLogsSnapshot,
+  'risk logs snapshot should store successful payload'
+);
+
+const riskLogsFailureState = reducer(
+  riskLogsLoadState,
+  loadStrategyRiskLogs.rejected(new Error('logs failed'), 'req-logs', { strategyId: canonicalId })
+);
+assert(
+  getStatus(riskLogsFailureState.riskLogsStatus, canonicalId) === 'failed',
+  'risk logs status should fail on rejection'
+);
+assert(
+  riskLogsFailureState.riskLogsError[canonicalId] === 'logs failed',
+  'risk logs error should capture rejection reason'
+);

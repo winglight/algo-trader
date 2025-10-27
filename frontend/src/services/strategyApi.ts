@@ -10,6 +10,8 @@ import type {
   StrategyScheduleWindow,
   StrategyTemplateItem,
   StrategyDetailSummary,
+  StrategyRiskLogEntry,
+  StrategyRiskLogsSnapshot,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyRuntimeSnapshotData,
@@ -287,6 +289,25 @@ export interface StrategyRiskSettingsPayload {
   updated_at?: string | null;
 }
 
+export interface StrategyRiskLogEntryPayload {
+  timestamp?: string | null;
+  level?: string | null;
+  action?: string | null;
+  status?: string | null;
+  message?: unknown;
+  context?: Record<string, unknown> | null;
+}
+
+export interface StrategyRiskLogsResponsePayload {
+  strategy_id?: number | string | null;
+  page?: number | string | null;
+  page_size?: number | string | null;
+  total?: number | string | null;
+  has_next?: boolean | null;
+  generated_at?: string | null;
+  entries?: StrategyRiskLogEntryPayload[] | null;
+}
+
 export interface StrategyDetailResponsePayload {
   strategy?: Record<string, unknown> | null;
   config?: StrategyConfigResponsePayload | null;
@@ -373,6 +394,13 @@ export interface StrategyStopParams {
 
 export interface StrategyDeleteParams {
   strategyId: number | string;
+}
+
+export interface StrategyRiskLogsParams {
+  strategyId: string;
+  page?: number;
+  pageSize?: number;
+  limit?: number;
 }
 
 export class StrategyApiError extends Error {
@@ -1658,6 +1686,70 @@ const mapRiskSettingsRecord = (
   };
 };
 
+const mapRiskLogContext = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  return Object.keys(record).reduce<Record<string, unknown>>((accumulator, key) => {
+    if (!key) {
+      return accumulator;
+    }
+    accumulator[key] = record[key];
+    return accumulator;
+  }, {});
+};
+
+const mapRiskLogEntry = (payload: StrategyRiskLogEntryPayload): StrategyRiskLogEntry => {
+  const levelRaw = typeof payload.level === 'string' ? payload.level.trim() : null;
+  const actionRaw = typeof payload.action === 'string' ? payload.action.trim() : null;
+  const statusRaw = typeof payload.status === 'string' ? payload.status.trim() : null;
+  const messageRaw = payload.message;
+  let message: string;
+  if (typeof messageRaw === 'string') {
+    message = messageRaw;
+  } else if (messageRaw === null || messageRaw === undefined) {
+    message = '';
+  } else {
+    try {
+      message = JSON.stringify(messageRaw);
+    } catch (error) {
+      message = String(messageRaw);
+    }
+  }
+  return {
+    timestamp: typeof payload.timestamp === 'string' ? payload.timestamp : null,
+    level: levelRaw ? levelRaw.toUpperCase() : null,
+    action: actionRaw && actionRaw.length ? actionRaw : null,
+    status: statusRaw && statusRaw.length ? statusRaw.toLowerCase() : null,
+    message,
+    context: mapRiskLogContext(payload.context ?? null),
+  };
+};
+
+const mapRiskLogsSnapshot = (
+  strategyId: string,
+  payload: StrategyRiskLogsResponsePayload
+): StrategyRiskLogsSnapshot => {
+  const entriesPayload = Array.isArray(payload.entries) ? payload.entries : [];
+  const entries = entriesPayload.map((entry) => mapRiskLogEntry(entry));
+  const page = toNumber(payload.page) ?? 1;
+  const pageSize = toNumber(payload.page_size) ?? entries.length;
+  const total = toNumber(payload.total) ?? entries.length;
+  const hasNext = toBoolean(payload.has_next, false);
+  const generatedAt =
+    typeof payload.generated_at === 'string' ? payload.generated_at : new Date().toISOString();
+  return {
+    strategyId,
+    page,
+    pageSize,
+    total,
+    hasNext,
+    generatedAt,
+    entries,
+  };
+};
+
 export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem => {
   const schedule = toStrategySchedule(payload);
   const parameters = Array.isArray(payload.parameters)
@@ -2005,6 +2097,26 @@ export const fetchStrategyRiskSettingsDetail = async (
   strategyId: string
 ): Promise<StrategyRiskSettingsResponse> => {
   return requestJson<StrategyRiskSettingsResponse>(`/strategy/${strategyId}/risk-settings`, token);
+};
+
+export const fetchStrategyRiskLogs = async (
+  token: string,
+  params: StrategyRiskLogsParams
+): Promise<StrategyRiskLogsResponsePayload> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  if (params.page !== undefined) {
+    searchParams.set('page', String(params.page));
+  }
+  if (params.pageSize !== undefined) {
+    searchParams.set('page_size', String(params.pageSize));
+  }
+  if (params.limit !== undefined) {
+    searchParams.set('limit', String(params.limit));
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/risk-logs${query ? `?${query}` : ''}`;
+  return requestJson<StrategyRiskLogsResponsePayload>(endpoint, token);
 };
 
 export const postStrategySummaryUpdate = async (
@@ -2546,6 +2658,16 @@ export const getStrategyRiskSettings = async (
 ): Promise<StrategyRiskSettings> => {
   const payload = await fetchStrategyRiskSettingsDetail(token, strategyId);
   return mapRiskSettingsRecord(strategyId, payload.risk_settings ?? null);
+};
+
+export const getStrategyRiskLogs = async (
+  token: string,
+  params: StrategyRiskLogsParams
+): Promise<StrategyRiskLogsSnapshot> => {
+  const response = await fetchStrategyRiskLogs(token, params);
+  const fallbackId = ensureStrategyId(params.strategyId);
+  const strategyKey = ensureStrategyId(response.strategy_id ?? fallbackId);
+  return mapRiskLogsSnapshot(strategyKey, response);
 };
 
 export const saveStrategyRiskSettingsRequest = async (

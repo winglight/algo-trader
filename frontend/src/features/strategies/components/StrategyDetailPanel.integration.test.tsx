@@ -27,7 +27,8 @@ import {
   loadScannerSelections,
   submitScannerOverrides,
   loadStrategyDetail,
-  loadStrategyPerformance
+  loadStrategyPerformance,
+  loadStrategyRiskLogs
 } from '@store/thunks/strategies';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
@@ -140,6 +141,7 @@ const dependenciesFactory = () => {
   let scannerOverrideSubmitCount = 0;
   let scannerChildrenInvocation = 0;
   let scannerSelectionInvocation = 0;
+  let riskLogsLoadCount = 0;
 
   function dispatchThunkLifecycle<Payload>(params: {
     pendingType: string;
@@ -249,6 +251,8 @@ const dependenciesFactory = () => {
         if (Array.isArray(sections) && sections.includes('orders')) {
           ordersPendingCount += 1;
         }
+      } else if (type === loadStrategyRiskLogs.pending.type) {
+        riskLogsLoadCount += 1;
       }
     }
 
@@ -281,6 +285,38 @@ const dependenciesFactory = () => {
       has_next: false
     },
     updated_at: '2024-05-01T00:00:00Z'
+  };
+  const riskLogsResponse = {
+    strategy_id: strategyId,
+    page: 1,
+    page_size: 5,
+    total: 2,
+    has_next: false,
+    generated_at: '2024-05-01T09:30:00Z',
+    entries: [
+      {
+        timestamp: '2024-05-01T09:25:00Z',
+        level: 'warning',
+        action: 'protective_stop',
+        status: 'triggered',
+        message: 'Protective stop triggered after loss threshold breach',
+        context: {
+          event: 'strategy.protective_stop.triggered',
+          payload: { order_id: 'order-guard-1', risk_status: 'triggered' }
+        }
+      },
+      {
+        timestamp: '2024-05-01T09:10:00Z',
+        level: 'info',
+        action: 'order_block',
+        status: 'blocked',
+        message: 'Order blocked: max position reached',
+        context: {
+          event: 'strategy.order.blocked',
+          reason: 'position_limit'
+        }
+      }
+    ]
   };
   const baseScannerMetadata = {
     streaming: false,
@@ -580,6 +616,12 @@ const dependenciesFactory = () => {
         headers: { 'Content-Type': 'application/json' }
       });
     }
+    if (target.pathname === `/strategy/${strategyId}/risk-logs`) {
+      return new Response(JSON.stringify(riskLogsResponse), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
     return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
 
@@ -609,6 +651,25 @@ const dependenciesFactory = () => {
 
     assert(renderResult !== null, 'Strategy detail panel should render successfully');
     const panel = renderResult!;
+    await act(async () => {
+      fireEvent.click(panel.getByRole('button', { name: 'Summary' }));
+    });
+    await waitFor(() => {
+      panel.getByText('Scanner 调度');
+    });
+    await act(async () => {
+      fireEvent.click(panel.getByRole('button', { name: 'Risk Control Settings' }));
+    });
+    await waitFor(() => {
+      panel.getByText('Risk Activity Logs');
+    });
+    panel.getByText('Protective stop triggered after loss threshold breach');
+    panel.getByText('Order blocked: max position reached');
+    const riskLogState = (store.getState() as RootState).strategies.riskLogs[strategyId];
+    assert(
+      riskLogState?.entries?.length === riskLogsResponse.entries.length,
+      'Risk log snapshot should contain fetched entries'
+    );
     await act(async () => {
       fireEvent.click(panel.getByRole('button', { name: 'Summary' }));
     });
@@ -751,6 +812,10 @@ const dependenciesFactory = () => {
     const state = store.getState() as RootState;
     const snapshot = state.strategies.performance[strategyId]?.day ?? null;
     assert(snapshot !== null, 'Orders snapshot should be saved after fetching data');
+    assert(
+      riskLogsLoadCount >= 1,
+      'Risk tab should dispatch loadStrategyRiskLogs when opened'
+    );
     assert(
       ordersPendingCount === 1,
       'Orders tab should dispatch loadStrategyPerformance exactly once while idle'

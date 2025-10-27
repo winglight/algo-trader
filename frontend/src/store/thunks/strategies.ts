@@ -8,6 +8,7 @@ import type {
   StrategyScheduleWindow,
   StrategyTemplateItem,
   StrategyDetailSummary,
+  StrategyRiskLogsSnapshot,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyCandlesSnapshot,
@@ -38,6 +39,7 @@ import {
   getStrategyRuntimeSnapshot,
   updateStrategySummary,
   getStrategyRiskSettings,
+  getStrategyRiskLogs,
   saveStrategyRiskSettingsRequest,
   type StrategyRuntimeParams,
   type StrategySummaryUpdateParams,
@@ -48,6 +50,7 @@ import {
   type StrategyParameterUpdateParams,
   deleteStrategyRequest,
   type StrategyDeleteParams,
+  type StrategyRiskLogsParams,
   getScannerChildrenSnapshot,
   getScannerSummarySnapshot,
   syncScannerChildrenRequest
@@ -189,6 +192,19 @@ export const loadStrategyRiskSettings = createAsyncThunk<
   }
   const risk = await getStrategyRiskSettings(token, strategyId);
   return { id: strategyId, risk };
+});
+
+export const loadStrategyRiskLogs = createAsyncThunk<
+  { id: string; logs: StrategyRiskLogsSnapshot },
+  StrategyRiskLogsParams,
+  { state: RootState }
+>('strategies/loadRiskLogs', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载风险日志');
+  }
+  const logs = await getStrategyRiskLogs(token, params);
+  return { id: logs.strategyId, logs };
 });
 
 export const saveStrategyRiskSettings = createAsyncThunk<

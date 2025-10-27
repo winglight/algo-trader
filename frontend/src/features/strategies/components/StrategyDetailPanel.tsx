@@ -9,6 +9,7 @@ import type {
   StrategyPerformanceSection,
   StrategyDetailSummary,
   StrategyParameterConfig,
+  StrategyRiskLogsSnapshot,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyPerformancePoint,
@@ -27,6 +28,7 @@ import {
   loadStrategyRuntime,
   updateStrategySummarySettings,
   loadStrategyRiskSettings,
+  loadStrategyRiskLogs,
   saveStrategyRiskSettings,
   loadStrategyCandles,
   updateStrategyParameters
@@ -1252,6 +1254,7 @@ function StrategyDetailPanel({
   const pendingOrdersPageRef = useRef<number | null>(null);
   const resubscribeStrategyIdRef = useRef<string | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
+  const [loadedRiskLogs, setLoadedRiskLogs] = useState<boolean>(false);
   const [loadedSections, setLoadedSections] = useState<
     Partial<Record<StrategyPerformanceSection, boolean>>
   >({});
@@ -1300,6 +1303,15 @@ function StrategyDetailPanel({
   );
   const riskError = useAppSelector((state) =>
     strategy?.id ? state.strategies.riskError[strategy.id] : undefined
+  );
+  const riskLogsSnapshot: StrategyRiskLogsSnapshot | null = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskLogs[strategy.id] ?? null : null
+  );
+  const riskLogsStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskLogsStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const riskLogsError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskLogsError[strategy.id] : undefined
   );
   const summaryStatus = useAppSelector((state) =>
     strategy?.id ? state.strategies.summaryStatus[strategy.id] ?? 'idle' : 'idle'
@@ -1908,6 +1920,18 @@ function StrategyDetailPanel({
         setLoadedRisk(false);
       });
   }, [dispatch, strategy?.id, activeTab, loadedRisk]);
+
+  useEffect(() => {
+    if (!strategy?.id || activeTab !== 'risk' || loadedRiskLogs) {
+      return;
+    }
+    setLoadedRiskLogs(true);
+    void dispatch(loadStrategyRiskLogs({ strategyId: strategy.id, limit: 20 }))
+      .unwrap()
+      .catch(() => {
+        setLoadedRiskLogs(false);
+      });
+  }, [dispatch, strategy?.id, activeTab, loadedRiskLogs]);
 
   useEffect(() => {
     if (!performancePage || ordersSectionLoading) {
@@ -3624,6 +3648,69 @@ function StrategyDetailPanel({
               )}
             >
               {riskMessage}
+            </div>
+            <div className={styles.sectionCard}>
+              <div className={styles.sectionHeader}>Risk Activity Logs</div>
+              {riskLogsStatus === 'loading' ? (
+                <div className={styles.formHint}>风险日志加载中...</div>
+              ) : null}
+              {riskLogsStatus === 'failed' ? (
+                <div className={clsx(styles.statusMessage, styles.statusError)}>
+                  {riskLogsError ?? '加载风险日志失败'}
+                </div>
+              ) : null}
+              {riskLogsSnapshot?.entries?.length ? (
+                <ul className={styles.riskLogList}>
+                  {riskLogsSnapshot.entries.map((entry, index) => {
+                    const timestampLabel = entry.timestamp
+                      ? new Date(entry.timestamp).toLocaleString('zh-CN', { hour12: false })
+                      : '—';
+                    const levelLabel = entry.level ?? null;
+                    const statusLabel = entry.status ? entry.status.toUpperCase() : null;
+                    const actionLabel = entry.action ?? null;
+                    const contextEntries = entry.context
+                      ? Object.entries(entry.context).filter(([, value]) => value !== undefined && value !== null)
+                      : [];
+                    return (
+                      <li key={`${entry.timestamp ?? 'none'}-${index}`} className={styles.riskLogItem}>
+                        <div className={styles.riskLogMeta}>
+                          <span className={styles.riskLogTimestamp}>{timestampLabel}</span>
+                          {levelLabel ? (
+                            <span className={styles.riskLogBadge}>{levelLabel}</span>
+                          ) : null}
+                          {statusLabel ? (
+                            <span className={clsx(styles.riskLogBadge, styles.riskLogStatusBadge)}>
+                              {statusLabel}
+                            </span>
+                          ) : null}
+                          {actionLabel ? (
+                            <span className={styles.riskLogAction}>{actionLabel}</span>
+                          ) : null}
+                        </div>
+                        <div className={styles.riskLogMessage}>{entry.message || '—'}</div>
+                        {contextEntries.length ? (
+                          <dl className={styles.riskLogContext}>
+                            {contextEntries.map(([key, value]) => {
+                              const text =
+                                typeof value === 'string'
+                                  ? value
+                                  : JSON.stringify(value, null, 2);
+                              return (
+                                <div key={`${key}-${index}`} className={styles.riskLogContextRow}>
+                                  <dt className={styles.riskLogContextKey}>{key}</dt>
+                                  <dd className={styles.riskLogContextValue}>{text}</dd>
+                                </div>
+                              );
+                            })}
+                          </dl>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : riskLogsStatus === 'loading' ? null : (
+                <div className={styles.formHint}>暂无风险日志。</div>
+              )}
             </div>
           </div>
         ) : null}

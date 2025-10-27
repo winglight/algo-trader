@@ -914,6 +914,89 @@
   color: #f87171;
 }
 
+.riskLogList {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.riskLogItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.riskLogMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+.riskLogTimestamp {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.riskLogBadge {
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+}
+
+.riskLogStatusBadge {
+  background: rgba(244, 114, 182, 0.18);
+  color: #be185d;
+}
+
+.riskLogAction {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.riskLogMessage {
+  font-size: 0.9rem;
+  color: var(--color-text-secondary);
+}
+
+.riskLogContext {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.riskLogContextRow {
+  display: contents;
+}
+
+.riskLogContextKey {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  margin: 0;
+}
+
+.riskLogContextValue {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  margin: 0;
+  word-break: break-word;
+}
+
 .toggleRow {
   display: flex;
   align-items: center;
