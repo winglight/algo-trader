@@ -878,6 +878,10 @@ class OrdersEventBridge:
                 strategy_field.get("name") or strategy_field.get("slug")
             )
         elif strategy_field is not None:
+            candidate = normalize_strategy_identifier(strategy_field)
+            if isinstance(candidate, int):
+                identifier = candidate
+                record_identifier = candidate
             strategy_name = strategy_name or _normalise_key(strategy_field)
         normalized_name = (
             normalize_strategy_identifier(strategy_name) if strategy_name is not None else None
