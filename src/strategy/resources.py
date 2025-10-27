@@ -410,10 +410,12 @@ class ProtectiveStopHandler:
         risk_manager: StrategyRiskManager,
         orders_client: AsyncOrdersClient,
         *,
+        metadata_provider: Callable[[StrategyIdentifier], Mapping[str, Any]] | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._risk_manager = risk_manager
         self._orders_client = orders_client
+        self._metadata_provider = metadata_provider
         self._logger = logger or LOGGER.getChild("ProtectiveStopHandler")
 
     async def trigger_stop(
@@ -446,6 +448,7 @@ class ProtectiveStopHandler:
             rule_id="protective_stop",
             notes=f"auto_stop:{reason}",
         )
+        self._apply_contract_metadata(strategy_id, symbol, submission)
 
         self._logger.warning(
             "Triggering protective stop for %s on %s (side=%s, qty=%.4f, reason=%s)",
@@ -470,6 +473,71 @@ class ProtectiveStopHandler:
             self._logger.exception(
                 "Protective stop order submission failed for %s", strategy_id
             )
+
+    def _contract_metadata(
+        self, strategy_id: StrategyIdentifier, symbol: str
+    ) -> Mapping[str, str]:
+        metadata: dict[str, str] = {}
+        provider = self._metadata_provider
+        if provider is not None:
+            try:
+                provided = provider(str(strategy_id))
+            except Exception:  # pragma: no cover - defensive guard
+                self._logger.exception(
+                    "Failed to fetch metadata for protective stop on %s", strategy_id
+                )
+            else:
+                if isinstance(provided, Mapping):
+                    for key, value in provided.items():
+                        if value is None:
+                            continue
+                        metadata[str(key)] = str(value)
+        resolved = _resolve_future_contract_metadata(symbol, metadata)
+        if resolved:
+            for key, value in resolved.items():
+                if value is None:
+                    continue
+                metadata[str(key)] = str(value)
+        return metadata
+
+    def _apply_contract_metadata(
+        self, strategy_id: StrategyIdentifier, symbol: str, submission: OrderSubmissionRequest
+    ) -> None:
+        metadata = self._contract_metadata(strategy_id, symbol)
+        if not metadata:
+            return
+
+        exchange = _metadata_value(metadata, "exchange")
+        if exchange:
+            submission.exchange = exchange
+
+        currency = _metadata_value(metadata, "currency")
+        if currency:
+            submission.currency = currency
+
+        sec_type = _metadata_value(metadata, "sec_type", "sectype", "secType")
+        if sec_type:
+            submission.sec_type = sec_type
+
+        trading_class = _metadata_value(metadata, "trading_class", "tradingClass")
+        if trading_class:
+            submission.trading_class = trading_class
+
+        local_symbol = _metadata_value(metadata, "local_symbol", "localSymbol")
+        if local_symbol:
+            submission.local_symbol = local_symbol
+
+        multiplier = _metadata_value(metadata, "multiplier")
+        if multiplier:
+            submission.multiplier = multiplier
+
+        expiry = (
+            _metadata_value(metadata, "lastTradeDateOrContractMonth")
+            or _metadata_value(metadata, "contractMonth")
+            or _metadata_value(metadata, "expiry")
+        )
+        if expiry:
+            submission.last_trade_date = expiry
 
 
 class StrategyMarketDataCoordinator:
@@ -1184,7 +1252,9 @@ class StrategyServiceResources:
             and self.orders_client is not None
         ):
             self.stop_handler = ProtectiveStopHandler(
-                self.risk_manager, self.orders_client
+                self.risk_manager,
+                self.orders_client,
+                metadata_provider=self._strategy_metadata_payload,
             )
         if self.risk_manager is not None and self.stop_handler is not None:
             self.risk_manager.set_stop_handler(self.stop_handler)
