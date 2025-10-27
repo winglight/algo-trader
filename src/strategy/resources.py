@@ -439,6 +439,9 @@ class ProtectiveStopHandler:
 
         side = OrderSide.SELL if net_position > 0 else OrderSide.BUY
         quantity = abs(net_position)
+        normalized_strategy_id = (
+            normalize_strategy_identifier(strategy_id) or str(strategy_id)
+        )
         submission = OrderSubmissionRequest(
             symbol=symbol,
             side=side,
@@ -459,19 +462,51 @@ class ProtectiveStopHandler:
             reason,
             extra={
                 "event": "strategy.protective_stop.triggered",
-                "strategy_id": strategy_id,
-                "symbol": symbol,
-                "side": side.value,
-                "quantity": quantity,
-                "reason": reason,
+                "payload": {
+                    "strategy_id": normalized_strategy_id,
+                    "symbol": symbol,
+                    "side": side.value,
+                    "quantity": quantity,
+                    "reason": reason,
+                },
             },
         )
 
         try:
-            await self._orders_client.submit_order(submission)
-        except Exception:  # pragma: no cover - downstream failure path
+            response = await self._orders_client.submit_order(submission)
+        except Exception as exc:  # pragma: no cover - downstream failure path
             self._logger.exception(
-                "Protective stop order submission failed for %s", strategy_id
+                "Protective stop order submission failed for %s", strategy_id,
+                extra={
+                    "event": "strategy.protective_stop.failed",
+                    "payload": {
+                        "strategy_id": normalized_strategy_id,
+                        "symbol": symbol,
+                        "side": side.value,
+                        "quantity": quantity,
+                        "reason": reason,
+                        "error": str(exc),
+                        "exception_type": type(exc).__name__,
+                    },
+                },
+            )
+        else:
+            response_payload = (
+                dict(response) if isinstance(response, Mapping) else response
+            )
+            self._logger.info(
+                "Protective stop order submitted for %s", strategy_id,
+                extra={
+                    "event": "strategy.protective_stop.completed",
+                    "payload": {
+                        "strategy_id": normalized_strategy_id,
+                        "symbol": symbol,
+                        "side": side.value,
+                        "quantity": quantity,
+                        "reason": reason,
+                        "response": response_payload,
+                    },
+                },
             )
 
     def _contract_metadata(
