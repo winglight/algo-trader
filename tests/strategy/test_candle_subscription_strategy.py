@@ -57,6 +57,7 @@ class FakeEventBus:
     def __init__(self) -> None:
         self.callbacks: Dict[str, Callable[[EventEnvelope], Any]] = {}
         self.counter = 0
+        self.emissions: List[tuple[str, Mapping[str, Any], str]] = []
 
     def subscribe(
         self, pattern: str, callback: Callable[[EventEnvelope], Any]
@@ -71,6 +72,7 @@ class FakeEventBus:
 
     def emit(self, topic: str, payload: Mapping[str, Any], *, symbol: str) -> None:
         envelope = EventEnvelope(topic=topic, symbol=symbol, payload=dict(payload), ts_ns=1)
+        self.emissions.append((topic, dict(payload), symbol))
         for callback in list(self.callbacks.values()):
             callback(envelope)
 
@@ -201,6 +203,8 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         )
         await asyncio.sleep(0)
 
+        assert manager.event_bus.emissions
+        assert manager.event_bus.emissions[-1][0] == f"market.bar.{strategy.interval}"
         assert strategy.observed
         assert events
         dispatched = events[-1]
