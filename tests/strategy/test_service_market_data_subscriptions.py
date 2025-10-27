@@ -37,9 +37,12 @@ class RecordingBootstrapper:
                 dict[str, float | None],
                 frozenset[str],
                 dict[str, str],
+                dict[str, str],
             ]
         ] = []
-        self.released: list[tuple[str, str, str | None, frozenset[str]]] = []
+        self.released: list[
+            tuple[str, str, str | None, frozenset[str], dict[str, str]]
+        ] = []
         self._ids: dict[tuple[str, str | None], str] = {}
 
     async def ensure_subscription(
@@ -51,6 +54,7 @@ class RecordingBootstrapper:
         *,
         streams,
         metadata=None,
+        channels=None,
     ) -> SubscriptionEnsureResult:
         stream_set = frozenset(streams)
         payload = (
@@ -60,6 +64,7 @@ class RecordingBootstrapper:
             dict(throttles),
             stream_set,
             dict(metadata or {}),
+            dict(channels or {}),
         )
         self.ensured.append(payload)
         subscription_id = f"{symbol}:{timeframe or 'none'}"
@@ -79,9 +84,12 @@ class RecordingBootstrapper:
         *,
         streams=None,
         throttles=None,
+        channels=None,
     ) -> SubscriptionReleaseResult:
         stream_set = frozenset(streams or [])
-        self.released.append((owner_id, symbol, timeframe, stream_set))
+        self.released.append(
+            (owner_id, symbol, timeframe, stream_set, dict(channels or {}))
+        )
         subscription_id = self._ids.get((symbol, timeframe)) or f"{symbol}:{timeframe or 'none'}"
         return SubscriptionReleaseResult(
             success=True,
@@ -132,13 +140,13 @@ async def test_strategy_resources_coordinate_market_data(
 
     assert await resources.seed_market_data_subscriptions() is True
     assert helper.ensured, "expected market data subscription to be seeded"
-    owner_id, symbol, timeframe, throttles, streams, metadata = helper.ensured[-1]
+    owner_id, symbol, timeframe, throttles, streams, metadata, channels = helper.ensured[-1]
     assert owner_id == "strategy-service"
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
     assert any(
-        entry[-1].get("strategy_origin") == "external" for entry in helper.ensured
+        entry[-2].get("strategy_origin") == "external" for entry in helper.ensured
     ), "expected at least one external strategy ensure"
 
     ensure_count = len(helper.ensured)
@@ -152,6 +160,7 @@ async def test_strategy_resources_coordinate_market_data(
         "ES",
         "bar_1m",
         frozenset({"bar"}),
+        {},
     )
 
     await runner._dispatch_stopped(beta)
@@ -160,6 +169,7 @@ async def test_strategy_resources_coordinate_market_data(
         "ES",
         "bar_1m",
         frozenset(),
+        {},
     )
 
 
@@ -193,7 +203,7 @@ async def test_create_runner_attaches_unified_market_data_handlers(
     await runner._dispatch_started(gamma)
 
     assert helper.ensured, "expected market data subscription to be ensured on start"
-    owner_id, symbol, timeframe, _, streams, _ = helper.ensured[-1]
+    owner_id, symbol, timeframe, _, streams, _, channels = helper.ensured[-1]
     assert owner_id == "strategy-service"
     assert symbol == "ES"
     assert timeframe == "bar_1m"
@@ -230,10 +240,11 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
     assert ensured is True
     assert helper.ensured, "expected futures subscription to be requested"
 
-    _, symbol, timeframe, _, streams, payload = helper.ensured[-1]
+    _, symbol, timeframe, _, streams, payload, channels = helper.ensured[-1]
     assert symbol == "ES"
     assert timeframe == "bar_1s"
     assert streams == frozenset({"bar"})
+    assert channels == {}
     assert payload.get("sec_type") == "FUT"
     assert payload.get("exchange") == "CME"
     assert payload.get("tradingClass") == "ES"
@@ -293,10 +304,11 @@ async def test_candle_strategy_requests_bar_stream(
     await runner._dispatch_started(candle)
 
     assert helper.ensured, "expected candle strategy to request market data"
-    _, symbol, timeframe, _, streams, _ = helper.ensured[-1]
+    _, symbol, timeframe, _, streams, _, channels = helper.ensured[-1]
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
+    assert channels.get("bar") == "market.bar.1m"
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -328,10 +340,11 @@ async def test_dom_strategy_requests_dom_stream(
     await runner._dispatch_started(dom_strategy)
 
     assert helper.ensured, "expected dom strategy to request market data"
-    _, symbol, timeframe, _, streams, _ = helper.ensured[-1]
+    _, symbol, timeframe, _, streams, _, channels = helper.ensured[-1]
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"dom"})
+    assert channels.get("dom") == "market.dom"
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -374,10 +387,13 @@ async def test_mixed_strategies_downgrade_streams_on_stop(
     await runner._dispatch_started(dom_strategy)
 
     assert len(helper.ensured) >= 2
-    _, _, _, _, candle_streams, _ = helper.ensured[-2]
-    _, _, _, _, union_streams, _ = helper.ensured[-1]
+    _, _, _, _, candle_streams, _, candle_channels = helper.ensured[-2]
+    _, _, _, _, union_streams, _, union_channels = helper.ensured[-1]
     assert candle_streams == frozenset({"bar"})
     assert union_streams == frozenset({"bar", "dom"})
+    assert candle_channels.get("bar") == "market.bar.1m"
+    assert union_channels.get("bar") == "market.bar.1m"
+    assert union_channels.get("dom") == "market.dom"
 
     await runner._dispatch_stopped(candle)
     assert helper.released[-1] == (
@@ -385,6 +401,7 @@ async def test_mixed_strategies_downgrade_streams_on_stop(
         "ES",
         "bar_1m",
         frozenset({"dom"}),
+        {"dom": "market.dom"},
     )
 
     await runner._dispatch_stopped(dom_strategy)
@@ -393,6 +410,7 @@ async def test_mixed_strategies_downgrade_streams_on_stop(
         "ES",
         "bar_1m",
         frozenset(),
+        {},
     )
 
 
@@ -423,6 +441,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
                     dict[str, float | None],
                     frozenset[str],
                     dict[str, str],
+                    dict[str, str],
                 ]
             ] = []
 
@@ -435,6 +454,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
             *,
             streams,
             metadata=None,
+            channels=None,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append(
                 (
@@ -444,6 +464,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
                     dict(throttles),
                     frozenset(streams),
                     dict(metadata or {}),
+                    dict(channels or {}),
                 )
             )
             return SubscriptionEnsureResult(
@@ -461,6 +482,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
             *,
             streams=None,
             throttles=None,
+            channels=None,
         ) -> SubscriptionReleaseResult:
             return SubscriptionReleaseResult(
                 success=True,
@@ -527,10 +549,19 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
     assert ensured is True
 
     assert bootstrapper.ensure_calls, "expected ensure_subscription to be invoked"
-    owner_id, symbol, timeframe, throttles, streams, metadata = bootstrapper.ensure_calls[0]
+    (
+        owner_id,
+        symbol,
+        timeframe,
+        throttles,
+        streams,
+        metadata,
+        channels,
+    ) = bootstrapper.ensure_calls[0]
     assert owner_id == "strategy-service"
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
     assert "dom" in throttles and "bar" in throttles
     assert metadata.get("source") == "strategy-service"
+    assert channels == {}

@@ -107,6 +107,35 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
 
 
 @pytest.mark.anyio
+async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
+    client = StubMarketDataClient(
+        start_behaviour=[
+            MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created")
+        ],
+        stop_behaviour=[],
+    )
+    bootstrapper = MarketDataSubscriptionBootstrapper(
+        "http://example.com",
+        client=client,
+        retry_policy=RetryPolicy(max_attempts=1, initial_delay=0.0, backoff_multiplier=1.0),
+    )
+
+    result = await bootstrapper.ensure_subscription(
+        "owner",
+        "ES",
+        "bar_1m",
+        {},
+        streams={"bar"},
+        channels={"bar": "market.bar.1m"},
+    )
+
+    assert result.success
+    payload = client.last_start_payloads[-1]
+    assert payload["enable_bars"] is True
+    assert payload["bar_channel"] == "market.bar.1m"
+
+
+@pytest.mark.anyio
 async def test_bootstrapper_retries_start_subscription_on_request_error() -> None:
     def raise_request_error():
         connect_exc = httpx.ConnectError("connection reset")
