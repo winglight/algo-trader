@@ -308,7 +308,7 @@ async def test_candle_strategy_requests_bar_stream(
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
-    assert channels.get("bar") == "market.bar.1m"
+    assert channels.get("bar") == "market.bar.1m-ES"
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -344,7 +344,7 @@ async def test_dom_strategy_requests_dom_stream(
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"dom"})
-    assert channels.get("dom") == "market.dom"
+    assert channels.get("dom") == "market.dom-ES"
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -391,9 +391,9 @@ async def test_mixed_strategies_downgrade_streams_on_stop(
     _, _, _, _, union_streams, _, union_channels = helper.ensured[-1]
     assert candle_streams == frozenset({"bar"})
     assert union_streams == frozenset({"bar", "dom"})
-    assert candle_channels.get("bar") == "market.bar.1m"
-    assert union_channels.get("bar") == "market.bar.1m"
-    assert union_channels.get("dom") == "market.dom"
+    assert candle_channels.get("bar") == "market.bar.1m-ES"
+    assert union_channels.get("bar") == "market.bar.1m-ES"
+    assert union_channels.get("dom") == "market.dom-ES"
 
     await runner._dispatch_stopped(candle)
     assert helper.released[-1] == (
@@ -401,7 +401,7 @@ async def test_mixed_strategies_downgrade_streams_on_stop(
         "ES",
         "bar_1m",
         frozenset({"dom"}),
-        {"dom": "market.dom"},
+        {"dom": "market.dom-ES"},
     )
 
     await runner._dispatch_stopped(dom_strategy)

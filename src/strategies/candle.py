@@ -524,6 +524,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return f"{prefix}{name}"
 
     # ------------------------------------------------------------------
+    def _resolve_bar_channel(self) -> str:
+        interval = (self.interval or "").strip().lower()
+        base_channel = (self.data_layer_channel or "").strip()
+        if not base_channel:
+            base_channel = "market.bar"
+        if interval:
+            base_channel = f"{base_channel.rstrip('.')}.{interval}"
+        prefix = (self.redis_channel_prefix or "").strip()
+        channel = f"{prefix}{base_channel}" if prefix else base_channel
+        if any(token in channel for token in ("*", "?")):
+            return channel
+        identifier = (self.symbol or "").strip().upper()
+        if identifier:
+            if channel.upper().endswith(f"-{identifier}"):
+                return channel
+            if channel.endswith("-"):
+                return f"{channel}{identifier}"
+            return f"{channel}-{identifier}"
+        if channel.endswith("-"):
+            return f"{channel}*"
+        return f"{channel}-*"
+
+    # ------------------------------------------------------------------
     def _resolve_unified_event_channel(self) -> str:
         base_channel = (self.data_layer_channel or "market.bar") or "market.bar"
         channel = self._resolve_channel(base_channel).rstrip(".")
@@ -721,8 +744,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
                 return
         self._data_layer_manager = manager
+        channel = self._resolve_bar_channel()
         request = DataSubscriptionRequest(
-            channel=self.data_layer_channel,
+            channel=channel,
             symbol=self.symbol,
             interval=self.interval,
             options={"interval": self.interval},
