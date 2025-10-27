@@ -16,6 +16,18 @@ export interface RuntimeLogEntry {
   details: RuntimeLogDetailEntry[];
 }
 
+export interface RuntimeOrderExecutionEntry {
+  id: string;
+  symbol: string | null;
+  side: string | null;
+  quantity: string | null;
+  status: string | null;
+  timestamp: string | null;
+  submittedAt: string | null;
+  filledAt: string | null;
+  message: string;
+}
+
 export interface DomRuntimeMetricsViewModel {
   isReceivingData: boolean | null;
   receivingReason: string | null;
@@ -52,6 +64,7 @@ export interface KlineRuntimePhaseViewModel {
   statusTone: RuntimeLogTone;
   metrics: RuntimeMetricItem[];
   logs: RuntimeLogEntry[];
+  orderExecutions: RuntimeOrderExecutionEntry[];
 }
 
 export interface KlineRuntimeMetricsViewModel {
@@ -219,6 +232,42 @@ const parseDomTimestamp = (value: unknown): string | null => {
   return null;
 };
 
+const formatDetailValue = (value: unknown): string | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return value.toString();
+    }
+    return value.toString();
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((item) => formatDetailValue(item))
+      .filter((item): item is string => Boolean(item));
+    return parts.length ? parts.join(', ') : null;
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '[object]';
+    }
+  }
+  return String(value);
+};
+
 const parseLogDetails = (value: unknown): RuntimeLogDetailEntry[] => {
   if (!value) {
     return [];
@@ -231,18 +280,18 @@ const parseLogDetails = (value: unknown): RuntimeLogDetailEntry[] => {
       }
       if (Array.isArray(entry) && entry.length >= 2) {
         const [key, detailValue] = entry;
-        const detail = toStringOrNull(detailValue) ?? '—';
+        const detail = formatDetailValue(detailValue) ?? '—';
         details.push({ key: toStringOrNull(key) ?? 'detail', value: detail });
         continue;
       }
       if (typeof entry === 'object') {
         const record = entry as Record<string, unknown>;
         for (const [key, detailValue] of Object.entries(record)) {
-          details.push({ key, value: toStringOrNull(detailValue) ?? '—' });
+          details.push({ key, value: formatDetailValue(detailValue) ?? '—' });
         }
         continue;
       }
-      const fallback = toStringOrNull(entry);
+      const fallback = formatDetailValue(entry);
       if (fallback) {
         details.push({ key: 'detail', value: fallback });
       }
@@ -252,10 +301,10 @@ const parseLogDetails = (value: unknown): RuntimeLogDetailEntry[] => {
   if (typeof value === 'object') {
     return Object.entries(value as Record<string, unknown>).map(([key, detailValue]) => ({
       key,
-      value: toStringOrNull(detailValue) ?? '—'
+      value: formatDetailValue(detailValue) ?? '—'
     }));
   }
-  const fallback = toStringOrNull(value);
+  const fallback = formatDetailValue(value);
   return fallback ? [{ key: 'detail', value: fallback }] : [];
 };
 
@@ -291,8 +340,15 @@ const parseLogTimestampValue = (value: unknown): number | null => {
   return null;
 };
 
-const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
-  const entries: { entry: RuntimeLogEntry; timestampValue: number | null; order: number }[] = [];
+interface ParsedRuntimeLogEntry {
+  entry: RuntimeLogEntry;
+  raw: Record<string, unknown>;
+  timestampValue: number | null;
+  order: number;
+}
+
+const parseLogEntries = (...sources: unknown[]): ParsedRuntimeLogEntry[] => {
+  const entries: ParsedRuntimeLogEntry[] = [];
   let order = 0;
   for (const source of sources) {
     if (!Array.isArray(source)) {
@@ -319,6 +375,7 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
           message,
           details
         },
+        raw: record,
         timestampValue,
         order
       });
@@ -326,20 +383,81 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
     }
   }
 
-  return entries
-    .sort((left, right) => {
-      if (left.timestampValue !== null && right.timestampValue !== null) {
-        if (right.timestampValue !== left.timestampValue) {
-          return right.timestampValue - left.timestampValue;
-        }
-      } else if (left.timestampValue !== null) {
-        return -1;
-      } else if (right.timestampValue !== null) {
-        return 1;
+  entries.sort((left, right) => {
+    if (left.timestampValue !== null && right.timestampValue !== null) {
+      if (right.timestampValue !== left.timestampValue) {
+        return right.timestampValue - left.timestampValue;
       }
-      return right.order - left.order;
-    })
-    .map((item) => item.entry);
+    } else if (left.timestampValue !== null) {
+      return -1;
+    } else if (right.timestampValue !== null) {
+      return 1;
+    }
+    return right.order - left.order;
+  });
+
+  return entries;
+};
+
+const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] =>
+  parseLogEntries(...sources).map((item) => item.entry);
+
+const gatherFieldValues = (
+  sources: Array<Record<string, unknown> | null | undefined>,
+  keys: string[]
+): unknown[] => {
+  const values: unknown[] = [];
+  for (const key of keys) {
+    for (const source of sources) {
+      if (!source) {
+        continue;
+      }
+      if (key in source) {
+        values.push(source[key]);
+      }
+    }
+  }
+  return values;
+};
+
+const normalizeOrderText = (value: string | null): string | null => {
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  return trimmed.replace(/[_\s]+/g, ' ').toUpperCase();
+};
+
+const formatOrderQuantity = (...values: unknown[]): string | null => {
+  for (const value of values) {
+    const numeric = toNumberOrNull(value);
+    if (numeric !== null) {
+      return numeric.toLocaleString('en-US', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 6
+      });
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+  }
+  return null;
+};
+
+const pickTimestampString = (...values: unknown[]): string | null => {
+  for (const value of values) {
+    const formatted = parseLogTimestamp(value);
+    if (formatted) {
+      return formatted;
+    }
+  }
+  return null;
 };
 
 const normalizePhaseKey = (value: string): string => value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
@@ -778,7 +896,7 @@ const collectPhaseLogs = (record: Record<string, unknown> | null): RuntimeLogEnt
   if (!record) {
     return [];
   }
-  const logs = parseDataFeedLogs(
+  const logs = parseLogEntries(
     record.logs,
     record.log_entries,
     record.logHistory,
@@ -786,7 +904,137 @@ const collectPhaseLogs = (record: Record<string, unknown> | null): RuntimeLogEnt
     record.events,
     record.entries
   );
-  return logs.slice(0, 20);
+  return logs.slice(0, 20).map((item) => item.entry);
+};
+
+const collectOrderExecutions = (
+  record: Record<string, unknown> | null
+): RuntimeOrderExecutionEntry[] => {
+  if (!record) {
+    return [];
+  }
+
+  const parsedLogs = parseLogEntries(
+    record.logs,
+    record.log_entries,
+    record.logHistory,
+    record.history,
+    record.events,
+    record.entries,
+    record.orders
+  );
+
+  const executions: RuntimeOrderExecutionEntry[] = [];
+
+  for (const parsed of parsedLogs) {
+    const { raw, entry } = parsed;
+    const detailsSource = isPlainObject(raw.details) ? (raw.details as Record<string, unknown>) : null;
+    const orderSource = detailsSource && isPlainObject(detailsSource.order)
+      ? (detailsSource.order as Record<string, unknown>)
+      : null;
+    const executionSource = detailsSource && isPlainObject(detailsSource.execution)
+      ? (detailsSource.execution as Record<string, unknown>)
+      : null;
+    const payloadSource = detailsSource && isPlainObject(detailsSource.payload)
+      ? (detailsSource.payload as Record<string, unknown>)
+      : null;
+    const contextSource = detailsSource && isPlainObject(detailsSource.context)
+      ? (detailsSource.context as Record<string, unknown>)
+      : null;
+    const dataSource = detailsSource && isPlainObject(detailsSource.data)
+      ? (detailsSource.data as Record<string, unknown>)
+      : null;
+
+    const sources = [
+      orderSource,
+      executionSource,
+      payloadSource,
+      dataSource,
+      contextSource,
+      detailsSource,
+      raw
+    ].filter((candidate): candidate is Record<string, unknown> => Boolean(candidate));
+
+    const orderId = pickString(
+      ...gatherFieldValues(sources, ['order_id', 'orderId', 'client_order_id', 'cl_ord_id', 'id'])
+    );
+    const symbol = pickString(
+      ...gatherFieldValues(sources, ['symbol', 'ticker', 'instrument', 'contract', 'asset', 'pair'])
+    );
+    const side = pickString(
+      ...gatherFieldValues(sources, ['side', 'order_side', 'direction', 'action', 'position'])
+    );
+    const quantity = formatOrderQuantity(
+      ...gatherFieldValues(sources, [
+        'quantity',
+        'qty',
+        'order_qty',
+        'size',
+        'order_size',
+        'filled_quantity',
+        'filled_qty',
+        'amount'
+      ])
+    );
+    const status = pickString(
+      ...gatherFieldValues(sources, ['status', 'state', 'order_status', 'result', 'outcome'])
+    );
+    const submittedAt = pickTimestampString(
+      ...gatherFieldValues(sources, [
+        'submitted_at',
+        'created_at',
+        'sent_at',
+        'placed_at',
+        'submittedAt',
+        'createdAt'
+      ])
+    );
+    const filledAt = pickTimestampString(
+      ...gatherFieldValues(sources, [
+        'filled_at',
+        'executed_at',
+        'completed_at',
+        'done_at',
+        'matched_at',
+        'filledAt',
+        'executedAt'
+      ])
+    );
+    const timestamp =
+      entry.timestamp ??
+      submittedAt ??
+      filledAt ??
+      pickTimestampString(
+        raw['timestamp'],
+        raw['time'],
+        raw['updated_at'],
+        raw['updatedAt'],
+        raw['created_at'],
+        raw['createdAt']
+      );
+
+    const normalizedSide = normalizeOrderText(side);
+    const normalizedStatus = normalizeOrderText(status);
+    const normalizedSymbol = symbol ? symbol.trim().toUpperCase() : null;
+
+    if (!normalizedSide && !normalizedStatus && !normalizedSymbol && !quantity) {
+      continue;
+    }
+
+    executions.push({
+      id: orderId ?? entry.id,
+      symbol: normalizedSymbol,
+      side: normalizedSide,
+      quantity: quantity,
+      status: normalizedStatus,
+      timestamp: timestamp,
+      submittedAt,
+      filledAt,
+      message: entry.message
+    });
+  }
+
+  return executions.slice(0, 10);
 };
 
 const buildKlinePhase = (
@@ -825,6 +1073,7 @@ const buildKlinePhase = (
   const statusTone = determinePhaseTone(status, statusDescriptor);
   const metrics = collectPhaseMetrics(phaseRecord);
   const logs = collectPhaseLogs(record);
+  const orderExecutions = key === 'order_execution' ? collectOrderExecutions(record) : [];
 
   return {
     key,
@@ -833,7 +1082,8 @@ const buildKlinePhase = (
     statusDescriptor,
     statusTone,
     metrics,
-    logs
+    logs,
+    orderExecutions
   };
 };
 

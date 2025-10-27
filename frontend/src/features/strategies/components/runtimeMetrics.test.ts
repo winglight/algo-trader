@@ -272,6 +272,28 @@ const batchPhaseLogs = Array.from({ length: 22 }, (_, index) => ({
   message: `Batch ${index}`
 }));
 
+const orderExecutionLogs = Array.from({ length: 12 }, (_, index) => {
+  const sequence = index + 1;
+  const isoSuffix = String(sequence).padStart(2, '0');
+  return {
+    id: `exec-${sequence}`,
+    level: index % 2 === 0 ? 'info' : 'warning',
+    timestamp: `2024-05-01T00:02:${isoSuffix}Z`,
+    message: index % 2 === 0 ? 'Order awaiting fill' : 'Order retry scheduled',
+    details: {
+      order: {
+        id: `O-${sequence}`,
+        symbol: index % 3 === 0 ? 'ETHUSDT' : 'BTCUSDT',
+        side: index % 2 === 0 ? 'buy' : 'sell',
+        quantity: 0.1 * sequence,
+        status: index % 2 === 0 ? 'filled' : 'pending',
+        submitted_at: `2024-05-01T00:01:${isoSuffix}Z`,
+        filled_at: index % 2 === 0 ? `2024-05-01T00:02:${isoSuffix}Z` : null
+      }
+    }
+  };
+});
+
 const klineRuntimeDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/kline',
   status: { active: true, enabled: true },
@@ -344,15 +366,7 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
           orders_failed: 1
         },
         last_error: null,
-        log_entries: [
-          {
-            id: 'exec-1',
-            level: 'warning',
-            timestamp: '2024-05-01T00:02:00Z',
-            message: 'Order retry scheduled',
-            details: { order_id: 'A1' }
-          }
-        ]
+        log_entries: orderExecutionLogs
       }
     }
   }
@@ -431,6 +445,26 @@ if (executionPhase) {
   const executionLog = executionPhase.logs[0];
   assert(executionLog?.details.length === 1, '执行阶段日志详情应被展开');
   assertEqual(executionLog?.tone, 'warning', '执行阶段日志语气应映射为 warning');
+  assertEqual(
+    executionPhase.orderExecutions.length,
+    10,
+    '订单执行阶段应仅展示最近 10 条订单'
+  );
+  const latestOrder = executionPhase.orderExecutions[0];
+  assertEqual(latestOrder.id, 'O-12', '订单列表应展示最新订单编号');
+  assertEqual(latestOrder.side, 'SELL', '订单方向应转换为大写');
+  assertEqual(latestOrder.symbol, 'BTCUSDT', '订单应保留交易标的');
+  assert(
+    latestOrder.quantity?.includes('1.2') ?? false,
+    '订单数量应保留精度并转换为字符串'
+  );
+  const oldestOrder = executionPhase.orderExecutions[executionPhase.orderExecutions.length - 1];
+  assertEqual(oldestOrder.id, 'O-3', '订单列表应截断最早的执行记录');
+  const filledOrder = executionPhase.orderExecutions.find((order) => order.filledAt !== null);
+  assert(
+    filledOrder?.filledAt ? filledOrder.filledAt.includes('2024') : false,
+    '订单完成时间应格式化为本地化字符串'
+  );
 }
 
 const emptyKlineMetrics = buildKlineRuntimeMetrics(null);

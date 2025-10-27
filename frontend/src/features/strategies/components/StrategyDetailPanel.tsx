@@ -3417,6 +3417,8 @@ function StrategyDetailPanel({
                     {klineRuntimeMetrics.phases.map((phase) => {
                       const toneClassName =
                         RUNTIME_LOG_LEVEL_CLASS[phase.statusTone] ?? styles.runtimeLogLevelInfo;
+                      const isOrderExecutionPhase = phase.key === 'order_execution';
+                      const hasOrderExecutions = isOrderExecutionPhase && phase.orderExecutions.length > 0;
                       return (
                         <section key={phase.key} className={styles.runtimePhaseCard}>
                           <div className={styles.runtimePhaseHeader}>
@@ -3444,7 +3446,71 @@ function StrategyDetailPanel({
                           ) : (
                             <div className={styles.runtimePhaseEmpty}>暂无阶段指标</div>
                           )}
-                          {phase.logs.length ? (
+                          {hasOrderExecutions ? (
+                            <div className={styles.orderExecutionSection}>
+                              <div className={styles.orderExecutionHeader}>
+                                <span>时间</span>
+                                <span>标的</span>
+                                <span>方向</span>
+                                <span>数量</span>
+                                <span>状态</span>
+                              </div>
+                              <ul className={styles.orderExecutionList}>
+                                {phase.orderExecutions.map((order, index) => {
+                                  const orderKey = `${order.id}-${index}`;
+                                  const sideClassName = clsx(
+                                    styles.orderExecutionSideBadge,
+                                    order.side === 'BUY'
+                                      ? styles.orderExecutionSideBuy
+                                      : order.side === 'SELL'
+                                      ? styles.orderExecutionSideSell
+                                      : order.side
+                                      ? styles.orderExecutionSideNeutral
+                                      : styles.orderExecutionSideMuted
+                                  );
+                                  return (
+                                    <li key={orderKey} className={styles.orderExecutionItem}>
+                                      <div className={styles.orderExecutionTimestamp}>
+                                        <span>{order.timestamp ?? '—'}</span>
+                                        {order.submittedAt && order.submittedAt !== order.timestamp ? (
+                                          <span className={styles.orderExecutionSubTimestamp}>
+                                            提交：{order.submittedAt}
+                                          </span>
+                                        ) : null}
+                                        {order.filledAt ? (
+                                          <span className={styles.orderExecutionSubTimestamp}>
+                                            完成：{order.filledAt}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      <div className={styles.orderExecutionSymbolCell}>
+                                        <span className={styles.orderExecutionSymbol}>
+                                          {order.symbol ?? '—'}
+                                        </span>
+                                        <div className={styles.orderExecutionMeta}>
+                                          {order.message ? (
+                                            <span className={styles.orderExecutionMessage}>
+                                              {order.message}
+                                            </span>
+                                          ) : null}
+                                          <span className={styles.orderExecutionId}>ID：{order.id}</span>
+                                        </div>
+                                      </div>
+                                      <div className={styles.orderExecutionSideCell}>
+                                        <span className={sideClassName}>{order.side ?? '—'}</span>
+                                      </div>
+                                      <div className={styles.orderExecutionQuantity}>
+                                        {order.quantity ?? '—'}
+                                      </div>
+                                      <div className={styles.orderExecutionStatus}>
+                                        <span>{order.status ?? '—'}</span>
+                                      </div>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </div>
+                          ) : phase.logs.length ? (
                             <div className={styles.runtimePhaseLogs}>
                               <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
                               <ul className={styles.runtimeLogList}>

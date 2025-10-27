@@ -1439,16 +1439,28 @@ const dependenciesFactory = () => {
           status: 'healthy',
           status_reason: '执行通道正常',
           status_cause_code: 'router/ok',
-          counts: { orders_sent: 2, orders_filled: 2 },
-          log_entries: [
-            {
-              id: 'exec-1',
-              level: 'warning',
-              timestamp: '2024-05-02T00:01:10Z',
-              message: 'Order retry scheduled',
-              details: { order_id: 'K-1' }
-            }
-          ]
+          counts: { orders_sent: 12, orders_filled: 6, orders_failed: 1 },
+          log_entries: Array.from({ length: 12 }, (_, index) => {
+            const sequence = index + 1;
+            const isoSuffix = String(sequence).padStart(2, '0');
+            return {
+              id: `exec-${sequence}`,
+              level: index % 2 === 0 ? 'info' : 'warning',
+              timestamp: `2024-05-02T00:01:${isoSuffix}Z`,
+              message: index % 2 === 0 ? 'Order awaiting fill' : 'Order retry scheduled',
+              details: {
+                order: {
+                  id: `O-${sequence}`,
+                  symbol: index % 3 === 0 ? 'ETHUSDT' : 'BTCUSDT',
+                  side: index % 2 === 0 ? 'buy' : 'sell',
+                  quantity: 0.05 * sequence,
+                  status: index % 2 === 0 ? 'filled' : 'pending',
+                  submitted_at: `2024-05-02T00:00:${isoSuffix}Z`,
+                  filled_at: index % 2 === 0 ? `2024-05-02T00:01:${isoSuffix}Z` : null
+                }
+              }
+            };
+          })
         }
       }
     },
@@ -1475,6 +1487,19 @@ const dependenciesFactory = () => {
     assert(
       normalizedMarkup.includes('Reconnects') && normalizedMarkup.includes('2'),
       `${scenarioLabel}应渲染阶段指标内容`
+    );
+    assert(
+      normalizedMarkup.includes('方向') &&
+        normalizedMarkup.includes('数量') &&
+        normalizedMarkup.includes('状态'),
+      `${scenarioLabel}应展示订单执行表格列标题`
+    );
+    const condensedMarkup = normalizedMarkup.replace(/<!-- -->/g, '');
+    const orderIdMatches = (condensedMarkup.match(/ID：O-\d+/g) ?? []) as string[];
+    assert(condensedMarkup.includes('O-12'), `${scenarioLabel}应包含最新订单编号`);
+    assert(
+      orderIdMatches.length === 10,
+      `${scenarioLabel}应仅展示最近 10 条订单记录`
     );
   };
 

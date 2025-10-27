@@ -777,6 +777,175 @@
   gap: 10px;
 }
 
+.orderExecutionSection {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.orderExecutionHeader,
+.orderExecutionItem {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.2fr) minmax(140px, 1.2fr) minmax(90px, 0.8fr) minmax(120px, 0.9fr)
+    minmax(120px, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.orderExecutionHeader {
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+}
+
+.orderExecutionList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.orderExecutionItem {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+
+.orderExecutionTimestamp {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.orderExecutionSubTimestamp {
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+}
+
+.orderExecutionSymbolCell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.orderExecutionSymbol {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.orderExecutionMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orderExecutionMessage {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  white-space: normal;
+}
+
+.orderExecutionId {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono, 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'Liberation Mono', 'Courier New',
+      monospace);
+}
+
+.orderExecutionSideCell {
+  display: flex;
+  align-items: center;
+}
+
+.orderExecutionSideBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.18);
+  color: rgba(71, 85, 105, 0.92);
+}
+
+.orderExecutionSideBuy {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+}
+
+.orderExecutionSideSell {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+.orderExecutionSideNeutral {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+.orderExecutionSideMuted {
+  background: rgba(148, 163, 184, 0.12);
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.orderExecutionQuantity {
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.orderExecutionStatus {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orderExecutionStatus .orderExecutionSubTimestamp {
+  font-weight: 400;
+}
+
+@media (max-width: 1080px) {
+  .orderExecutionHeader,
+  .orderExecutionItem {
+    grid-template-columns: minmax(160px, 1fr) minmax(140px, 1fr) minmax(80px, 0.8fr);
+    grid-auto-rows: auto;
+  }
+
+  .orderExecutionHeader span:nth-child(4),
+  .orderExecutionHeader span:nth-child(5) {
+    display: none;
+  }
+
+  .orderExecutionItem {
+    row-gap: 8px;
+  }
+
+  .orderExecutionItem > :nth-child(4),
+  .orderExecutionItem > :nth-child(5) {
+    grid-column: span 3;
+  }
+
+  .orderExecutionQuantity,
+  .orderExecutionStatus {
+    justify-self: flex-start;
+  }
+}
+
 .runtimeLogItem {
   background: rgba(255, 255, 255, 0.82);
   border: 1px solid rgba(148, 163, 184, 0.18);
