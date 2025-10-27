@@ -130,6 +130,8 @@ const createStrategyItem = (
   dataSource: partial.dataSource ?? null,
   filePath: partial.filePath ?? null,
   strategyOrigin: partial.strategyOrigin ?? null,
+  isKlineStrategy:
+    typeof partial.isKlineStrategy === 'boolean' ? partial.isKlineStrategy : undefined,
   triggerCount: typeof partial.triggerCount === 'number' ? partial.triggerCount : null,
   lastTriggeredAt: partial.lastTriggeredAt ?? null
 });
@@ -141,7 +143,11 @@ const mergeStrategyItem = (
   if (!existing) {
     return createStrategyItem(changes);
   }
-  return createStrategyItem({ ...existing, ...changes });
+  const sanitizedChanges: Partial<StrategyItem> & { id: string } = { ...changes };
+  if (sanitizedChanges.isKlineStrategy === undefined) {
+    delete sanitizedChanges.isKlineStrategy;
+  }
+  return createStrategyItem({ ...existing, ...sanitizedChanges });
 };
 
 const initialState: StrategiesState = {

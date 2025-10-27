@@ -41,6 +41,9 @@ const statusBadge = (status: StrategyItem['status']) => {
 };
 
 const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | null => {
+  if (typeof strategy.isKlineStrategy === 'boolean') {
+    return strategy.isKlineStrategy ? 'C' : 'D';
+  }
   const candidates: string[] = [];
   if (typeof strategy.templateId === 'string') {
     candidates.push(strategy.templateId);

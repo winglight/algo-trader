@@ -106,6 +106,8 @@ export interface StrategyRecordPayload {
   metrics_updated_at?: string | null;
   primary_symbol?: string | null;
   data_source?: string | null;
+  data_feed_mode?: string | null;
+  is_kline_strategy?: boolean | null;
   strategy_origin?: string | null;
   scanner_profile?: Record<string, unknown> | null;
   scanner_schedule?: Record<string, unknown> | null;
@@ -256,6 +258,8 @@ export interface StrategyConfigResponsePayload {
   selection_limit?: number | string | null;
   primary_symbol?: string | null;
   data_source?: string | null;
+  data_feed_mode?: string | null;
+  is_kline_strategy?: boolean | null;
   trigger_count?: number | null;
   last_triggered_at?: string | null;
   created_at?: string | null;
@@ -553,6 +557,30 @@ const toBooleanOrNull = (value: unknown): boolean | null => {
     }
     if (value === 0) {
       return false;
+    }
+  }
+  return null;
+};
+
+const resolveIsKlineStrategyFlag = (
+  candidate: unknown,
+  dataFeedMode: unknown
+): boolean | null => {
+  const explicit = toBooleanOrNull(candidate);
+  if (explicit !== null) {
+    return explicit;
+  }
+  if (typeof dataFeedMode === 'string') {
+    const normalized = dataFeedMode.trim().toLowerCase();
+    if (normalized) {
+      const klineKeywords = ['kline', 'candle', 'candles', 'bar', 'bars', 'ohlc'];
+      if (klineKeywords.some((keyword) => normalized.includes(keyword))) {
+        return true;
+      }
+      const domKeywords = ['dom', 'depth', 'orderbook', 'order_book'];
+      if (domKeywords.some((keyword) => normalized.includes(keyword))) {
+        return false;
+      }
     }
   }
   return null;
@@ -1190,6 +1218,10 @@ const mapStrategyDetailSummary = (
   const selectionLimit = toNumber(payload.selection_limit);
   const recordId =
     toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
+  const isKlineStrategyFlag = resolveIsKlineStrategyFlag(
+    payload.is_kline_strategy,
+    payload.data_feed_mode
+  );
   const summary: StrategyDetailSummary = {
     id: recordId,
     name:
@@ -1214,6 +1246,9 @@ const mapStrategyDetailSummary = (
     parameters: payload.parameters ?? null,
     parameterDefinitions: mapParameterDefinitionsFromConfig(payload)
   };
+  if (isKlineStrategyFlag !== null) {
+    summary.isKlineStrategy = isKlineStrategyFlag;
+  }
   return summary;
 };
 
@@ -1636,6 +1671,10 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     typeof payload.title === 'string' && payload.title.trim()
       ? payload.title.trim()
       : null;
+  const isKlineStrategyFlag = resolveIsKlineStrategyFlag(
+    payload.is_kline_strategy,
+    payload.data_feed_mode
+  );
 
   return {
     id: identifier,
@@ -1669,6 +1708,8 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
       typeof payload.strategy_origin === 'string' && payload.strategy_origin.trim()
         ? payload.strategy_origin.trim()
         : null,
+    isKlineStrategy:
+      isKlineStrategyFlag !== null ? isKlineStrategyFlag : undefined,
     triggerCount: toNumber(payload.trigger_count),
     lastTriggeredAt:
       typeof payload.last_triggered_at === 'string'

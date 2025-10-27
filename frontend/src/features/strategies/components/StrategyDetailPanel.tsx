@@ -1614,10 +1614,22 @@ function StrategyDetailPanel({
     resolvedTemplate
   ]);
 
-  const isKlineStrategy = useMemo(
-    () => includesKeyword(normalizedRuntimeTemplate, KLINE_KEYWORDS),
-    [normalizedRuntimeTemplate]
-  );
+  const explicitIsKlineStrategy = useMemo(() => {
+    if (typeof detail?.isKlineStrategy === 'boolean') {
+      return detail.isKlineStrategy;
+    }
+    if (typeof strategy?.isKlineStrategy === 'boolean') {
+      return strategy.isKlineStrategy;
+    }
+    return null;
+  }, [detail?.isKlineStrategy, strategy?.isKlineStrategy]);
+
+  const isKlineStrategy = useMemo(() => {
+    if (explicitIsKlineStrategy !== null) {
+      return explicitIsKlineStrategy;
+    }
+    return includesKeyword(normalizedRuntimeTemplate, KLINE_KEYWORDS);
+  }, [explicitIsKlineStrategy, normalizedRuntimeTemplate]);
   const isScannerStrategy = useMemo(
     () => normalizedRuntimeTemplate.includes('scanner'),
     [normalizedRuntimeTemplate]
