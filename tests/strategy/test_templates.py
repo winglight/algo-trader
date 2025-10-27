@@ -55,6 +55,50 @@ def test_dom_momentum_strategy_generates_signal():
     assert log_entry["details"]["symbol"] == "ESM4"
 
 
+def test_dom_momentum_strategy_uses_cached_telemetry_identifier():
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    strategy = DomMomentumStrategy(name="dom-test")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy.cooldown_seconds = 0
+    strategy._telemetry_start_session()
+    candidates = strategy._telemetry_identifier_candidates()
+    assert candidates, "expected telemetry candidates"
+    session_key = candidates[0]
+
+    async def scenario():
+        first_event = {
+            "type": "dom",
+            "bid_volume": 320,
+            "ask_volume": 50,
+            "symbol": "ES",
+            "snapshot": {
+                "metadata": {
+                    "subscription_id": "ES-DOM",
+                    "symbol": "ESM4",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                }
+            },
+        }
+        await strategy.on_market_event(first_event)
+        await strategy.generate_orders()
+        strategy.identifier = "orders-pipeline"
+        await strategy.on_market_event(first_event)
+        await strategy.generate_orders()
+
+    asyncio.run(scenario())
+
+    snapshot = telemetry.snapshot(session_key)
+    assert snapshot["summary"]["threshold_hits"] == 2
+    assert snapshot["summary"]["buy_signals"] == 2
+    momentum_logs = [
+        entry for entry in snapshot["logs"] if entry["message"] == "Momentum signal generated"
+    ]
+    assert len(momentum_logs) == 2
+
+
 def test_mean_reversion_strategy_generates_orders():
     strategy = MeanReversionStrategy(name="mean-test")
 
