@@ -160,6 +160,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _last_closed_volume: float = field(default=0.0, init=False, repr=False)
     _last_closed_price: float = field(default=0.0, init=False, repr=False)
     _unified_event_channel: str | None = field(default=None, init=False, repr=False)
+    _unified_bucket_start: datetime | None = field(
+        default=None, init=False, repr=False
+    )
+    _unified_bucket: MutableMapping[str, Any] | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -230,6 +236,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_event_ts = None
         self._reset_runtime_counters()
         self._history_backfill_failed = False
+        self._reset_unified_bucket()
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -652,6 +659,142 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return candle
 
     # ------------------------------------------------------------------
+    def _reset_unified_bucket(self) -> None:
+        self._unified_bucket_start = None
+        self._unified_bucket = None
+
+    # ------------------------------------------------------------------
+    def _start_unified_bucket(
+        self,
+        bucket_start: datetime,
+        open_price: float,
+        high_price: float,
+        low_price: float,
+        close_price: float,
+        volume: float,
+    ) -> None:
+        self._unified_bucket_start = bucket_start
+        self._unified_bucket = {
+            "symbol": self.symbol,
+            "interval": self.interval,
+            "start": bucket_start,
+            "end": bucket_start + self._interval_delta,
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
+            "close": close_price,
+            "volume": volume,
+            "is_closed": False,
+            "last_timestamp": bucket_start,
+        }
+
+    # ------------------------------------------------------------------
+    def _finalise_unified_bucket(self) -> Mapping[str, Any] | None:
+        if self._unified_bucket is None:
+            return None
+        bucket_start = self._unified_bucket_start
+        candle = dict(self._unified_bucket)
+        if bucket_start is not None:
+            candle["start"] = bucket_start
+            candle["end"] = bucket_start + self._interval_delta
+        candle["symbol"] = self.symbol
+        candle["interval"] = self.interval
+        candle["is_closed"] = True
+        self._reset_unified_bucket()
+        return candle
+
+    # ------------------------------------------------------------------
+    def _ingest_bar_payload(
+        self, payload: Mapping[str, Any], *, ts_ns: int | None = None
+    ) -> Mapping[str, Any] | None:
+        timestamp_value = (
+            payload.get("start")
+            or payload.get("timestamp")
+            or payload.get("open_time")
+        )
+        if timestamp_value is None and ts_ns is not None:
+            timestamp_value = ts_ns / 1_000_000_000
+        if timestamp_value is None:
+            return None
+        start_dt = _parse_timestamp(timestamp_value)
+        bucket_start = _floor_to_interval(start_dt, self._interval_delta)
+
+        def _coerce_price(*keys: str) -> float | None:
+            for key in keys:
+                value = payload.get(key)
+                if value is None:
+                    continue
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    continue
+            return None
+
+        open_price = _coerce_price("open", "close", "last")
+        close_price = _coerce_price("close", "last", "open")
+        if open_price is None or close_price is None:
+            return None
+        high_price = _coerce_price("high", "open", "close", "last")
+        if high_price is None:
+            high_price = max(open_price, close_price)
+        low_price = _coerce_price("low", "open", "close", "last")
+        if low_price is None:
+            low_price = min(open_price, close_price)
+        volume = _coerce_float(payload.get("volume"), default=0.0)
+        interval_hint = str(payload.get("interval") or "").strip().lower()
+        if not interval_hint:
+            timeframe = str(payload.get("timeframe") or "").strip().lower()
+            if timeframe.startswith("bar_"):
+                interval_hint = timeframe.split("bar_", 1)[1]
+        is_closed_flag = payload.get("is_closed")
+        if is_closed_flag is None:
+            is_closed_flag = not bool(payload.get("is_snapshot"))
+        is_closed_bool = bool(is_closed_flag)
+
+        closed_candle: Mapping[str, Any] | None = None
+        current_start = self._unified_bucket_start
+        if (
+            self._unified_bucket is not None
+            and current_start is not None
+            and bucket_start < current_start
+        ):
+            return None
+        if (
+            self._unified_bucket is not None
+            and current_start is not None
+            and bucket_start > current_start
+        ):
+            closed_candle = self._finalise_unified_bucket()
+
+        if self._unified_bucket is None:
+            self._start_unified_bucket(
+                bucket_start,
+                open_price,
+                high_price,
+                low_price,
+                close_price,
+                volume,
+            )
+        else:
+            bucket = self._unified_bucket
+            bucket["high"] = max(float(bucket.get("high", high_price)), high_price)
+            bucket["low"] = min(float(bucket.get("low", low_price)), low_price)
+            bucket["close"] = close_price
+            bucket["volume"] = float(bucket.get("volume", 0.0)) + volume
+            bucket["last_timestamp"] = start_dt
+
+        matches_interval = bool(interval_hint) and interval_hint == (self.interval or "").strip().lower()
+        should_close_now = is_closed_bool and (
+            matches_interval or self._interval_delta == timedelta(minutes=1)
+        )
+        if should_close_now:
+            immediate_closed = self._finalise_unified_bucket()
+            if closed_candle is None and immediate_closed is not None:
+                closed_candle = immediate_closed
+
+        return closed_candle
+
+    # ------------------------------------------------------------------
     async def _dispatch_closed(self, candle: Mapping[str, Any]) -> None:
         dispatcher = self._dispatch_event
         if dispatcher is None:
@@ -802,21 +945,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             history = []
         if history:
-            with self._candles_lock:
-                self._candles.clear()
-                for candle in history[-self.history_limit :]:
-                    if not candle:
-                        continue
-                    symbol = str(candle.get("symbol") or "").upper()
-                    if symbol and symbol != self.symbol:
-                        continue
-                    is_closed = bool(candle.get("is_closed", True))
-                    if not is_closed:
-                        continue
-                    normalised = self._normalise_candle(candle, is_closed=True)
-                    if normalised is not None:
-                        self._candles.append(normalised)
-            self._history_backfill_failed = False
+            aggregated_history: list[Mapping[str, Any]] = []
+            self._reset_unified_bucket()
+            for candle in history[-self.history_limit :]:
+                if not candle:
+                    continue
+                symbol = str(candle.get("symbol") or "").upper()
+                if symbol and symbol != self.symbol:
+                    continue
+                closed = self._ingest_bar_payload(candle)
+                if closed is not None:
+                    aggregated_history.append(closed)
+            leftover = self._finalise_unified_bucket()
+            if leftover is not None:
+                aggregated_history.append(leftover)
+            self._reset_unified_bucket()
+            if aggregated_history:
+                with self._candles_lock:
+                    self._candles.clear()
+                    for candle in aggregated_history[-self.history_limit :]:
+                        normalised = self._normalise_candle(candle, is_closed=True)
+                        if normalised is not None:
+                            self._candles.append(normalised)
+                self._history_backfill_failed = False
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
         pattern = self._resolve_unified_event_channel()
         self._unified_event_channel = pattern
@@ -870,6 +1021,37 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if symbol != self.symbol:
             return
 
+        candidate: Mapping[str, Any]
+        bar_payload = payload.get("bar")
+        if isinstance(bar_payload, Mapping):
+            enriched_bar: dict[str, Any] = dict(bar_payload)
+            if "volume" not in enriched_bar and "volume" in payload:
+                enriched_bar["volume"] = payload.get("volume")
+            if "timestamp" not in enriched_bar and "timestamp" in payload:
+                enriched_bar["timestamp"] = payload.get("timestamp")
+            if "interval" not in enriched_bar and "interval" in payload:
+                enriched_bar["interval"] = payload.get("interval")
+            if "timeframe" not in enriched_bar and "timeframe" in payload:
+                enriched_bar["timeframe"] = payload.get("timeframe")
+            if "is_snapshot" not in enriched_bar and "is_snapshot" in payload:
+                enriched_bar["is_snapshot"] = payload.get("is_snapshot")
+            if "is_closed" not in enriched_bar:
+                enriched_bar["is_closed"] = not bool(payload.get("is_snapshot"))
+            closed_bar = self._ingest_bar_payload(
+                enriched_bar, ts_ns=envelope.ts_ns
+            )
+            if closed_bar is None:
+                return
+            candidate = closed_bar
+        else:
+            enriched_payload = dict(payload)
+            enriched_payload.setdefault("symbol", symbol)
+            candidate = enriched_payload
+
+        is_closed = bool(candidate.get("is_closed"))
+        if not is_closed:
+            return
+
         if self._history_backfill_failed:
             self._history_backfill_failed = False
             self._telemetry_set_phase_status(
@@ -884,41 +1066,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 phase=self._PHASE_SUBSCRIPTION,
                 deduplicate=False,
             )
-
-        candidate: Mapping[str, Any]
-        bar_payload = payload.get("bar")
-        if isinstance(bar_payload, Mapping):
-            enriched: dict[str, Any] = dict(bar_payload)
-            enriched["symbol"] = symbol
-
-            timestamp_value = (
-                bar_payload.get("timestamp")
-                or bar_payload.get("start")
-                or payload.get("timestamp")
-            )
-            if timestamp_value is None and envelope.ts_ns is not None:
-                timestamp_value = envelope.ts_ns / 1_000_000_000
-            start_dt = _parse_timestamp(timestamp_value)
-            enriched.setdefault("start", start_dt)
-            enriched.setdefault("end", start_dt + self._interval_delta)
-
-            volume = bar_payload.get("volume")
-            if volume is None:
-                volume = payload.get("volume")
-            enriched["volume"] = volume if volume is not None else 0.0
-
-            if "is_closed" not in enriched:
-                enriched["is_closed"] = not bool(payload.get("is_snapshot"))
-
-            candidate = enriched
-        else:
-            enriched_payload = dict(payload)
-            enriched_payload.setdefault("symbol", symbol)
-            candidate = enriched_payload
-
-        is_closed = bool(candidate.get("is_closed"))
-        if not is_closed:
-            return
 
         normalised = self._normalise_candle(candidate, is_closed=is_closed)
         if normalised is None:
