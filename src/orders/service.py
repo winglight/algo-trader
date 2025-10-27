@@ -998,12 +998,22 @@ class OrderExecutionService:
             existing_realized = _coerce_float(order.realized_pnl)
             if realised_float is not None:
                 allow_update = True
-                if abs(realised_float) < tolerance and not pnl_details_present:
-                    allow_update = False
+                incoming_magnitude = abs(realised_float)
+                existing_magnitude = (
+                    abs(existing_realized) if existing_realized is not None else None
+                )
+                if incoming_magnitude < tolerance:
+                    if (
+                        existing_magnitude is not None
+                        and existing_magnitude >= tolerance
+                    ):
+                        allow_update = False
+                    elif not pnl_details_present:
+                        allow_update = False
                 elif (
                     not pnl_details_present
-                    and existing_realized is not None
-                    and abs(existing_realized) > abs(realised_float) + tolerance
+                    and existing_magnitude is not None
+                    and existing_magnitude > incoming_magnitude + tolerance
                 ):
                     allow_update = False
                 if allow_update:
@@ -1016,12 +1026,22 @@ class OrderExecutionService:
             existing_unrealized = _coerce_float(order.unrealized_pnl)
             if unrealised_float is not None:
                 allow_update = True
-                if abs(unrealised_float) < tolerance and not pnl_details_present:
-                    allow_update = False
+                incoming_magnitude = abs(unrealised_float)
+                existing_magnitude = (
+                    abs(existing_unrealized) if existing_unrealized is not None else None
+                )
+                if incoming_magnitude < tolerance:
+                    if (
+                        existing_magnitude is not None
+                        and existing_magnitude >= tolerance
+                    ):
+                        allow_update = False
+                    elif not pnl_details_present:
+                        allow_update = False
                 elif (
                     not pnl_details_present
-                    and existing_unrealized is not None
-                    and abs(existing_unrealized) > abs(unrealised_float) + tolerance
+                    and existing_magnitude is not None
+                    and existing_magnitude > incoming_magnitude + tolerance
                 ):
                     allow_update = False
                 if allow_update:
@@ -1045,26 +1065,32 @@ class OrderExecutionService:
 
         if update.commission is not None:
             commission_value = update.commission
-            if (
-                abs(commission_value) < tolerance
-                and _has_commission_details(update.message) is False
-            ):
-                commission_value = None
-            if (
-                commission_value is not None
-                and not out_of_order
-            ):
+            if not out_of_order:
                 existing_commission = _coerce_float(order.commission)
                 commission_float = _coerce_float(commission_value)
                 details_present = _has_commission_details(update.message)
-                allow_update = True
-                if (
-                    not details_present
-                    and existing_commission is not None
-                    and commission_float is not None
-                    and abs(existing_commission) > abs(commission_float) + tolerance
-                ):
-                    allow_update = False
+                allow_update = commission_float is not None
+                if allow_update and commission_float is not None:
+                    incoming_magnitude = abs(commission_float)
+                    existing_magnitude = (
+                        abs(existing_commission)
+                        if existing_commission is not None
+                        else None
+                    )
+                    if incoming_magnitude < tolerance:
+                        if (
+                            existing_magnitude is not None
+                            and existing_magnitude >= tolerance
+                        ):
+                            allow_update = False
+                        elif not details_present:
+                            allow_update = False
+                    elif (
+                        not details_present
+                        and existing_magnitude is not None
+                        and existing_magnitude > incoming_magnitude + tolerance
+                    ):
+                        allow_update = False
                 if allow_update:
                     updates["commission"] = commission_value
 
