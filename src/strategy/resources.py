@@ -9,10 +9,11 @@ import inspect
 import logging
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, FrozenSet, Iterable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
 from .metrics import (
@@ -68,7 +69,11 @@ from ..risk.strategy_manager import (
 
 from src.dom.service import DomSymbolConfig
 
-__all__ = ["StrategyServiceResources", "ProtectiveStopHandler"]
+__all__ = [
+    "StrategyServiceResources",
+    "ProtectiveStopHandler",
+    "StrategySubscriptionDemand",
+]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -469,6 +474,12 @@ class ProtectiveStopHandler:
 class StrategyMarketDataCoordinator:
     """Track strategy lifecycles and manage shared market data subscriptions."""
 
+    @dataclass(slots=True)
+    class _SubscriptionState:
+        total: int = 0
+        stream_counts: Counter[str] = field(default_factory=Counter)
+        active_streams: FrozenSet[str] = field(default_factory=frozenset)
+
     def __init__(
         self,
         bootstrapper: MarketDataSubscriptionBootstrapper,
@@ -480,47 +491,51 @@ class StrategyMarketDataCoordinator:
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
         self._throttles = dict(throttles)
-        self._strategy_targets: dict[str, tuple[str, str | None]] = {}
-        self._subscription_counts: dict[tuple[str, str | None], int] = {}
+        self._strategy_targets: dict[str, StrategySubscriptionDemand | None] = {}
+        self._subscription_counts: dict[
+            tuple[str, str | None], StrategyMarketDataCoordinator._SubscriptionState
+        ] = {}
         self._lock = asyncio.Lock()
         self._metrics = metrics or SubscriptionHealthMetrics()
 
     async def ensure(
         self,
         strategy_id: str,
-        symbol: str | None,
-        timeframe: str | None,
+        demand: StrategySubscriptionDemand | None,
         *,
         metadata: Mapping[str, str] | None = None,
     ) -> bool:
-        normalised_symbol = _normalise_symbol(symbol)
-        normalised_timeframe = _normalise_timeframe(timeframe)
-        key = None if normalised_symbol is None else (normalised_symbol, normalised_timeframe)
+        normalised = _normalise_subscription_demand(demand)
 
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
-            if current == key:
+            if current == normalised:
                 return True
-            if current is not None and current != key:
+            if current is not None and current.is_active():
                 await self._release_target_locked(strategy_id, current)
-            if key is None:
+            else:
                 self._strategy_targets.pop(strategy_id, None)
+            if normalised is None or not normalised.is_active():
+                self._strategy_targets[strategy_id] = normalised
                 return True
-            return await self._ensure_target_locked(strategy_id, key, metadata)
+            return await self._ensure_target_locked(strategy_id, normalised, metadata)
 
     async def release(self, strategy_id: str) -> None:
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current is None:
                 return
-            await self._release_target_locked(strategy_id, current)
+            if current.is_active():
+                await self._release_target_locked(strategy_id, current)
+            else:
+                self._strategy_targets.pop(strategy_id, None)
 
     async def list_symbols(self) -> set[str]:
         async with self._lock:
             return {
-                key[0]
-                for key in self._strategy_targets.values()
-                if key[0] is not None
+                demand.symbol
+                for demand in self._strategy_targets.values()
+                if demand is not None and demand.symbol
             }
 
     def set_throttles(self, throttles: Mapping[str, float | None]) -> None:
@@ -530,7 +545,7 @@ class StrategyMarketDataCoordinator:
 
     async def sync(
         self,
-        desired: Mapping[str, tuple[str | None, str | None]],
+        desired: Mapping[str, StrategySubscriptionDemand | None],
         *,
         metadata_provider: Callable[[str], Mapping[str, str]] | None = None,
     ) -> bool:
@@ -543,12 +558,11 @@ class StrategyMarketDataCoordinator:
 
         success = True
         for strategy_id in desired_order:
-            symbol, timeframe = desired[strategy_id]
+            demand = desired[strategy_id]
             metadata = metadata_provider(strategy_id) if metadata_provider else None
             ensured = await self.ensure(
                 strategy_id,
-                symbol,
-                timeframe,
+                demand,
                 metadata=metadata,
             )
             if not ensured:
@@ -556,14 +570,9 @@ class StrategyMarketDataCoordinator:
 
         async with self._lock:
             for strategy_id in desired_order:
-                key = desired[strategy_id]
-                normalised_symbol = _normalise_symbol(key[0])
-                normalised_timeframe = _normalise_timeframe(key[1])
-                expected = None
-                if normalised_symbol is not None:
-                    expected = (normalised_symbol, normalised_timeframe)
-                if expected is None:
-                    continue
+                expected = _normalise_subscription_demand(desired[strategy_id])
+                if expected is not None and not expected.is_active():
+                    expected = None
                 if self._strategy_targets.get(strategy_id) != expected:
                     success = False
                     break
@@ -572,137 +581,249 @@ class StrategyMarketDataCoordinator:
     async def release_all(self) -> None:
         async with self._lock:
             pending = list(self._strategy_targets.items())
-            for strategy_id, key in pending:
-                await self._release_target_locked(strategy_id, key)
+            for strategy_id, demand in pending:
+                if demand is not None and demand.is_active():
+                    await self._release_target_locked(strategy_id, demand)
             self._strategy_targets.clear()
             self._subscription_counts.clear()
 
     async def _ensure_target_locked(
         self,
         strategy_id: str,
-        key: tuple[str, str | None],
+        demand: StrategySubscriptionDemand,
         metadata: Mapping[str, str] | None,
     ) -> bool:
         if not self._throttles:
+            self._strategy_targets[strategy_id] = demand
             return True
-        symbol, timeframe = key
-        count = self._subscription_counts.get(key, 0)
-        if count == 0:
-            metadata_payload: dict[str, str] = {
-                "source": "strategy-service",
-                "strategy_id": strategy_id,
-            }
-            if metadata:
-                for mk, mv in metadata.items():
-                    if mv is None:
-                        continue
-                    metadata_payload[str(mk)] = str(mv)
-            future_metadata = _resolve_future_contract_metadata(symbol, metadata_payload)
-            if future_metadata:
-                for fk, fv in future_metadata.items():
-                    if fv is None:
-                        continue
-                    metadata_payload[str(fk)] = str(fv)
-            try:
-                result: SubscriptionEnsureResult = (
-                    await self._bootstrapper.ensure_subscription(
-                        self._owner_id,
-                        symbol,
-                        timeframe,
-                        self._throttles,
-                        metadata=metadata_payload,
-                    )
-                )
-            except MarketDataServiceUnavailable as exc:
-                self._metrics.record_failure()
-                LOGGER.warning(
-                    "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
-                    symbol,
-                    timeframe,
-                    exc,
-                    extra={
-                        "event": "strategy.market_data.subscription_failure",
-                        "strategy_id": strategy_id,
-                        "symbol": symbol,
-                        "timeframe": timeframe or "",
-                        "reason": "unavailable",
-                    },
-                )
-                return False
-            except Exception:
-                self._metrics.record_failure()
-                LOGGER.exception(
-                    "Failed to ensure strategy market data for %s (%s)",
-                    symbol,
-                    timeframe,
-                    extra={
-                        "event": "strategy.market_data.subscription_failure",
-                        "strategy_id": strategy_id,
-                        "symbol": symbol,
-                        "timeframe": timeframe or "",
-                        "reason": "unexpected_error",
-                    },
-                )
-                return False
-            if not result.success:
-                self._metrics.record_failure()
-                LOGGER.warning(
-                    "Failed to ensure strategy market data for %s (%s): %s",
-                    symbol,
-                    timeframe,
-                    result.error,
-                    extra={
-                        "event": "strategy.market_data.subscription_failure",
-                        "strategy_id": strategy_id,
-                        "symbol": symbol,
-                        "timeframe": timeframe or "",
-                        "reason": "rejected",
-                    },
-                )
-                return False
-            self._subscription_counts[key] = 1
-        else:
-            self._subscription_counts[key] = count + 1
-        self._strategy_targets[strategy_id] = key
+
+        symbol = demand.symbol or ""
+        timeframe = demand.timeframe
+        key = (symbol, timeframe)
+        state = self._subscription_counts.get(key)
+        if state is None:
+            state = StrategyMarketDataCoordinator._SubscriptionState()
+            self._subscription_counts[key] = state
+
+        previous_total = state.total
+        previous_counts = dict(state.stream_counts)
+        previous_active = state.active_streams
+
+        state.total += 1
+        for stream in demand.streams:
+            state.stream_counts[stream] += 1
+        desired_streams = frozenset(
+            stream for stream, count in state.stream_counts.items() if count > 0
+        )
+
+        metadata_payload: dict[str, str] = {
+            "source": "strategy-service",
+            "strategy_id": strategy_id,
+        }
+        if metadata:
+            for mk, mv in metadata.items():
+                if mv is None:
+                    continue
+                metadata_payload[str(mk)] = str(mv)
+        future_metadata = _resolve_future_contract_metadata(symbol, metadata_payload)
+        if future_metadata:
+            for fk, fv in future_metadata.items():
+                if fv is None:
+                    continue
+                metadata_payload[str(fk)] = str(fv)
+
+        try:
+            result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
+                self._owner_id,
+                symbol,
+                timeframe,
+                self._throttles,
+                streams=desired_streams,
+                metadata=metadata_payload,
+            )
+        except MarketDataServiceUnavailable as exc:
+            state.total = previous_total
+            state.stream_counts.clear()
+            state.stream_counts.update(previous_counts)
+            state.active_streams = previous_active
+            if previous_total == 0:
+                self._subscription_counts.pop(key, None)
+            self._metrics.record_failure()
+            LOGGER.warning(
+                "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
+                symbol,
+                timeframe,
+                exc,
+                extra={
+                    "event": "strategy.market_data.subscription_failure",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": "unavailable",
+                },
+            )
+            return False
+        except Exception:
+            state.total = previous_total
+            state.stream_counts.clear()
+            state.stream_counts.update(previous_counts)
+            state.active_streams = previous_active
+            if previous_total == 0:
+                self._subscription_counts.pop(key, None)
+            self._metrics.record_failure()
+            LOGGER.exception(
+                "Failed to ensure strategy market data for %s (%s)",
+                symbol,
+                timeframe,
+                extra={
+                    "event": "strategy.market_data.subscription_failure",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": "unexpected_error",
+                },
+            )
+            return False
+
+        if not result.success:
+            state.total = previous_total
+            state.stream_counts.clear()
+            state.stream_counts.update(previous_counts)
+            state.active_streams = previous_active
+            if previous_total == 0:
+                self._subscription_counts.pop(key, None)
+            self._metrics.record_failure()
+            LOGGER.warning(
+                "Failed to ensure strategy market data for %s (%s): %s",
+                symbol,
+                timeframe,
+                result.error,
+                extra={
+                    "event": "strategy.market_data.subscription_failure",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": "rejected",
+                },
+            )
+            return False
+
+        state.active_streams = frozenset(result.enabled_streams or desired_streams)
+        self._strategy_targets[strategy_id] = demand
         return True
 
     async def _release_target_locked(
-        self, strategy_id: str, key: tuple[str, str | None]
+        self, strategy_id: str, demand: StrategySubscriptionDemand
     ) -> None:
-        symbol, timeframe = key
-        count = self._subscription_counts.get(key, 0)
-        if count <= 1:
-            result: SubscriptionReleaseResult = await self._bootstrapper.release_subscription(
-                self._owner_id, symbol, timeframe
-            )
+        symbol = demand.symbol or ""
+        timeframe = demand.timeframe
+        key = (symbol, timeframe)
+        state = self._subscription_counts.get(key)
+        if state is None:
+            self._strategy_targets.pop(strategy_id, None)
+            return
+
+        previous_total = state.total
+        previous_counts = dict(state.stream_counts)
+        previous_active = state.active_streams
+
+        state.total = max(state.total - 1, 0)
+        for stream in demand.streams:
+            current = state.stream_counts.get(stream, 0)
+            if current <= 1:
+                state.stream_counts.pop(stream, None)
+            else:
+                state.stream_counts[stream] = current - 1
+
+        desired_streams = frozenset(
+            stream for stream, count in state.stream_counts.items() if count > 0
+        )
+
+        def _restore_state() -> None:
+            state.total = previous_total
+            state.stream_counts.clear()
+            state.stream_counts.update(previous_counts)
+            state.active_streams = previous_active
+            if previous_total == 0:
+                self._subscription_counts.pop(key, None)
+
+        if state.total == 0 or not desired_streams:
+            try:
+                result = await self._bootstrapper.release_subscription(
+                    self._owner_id,
+                    symbol,
+                    timeframe,
+                    streams=frozenset(),
+                    throttles=self._throttles,
+                )
+            except Exception:
+                _restore_state()
+                raise
+
             if result.success:
                 self._subscription_counts.pop(key, None)
                 self._strategy_targets.pop(strategy_id, None)
-            else:
-                reason = "rejected"
-                if isinstance(result.error, MarketDataServiceUnavailable):
-                    reason = "unavailable"
-                elif result.error is not None:
-                    reason = "unexpected_error"
-                LOGGER.warning(
-                    "Failed to release strategy market data for %s (%s): %s",
-                    symbol,
-                    timeframe,
-                    result.error,
-                    extra={
-                        "event": "strategy.market_data.release_failure",
-                        "strategy_id": strategy_id,
-                        "symbol": symbol,
-                        "timeframe": timeframe or "",
-                        "reason": reason,
-                        "attempts": result.attempts,
-                    },
-                )
-                self._subscription_counts[key] = 1
-                self._strategy_targets[strategy_id] = key
-        else:
-            self._subscription_counts[key] = count - 1
+                return
+
+            _restore_state()
+            reason = "rejected"
+            if isinstance(result.error, MarketDataServiceUnavailable):
+                reason = "unavailable"
+            elif result.error is not None:
+                reason = "unexpected_error"
+            LOGGER.warning(
+                "Failed to release strategy market data for %s (%s): %s",
+                symbol,
+                timeframe,
+                result.error,
+                extra={
+                    "event": "strategy.market_data.release_failure",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": reason,
+                    "attempts": result.attempts,
+                },
+            )
+            return
+
+        try:
+            result = await self._bootstrapper.release_subscription(
+                self._owner_id,
+                symbol,
+                timeframe,
+                streams=desired_streams,
+                throttles=self._throttles,
+            )
+        except Exception:
+            _restore_state()
+            raise
+
+        if result.success:
+            state.active_streams = frozenset(result.enabled_streams or desired_streams)
             self._strategy_targets.pop(strategy_id, None)
+            return
+
+        _restore_state()
+        reason = "rejected"
+        if isinstance(result.error, MarketDataServiceUnavailable):
+            reason = "unavailable"
+        elif result.error is not None:
+            reason = "unexpected_error"
+        LOGGER.warning(
+            "Failed to release strategy market data for %s (%s): %s",
+            symbol,
+            timeframe,
+            result.error,
+            extra={
+                "event": "strategy.market_data.release_failure",
+                "strategy_id": strategy_id,
+                "symbol": symbol,
+                "timeframe": timeframe or "",
+                "reason": reason,
+                "attempts": result.attempts,
+            },
+        )
 
     def record_retry_attempt(self) -> None:
         self._metrics.record_retry()
@@ -1605,7 +1726,7 @@ class StrategyServiceResources:
 
     def derive_subscription_target(
         self, strategy: BaseStrategy
-    ) -> tuple[str | None, str | None]:
+    ) -> StrategySubscriptionDemand:
         symbol_value = getattr(strategy, "symbol", None)
         if not symbol_value and hasattr(strategy, "primary_symbol"):
             symbol_value = getattr(strategy, "primary_symbol")
@@ -1643,7 +1764,10 @@ class StrategyServiceResources:
             if resolved:
                 timeframe = resolved
                 break
-        return symbol, timeframe
+        streams = _resolve_strategy_streams(strategy)
+        demand = StrategySubscriptionDemand(symbol=symbol, timeframe=timeframe, streams=streams)
+        normalised = _normalise_subscription_demand(demand)
+        return normalised if normalised is not None else demand
 
     def record_dom_refresh_attempt(self, strategy_id: str, timestamp: float) -> None:
         self._dom_refresh_attempts[strategy_id] = timestamp
@@ -1656,7 +1780,9 @@ class StrategyServiceResources:
     ) -> bool:
         dom_service = self.dom_service
         coordinator = self.subscription_coordinator
-        symbol, timeframe = self.derive_subscription_target(strategy)
+        demand = self.derive_subscription_target(strategy)
+        symbol = demand.symbol
+        timeframe = demand.timeframe
         metadata = dict(self._strategy_metadata_payload(strategy.name))
         metadata.setdefault("strategy", strategy.name)
         if reason:
@@ -1667,8 +1793,7 @@ class StrategyServiceResources:
             try:
                 ensured = await coordinator.ensure(
                     strategy.name,
-                    symbol,
-                    timeframe,
+                    demand,
                     metadata=metadata,
                 )
             except Exception:
@@ -1737,12 +1862,11 @@ class StrategyServiceResources:
             return
 
         async def _on_started(strategy: BaseStrategy) -> None:
-            symbol, timeframe = self.derive_subscription_target(strategy)
+            demand = self.derive_subscription_target(strategy)
             metadata = self._strategy_metadata_payload(strategy.name)
             await coordinator.ensure(
                 strategy.name,
-                symbol,
-                timeframe,
+                demand,
                 metadata=metadata,
             )
 
@@ -1756,7 +1880,7 @@ class StrategyServiceResources:
         coordinator = self.subscription_coordinator
         if coordinator is None:
             return True
-        desired: dict[str, tuple[str | None, str | None]] = {}
+        desired: dict[str, StrategySubscriptionDemand | None] = {}
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
                 continue
@@ -1911,3 +2035,122 @@ def _record_to_risk_config(
         stop_timeout=stop_timeout,
         stop_reason="strategy_risk_timeout",
     )
+@dataclass(slots=True, frozen=True)
+class StrategySubscriptionDemand:
+    """Normalised subscription requirement for a strategy."""
+
+    symbol: str | None
+    timeframe: str | None
+    streams: FrozenSet[str] = field(default_factory=frozenset)
+
+    def is_active(self) -> bool:
+        return bool(self.symbol and self.streams)
+
+
+def _normalise_stream_name(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in {"bar", "bars", "candle", "candles"}:
+        return "bar"
+    if text in {"dom", "depth", "order_book", "book"}:
+        return "dom"
+    if text in {"ticker", "tick", "ticks"}:
+        return "ticker"
+    return text
+
+
+def _normalise_streams(streams: Iterable[str] | None) -> FrozenSet[str]:
+    if streams is None:
+        return frozenset()
+    cleaned = {
+        stream for stream in (_normalise_stream_name(value) for value in streams) if stream
+    }
+    return frozenset(cleaned)
+
+
+def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
+    attr_candidates = (
+        "market_data_streams",
+        "required_market_data_streams",
+        "required_streams",
+    )
+    for attr in attr_candidates:
+        value = getattr(strategy, attr, None)
+        if not value:
+            continue
+        if isinstance(value, str):
+            normalised = _normalise_streams([value])
+        else:
+            try:
+                normalised = _normalise_streams(list(value))
+            except TypeError:
+                normalised = _normalise_streams([value])
+        if normalised:
+            return normalised
+
+    try:
+        from src.strategies.candle import CandleSubscriptionStrategy
+    except Exception:  # pragma: no cover - optional dependency
+        CandleSubscriptionStrategy = None  # type: ignore[assignment]
+
+    try:
+        from src.strategies.dom import DOMSubscriptionStrategy
+    except Exception:  # pragma: no cover - optional dependency
+        DOMSubscriptionStrategy = None  # type: ignore[assignment]
+
+    if CandleSubscriptionStrategy is not None and isinstance(
+        strategy, CandleSubscriptionStrategy
+    ):
+        return frozenset({"bar"})
+    if DOMSubscriptionStrategy is not None and isinstance(
+        strategy, DOMSubscriptionStrategy
+    ):
+        return frozenset({"dom"})
+
+    inferred: set[str] = set()
+    if getattr(strategy, "use_dom_stream", False) or getattr(
+        strategy, "requires_dom_stream", False
+    ):
+        inferred.add("dom")
+    if getattr(strategy, "use_ticker_stream", False) or getattr(
+        strategy, "requires_ticker_stream", False
+    ):
+        inferred.add("ticker")
+
+    ticker_channel = getattr(strategy, "ticker_channel", None)
+    if ticker_channel:
+        inferred.add("ticker")
+
+    dom_channel = getattr(strategy, "dom_channel", None)
+    if dom_channel:
+        inferred.add("dom")
+
+    data_channel = getattr(strategy, "data_layer_channel", None)
+    if isinstance(data_channel, str) and data_channel:
+        lowered = data_channel.lower()
+        if "dom" in lowered:
+            inferred.add("dom")
+        elif "ticker" in lowered:
+            inferred.add("ticker")
+        elif "bar" in lowered or "candle" in lowered:
+            inferred.add("bar")
+
+    if not inferred:
+        inferred.add("bar")
+    return frozenset(inferred)
+
+
+def _normalise_subscription_demand(
+    demand: "StrategySubscriptionDemand | None",
+) -> "StrategySubscriptionDemand | None":
+    if demand is None:
+        return None
+    symbol = _normalise_symbol(demand.symbol)
+    timeframe = _normalise_timeframe(demand.timeframe)
+    streams = _normalise_streams(demand.streams)
+    if not symbol or not streams:
+        return StrategySubscriptionDemand(symbol=None, timeframe=None, streams=frozenset())
+    return StrategySubscriptionDemand(symbol=symbol, timeframe=timeframe, streams=streams)

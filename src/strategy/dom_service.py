@@ -179,6 +179,7 @@ class RedisDomService:
                 symbol,
                 None,
                 throttles,
+                streams={"dom"},
             )
             if not result.success or not result.subscription_id:
                 error = result.error or MarketDataServiceUnavailable(

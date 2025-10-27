@@ -92,11 +92,13 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
         "ES",
         None,
         {"dom": 0.1},
+        streams={"dom"},
     )
 
     assert result.success
     assert result.subscription_id == "ES-sub"
     assert result.attempts == 2
+    assert result.enabled_streams == frozenset({"dom"})
     assert client.start_calls == 2
     assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
@@ -128,11 +130,13 @@ async def test_bootstrapper_retries_start_subscription_on_request_error() -> Non
         "ES",
         None,
         {"dom": 0.1},
+        streams={"dom"},
     )
 
     assert result.success
     assert result.subscription_id == "ES-sub"
     assert result.attempts == 2
+    assert result.enabled_streams == frozenset({"dom"})
     assert client.start_calls == 2
 
 
@@ -156,12 +160,14 @@ async def test_bootstrapper_returns_failure_after_retries_exhausted() -> None:
         "ES",
         "1m",
         {"ticker": 0.5},
+        streams={"ticker"},
     )
 
     assert not result.success
     assert result.subscription_id is None
     assert isinstance(result.error, MarketDataServiceUnavailable)
     assert result.attempts == 2
+    assert result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
@@ -181,14 +187,19 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
         retry_policy=RetryPolicy(max_attempts=3, initial_delay=0.0, backoff_multiplier=1.0),
     )
 
-    ensure_result = await bootstrapper.ensure_subscription("owner", "ES", None, {"dom": 0.1})
+    ensure_result = await bootstrapper.ensure_subscription(
+        "owner", "ES", None, {"dom": 0.1}, streams={"dom"}
+    )
     assert ensure_result.success
     assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
-    release_result = await bootstrapper.release_subscription("owner", "ES", None)
+    release_result = await bootstrapper.release_subscription(
+        "owner", "ES", None, streams=frozenset(), throttles={"dom": 0.1}
+    )
 
     assert release_result.success
     assert release_result.attempts == 2
+    assert release_result.enabled_streams == frozenset()
     assert client.stop_calls == 2
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     assert client.last_stop_payloads[-1]["owner_id"] == "owner"
@@ -209,15 +220,20 @@ async def test_release_subscription_restores_cache_on_failure() -> None:
         retry_policy=RetryPolicy(max_attempts=2, initial_delay=0.0, backoff_multiplier=1.0),
     )
 
-    ensure_result = await bootstrapper.ensure_subscription("owner", "ES", None, {"ticker": 0.2})
+    ensure_result = await bootstrapper.ensure_subscription(
+        "owner", "ES", None, {"ticker": 0.2}, streams={"ticker"}
+    )
     assert ensure_result.success
     assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
-    release_result = await bootstrapper.release_subscription("owner", "ES", None)
+    release_result = await bootstrapper.release_subscription(
+        "owner", "ES", None, streams=frozenset(), throttles={"ticker": 0.2}
+    )
 
     assert not release_result.success
     assert release_result.attempts == 2
     assert isinstance(release_result.error, MarketDataServiceUnavailable)
+    assert release_result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions  # type: ignore[attr-defined]
 
 
@@ -237,13 +253,18 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
         retry_policy=RetryPolicy(max_attempts=1, initial_delay=0.0, backoff_multiplier=1.0),
     )
 
-    ensure_result = await bootstrapper.ensure_subscription("owner", "ES", None, {"dom": 0.1})
+    ensure_result = await bootstrapper.ensure_subscription(
+        "owner", "ES", None, {"dom": 0.1}, streams={"dom"}
+    )
     assert ensure_result.success
 
-    release_result = await bootstrapper.release_subscription("owner", "ES", None)
+    release_result = await bootstrapper.release_subscription(
+        "owner", "ES", None, streams=frozenset(), throttles={"dom": 0.1}
+    )
 
     assert release_result.success
     assert release_result.subscription_id == "ES-sub"
     assert release_result.attempts == 1
+    assert release_result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     assert client.last_stop_payloads[-1]["owner_id"] == "owner"

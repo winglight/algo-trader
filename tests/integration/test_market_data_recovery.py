@@ -29,6 +29,7 @@ class FlakyBootstrapper:
         self.failure_mode = failure_mode
         self.ensure_calls: int = 0
         self._subscriptions: dict[tuple[str, str | None], str] = {}
+        self._stream_sets: dict[tuple[str, str | None], frozenset[str]] = {}
 
     def set_base_url_resolver(self, resolver):  # pragma: no cover - test helper hook
         self._resolver = resolver  # type: ignore[attr-defined]
@@ -39,6 +40,8 @@ class FlakyBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles,
+        *,
+        streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
         self.ensure_calls += 1
@@ -49,17 +52,29 @@ class FlakyBootstrapper:
                     subscription_id=None,
                     attempts=self.ensure_calls,
                     error=RuntimeError("market data offline"),
+                    enabled_streams=frozenset(),
                 )
             raise MarketDataServiceUnavailable("market data service is unavailable")
         subscription_id = f"{symbol}:{timeframe or 'none'}"
         self._subscriptions[(symbol, timeframe)] = subscription_id
-        return SubscriptionEnsureResult(True, subscription_id, self.ensure_calls)
+        stream_set = frozenset(streams)
+        self._stream_sets[(symbol, timeframe)] = stream_set
+        return SubscriptionEnsureResult(
+            True, subscription_id, self.ensure_calls, enabled_streams=stream_set
+        )
 
     async def release_subscription(
-        self, owner_id: str, symbol: str, timeframe: str | None
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        *,
+        streams=None,
+        throttles=None,
     ) -> SubscriptionReleaseResult:
         subscription_id = self._subscriptions.get((symbol, timeframe))
-        return SubscriptionReleaseResult(True, subscription_id, 1)
+        stream_set = self._stream_sets.get((symbol, timeframe), frozenset())
+        return SubscriptionReleaseResult(True, subscription_id, 1, enabled_streams=stream_set)
 
 
 class StubRiskRepository:
