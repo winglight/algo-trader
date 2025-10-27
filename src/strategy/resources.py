@@ -61,6 +61,7 @@ from ..common.market_data.bootstrap import (
 )
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceClient, MarketDataServiceUnavailable
+from ..server.account import AccountServiceClient
 from ..orders.models import OrderSide, OrderType
 from ..risk.strategy_manager import (
     StopHandler,
@@ -999,6 +1000,8 @@ class StrategyServiceResources:
     monitor: "StrategyServiceMonitor" = field(default_factory=lambda: _create_strategy_service_monitor())
     predictive_runner: "PredictiveLiveStrategyRunner | None" = None
     predictive_news_provider: Callable[[str, str, int | None], Any] | None = None
+    account_client: AccountServiceClient | None = None
+    position_subscriber: Any | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -1014,6 +1017,121 @@ class StrategyServiceResources:
     _market_data_handlers_attached: bool = field(
         default=False, init=False, repr=False
     )
+    _position_cache: dict[str, float] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def _create_position_provider(self) -> Callable[[str, str], float] | None:
+        """Create a position provider function that can fetch positions for strategies."""
+        if self.account_client is None:
+            return None
+        
+        async def get_position(strategy_key: str, symbol: str) -> float:
+            """Get current position for a strategy and symbol."""
+            try:
+                # Try to get from cache first
+                cache_key = f"{strategy_key}:{symbol}"
+                if cache_key in self._position_cache:
+                    return self._position_cache[cache_key]
+                
+                # Fetch from account service
+                positions_data = await self.account_client.fetch_positions()
+                if positions_data and "positions" in positions_data:
+                    for position in positions_data["positions"]:
+                        if position.get("symbol") == symbol:
+                            pos_value = float(position.get("position", 0))
+                            self._position_cache[cache_key] = pos_value
+                            return pos_value
+                
+                # Default to 0 if not found
+                self._position_cache[cache_key] = 0.0
+                return 0.0
+            except Exception as exc:
+                LOGGER.warning(
+                    "Failed to fetch position for %s:%s: %s", 
+                    strategy_key, symbol, exc
+                )
+                return 0.0
+        
+        return get_position
+
+    def _create_position_subscriber(self) -> Any | None:
+        """Create a position subscriber that listens to position updates."""
+        if self.pubsub_channel is None:
+            return None
+        
+        class PositionSubscriber:
+            def __init__(self, pubsub: PubSubChannel, position_cache: dict[str, float]):
+                self.pubsub = pubsub
+                self.position_cache = position_cache
+                self._listener_task: asyncio.Task[None] | None = None
+                
+            async def start(self, channel: str) -> None:
+                """Start listening to position updates."""
+                if self._listener_task is not None:
+                    return
+                
+                self._listener_task = asyncio.create_task(
+                    self._listen_to_positions(channel)
+                )
+                
+            async def stop(self) -> None:
+                """Stop listening to position updates."""
+                if self._listener_task is not None:
+                    self._listener_task.cancel()
+                    try:
+                        await self._listener_task
+                    except asyncio.CancelledError:
+                        pass
+                    self._listener_task = None
+                    
+            async def _listen_to_positions(self, channel: str) -> None:
+                """Listen to position updates and update cache."""
+                try:
+                    listener = await self.pubsub.listen(channel)
+                    async for payload in listener:
+                        if not isinstance(payload, Mapping):
+                            continue
+                        
+                        positions = payload.get("positions", [])
+                        if not isinstance(positions, list):
+                            continue
+                            
+                        # Update position cache
+                        for position in positions:
+                            if not isinstance(position, Mapping):
+                                continue
+                            symbol = position.get("symbol")
+                            pos_value = position.get("position")
+                            if symbol and pos_value is not None:
+                                try:
+                                    pos_float = float(pos_value)
+                                    # Update all cache entries for this symbol
+                                    for cache_key in list(self.position_cache.keys()):
+                                        if cache_key.endswith(f":{symbol}"):
+                                            self.position_cache[cache_key] = pos_float
+                                except (ValueError, TypeError):
+                                    continue
+                                    
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    LOGGER.warning("Position subscriber error: %s", exc)
+        
+        return PositionSubscriber(self.pubsub_channel, self._position_cache)
+
+    async def start_position_subscriber(self) -> None:
+        """Start the position subscriber if available."""
+        if self.position_subscriber is not None and self._settings is not None:
+            positions_channel = getattr(self._settings, 'redis_positions_channel', 'positions')
+            await self.position_subscriber.start(positions_channel)
+            LOGGER.info("Position subscriber started on channel: %s", positions_channel)
+
+    async def stop_position_subscriber(self) -> None:
+        """Stop the position subscriber if running."""
+        if self.position_subscriber is not None:
+            await self.position_subscriber.stop()
+            LOGGER.info("Position subscriber stopped")
 
     def _ensure_predictive_runner(
         self, settings: "StrategyServiceSettings"
@@ -1255,6 +1373,26 @@ class StrategyServiceResources:
             self.risk_repository = StrategyRiskSettingsRepository(
                 self.repository.session_factory
             )
+        # Initialize account client
+        if (
+            self.account_client is None
+            and settings is not None
+            and hasattr(settings, 'account_service_base_url')
+            and settings.account_service_base_url
+        ):
+            self.account_client = AccountServiceClient(
+                settings.account_service_base_url,
+                timeout=getattr(settings, 'account_service_timeout', 30.0),
+            )
+        
+        # Initialize position provider and subscriber
+        if self.account_client is not None:
+            position_provider = self._create_position_provider()
+            self.shared_dependencies.setdefault("position_provider", position_provider)
+            
+            if self.redis_manager is not None and self.position_subscriber is None:
+                self.position_subscriber = self._create_position_subscriber()
+        
         if (
             self.orders_client is None
             and settings is not None
