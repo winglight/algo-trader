@@ -32,6 +32,7 @@ const inputPrototype = window.HTMLInputElement.prototype as typeof window.HTMLIn
 inputPrototype.attachEvent ??= () => undefined;
 inputPrototype.detachEvent ??= () => undefined;
 
+const { marketBackfillRealtimeDependencies } = await import('../../services/marketBackfillRealtime');
 const { default: MarketDataModal } = await import('./MarketDataModal');
 
 interface FetchCall {
@@ -70,7 +71,13 @@ const createJsonResponse = (payload: unknown) => ({
     return createJsonResponse({ items: mockDirectoryItems });
   }
   if (url.includes('/data/market/backfill/history')) {
-    return createJsonResponse({ task_id: 'mock-task' });
+    return createJsonResponse({
+      job: {
+        id: 'job-12345',
+        executed: false,
+        progress: { percent: 5, status: 'queued', message: '等待排队' }
+      }
+    });
   }
   return createJsonResponse({});
 };
@@ -102,7 +109,29 @@ const store = configureStore({
   }
 });
 
+const originalSubscribeWebSocket = marketBackfillRealtimeDependencies.subscribeWebSocket;
+let progressHandlers: { onMessage?: (data: string) => void } = {};
+let subscriptionDisposed = false;
+
+marketBackfillRealtimeDependencies.subscribeWebSocket = ((options) => {
+  progressHandlers = { onMessage: options.onMessage ?? undefined };
+  const subscription = {
+    send: () => true,
+    isOpen: () => true,
+    dispose: () => {
+      subscriptionDisposed = true;
+    }
+  };
+  setTimeout(() => {
+    options.onOpen?.(new window.Event('open'));
+  }, 0);
+  return subscription;
+}) as typeof originalSubscribeWebSocket;
+
 await (async () => {
+  fetchCalls.length = 0;
+  progressHandlers = {};
+  subscriptionDisposed = false;
   const renderResult = render(
     <Provider store={store}>
       <MarketDataModal open onClose={() => undefined} />
@@ -175,8 +204,108 @@ await (async () => {
     }
   });
 
+  await waitFor(() => {
+    if (typeof progressHandlers.onMessage !== 'function') {
+      throw new Error('Expected progress subscription to be created');
+    }
+  });
+
+  await waitFor(() => {
+    const progressContainer = document.querySelector('[data-testid="backfill-progress"]');
+    if (!progressContainer) {
+      throw new Error('Progress container should be rendered after submission');
+    }
+    if (!progressContainer.textContent?.includes('5%')) {
+      throw new Error('Initial progress should reflect payload percent');
+    }
+  });
+
+  if (!intervalSelect.disabled) {
+    throw new Error('Interval selector should be disabled while waiting for completion');
+  }
+  if (!durationInput.disabled) {
+    throw new Error('Duration input should be disabled while waiting for completion');
+  }
+
+  const waitingButton = Array.from(document.querySelectorAll('button')).find((element) =>
+    element.textContent?.includes('等待完成')
+  );
+  if (!waitingButton) {
+    throw new Error('Confirmation button should reflect waiting state');
+  }
+
+  if (progressHandlers.onMessage) {
+    progressHandlers.onMessage(
+      JSON.stringify({
+        type: 'event',
+        event: 'market_data.backfill.progress',
+        payload: {
+          job: {
+            id: 'job-12345',
+            executed: false,
+            progress: { percent: 45, status: 'processing', message: '进行中' }
+          }
+        }
+      })
+    );
+  }
+
+  await waitFor(() => {
+    const progressContainer = document.querySelector('[data-testid="backfill-progress"]');
+    if (!progressContainer) {
+      throw new Error('Progress container should remain visible during updates');
+    }
+    if (!progressContainer.textContent?.includes('45%')) {
+      throw new Error('Progress should update based on websocket events');
+    }
+  });
+
+  if (progressHandlers.onMessage) {
+    progressHandlers.onMessage(
+      JSON.stringify({
+        type: 'event',
+        event: 'market_data.backfill.progress',
+        payload: {
+          job: {
+            id: 'job-12345',
+            executed: true,
+            progress: { percent: 100, status: 'done', message: '完成' }
+          }
+        }
+      })
+    );
+  }
+
+  await waitFor(() => {
+    const progressContainer = document.querySelector('[data-testid="backfill-progress"]');
+    if (progressContainer) {
+      throw new Error('Progress container should disappear after completion');
+    }
+    const confirmInput = document.querySelector('input[type="number"]');
+    if (confirmInput) {
+      throw new Error('Confirmation modal should close after completion');
+    }
+  });
+
+  await waitFor(() => {
+    const refreshCall = fetchCalls.find(
+      (call) => call.url.includes('/data/market/ranges') && call.url.includes('refresh=true')
+    );
+    if (!refreshCall) {
+      throw new Error('Expected coverage refresh after job completion');
+    }
+  });
+
+  await waitFor(() => {
+    if (!subscriptionDisposed) {
+      throw new Error('Progress subscription should be disposed after completion');
+    }
+  });
+
   renderResult.unmount();
   await cleanup();
 })();
+
+marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
 
 console.log('MarketDataModal interval and duration interaction test passed');
