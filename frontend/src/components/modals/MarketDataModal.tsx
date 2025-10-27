@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Modal from './Modal';
 import styles from './MarketDataModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -8,9 +8,17 @@ import { fetchMarketDirectory } from '@services/marketDirectoryApi';
 import {
   fetchMarketDataRangesBySymbol,
   requestHistoricalBackfill,
+  type HistoricalBackfillJobResponse,
+  type HistoricalBackfillJobSummary,
+  type HistoricalBackfillProgressMetadata,
   type MarketDataCoverageResult,
   type MarketDataCoverageStats
 } from '@services/marketDataAdminApi';
+import {
+  subscribeMarketBackfillProgress,
+  type MarketBackfillProgressEvent
+} from '@services/marketBackfillRealtime';
+import type { WebSocketSubscription } from '@services/websocketHub';
 
 interface MarketDataModalProps {
   open: boolean;
@@ -109,6 +117,16 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [selectedInterval, setSelectedInterval] = useState<'1s' | '1m' | '5m'>('1m');
   const [durationYears, setDurationYears] = useState<number>(10);
   const [error, setError] = useState<string | null>(null);
+  const [backfillJob, setBackfillJob] = useState<HistoricalBackfillJobSummary | null>(null);
+  const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
+  const progressSubscriptionRef = useRef<WebSocketSubscription | null>(null);
+
+  const clearProgressSubscription = useCallback(() => {
+    if (progressSubscriptionRef.current) {
+      progressSubscriptionRef.current.dispose();
+      progressSubscriptionRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -181,11 +199,66 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return `将尝试补录最近 ${yearsLabel} 数据（依据 ${currentSymbol.secType} 推荐：${recommended}）`;
   }, [currentSymbol?.secType, derivedBackfillWindow, durationYears]);
 
+  const progressPercent = useMemo(() => {
+    if (!backfillJob) {
+      return null;
+    }
+    const percent = backfillJob.progress?.percent;
+    if (typeof percent === 'number' && Number.isFinite(percent)) {
+      return Math.max(0, Math.min(100, percent));
+    }
+    if (backfillJob.executed) {
+      return 100;
+    }
+    return null;
+  }, [backfillJob]);
+
+  const progressStatusText = useMemo(() => {
+    if (!backfillJob) {
+      return '';
+    }
+    const status = backfillJob.progress?.status;
+    if (status && typeof status === 'string') {
+      return status;
+    }
+    return backfillJob.executed ? '已完成' : '等待进度…';
+  }, [backfillJob]);
+
+  const progressMessage = useMemo(() => {
+    const message = backfillJob?.progress?.message;
+    if (typeof message === 'string') {
+      const trimmed = message.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+    return '';
+  }, [backfillJob]);
+
+  const confirmButtonLabel = useMemo(() => {
+    if (backfillJob) {
+      return '等待完成…';
+    }
+    return backfilling ? '提交中…' : '确认';
+  }, [backfillJob, backfilling]);
+
   useEffect(() => {
     if (!open) {
       setConfirmOpen(false);
+      clearProgressSubscription();
+      setBackfillJob(null);
+      setBackfillJobSymbol('');
+      setBackfilling(false);
     }
-  }, [open]);
+  }, [clearProgressSubscription, open]);
+
+  useEffect(() => {
+    if (!confirmOpen) {
+      clearProgressSubscription();
+      setBackfillJob(null);
+      setBackfillJobSymbol('');
+    }
+  }, [clearProgressSubscription, confirmOpen]);
 
   const loadCoverage = useCallback(
     async (symbol: string, refresh = false) => {
@@ -247,6 +320,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       });
   }, [token]);
 
+  const finalizeBackfill = useCallback(
+    (jobId: string, options?: { success?: boolean }) => {
+      clearProgressSubscription();
+      setBackfilling(false);
+      setBackfillJob((previous) => {
+        if (!previous || previous.id !== jobId) {
+          return previous;
+        }
+        return { ...previous, executed: true, progress: previous.progress };
+      });
+      const targetSymbol = backfillJobSymbol || selectedSymbol;
+      const shouldRefresh = options?.success !== false;
+      if (shouldRefresh && targetSymbol) {
+        dispatch(
+          addToast({
+            message: `补录任务 ${jobId} 已完成（${targetSymbol}）`,
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+      }
+      setConfirmOpen(false);
+      setBackfillJobSymbol('');
+      setBackfillJob(null);
+      if (shouldRefresh && targetSymbol) {
+        void loadCoverage(targetSymbol, true);
+      }
+    },
+    [backfillJobSymbol, clearProgressSubscription, dispatch, loadCoverage, selectedSymbol]
+  );
+
   const handleConfirmModalClose = useCallback(() => {
     if (backfilling) {
       return;
@@ -268,42 +372,109 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       durationYears: normalizedDuration
     };
     setBackfilling(true);
+    setError(null);
+    setBackfillJob(null);
+    setBackfillJobSymbol(selectedSymbol);
     void requestHistoricalBackfill(token, payload)
-      .then(() => {
+      .then((response: HistoricalBackfillJobResponse) => {
+        const job = response.job;
         dispatch(
           addToast({
-            message: `已提交 ${selectedSymbol} 的补录请求`,
+            message: `已提交 ${selectedSymbol} 的补录请求（任务 ${job.id}）`,
             variant: 'success',
             preventDuplicates: true
           })
         );
-        setConfirmOpen(false);
-        return loadCoverage(selectedSymbol, true);
-      })
-      .then(() => {
-        setError(null);
+        setBackfillJob(job);
+        if (job.executed) {
+          finalizeBackfill(job.id);
+        }
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : '补录请求失败';
         setError(message);
+        setBackfilling(false);
+        setBackfillJob(null);
+        setBackfillJobSymbol('');
         dispatch(
           addToast({
             message: `补录失败：${message}`,
             variant: 'error'
           })
         );
-      })
-      .finally(() => {
-        setBackfilling(false);
       });
-  }, [currentSymbol, dispatch, durationYears, loadCoverage, selectedInterval, selectedSymbol, token]);
+  }, [
+    currentSymbol,
+    dispatch,
+    durationYears,
+    finalizeBackfill,
+    selectedInterval,
+    selectedSymbol,
+    token
+  ]);
 
   const handleBackfillOpen = useCallback(() => {
     if (!selectedSymbol || !token) {
       return;
     }
+    setBackfillJob(null);
+    setBackfillJobSymbol('');
+    setError(null);
     setConfirmOpen(true);
   }, [selectedSymbol, token]);
+
+  useEffect(() => {
+    const jobId = backfillJob?.id ?? null;
+    if (!confirmOpen || !token || !jobId || backfillJob?.executed) {
+      return;
+    }
+    clearProgressSubscription();
+    const subscription = subscribeMarketBackfillProgress({
+      jobId,
+      tokenProvider: () => token,
+      onProgress: (event: MarketBackfillProgressEvent) => {
+        setBackfillJob((previous) => {
+          if (!previous || previous.id !== event.jobId) {
+            return previous;
+          }
+          return {
+            id: event.jobId,
+            executed: event.executed,
+            progress: event.progress
+          };
+        });
+        if (event.executed) {
+          finalizeBackfill(event.jobId);
+        }
+      },
+      onError: (error) => {
+        const message = error instanceof Error ? error.message : '补录进度订阅失败';
+        setError(message);
+        dispatch(
+          addToast({
+            message: `补录进度订阅失败：${message}`,
+            variant: 'error'
+          })
+        );
+        finalizeBackfill(jobId, { success: false });
+      }
+    });
+    progressSubscriptionRef.current = subscription;
+    return () => {
+      subscription.dispose();
+      if (progressSubscriptionRef.current === subscription) {
+        progressSubscriptionRef.current = null;
+      }
+    };
+  }, [
+    backfillJob?.executed,
+    backfillJob?.id,
+    clearProgressSubscription,
+    confirmOpen,
+    dispatch,
+    finalizeBackfill,
+    token
+  ]);
 
   const renderStatsCard = (title: string, stats: MarketDataCoverageStats | null) => (
     <div className={styles.statCard}>
@@ -451,6 +622,23 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             </div>
             <div className={styles.confirmDetailHint}>{derivedTimeframeDescription}</div>
           </div>
+          {backfillJob ? (
+            <div className={styles.progressSection} data-testid="backfill-progress">
+              <div className={styles.progressBar}>
+                <div
+                  className={styles.progressIndicator}
+                  style={{ width: `${progressPercent ?? 0}%` }}
+                />
+              </div>
+              <div className={styles.progressStatusRow}>
+                <span className={styles.progressPercent}>
+                  {progressPercent != null ? `${Math.round(progressPercent)}%` : '等待进度…'}
+                </span>
+                <span className={styles.progressStatusText}>{progressStatusText}</span>
+              </div>
+              {progressMessage ? <div className={styles.progressMessage}>{progressMessage}</div> : null}
+            </div>
+          ) : null}
           <div className={styles.confirmActions}>
             <button
               type="button"
@@ -466,7 +654,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
               onClick={handleBackfillConfirm}
               disabled={backfilling}
             >
-              {backfilling ? '提交中…' : '确认'}
+              {confirmButtonLabel}
             </button>
           </div>
         </div>
