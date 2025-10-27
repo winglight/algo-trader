@@ -118,6 +118,11 @@ class StrategyRegistry:
     def unregister(self, identifier: str) -> None:
         self._templates.pop(identifier, None)
 
+    def get_template(self, identifier: str) -> Type[BaseStrategy] | None:
+        """Return the registered strategy template for *identifier* if available."""
+
+        return self._templates.get(identifier)
+
     def list_templates(self) -> list[StrategyTemplateInfo]:
         templates: list[StrategyTemplateInfo] = []
         for identifier, strategy_cls in self._templates.items():

@@ -232,7 +232,7 @@ class BaseStrategy:
     # ------------------------------------------------------------------
     def describe(self) -> Dict[str, Any]:
         schedule = self.runtime_config.schedule
-        return {
+        payload: Dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "enabled": self.enabled,
@@ -244,6 +244,18 @@ class BaseStrategy:
             "instrument": getattr(self, "instrument", None),
             "file_path": getattr(self, "file_path", None),
         }
+
+        optional_fields = (
+            "is_kline_strategy",
+            "data_feed_mode",
+        )
+        for field_name in optional_fields:
+            if hasattr(self, field_name):
+                value = getattr(self, field_name)
+                if value is not None:
+                    payload[field_name] = value
+
+        return payload
 
 
 class StrategyManager:
