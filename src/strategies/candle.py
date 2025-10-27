@@ -140,6 +140,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _use_unified_data: bool = field(default=False, init=False, repr=False)
+    required_market_data_streams: tuple[str, ...] = field(
+        default=("bar",), init=False, repr=False
+    )
     _history_backfill_failed: bool = field(default=False, init=False, repr=False)
     runtime_telemetry: DomRuntimeTelemetryService | None = field(
         default=None, init=False, repr=False
@@ -166,6 +169,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._interval_delta = _interval_to_delta("1m")
             self.interval = "1m"
         self._candles = deque(maxlen=max(1, int(self.history_limit)))
+        self._sync_required_market_streams()
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -253,6 +257,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         mode = get_data_layer_mode()
         self._use_unified_data = is_unified_mode(mode)
+        self._sync_required_market_streams()
         self._telemetry_update_phase_metrics(
             self._PHASE_SUBSCRIPTION,
             mode="unified" if self._use_unified_data else "legacy",
@@ -276,6 +281,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     tone="warning",
                 )
                 self._use_unified_data = False
+                self._sync_required_market_streams()
                 self._telemetry_update_phase_metrics(
                     self._PHASE_SUBSCRIPTION,
                     mode="legacy",
@@ -524,6 +530,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return f"{prefix}{name}"
 
     # ------------------------------------------------------------------
+    def _sync_required_market_streams(self) -> None:
+        desired = ("bar",) if self._use_unified_data else ("ticker",)
+        if getattr(self, "required_market_data_streams", None) == desired:
+            return
+        self.required_market_data_streams = desired
+
+    # ------------------------------------------------------------------
     def _resolve_bar_channel(self) -> str:
         interval = (self.interval or "").strip().lower()
         base_channel = (self.data_layer_channel or "").strip()
@@ -736,6 +749,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     tone="warning",
                 )
                 self._use_unified_data = False
+                self._sync_required_market_streams()
                 self._telemetry_update_phase_metrics(
                     self._PHASE_SUBSCRIPTION,
                     mode="legacy",
