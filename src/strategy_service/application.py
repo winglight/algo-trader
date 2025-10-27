@@ -604,11 +604,31 @@ def create_app(
             explicit_channels=market_data_channels,
         )
 
+        # Account channels for positions and account data
+        account_channels = {
+            key: value
+            for key, value in {
+                "positions": settings.account_positions_channel,
+            }.items()
+            if value
+        }
+
+        account_config_resolver = ServiceConfigResolver(
+            "account-service",  # Account service name
+            discovery=discovery_for_resolvers,
+            metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=None,  # No explicit base URL for account service
+            explicit_channel_prefix=settings.account_channel_prefix,
+            explicit_channels=account_channels,
+        )
+
         app.state.orders_config_resolver = orders_config_resolver
         app.state.market_data_config_resolver = market_data_config_resolver
+        app.state.account_config_resolver = account_config_resolver
 
         orders_config: ResolvedServiceConfig | None = None
         market_data_config: ResolvedServiceConfig | None = None
+        account_config: ResolvedServiceConfig | None = None
         runner: StrategyRunner | None = None
         attempt = 0
         last_reason: str | None = None
@@ -617,6 +637,7 @@ def create_app(
             force_resolve = attempt == 1
             orders_config = await orders_config_resolver.resolve(force=force_resolve)
             market_data_config = await market_data_config_resolver.resolve(force=force_resolve)
+            account_config = await account_config_resolver.resolve(force=force_resolve)
             if attempt == 1:
                 LOGGER.info(
                     "Resolved dependent service configuration",
@@ -624,8 +645,10 @@ def create_app(
                         "event": "strategy.service_config.resolved",
                         "orders_base_url": orders_config.base_url,
                         "market_data_base_url": market_data_config.base_url,
+                        "account_base_url": account_config.base_url,
                         "orders_channels": dict(orders_config.redis.channels),
                         "market_data_channels": dict(market_data_config.redis.channels),
+                        "account_channels": dict(account_config.redis.channels),
                     },
                 )
 
@@ -670,6 +693,16 @@ def create_app(
                     market_data_config.redis.channels.get("bar")
                     if market_data_config.redis.channels.get("bar") is not None
                     else settings.market_data_bar_channel
+                ),
+                account_channel_prefix=(
+                    account_config.redis.channel_prefix
+                    if account_config.redis.channel_prefix is not None
+                    else settings.account_channel_prefix
+                ),
+                account_positions_channel=(
+                    account_config.redis.channels.get("positions")
+                    if account_config.redis.channels.get("positions") is not None
+                    else settings.account_positions_channel
                 ),
             )
 
@@ -1159,6 +1192,14 @@ def create_app(
             await orders_event_bridge.start()
             app.state.orders_event_bridge = orders_event_bridge
 
+        # Start position subscriber if available
+        if resources.position_subscriber is not None:
+            try:
+                await resources.start_position_subscriber()
+                LOGGER.info("Position subscriber started successfully")
+            except Exception:
+                LOGGER.exception("Failed to start position subscriber")
+
         if market_data_helper is not None and settings.market_data_rest_instruments:
             throttles = strategy_throttles or {}
             if not throttles:
@@ -1288,6 +1329,13 @@ def create_app(
                 await metrics_scheduler.shutdown()
             if orders_event_bridge is not None:
                 await orders_event_bridge.stop()
+            # Stop position subscriber if available
+            if resources.position_subscriber is not None:
+                try:
+                    await resources.stop_position_subscriber()
+                    LOGGER.info("Position subscriber stopped successfully")
+                except Exception:
+                    LOGGER.exception("Failed to stop position subscriber")
             if resources.subscription_coordinator is not None:
                 await resources.subscription_coordinator.release_all()
             await _call_lifecycle(scanner_scheduler, "stop", "shutdown")
