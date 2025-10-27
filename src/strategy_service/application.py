@@ -65,6 +65,100 @@ _ORDER_EXECUTOR_RETRY_INTERVAL = 5.0
 _ORDER_EXECUTOR_MAX_ATTEMPTS = 12
 
 
+async def _refresh_dom_strategies(
+    resources: StrategyServiceResources,
+    telemetry_service: Any,
+    *,
+    now: datetime,
+    loop_monotonic: float,
+    stale_threshold: float,
+    interval: float,
+) -> None:
+    for strategy in resources.manager.iter_strategies():
+        if not getattr(strategy, "active", False):
+            continue
+        demand = resources.derive_subscription_target(strategy)
+        if demand is None:
+            continue
+        if "dom" not in demand.streams:
+            continue
+        symbol = demand.symbol
+        timeframe = demand.timeframe
+        if not symbol:
+            continue
+        keys: list[Any] = []
+        identifier = getattr(strategy, "identifier", None)
+        if identifier is not None:
+            keys.append(identifier)
+        keys.append(strategy.name)
+        snapshot = None
+        for key in keys:
+            try:
+                snapshot = telemetry_service.snapshot(key)
+                break
+            except KeyError:
+                continue
+            except Exception:
+                snapshot = None
+                break
+        if not isinstance(snapshot, dict):
+            continue
+        summary = snapshot.get("summary") or {}
+        data_push = snapshot.get("data_push") or {}
+        awaiting = bool(summary.get("awaiting_data"))
+        last_data_raw = data_push.get("last_data_timestamp")
+        last_dt: datetime | None = None
+        if isinstance(last_data_raw, str):
+            text = last_data_raw.strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                last_dt = datetime.fromisoformat(text)
+            except ValueError:
+                last_dt = None
+        elif isinstance(last_data_raw, (int, float)):
+            try:
+                last_dt = datetime.fromtimestamp(float(last_data_raw), tz=timezone.utc)
+            except (TypeError, ValueError, OSError):
+                last_dt = None
+        if last_dt is not None and last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        last_age = (
+            (now - last_dt).total_seconds()
+            if last_dt is not None and last_dt <= now
+            else None
+        )
+        status_reason = data_push.get("status_reason") or summary.get("status_reason")
+
+        should_refresh = False
+        if awaiting:
+            if last_age is None or last_age >= stale_threshold:
+                should_refresh = True
+        elif last_age is not None and last_age >= stale_threshold * 2.0:
+            should_refresh = True
+        if not should_refresh:
+            continue
+        last_attempt = resources.last_dom_refresh_attempt(strategy.name)
+        if last_attempt is not None and loop_monotonic - last_attempt < interval:
+            continue
+        resources.record_dom_refresh_attempt(strategy.name, loop_monotonic)
+        reason = status_reason or (
+            f"dom_stale_{int(last_age)}s" if last_age is not None else "dom_stale"
+        )
+        try:
+            await resources.refresh_dom_stream(
+                strategy,
+                reason=reason,
+            )
+        except Exception:
+            LOGGER.exception(
+                "DOM stream refresh task failed for strategy %s (%s/%s)",
+                strategy.name,
+                symbol or "unknown",
+                timeframe or "unknown",
+            )
+
+
 def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str, str]:
     rest_config = ServiceRestConfig(
         base_url=resolve_service_base_url(
@@ -996,78 +1090,14 @@ def create_app(
                         continue
                     now = datetime.now(timezone.utc)
                     loop_monotonic = time.monotonic()
-                    for strategy in resources.manager.iter_strategies():
-                        if not getattr(strategy, "active", False):
-                            continue
-                        symbol, _ = resources.derive_subscription_target(strategy)
-                        if not symbol:
-                            continue
-                        keys: list[Any] = []
-                        identifier = getattr(strategy, "identifier", None)
-                        if identifier is not None:
-                            keys.append(identifier)
-                        keys.append(strategy.name)
-                        snapshot = None
-                        for key in keys:
-                            try:
-                                snapshot = telemetry_service.snapshot(key)
-                                break
-                            except KeyError:
-                                continue
-                            except Exception:
-                                snapshot = None
-                                break
-                        if not isinstance(snapshot, dict):
-                            continue
-                        summary = snapshot.get("summary") or {}
-                        data_push = snapshot.get("data_push") or {}
-                        awaiting = bool(summary.get("awaiting_data"))
-                        last_data_raw = data_push.get("last_data_timestamp")
-                        last_dt: datetime | None = None
-                        if isinstance(last_data_raw, str):
-                            text = last_data_raw.strip()
-                            if text.endswith("Z"):
-                                text = text[:-1] + "+00:00"
-                            try:
-                                last_dt = datetime.fromisoformat(text)
-                            except ValueError:
-                                last_dt = None
-                        elif isinstance(last_data_raw, (int, float)):
-                            try:
-                                last_dt = datetime.fromtimestamp(float(last_data_raw), tz=timezone.utc)
-                            except (TypeError, ValueError, OSError):
-                                last_dt = None
-                        if last_dt is not None and last_dt.tzinfo is None:
-                            last_dt = last_dt.replace(tzinfo=timezone.utc)
-                        last_age = (
-                            (now - last_dt).total_seconds()
-                            if last_dt is not None and last_dt <= now
-                            else None
-                        )
-                        status_reason = data_push.get("status_reason") or summary.get("status_reason")
-
-                        should_refresh = False
-                        if awaiting:
-                            if last_age is None or last_age >= stale_threshold:
-                                should_refresh = True
-                        elif last_age is not None and last_age >= stale_threshold * 2.0:
-                            should_refresh = True
-                        if not should_refresh:
-                            continue
-                        last_attempt = resources.last_dom_refresh_attempt(strategy.name)
-                        if last_attempt is not None and loop_monotonic - last_attempt < interval:
-                            continue
-                        resources.record_dom_refresh_attempt(strategy.name, loop_monotonic)
-                        reason = status_reason or (
-                            f"dom_stale_{int(last_age)}s" if last_age is not None else "dom_stale"
-                        )
-                        try:
-                            await resources.refresh_dom_stream(strategy, reason=reason)
-                        except Exception:
-                            LOGGER.exception(
-                                "DOM stream refresh task failed for strategy %s",
-                                strategy.name,
-                            )
+                    await _refresh_dom_strategies(
+                        resources,
+                        telemetry_service,
+                        now=now,
+                        loop_monotonic=loop_monotonic,
+                        stale_threshold=stale_threshold,
+                        interval=interval,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception:
