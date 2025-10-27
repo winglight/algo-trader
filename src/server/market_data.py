@@ -922,6 +922,11 @@ class MarketDataServiceResponseError(MarketDataServiceError):
 
     status_code: int
     detail: str | None = None
+    method: str | None = None
+    path: str | None = None
+    params: Mapping[str, Any] | None = None
+    json: Mapping[str, Any] | None = None
+    context: Mapping[str, Any] | None = None
 
     def __str__(self) -> str:  # pragma: no cover - trivial formatting helper
         message = self.detail or "Market data service returned an error"
@@ -1361,7 +1366,32 @@ class MarketDataServiceClient:
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
-            raise MarketDataServiceResponseError(response.status_code, detail)
+            cleaned_params = self._clean_request_metadata(params)
+            cleaned_json = self._clean_request_metadata(json)
+            context: dict[str, Any] | None = None
+            subscription_id = None
+            if isinstance(json, Mapping):
+                raw_subscription = json.get("subscription_id")
+                if isinstance(raw_subscription, str) and raw_subscription.strip():
+                    subscription_id = raw_subscription.strip()
+            if subscription_id:
+                hints = self._subscription_cache.get(subscription_id, {})
+                context = {"subscription_id": subscription_id}
+                symbol_hint = hints.get("symbol")
+                if isinstance(symbol_hint, str):
+                    context["symbol"] = symbol_hint
+                sec_type_hint = hints.get("sec_type")
+                if isinstance(sec_type_hint, str):
+                    context["sec_type"] = sec_type_hint
+            raise MarketDataServiceResponseError(
+                response.status_code,
+                detail,
+                method=method.upper(),
+                path=path,
+                params=cleaned_params,
+                json=cleaned_json,
+                context=context,
+            )
 
         try:
             data = response.json()
@@ -1378,6 +1408,30 @@ class MarketDataServiceClient:
             )
 
         return data
+
+    @staticmethod
+    def _clean_request_metadata(
+        payload: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not payload:
+            return None
+        cleaned: dict[str, Any] = {}
+        for key, value in payload.items():
+            if value is None:
+                continue
+            if isinstance(value, (str, int, float, bool)):
+                cleaned[key] = value
+            elif isinstance(value, (list, tuple)):
+                filtered = [
+                    item
+                    for item in value
+                    if isinstance(item, (str, int, float, bool)) or item is None
+                ]
+                if filtered:
+                    cleaned[key] = filtered
+            else:
+                cleaned[key] = str(value)
+        return cleaned or None
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:
