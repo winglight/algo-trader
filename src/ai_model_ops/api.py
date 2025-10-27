@@ -598,6 +598,13 @@ def list_cached_splits(settings=SettingsDependency) -> schemas.CachedDatasetSpli
     )
 
 
+@router.get("/datasets/synthetic")
+def get_synthetic_state() -> Mapping[str, bool]:
+    """Return the current synthetic dataset toggle state."""
+
+    return {"syntheticEnabled": _SYNTHETIC_DATASET_ENABLED}
+
+
 @router.get(
     "/datasets/splits/{split_id}/features",
     response_model=schemas.FeaturePreviewResponse,
