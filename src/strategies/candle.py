@@ -154,6 +154,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _last_closed_volume: float = field(default=0.0, init=False, repr=False)
     _last_closed_price: float = field(default=0.0, init=False, repr=False)
+    _unified_event_channel: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -523,6 +524,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return f"{prefix}{name}"
 
     # ------------------------------------------------------------------
+    def _resolve_unified_event_channel(self) -> str:
+        base_channel = (self.data_layer_channel or "market.bar") or "market.bar"
+        channel = self._resolve_channel(base_channel).rstrip(".")
+        interval = (self.interval or "").strip()
+        if interval:
+            channel = f"{channel}.{interval}"
+        symbol = (self.symbol or "").strip().upper()
+        if symbol:
+            suffix = f"-{symbol}"
+            if not channel.upper().endswith(suffix):
+                channel = f"{channel}{suffix}"
+        return channel
+
+    # ------------------------------------------------------------------
     def _accept_tick(self, tick: Mapping[str, Any]) -> bool:
         symbol = str(tick.get("symbol", "")).strip().upper()
         if symbol and symbol != (self.symbol or "").upper():
@@ -757,7 +772,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         self._candles.append(normalised)
             self._history_backfill_failed = False
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
-        pattern = f"market.bar.{self.interval}"
+        pattern = self._resolve_unified_event_channel()
+        self._unified_event_channel = pattern
         token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
         self._event_bus_token = token
         self.logger.info(
@@ -1280,4 +1296,3 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return result.get("value")
 
         return asyncio.run(coro)
-
