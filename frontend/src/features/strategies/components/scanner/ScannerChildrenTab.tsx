@@ -12,7 +12,7 @@ interface ScannerChildrenTabProps {
   strategyId: string | null;
   strategyName: string | null;
   runtime: ScannerRuntimeViewModel | null;
-  children: ScannerChildViewModel[];
+  childItems: ScannerChildViewModel[];
   selections: ScannerSelectionViewModel[];
   overrides: string[];
   loading: boolean;
@@ -114,7 +114,7 @@ function ScannerChildrenTab({
   strategyId,
   strategyName,
   runtime,
-  children,
+  childItems,
   selections,
   overrides,
   loading,
@@ -258,7 +258,7 @@ function ScannerChildrenTab({
 
         <section className={styles.card}>
           <div className={styles.cardHeader}>活跃子策略</div>
-          {children.length ? (
+          {childItems.length ? (
             <table className={styles.table}>
               <thead>
                 <tr>
@@ -271,7 +271,7 @@ function ScannerChildrenTab({
                 </tr>
               </thead>
               <tbody>
-                {children.map((child) => (
+                {childItems.map((child) => (
                   <tr key={child.id}>
                     <td>
                       <div className={styles.childName}>{child.name}</div>

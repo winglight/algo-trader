@@ -13,7 +13,8 @@ import type {
   StrategyCandlesSnapshot,
   ScannerChildRuntime,
   ScannerRuntimeState,
-  ScannerSelectionLite
+  ScannerSelectionLite,
+  StrategyRiskLogEntry
 } from '@features/dashboard/types';
 import type { RootState } from '@store/index';
 import {
@@ -50,7 +51,9 @@ import {
   type StrategyDeleteParams,
   getScannerChildrenSnapshot,
   getScannerSummarySnapshot,
-  syncScannerChildrenRequest
+  syncScannerChildrenRequest,
+  fetchStrategyRiskLogs,
+  type StrategyRiskLogsParams
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -124,6 +127,20 @@ export const loadStrategyRuntime = createAsyncThunk<
   const runtime = await getStrategyRuntimeSnapshot(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, runtime };
+});
+
+export const loadStrategyRiskLogs = createAsyncThunk<
+  { id: string; logs: StrategyRiskLogEntry[] },
+  StrategyRiskLogsParams,
+  { state: RootState }
+>('strategies/loadRiskLogs', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载风险日志');
+  }
+  const result = await fetchStrategyRiskLogs(token, params);
+  const id = normalizeStrategyId(result.strategyId);
+  return { id, logs: result.entries };
 });
 
 export const loadStrategyMetrics = createAsyncThunk<
