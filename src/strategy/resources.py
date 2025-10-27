@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Awaitable, Callable, FrozenSet, Iterable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
@@ -479,6 +480,7 @@ class StrategyMarketDataCoordinator:
         total: int = 0
         stream_counts: Counter[str] = field(default_factory=Counter)
         active_streams: FrozenSet[str] = field(default_factory=frozenset)
+        channels: dict[str, str] = field(default_factory=dict)
 
     def __init__(
         self,
@@ -608,13 +610,22 @@ class StrategyMarketDataCoordinator:
         previous_total = state.total
         previous_counts = dict(state.stream_counts)
         previous_active = state.active_streams
+        previous_channels = dict(state.channels)
 
         state.total += 1
         for stream in demand.streams:
             state.stream_counts[stream] += 1
+            channel_hint = demand.channels.get(stream)
+            if channel_hint:
+                state.channels[stream] = channel_hint
         desired_streams = frozenset(
             stream for stream, count in state.stream_counts.items() if count > 0
         )
+        desired_channels = {
+            stream: channel
+            for stream in desired_streams
+            if (channel := state.channels.get(stream))
+        }
 
         metadata_payload: dict[str, str] = {
             "source": "strategy-service",
@@ -640,12 +651,15 @@ class StrategyMarketDataCoordinator:
                 self._throttles,
                 streams=desired_streams,
                 metadata=metadata_payload,
+                channels=desired_channels,
             )
         except MarketDataServiceUnavailable as exc:
             state.total = previous_total
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.channels.clear()
+            state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
             self._metrics.record_failure()
@@ -668,6 +682,8 @@ class StrategyMarketDataCoordinator:
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.channels.clear()
+            state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
             self._metrics.record_failure()
@@ -690,6 +706,8 @@ class StrategyMarketDataCoordinator:
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.channels.clear()
+            state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
             self._metrics.record_failure()
@@ -726,24 +744,33 @@ class StrategyMarketDataCoordinator:
         previous_total = state.total
         previous_counts = dict(state.stream_counts)
         previous_active = state.active_streams
+        previous_channels = dict(state.channels)
 
         state.total = max(state.total - 1, 0)
         for stream in demand.streams:
             current = state.stream_counts.get(stream, 0)
             if current <= 1:
                 state.stream_counts.pop(stream, None)
+                state.channels.pop(stream, None)
             else:
                 state.stream_counts[stream] = current - 1
 
         desired_streams = frozenset(
             stream for stream, count in state.stream_counts.items() if count > 0
         )
+        desired_channels = {
+            stream: channel
+            for stream in desired_streams
+            if (channel := state.channels.get(stream))
+        }
 
         def _restore_state() -> None:
             state.total = previous_total
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.channels.clear()
+            state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
 
@@ -755,6 +782,7 @@ class StrategyMarketDataCoordinator:
                     timeframe,
                     streams=frozenset(),
                     throttles=self._throttles,
+                    channels={},
                 )
             except Exception:
                 _restore_state()
@@ -794,6 +822,7 @@ class StrategyMarketDataCoordinator:
                 timeframe,
                 streams=desired_streams,
                 throttles=self._throttles,
+                channels=desired_channels,
             )
         except Exception:
             _restore_state()
@@ -1765,7 +1794,10 @@ class StrategyServiceResources:
                 timeframe = resolved
                 break
         streams = _resolve_strategy_streams(strategy)
-        demand = StrategySubscriptionDemand(symbol=symbol, timeframe=timeframe, streams=streams)
+        channels = _resolve_strategy_channels(strategy, timeframe, streams)
+        demand = StrategySubscriptionDemand(
+            symbol=symbol, timeframe=timeframe, streams=streams, channels=channels
+        )
         normalised = _normalise_subscription_demand(demand)
         return normalised if normalised is not None else demand
 
@@ -2042,6 +2074,7 @@ class StrategySubscriptionDemand:
     symbol: str | None
     timeframe: str | None
     streams: FrozenSet[str] = field(default_factory=frozenset)
+    channels: Mapping[str, str] = field(default_factory=dict)
 
     def is_active(self) -> bool:
         return bool(self.symbol and self.streams)
@@ -2069,6 +2102,25 @@ def _normalise_streams(streams: Iterable[str] | None) -> FrozenSet[str]:
         stream for stream in (_normalise_stream_name(value) for value in streams) if stream
     }
     return frozenset(cleaned)
+
+
+def _normalise_channels(channels: Mapping[str, str] | None) -> Mapping[str, str]:
+    if not channels:
+        return MappingProxyType({})
+    normalised: dict[str, str] = {}
+    for stream_name, channel in channels.items():
+        stream = _normalise_stream_name(stream_name)
+        if not stream:
+            continue
+        if channel is None:
+            continue
+        text = str(channel).strip()
+        if not text:
+            continue
+        normalised[stream] = text
+    if not normalised:
+        return MappingProxyType({})
+    return MappingProxyType(normalised)
 
 
 def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
@@ -2143,6 +2195,75 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
     return frozenset(inferred)
 
 
+def _resolve_interval_token(
+    strategy: BaseStrategy, timeframe: str | None
+) -> str | None:
+    candidates: list[str] = []
+    for attr in ("interval", "timeframe", "bar_timeframe"):
+        value = getattr(strategy, attr, None)
+        if value is None:
+            continue
+        text = str(value).strip().lower()
+        if text:
+            candidates.append(text)
+    if timeframe:
+        tf = timeframe.strip().lower()
+        if tf:
+            candidates.append(tf)
+    for candidate in candidates:
+        token = candidate[4:] if candidate.startswith("bar_") else candidate
+        if token:
+            return token
+    return None
+
+
+def _resolve_strategy_channels(
+    strategy: BaseStrategy, timeframe: str | None, streams: FrozenSet[str]
+) -> Mapping[str, str]:
+    hints: dict[str, str] = {}
+    explicit_pairs = (
+        ("bar_channel", "bar"),
+        ("dom_channel", "dom"),
+        ("ticker_channel", "ticker"),
+    )
+    for attr, stream in explicit_pairs:
+        value = getattr(strategy, attr, None)
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text:
+            continue
+        hints[stream] = text
+
+    data_layer_channel = getattr(strategy, "data_layer_channel", None)
+    if isinstance(data_layer_channel, str):
+        base_channel = data_layer_channel.strip()
+        if base_channel:
+            try:
+                from src.strategies.candle import CandleSubscriptionStrategy
+            except Exception:  # pragma: no cover - optional dependency
+                CandleSubscriptionStrategy = None  # type: ignore[assignment]
+            if CandleSubscriptionStrategy is not None and isinstance(
+                strategy, CandleSubscriptionStrategy
+            ):
+                interval_token = _resolve_interval_token(strategy, timeframe)
+                if interval_token:
+                    suffix = interval_token
+                    base = base_channel.rstrip(".")
+                    hints.setdefault("bar", f"{base}.{suffix}")
+                else:
+                    hints.setdefault("bar", base_channel)
+
+    filtered = {
+        stream: channel
+        for stream, channel in hints.items()
+        if stream in streams and channel
+    }
+    if not filtered:
+        return MappingProxyType({})
+    return MappingProxyType(filtered)
+
+
 def _normalise_subscription_demand(
     demand: "StrategySubscriptionDemand | None",
 ) -> "StrategySubscriptionDemand | None":
@@ -2151,6 +2272,14 @@ def _normalise_subscription_demand(
     symbol = _normalise_symbol(demand.symbol)
     timeframe = _normalise_timeframe(demand.timeframe)
     streams = _normalise_streams(demand.streams)
+    channels = _normalise_channels(getattr(demand, "channels", None))
     if not symbol or not streams:
-        return StrategySubscriptionDemand(symbol=None, timeframe=None, streams=frozenset())
-    return StrategySubscriptionDemand(symbol=symbol, timeframe=timeframe, streams=streams)
+        return StrategySubscriptionDemand(
+            symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
+        )
+    return StrategySubscriptionDemand(
+        symbol=symbol,
+        timeframe=timeframe,
+        streams=streams,
+        channels=channels,
+    )
