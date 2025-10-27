@@ -247,6 +247,55 @@
   text-align: right;
 }
 
+.progressSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+}
+
+.progressBar {
+  position: relative;
+  height: 0.55rem;
+  background: rgba(226, 232, 240, 0.8);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progressIndicator {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.95), rgba(14, 116, 144, 0.9));
+  transition: width 0.35s ease;
+}
+
+.progressStatusRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+  color: #334155;
+}
+
+.progressPercent {
+  font-weight: 700;
+  color: #1d4ed8;
+}
+
+.progressStatusText {
+  color: #475569;
+  font-weight: 500;
+}
+
+.progressMessage {
+  font-size: 0.76rem;
+  color: #64748b;
+}
+
 .confirmActions {
   display: flex;
   justify-content: flex-end;
