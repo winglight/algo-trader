@@ -1015,6 +1015,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 if meta_value is not None:
                     payload[key] = meta_value
 
+        # Infer missing instrument details from symbol if known
+        if symbol_text:
+            # Local defaults aligned with other strategies
+            instrument_defaults = {
+                "ES": {"exchange": "CME", "sec_type": "FUT"},
+                "MES": {"exchange": "CME", "sec_type": "FUT"},
+                "NQ": {"exchange": "CME", "sec_type": "FUT"},
+                "MNQ": {"exchange": "CME", "sec_type": "FUT"},
+                "YM": {"exchange": "CBOT", "sec_type": "FUT"},
+                "MYM": {"exchange": "CBOT", "sec_type": "FUT"},
+                "RTY": {"exchange": "CME", "sec_type": "FUT"},
+                "M2K": {"exchange": "CME", "sec_type": "FUT"},
+                "VX": {"exchange": "CFE", "sec_type": "FUT"},
+            }
+            defaults = instrument_defaults.get(symbol_text)
+            if defaults:
+                payload.setdefault("exchange", defaults.get("exchange"))
+                payload.setdefault("sec_type", defaults.get("sec_type"))
+                metadata.setdefault("exchange", defaults.get("exchange"))
+                metadata.setdefault("sec_type", defaults.get("sec_type"))
+
         payload.setdefault("strategy", self.name)
 
         return payload
