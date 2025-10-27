@@ -522,6 +522,20 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         identifier = getattr(self, "identifier", None)
         return identifier if identifier is not None else self.name
 
+    def _telemetry_candidates(self) -> tuple[StrategyIdentifier, ...]:
+        helper = getattr(self, "_telemetry_identifier_candidates", None)
+        if callable(helper):
+            try:
+                candidates = tuple(helper())
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to resolve telemetry candidate identifiers")
+                candidates = ()
+        else:
+            candidates = ()
+        if candidates:
+            return candidates
+        return (self._telemetry_strategy_id(),)
+
     def _telemetry_start_session(self) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
@@ -554,39 +568,75 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         timestamp = snapshot.received_at
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
-        try:
-            telemetry.record_dom_snapshot(
-                self._telemetry_strategy_id(),
-                timestamp=timestamp,
-                subscription_id=subscription_id,
-                symbol=snapshot.symbol,
+        candidates = self._telemetry_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.record_dom_snapshot(
+                    candidate,
+                    timestamp=timestamp,
+                    subscription_id=subscription_id,
+                    symbol=snapshot.symbol,
+                )
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record DOM snapshot telemetry")
+                return
+            else:
+                return
+        if last_error is not None:
+            self.logger.warning(
+                "Telemetry session not found for identifiers %s while recording DOM snapshot",
+                candidates,
             )
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to record DOM snapshot telemetry")
 
     def _telemetry_record_threshold_hit(self) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
-        try:
-            telemetry.record_threshold_hit(self._telemetry_strategy_id())
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to record threshold hit telemetry")
+        candidates = self._telemetry_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.record_threshold_hit(candidate)
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record threshold hit telemetry")
+                return
+            else:
+                return
+        if last_error is not None:
+            self.logger.warning(
+                "Telemetry session not found for identifiers %s while recording threshold hit",
+                candidates,
+            )
 
     def _telemetry_record_signal(self, side: str) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
-        try:
-            telemetry.record_signal(self._telemetry_strategy_id(), side)
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to record signal telemetry")
+        candidates = self._telemetry_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.record_signal(candidate, side)
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record signal telemetry")
+                return
+            else:
+                return
+        if last_error is not None:
+            self.logger.warning(
+                "Telemetry session not found for identifiers %s while recording signal",
+                candidates,
+            )
 
     def _telemetry_log(
         self,
@@ -614,22 +664,34 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if details is not None:
             extra["telemetry_details"] = dict(details)
         self.logger.log(log_level, message, extra=extra)
-        try:
-            telemetry.log_event(
-                self._telemetry_strategy_id(),
-                message,
-                level=level,
-                tone=tone,
-                details=details,
-            )
-            if deduplicate:
-                self._last_runtime_status = message
+        candidates = self._telemetry_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.log_event(
+                    candidate,
+                    message,
+                    level=level,
+                    tone=tone,
+                    details=details,
+                )
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to log telemetry event")
+                return
             else:
-                self._last_runtime_status = None
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to log telemetry event")
+                if deduplicate:
+                    self._last_runtime_status = message
+                else:
+                    self._last_runtime_status = None
+                return
+        if last_error is not None:
+            self.logger.warning(
+                "Telemetry session not found for identifiers %s while logging telemetry event",
+                candidates,
+            )
 
     def _telemetry_status(
         self,
@@ -1237,13 +1299,15 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             elif isinstance(self.symbol, str) and self.symbol.strip():
                 metadata_symbol = self.symbol.strip()
         telemetry = getattr(self, "runtime_telemetry", None)
-        strategy_id: StrategyIdentifier | None = None
+        telemetry_candidates: tuple[StrategyIdentifier, ...] = ()
         if telemetry is not None:
             try:
-                strategy_id = self._telemetry_strategy_id()
+                telemetry_candidates = self._telemetry_identifier_candidates()
             except Exception:  # pragma: no cover - defensive
-                self.logger.exception("Failed to resolve telemetry strategy identifier")
-                strategy_id = None
+                self.logger.exception(
+                    "Failed to resolve telemetry strategy identifiers"
+                )
+                telemetry_candidates = ()
         signal = StrategySignal(
             side=side,
             quantity=quantity,
@@ -1257,19 +1321,40 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         if metadata_symbol:
             signal.metadata.setdefault("symbol", metadata_symbol)
-        if telemetry is not None and strategy_id is not None:
-            try:
-                telemetry.record_threshold_hit(strategy_id)
-            except KeyError:
-                pass
-            except Exception:  # pragma: no cover - defensive
-                self.logger.exception("Failed to record threshold hit telemetry")
-            try:
-                telemetry.record_signal(strategy_id, side)
-            except KeyError:
-                pass
-            except Exception:  # pragma: no cover - defensive
-                self.logger.exception("Failed to record signal telemetry")
+        if telemetry is not None and telemetry_candidates:
+            def _run_telemetry(
+                operation: Callable[[StrategyIdentifier], None],
+                description: str,
+            ) -> None:
+                last_error: KeyError | None = None
+                for candidate in telemetry_candidates:
+                    try:
+                        operation(candidate)
+                    except KeyError as exc:
+                        last_error = exc
+                        continue
+                    except Exception:  # pragma: no cover - defensive
+                        self.logger.exception(
+                            "Failed to %s", description
+                        )
+                        return
+                    else:
+                        return
+                if last_error is not None:
+                    self.logger.warning(
+                        "Telemetry session not found for identifiers %s while %s",
+                        telemetry_candidates,
+                        description,
+                    )
+
+            _run_telemetry(
+                lambda candidate: telemetry.record_threshold_hit(candidate),
+                "record threshold hit telemetry",
+            )
+            _run_telemetry(
+                lambda candidate: telemetry.record_signal(candidate, side),
+                "record signal telemetry",
+            )
             log_details = {
                 "side": side,
                 "imbalance": imbalance,
@@ -1281,18 +1366,16 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 or contract_metadata.get("subscription_id")
                 or event.get("subscription_id"),
             }
-            try:
-                telemetry.log_event(
-                    strategy_id,
+            _run_telemetry(
+                lambda candidate: telemetry.log_event(
+                    candidate,
                     "Momentum signal generated",
                     level="INFO",
                     tone="positive",
                     details=log_details,
-                )
-            except KeyError:
-                pass
-            except Exception:  # pragma: no cover - defensive
-                self.logger.exception("Failed to log telemetry event")
+                ),
+                "log telemetry event",
+            )
         self._signals.append(signal)
         self._last_signal_time = now
 
