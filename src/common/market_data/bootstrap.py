@@ -70,6 +70,35 @@ def _select_throttles(
     return {stream: throttles.get(stream) for stream in streams if stream in throttles}
 
 
+def _normalise_channels(channels: Mapping[str, str] | None) -> Mapping[str, str]:
+    if not channels:
+        return {}
+    normalised: dict[str, str] = {}
+    for stream_name, channel in channels.items():
+        stream = _normalise_stream_name(stream_name)
+        if not stream:
+            continue
+        if channel is None:
+            continue
+        text = str(channel).strip()
+        if not text:
+            continue
+        normalised[stream] = text
+    return normalised
+
+
+def _select_channels(
+    streams: FrozenSet[str], channels: Mapping[str, str] | None
+) -> Mapping[str, str]:
+    if not channels:
+        return {}
+    return {
+        stream: channels[stream]
+        for stream in streams
+        if stream in channels and channels[stream]
+    }
+
+
 def _throttles_match(
     expected: Mapping[str, float | None],
     candidate: Mapping[str, float | None],
@@ -83,6 +112,21 @@ def _throttles_match(
     return True
 
 
+def _channels_match(
+    expected: Mapping[str, str],
+    candidate: Mapping[str, str],
+    streams: FrozenSet[str],
+) -> bool:
+    if not streams:
+        return True
+    for stream in streams:
+        expected_value = expected.get(stream)
+        candidate_value = candidate.get(stream)
+        if (expected_value or "") != (candidate_value or ""):
+            return False
+    return True
+
+
 @dataclass(slots=True)
 class _SubscriptionRecord:
     """Track active subscriptions, streams and local reference counts."""
@@ -91,6 +135,7 @@ class _SubscriptionRecord:
     count: int = 0
     streams: FrozenSet[str] = field(default_factory=frozenset)
     throttles: Mapping[str, float | None] = field(default_factory=dict)
+    channels: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -228,6 +273,7 @@ class MarketDataSubscriptionBootstrapper:
         *,
         streams: Collection[str],
         metadata: Mapping[str, str] | None = None,
+        channels: Mapping[str, str] | None = None,
     ) -> SubscriptionEnsureResult:
         """Create or update a market data subscription."""
 
@@ -240,6 +286,10 @@ class MarketDataSubscriptionBootstrapper:
             raise ValueError("At least one market data stream must be enabled")
 
         selected_throttles = _select_throttles(requested_streams, throttles)
+        provided_channels = _normalise_channels(channels)
+        selected_channels = dict(
+            _select_channels(requested_streams, provided_channels)
+        )
 
         metadata_payload: dict[str, str] = {"owner_id": owner_id}
         if timeframe:
@@ -256,6 +306,7 @@ class MarketDataSubscriptionBootstrapper:
                 if (
                     record.streams == requested_streams
                     and _throttles_match(record.throttles, selected_throttles, requested_streams)
+                    and _channels_match(record.channels, selected_channels, requested_streams)
                 ):
                     record.count += 1
                     return SubscriptionEnsureResult(
@@ -276,6 +327,9 @@ class MarketDataSubscriptionBootstrapper:
                         dom_throttle_seconds=selected_throttles.get("dom"),
                         ticker_throttle_seconds=selected_throttles.get("ticker"),
                         bar_throttle_seconds=selected_throttles.get("bar"),
+                        dom_channel=selected_channels.get("dom"),
+                        ticker_channel=selected_channels.get("ticker"),
+                        bar_channel=selected_channels.get("bar"),
                         metadata=metadata_payload,
                     )
                     return await self._client.start_subscription(request)
@@ -297,6 +351,7 @@ class MarketDataSubscriptionBootstrapper:
                     record.subscription_id = subscription_id.strip()
                 record.streams = requested_streams
                 record.throttles = dict(selected_throttles)
+                record.channels = dict(selected_channels)
                 record.count += 1
                 return SubscriptionEnsureResult(
                     success=True,
@@ -315,6 +370,9 @@ class MarketDataSubscriptionBootstrapper:
                 dom_throttle_seconds=selected_throttles.get("dom"),
                 ticker_throttle_seconds=selected_throttles.get("ticker"),
                 bar_throttle_seconds=selected_throttles.get("bar"),
+                dom_channel=selected_channels.get("dom"),
+                ticker_channel=selected_channels.get("ticker"),
+                bar_channel=selected_channels.get("bar"),
                 metadata=metadata_payload,
             )
             return await self._client.start_subscription(request)
@@ -350,6 +408,7 @@ class MarketDataSubscriptionBootstrapper:
             record.count += 1
             record.streams = requested_streams
             record.throttles = dict(selected_throttles)
+            record.channels = dict(selected_channels)
 
         return SubscriptionEnsureResult(
             success=True,
@@ -366,6 +425,7 @@ class MarketDataSubscriptionBootstrapper:
         *,
         streams: Collection[str] | None = None,
         throttles: Mapping[str, float | None] | None = None,
+        channels: Mapping[str, str] | None = None,
     ) -> SubscriptionReleaseResult:
         """Release or downgrade a previously ensured subscription."""
 
@@ -396,13 +456,23 @@ class MarketDataSubscriptionBootstrapper:
                     count=1,
                     streams=record.streams,
                     throttles=dict(record.throttles),
+                    channels=dict(record.channels),
                 )
             else:
                 effective_throttles = throttles or record.throttles
                 selected_throttles = _select_throttles(remaining_streams, effective_throttles)
+                effective_channels = (
+                    _normalise_channels(channels)
+                    if channels is not None
+                    else dict(record.channels)
+                )
+                selected_channels = dict(
+                    _select_channels(remaining_streams, effective_channels)
+                )
                 needs_update = (
                     remaining_streams != record.streams
                     or not _throttles_match(record.throttles, selected_throttles, remaining_streams)
+                    or not _channels_match(record.channels, selected_channels, remaining_streams)
                 )
                 if not needs_update:
                     record.count = new_count
@@ -424,6 +494,9 @@ class MarketDataSubscriptionBootstrapper:
                         dom_throttle_seconds=selected_throttles.get("dom"),
                         ticker_throttle_seconds=selected_throttles.get("ticker"),
                         bar_throttle_seconds=selected_throttles.get("bar"),
+                        dom_channel=selected_channels.get("dom"),
+                        ticker_channel=selected_channels.get("ticker"),
+                        bar_channel=selected_channels.get("bar"),
                         metadata={"owner_id": owner_id, "timeframe": timeframe}
                         if timeframe
                         else {"owner_id": owner_id},
@@ -448,6 +521,7 @@ class MarketDataSubscriptionBootstrapper:
                 record.count = new_count
                 record.streams = remaining_streams
                 record.throttles = dict(selected_throttles)
+                record.channels = dict(selected_channels)
                 return SubscriptionReleaseResult(
                     success=True,
                     subscription_id=record.subscription_id,
