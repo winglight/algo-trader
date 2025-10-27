@@ -72,6 +72,25 @@ def test_future_order_request_requires_limit_price_for_limit_orders(monkeypatch)
         request.build()
 
 
+def test_future_order_request_normalises_exchange_for_expiry_suffix(monkeypatch):
+    monkeypatch.setattr(
+        "src.ib.orders._nearest_future_expiry",
+        lambda symbol, today=None: "20240621",
+    )
+
+    request = FutureOrderRequest(
+        symbol="ESZ4",
+        side="BUY",
+        quantity=1,
+        order_type="MKT",
+        exchange="GLOBEX",
+    )
+
+    contract, _ = request.build()
+
+    assert contract.exchange == "CME"
+
+
 def test_stock_order_request_sets_primary_exchange() -> None:
     request = StockOrderRequest(
         symbol="AAPL",
