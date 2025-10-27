@@ -212,11 +212,8 @@ def test_unified_candle_telemetry_populates_phase_metrics_and_logs(
             "bar": bar_payload,
             "is_snapshot": False,
         }
-        manager.event_bus.emit(
-            topic=f"market.bar.{strategy.interval}-{strategy.symbol}",
-            payload=payload,
-            symbol="ES",
-        )
+        channel = strategy._resolve_bar_channel()
+        manager.event_bus.emit(topic=channel, payload=payload, symbol="ES")
         await asyncio.sleep(0)
 
         assert dispatched
