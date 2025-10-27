@@ -55,6 +55,8 @@ export interface KlineRuntimePhaseViewModel {
 }
 
 export interface KlineRuntimeMetricsViewModel {
+  interval: string | null;
+  intervalLabel: string | null;
   phases: KlineRuntimePhaseViewModel[];
 }
 
@@ -839,7 +841,49 @@ export const buildKlineRuntimeMetrics = (
   runtime: StrategyRuntimeDetail | null
 ): KlineRuntimeMetricsViewModel => {
   const snapshot = runtime?.snapshot ?? null;
+  const summaryRecord = snapshot?.summary as Record<string, unknown> | null | undefined;
+  const dataPushRecord = snapshot?.data_push as Record<string, unknown> | null | undefined;
+  const subscriptionRecord = findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS.subscription);
+  const subscriptionMetrics = (subscriptionRecord?.metrics ?? null) as
+    | Record<string, unknown>
+    | null;
+  const subscriptionSummary = (subscriptionRecord?.summary ?? null) as
+    | Record<string, unknown>
+    | null;
+  const subscriptionCounts = (subscriptionRecord?.counts ?? null) as
+    | Record<string, unknown>
+    | null;
+
+  const intervalValue = pickString(
+    summaryRecord?.['interval'],
+    summaryRecord?.['candle_interval'],
+    dataPushRecord?.['interval'],
+    dataPushRecord?.['subscription_interval'],
+    subscriptionRecord?.['interval'],
+    subscriptionRecord?.['subscription_interval'],
+    subscriptionMetrics?.['interval'],
+    subscriptionMetrics?.['subscription_interval'],
+    subscriptionSummary?.['interval'],
+    subscriptionCounts?.['interval']
+  );
+
+  const intervalLabel =
+    pickString(
+      summaryRecord?.['interval_label'],
+      summaryRecord?.['interval_display'],
+      dataPushRecord?.['interval_label'],
+      dataPushRecord?.['interval_display'],
+      subscriptionRecord?.['interval_label'],
+      subscriptionRecord?.['interval_display'],
+      subscriptionMetrics?.['interval_label'],
+      subscriptionMetrics?.['interval_display'],
+      subscriptionSummary?.['interval_label'],
+      subscriptionCounts?.['interval_label']
+    ) ?? intervalValue;
+
   return {
+    interval: intervalValue,
+    intervalLabel,
     phases: Object.keys(KLINE_PHASE_LABELS).map((phaseKey) =>
       buildKlinePhase(phaseKey, findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS[phaseKey]))
     )
