@@ -414,7 +414,7 @@ class StrategyOrderExecutor:
         submission: OrderSubmissionRequest,
         order: Mapping[str, Any],
     ) -> bool:
-        self.logger.debug(
+        self.logger.info(
             "Evaluating risk for strategy %s order: %s",
             strategy.name,
             order,
@@ -491,7 +491,7 @@ class StrategyOrderExecutor:
                 permitted = getattr(decision, "permitted", bool(decision))
                 reason = getattr(decision, "reason", reason)
 
-        self.logger.debug(
+        self.logger.info(
             "Risk evaluation result for %s: permitted=%s reason=%s position=%s",
             strategy.name,
             permitted,
