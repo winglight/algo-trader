@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import suppress
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
@@ -38,6 +39,7 @@ from ..server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
+from ..server.logs import LogReader
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
 
@@ -45,6 +47,11 @@ __all__ = ["router", "include_routes"]
 
 
 LOGGER = logging.getLogger(__name__)
+
+_DEFAULT_RISK_LOG_PAGE_SIZE = 20
+_MAX_RISK_LOG_PAGE_SIZE = 100
+_RISK_EVENT_NAMES = {"strategy.order.blocked"}
+_RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
@@ -2298,6 +2305,40 @@ async def get_strategy_risk_settings(
     return payload
 
 
+class StrategyRiskLogEntry(BaseModel):
+    """Structured representation of a risk-related log entry."""
+
+    timestamp: str | None = Field(
+        None, description="Timestamp when the risk event was logged (ISO-8601)"
+    )
+    level: str | None = Field(None, description="Logging level for the event")
+    action: str | None = Field(
+        None, description="Risk management action associated with the log entry"
+    )
+    status: str | None = Field(
+        None, description="Outcome or state recorded for the risk event"
+    )
+    message: str = Field(..., description="Original log message")
+    context: dict[str, Any] | None = Field(
+        default=None,
+        description="Structured context captured alongside the log entry",
+    )
+
+
+class StrategyRiskLogsResponse(BaseModel):
+    """Paginated risk log entries for a specific strategy."""
+
+    strategy_id: int = Field(..., description="Identifier of the strategy")
+    page: int = Field(..., description="Current page number")
+    page_size: int = Field(..., description="Number of entries per page")
+    total: int = Field(..., description="Total number of matching risk entries")
+    has_next: bool = Field(..., description="Whether more entries are available")
+    generated_at: str = Field(..., description="Timestamp when the response was generated")
+    entries: list[StrategyRiskLogEntry] = Field(
+        default_factory=list, description="Collected risk log entries"
+    )
+
+
 @router.post("/{strategy_id:int}/risk-settings", summary="Persist strategy risk controls")
 async def save_strategy_risk_settings(
     strategy_id: int, request: Request, payload: StrategyRiskSettingsPayload
@@ -2318,6 +2359,230 @@ async def save_strategy_risk_settings(
     if resources is not None and resources.risk_manager is not None:
         resources.risk_manager.register_strategy(_risk_record_to_config(saved_record))
     return payload
+
+
+def _normalise_timestamp(value: datetime | None) -> tuple[datetime | None, str | None]:
+    if value is None:
+        return None, None
+    if value.tzinfo is None:
+        aware = value.replace(tzinfo=timezone.utc)
+    else:
+        aware = value.astimezone(timezone.utc)
+    return aware, aware.isoformat()
+
+
+def _ensure_serializable(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, datetime):
+        return _normalise_timestamp(value)[1]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _ensure_serializable(val) for key, val in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_ensure_serializable(item) for item in value]
+    return str(value)
+
+
+def _extract_candidate_identifiers(context: Mapping[str, Any]) -> set[Any]:
+    candidates: set[Any] = set()
+    raw_context_id = context.get("strategy_id")
+    normalised_context_id = normalize_strategy_identifier(raw_context_id)
+    if normalised_context_id is not None:
+        candidates.add(normalised_context_id)
+    payload = context.get("payload")
+    if isinstance(payload, Mapping):
+        normalised_payload_id = normalize_strategy_identifier(payload.get("strategy_id"))
+        if normalised_payload_id is not None:
+            candidates.add(normalised_payload_id)
+    return candidates
+
+
+def _is_risk_event(event: str | None) -> bool:
+    if not event:
+        return False
+    if event in _RISK_EVENT_NAMES:
+        return True
+    return any(event.startswith(prefix) for prefix in _RISK_EVENT_PREFIXES)
+
+
+def _derive_action(event: str | None, payload: Mapping[str, Any] | None) -> str | None:
+    if isinstance(payload, Mapping):
+        candidate = payload.get("risk_action")
+        if isinstance(candidate, str):
+            trimmed = candidate.strip()
+            if trimmed:
+                return trimmed
+    if not event:
+        return None
+    if event == "strategy.order.blocked":
+        return "order_block"
+    if event.startswith("strategy.protective_stop."):
+        return "protective_stop"
+    return event
+
+
+def _derive_status(event: str | None, payload: Mapping[str, Any] | None) -> str | None:
+    if isinstance(payload, Mapping):
+        for key in ("risk_status", "status", "result"):
+            raw_status = payload.get(key)
+            if isinstance(raw_status, str):
+                trimmed = raw_status.strip()
+                if trimmed:
+                    return trimmed.lower()
+    if not event:
+        return None
+    if event.endswith(".triggered"):
+        return "triggered"
+    if event.endswith(".failed"):
+        return "failed"
+    if event.endswith(".completed"):
+        return "completed"
+    if event == "strategy.order.blocked":
+        return "blocked"
+    return None
+
+
+def _build_context_payload(context: Mapping[str, Any]) -> dict[str, Any] | None:
+    payload: dict[str, Any] = {}
+    event = context.get("event")
+    if event is not None:
+        payload["event"] = event
+    raw_payload = context.get("payload")
+    if raw_payload is not None:
+        payload["payload"] = _ensure_serializable(raw_payload)
+    extra = {
+        key: value
+        for key, value in context.items()
+        if key not in {"event", "payload"}
+    }
+    if extra:
+        payload["extra"] = _ensure_serializable(extra)
+    return payload or None
+
+
+def _normalise_risk_entry(
+    entry: "LogEntry", identifiers: set[Any]
+) -> tuple[datetime | None, int, StrategyRiskLogEntry] | None:
+    context = entry.context or {}
+    raw_event = context.get("event")
+    event = raw_event if isinstance(raw_event, str) else str(raw_event) if raw_event else None
+    if not _is_risk_event(event):
+        return None
+
+    if identifiers:
+        candidates = _extract_candidate_identifiers(context)
+        if candidates and identifiers.isdisjoint(candidates):
+            return None
+
+    payload_mapping = context.get("payload") if isinstance(context.get("payload"), Mapping) else None
+    action = _derive_action(event, payload_mapping)
+    status = _derive_status(event, payload_mapping)
+    level = entry.level.upper() if entry.level else None
+    timestamp_dt, timestamp_text = _normalise_timestamp(entry.timestamp)
+    context_payload = _build_context_payload(context)
+
+    model = StrategyRiskLogEntry(
+        timestamp=timestamp_text,
+        level=level,
+        action=action,
+        status=status,
+        message=entry.message,
+        context=context_payload,
+    )
+    return timestamp_dt, entry.sequence, model
+
+
+@router.get(
+    "/{strategy_id:int}/risk-logs",
+    summary="Fetch recent risk management events",
+    response_model=StrategyRiskLogsResponse,
+)
+async def get_strategy_risk_logs(
+    strategy_id: int,
+    request: Request,
+    page: int = Query(1, ge=1, description="Page of results to return"),
+    page_size: int = Query(
+        _DEFAULT_RISK_LOG_PAGE_SIZE,
+        ge=1,
+        le=_MAX_RISK_LOG_PAGE_SIZE,
+        description="Number of entries per page",
+    ),
+    limit: int | None = Query(
+        None,
+        ge=1,
+        le=_MAX_RISK_LOG_PAGE_SIZE,
+        description="Optional override for page size",
+    ),
+) -> StrategyRiskLogsResponse:
+    repository = _get_repository(request)
+    record = await _require_strategy_record(repository, strategy_id)
+
+    resources = _get_resources(request)
+    logging_config = getattr(resources, "logging_config", None)
+    if logging_config is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Logging is not configured",
+        )
+
+    log_path = logging_config.resolve_log_path()
+    if not log_path.exists():
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Risk log file not found",
+        )
+
+    effective_page_size = min(limit if limit is not None else page_size, _MAX_RISK_LOG_PAGE_SIZE)
+
+    identifiers = {
+        value
+        for value in (
+            normalize_strategy_identifier(strategy_id),
+            normalize_strategy_identifier(record.id),
+            normalize_strategy_identifier(record.name),
+            normalize_strategy_identifier(record.title),
+        )
+        if value is not None
+    }
+
+    reader = LogReader(log_path)
+
+    def _collect() -> tuple[int, list[StrategyRiskLogEntry]]:
+        entries = list(reader._load_entries())  # noqa: SLF001 - controlled synchronous read
+        normalised: list[tuple[datetime | None, int, StrategyRiskLogEntry]] = []
+        for entry in entries:
+            processed = _normalise_risk_entry(entry, identifiers)
+            if processed is not None:
+                normalised.append(processed)
+
+        normalised.sort(
+            key=lambda item: (
+                item[0] or datetime.min.replace(tzinfo=timezone.utc),
+                item[1],
+            ),
+            reverse=True,
+        )
+
+        total = len(normalised)
+        offset = (page - 1) * effective_page_size
+        paginated = [model for _, _, model in normalised[offset : offset + effective_page_size]]
+        return total, paginated
+
+    total, paginated = await asyncio.to_thread(_collect)
+    has_next = (page - 1) * effective_page_size + len(paginated) < total
+    generated_at = datetime.now(timezone.utc).isoformat()
+
+    return StrategyRiskLogsResponse(
+        strategy_id=strategy_id,
+        page=page,
+        page_size=effective_page_size,
+        total=total,
+        has_next=has_next,
+        generated_at=generated_at,
+        entries=paginated,
+    )
 
 
 @router.get("/{strategy_id:int}/candles", summary="Retrieve aggregated candles for visualisation")
