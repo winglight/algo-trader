@@ -130,6 +130,26 @@ class OrderExecutionService:
         self._flush_task: asyncio.Task[None] | None = None
         self._last_trade_event: dict[int, datetime] = {}
 
+    @staticmethod
+    def _merge_notes(existing: str | None, addition: str | None) -> str | None:
+        """Combine an existing note with an additional message."""
+
+        existing_text = (existing or "").strip()
+        addition_text = (addition or "").strip()
+
+        if not addition_text:
+            return existing_text or None
+
+        if not existing_text:
+            return addition_text
+
+        existing_lower = existing_text.lower()
+        addition_lower = addition_text.lower()
+        if addition_lower in existing_lower:
+            return existing_text
+
+        return f"{existing_text} | {addition_text}"
+
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
         if isinstance(side, OrderSide):
             return side
@@ -847,13 +867,21 @@ class OrderExecutionService:
 
         event_time = datetime.now(timezone.utc)
 
+        reason_text = (reason or str(error) or "").strip()
+        updates: dict[str, Any] = {
+            "status": OrderStatus.REJECTED,
+            "rejection_reason": reason_text or None,
+        }
+        merged_notes = self._merge_notes(order.notes, reason_text)
+        if merged_notes is not None and merged_notes != (order.notes or "").strip():
+            updates["notes"] = merged_notes
+        elif reason_text:
+            updates["notes"] = merged_notes
+
         try:
             updated = await self._repository.update_fields(
                 order.id,
-                {
-                    "status": OrderStatus.REJECTED,
-                    "rejection_reason": (reason or str(error) or "").strip() or None,
-                },
+                updates,
             )
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception(
@@ -1379,6 +1407,11 @@ class OrderExecutionService:
         if update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
             updates["rejection_reason"] = text or None
+            if text:
+                current_notes = updates.get("notes", order.notes)
+                merged_notes = self._merge_notes(current_notes, text)
+                if merged_notes is not None and merged_notes != current_notes:
+                    updates["notes"] = merged_notes
 
         if update.filled is not None:
             updates["filled_quantity"] = update.filled
@@ -1515,12 +1548,15 @@ class OrderExecutionService:
                 "Cancelling order %s without external identifier", order.id
             )
 
-        updated = await self._repository.update_fields(
-            order.id,
-            {
-                "status": OrderStatus.CANCELLED,
-            },
-        )
+        updates: dict[str, Any] = {"status": OrderStatus.CANCELLED}
+        merged_notes = self._merge_notes(order.notes, reason)
+        if merged_notes is not None and merged_notes != (order.notes or "").strip():
+            updates["notes"] = merged_notes
+        elif reason:
+            # Reason provided but merged result matches trimmed existing notes; still persist for completeness.
+            updates["notes"] = merged_notes
+
+        updated = await self._repository.update_fields(order.id, updates)
         if updated is None:
             raise OrderNotFoundError(f"failed to update order {order.id} after cancellation")
         await self._maybe_publish_status(updated, event_time, True, None)
