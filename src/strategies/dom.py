@@ -6,7 +6,7 @@ import asyncio
 import inspect
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, ClassVar, Mapping
+from typing import Any, Awaitable, Callable, ClassVar, Dict, Mapping
 
 from src.dom import DomSymbolConfig
 from src.server.market_data import MarketDataServiceError, MarketDataServiceUnavailable
@@ -240,6 +240,7 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
     _dom_subscription_metadata: Mapping[str, Any] | None = field(
         default=None, init=False, repr=False
     )
+    _subscription_id_auto_derived: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -250,12 +251,17 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
                 setattr(self, name, default)
         if self.symbol:
             self.symbol = self.symbol.upper()
+        if self.subscription_id is not None:
+            text = str(self.subscription_id).strip()
+            self.subscription_id = text or None
+        self._subscription_id_auto_derived = False
         self.depth_levels = max(1, int(self.depth_levels or 0))
         if self.dom_metadata_tag is not None:
             text = str(self.dom_metadata_tag).strip()
             self.dom_metadata_tag = text or None
         if not self.subscription_id and self.symbol:
             self.subscription_id = self.symbol
+            self._subscription_id_auto_derived = True
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -265,6 +271,11 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
             if isinstance(value, str):
                 return value.strip().upper()
             return str(value).upper()
+        if name == "subscription_id":
+            if value is None:
+                return None
+            text = str(value).strip()
+            return text or None
         if name == "dom_metadata_tag":
             if value is None:
                 return None
@@ -396,6 +407,36 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
                 level="INFO",
                 tone="neutral",
             )
+
+    # ------------------------------------------------------------------
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        if not updates:
+            return {}
+
+        previous_symbol = self.symbol
+        applied = super().apply_parameter_updates(updates)
+
+        subscription_updated = "subscription_id" in updates
+        symbol_updated = "symbol" in applied and applied["symbol"] != previous_symbol
+
+        if subscription_updated:
+            if self.subscription_id:
+                self._subscription_id_auto_derived = False
+            else:
+                self._subscription_id_auto_derived = False
+                derived = (self.symbol or "").strip()
+                if derived:
+                    self.subscription_id = derived
+                    self._subscription_id_auto_derived = True
+                applied["subscription_id"] = self.subscription_id
+
+        if symbol_updated:
+            if self._subscription_id_auto_derived:
+                derived = (self.symbol or "").strip()
+                self.subscription_id = derived or None
+                applied["subscription_id"] = self.subscription_id
+
+        return applied
 
     # ------------------------------------------------------------------
     def _resolve_channel(self, name: str) -> str:
