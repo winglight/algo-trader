@@ -1138,6 +1138,17 @@ def create_app(
                     throttles["bar"] = settings.market_data_bar_throttle_seconds
 
             if throttles:
+                stream_keys = {
+                    ("bar" if name in {"bar", "bars"} else name)
+                    for name in (
+                        str(key).strip().lower()
+                        for key in throttles.keys()
+                        if isinstance(key, str)
+                    )
+                    if name
+                }
+                if not stream_keys:
+                    stream_keys = {"bar"}
                 for symbol, timeframe in settings.market_data_rest_instruments:
                     try:
                         result = await market_data_helper.ensure_subscription(
@@ -1145,6 +1156,7 @@ def create_app(
                             symbol,
                             timeframe,
                             throttles,
+                            streams=stream_keys,
                             metadata={
                                 "origin": "strategy-settings",
                                 "symbol": symbol.strip().upper(),

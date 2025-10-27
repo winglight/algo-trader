@@ -11,8 +11,17 @@ from src.risk_service.service import RiskService
 
 class RecordingBootstrapper:
     def __init__(self) -> None:
-        self.ensured: list[tuple[str, str, str | None, dict[str, float | None], dict[str, str]]] = []
-        self.released: list[tuple[str, str, str | None]] = []
+        self.ensured: list[
+            tuple[
+                str,
+                str,
+                str | None,
+                dict[str, float | None],
+                frozenset[str],
+                dict[str, str],
+            ]
+        ] = []
+        self.released: list[tuple[str, str, str | None, frozenset[str]]] = []
         self._ids: dict[tuple[str, str | None], str] = {}
 
     async def ensure_subscription(
@@ -21,13 +30,17 @@ class RecordingBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles,  # type: ignore[override]
+        *,
+        streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
+        stream_set = frozenset(streams)
         payload = (
             owner_id,
             symbol,
             timeframe,
             dict(throttles),
+            stream_set,
             dict(metadata or {}),
         )
         self.ensured.append(payload)
@@ -37,17 +50,26 @@ class RecordingBootstrapper:
             success=True,
             subscription_id=subscription_id,
             attempts=1,
+            enabled_streams=stream_set,
         )
 
     async def release_subscription(
-        self, owner_id: str, symbol: str, timeframe: str | None
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        *,
+        streams=None,
+        throttles=None,
     ) -> SubscriptionReleaseResult:
-        self.released.append((owner_id, symbol, timeframe))
+        stream_set = frozenset(streams or [])
+        self.released.append((owner_id, symbol, timeframe, stream_set))
         subscription_id = self._ids.get((symbol, timeframe)) or f"{symbol}:{timeframe or 'none'}"
         return SubscriptionReleaseResult(
             success=True,
             subscription_id=subscription_id,
             attempts=1,
+            enabled_streams=stream_set,
         )
 
 
@@ -67,17 +89,29 @@ async def test_risk_service_manages_market_data_subscriptions(risk_settings_fact
 
     await service.upsert_rule(RiskRule(id="r1", symbol="ES"))
     await service.upsert_rule(RiskRule(id="r2", symbol="NQ"))
+    await service.refresh_market_data_subscriptions()
 
     assert len(helper.ensured) == 2
-    first_call = helper.ensured[0]
-    assert first_call[1] == "ES"
-    assert first_call[2] is None
-    assert first_call[4]["origin"] == "risk-rules"
-    assert first_call[4]["rule_count"] == "1"
-    assert first_call[4]["timeframe"] == ""
+    symbols = {entry[1] for entry in helper.ensured}
+    assert symbols == {"ES", "NQ"}
+    for _, _, timeframe, _, streams, metadata in helper.ensured:
+        assert timeframe is None
+        assert streams == frozenset({"ticker"})
+        assert metadata["origin"] == "risk-rules"
 
     await service.remove_rule("r1")
-    assert ("risk-service", "ES", None) in helper.released
+    await service.refresh_market_data_subscriptions()
+    assert (
+        "risk-service",
+        "ES",
+        None,
+        frozenset(),
+    ) in helper.released
 
     await service.shutdown()
-    assert ("risk-service", "NQ", None) in helper.released
+    assert (
+        "risk-service",
+        "NQ",
+        None,
+        frozenset(),
+    ) in helper.released

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
-from typing import Awaitable, Callable, Mapping, TypeVar
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable, Collection, FrozenSet, Mapping, TypeVar
 
 import httpx
 
@@ -36,12 +36,61 @@ class _SubscriptionKey:
 _T = TypeVar("_T")
 
 
+def _normalise_stream_name(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in {"bar", "bars", "candle", "candles"}:
+        return "bar"
+    if text in {"dom", "depth", "order_book", "book"}:
+        return "dom"
+    if text in {"ticker", "tick", "ticks"}:
+        return "ticker"
+    return text
+
+
+def _normalise_streams(streams: Collection[str] | None) -> FrozenSet[str]:
+    if not streams:
+        return frozenset()
+    normalised = {
+        stream
+        for stream in (_normalise_stream_name(value) for value in streams)
+        if stream
+    }
+    return frozenset(normalised)
+
+
+def _select_throttles(
+    streams: FrozenSet[str], throttles: Mapping[str, float | None]
+) -> Mapping[str, float | None]:
+    if not throttles:
+        return {}
+    return {stream: throttles.get(stream) for stream in streams if stream in throttles}
+
+
+def _throttles_match(
+    expected: Mapping[str, float | None],
+    candidate: Mapping[str, float | None],
+    streams: FrozenSet[str],
+) -> bool:
+    if not streams:
+        return True
+    for stream in streams:
+        if expected.get(stream) != candidate.get(stream):
+            return False
+    return True
+
+
 @dataclass(slots=True)
 class _SubscriptionRecord:
-    """Track active subscriptions and local reference counts."""
+    """Track active subscriptions, streams and local reference counts."""
 
     subscription_id: str
     count: int = 0
+    streams: FrozenSet[str] = field(default_factory=frozenset)
+    throttles: Mapping[str, float | None] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -84,6 +133,7 @@ class SubscriptionEnsureResult:
     subscription_id: str | None
     attempts: int
     error: Exception | None = None
+    enabled_streams: FrozenSet[str] = field(default_factory=frozenset)
 
     def __bool__(self) -> bool:  # pragma: no cover - convenience boolean conversion
         return self.success
@@ -97,6 +147,7 @@ class SubscriptionReleaseResult:
     subscription_id: str | None
     attempts: int
     error: Exception | None = None
+    enabled_streams: FrozenSet[str] = field(default_factory=frozenset)
 
     def __bool__(self) -> bool:  # pragma: no cover - convenience boolean conversion
         return self.success
@@ -174,107 +225,149 @@ class MarketDataSubscriptionBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles: Mapping[str, float | None],
+        *,
+        streams: Collection[str],
         metadata: Mapping[str, str] | None = None,
     ) -> SubscriptionEnsureResult:
-        """Create a market data subscription if it does not already exist."""
+        """Create or update a market data subscription."""
 
         normalized_symbol = symbol.strip().upper()
         subscription_key = _SubscriptionKey(
             owner_id=owner_id, symbol=normalized_symbol, timeframe=timeframe
         )
+        requested_streams = _normalise_streams(streams)
+        if not requested_streams:
+            raise ValueError("At least one market data stream must be enabled")
+
+        selected_throttles = _select_throttles(requested_streams, throttles)
+
+        metadata_payload: dict[str, str] = {"owner_id": owner_id}
+        if timeframe:
+            metadata_payload["timeframe"] = timeframe
+        if metadata:
+            for meta_key, value in metadata.items():
+                if value is None:
+                    continue
+                metadata_payload[str(meta_key)] = str(value)
 
         async with self._lock:
             record = self._subscriptions.get(subscription_key)
             if record is not None:
+                if (
+                    record.streams == requested_streams
+                    and _throttles_match(record.throttles, selected_throttles, requested_streams)
+                ):
+                    record.count += 1
+                    return SubscriptionEnsureResult(
+                        success=True,
+                        subscription_id=record.subscription_id,
+                        attempts=0,
+                        enabled_streams=record.streams,
+                    )
+
+                async def _restart() -> _T:
+                    request = MarketDataSubscriptionStartRequest(
+                        subscription_id=record.subscription_id,
+                        owner_id=owner_id,
+                        symbol=normalized_symbol,
+                        enable_dom="dom" in requested_streams,
+                        enable_ticker="ticker" in requested_streams,
+                        enable_bars="bar" in requested_streams,
+                        dom_throttle_seconds=selected_throttles.get("dom"),
+                        ticker_throttle_seconds=selected_throttles.get("ticker"),
+                        bar_throttle_seconds=selected_throttles.get("bar"),
+                        metadata=metadata_payload,
+                    )
+                    return await self._client.start_subscription(request)
+
+                success, response, attempts, error = await self._execute_with_retry(
+                    _restart
+                )
+                if not success or response is None:
+                    return SubscriptionEnsureResult(
+                        success=False,
+                        subscription_id=record.subscription_id,
+                        attempts=attempts,
+                        error=error,
+                        enabled_streams=record.streams,
+                    )
+
+                subscription_id = getattr(response, "subscription_id", None)
+                if isinstance(subscription_id, str) and subscription_id.strip():
+                    record.subscription_id = subscription_id.strip()
+                record.streams = requested_streams
+                record.throttles = dict(selected_throttles)
                 record.count += 1
                 return SubscriptionEnsureResult(
                     success=True,
                     subscription_id=record.subscription_id,
-                    attempts=0,
+                    attempts=attempts,
+                    enabled_streams=record.streams,
                 )
 
-            enable_dom = "dom" in throttles
-            enable_ticker = "ticker" in throttles
-            enable_bars = "bar" in throttles or "bars" in throttles
-
-            if not (enable_dom or enable_ticker or enable_bars):
-                raise ValueError("At least one market data stream must be enabled")
-
-            metadata_payload: dict[str, str] = {"owner_id": owner_id}
-            if timeframe:
-                metadata_payload["timeframe"] = timeframe
-            if metadata:
-                for meta_key, value in metadata.items():
-                    if value is None:
-                        continue
-                    metadata_payload[str(meta_key)] = str(value)
-
+        async def _start() -> _T:
             request = MarketDataSubscriptionStartRequest(
                 owner_id=owner_id,
                 symbol=normalized_symbol,
-                enable_dom=enable_dom,
-                enable_ticker=enable_ticker,
-                enable_bars=enable_bars,
-                dom_throttle_seconds=throttles.get("dom"),
-                ticker_throttle_seconds=throttles.get("ticker"),
-                bar_throttle_seconds=throttles.get("bar", throttles.get("bars")),
+                enable_dom="dom" in requested_streams,
+                enable_ticker="ticker" in requested_streams,
+                enable_bars="bar" in requested_streams,
+                dom_throttle_seconds=selected_throttles.get("dom"),
+                ticker_throttle_seconds=selected_throttles.get("ticker"),
+                bar_throttle_seconds=selected_throttles.get("bar"),
                 metadata=metadata_payload,
             )
+            return await self._client.start_subscription(request)
 
-            async def _start() -> _T:
-                return await self._client.start_subscription(request)
-
-            success, response, attempts, error = await self._execute_with_retry(_start)
-            if not success or response is None:
-                return SubscriptionEnsureResult(
-                    success=False,
-                    subscription_id=None,
-                    attempts=attempts,
-                    error=error,
-                )
-
-            subscription_id = getattr(response, "subscription_id", None)
-            if not isinstance(subscription_id, str) or not subscription_id.strip():
-                failure = RuntimeError(
-                    "Market data service returned an empty subscription id"
-                )
-                return SubscriptionEnsureResult(
-                    success=False,
-                    subscription_id=None,
-                    attempts=attempts,
-                    error=failure,
-                )
-
-            subscription_id = subscription_id.strip()
-            status = getattr(response, "status", None)
-            if status is not None and isinstance(status, str):
-                if status.lower() == "attached":
-                    # Defensive: ensure counters stay consistent even if server reuses streams.
-                    record = self._subscriptions.get(subscription_key)
-                    if record is not None:
-                        record.count += 1
-                        return SubscriptionEnsureResult(
-                            success=True,
-                            subscription_id=record.subscription_id,
-                            attempts=attempts,
-                        )
-
-            self._subscriptions[subscription_key] = _SubscriptionRecord(
-                subscription_id=subscription_id, count=1
-            )
+        success, response, attempts, error = await self._execute_with_retry(_start)
+        if not success or response is None:
             return SubscriptionEnsureResult(
-                success=True,
-                subscription_id=subscription_id,
+                success=False,
+                subscription_id=None,
                 attempts=attempts,
+                error=error,
+                enabled_streams=frozenset(),
             )
+
+        subscription_id = getattr(response, "subscription_id", None)
+        if not isinstance(subscription_id, str) or not subscription_id.strip():
+            failure = RuntimeError("Market data service returned an empty subscription id")
+            return SubscriptionEnsureResult(
+                success=False,
+                subscription_id=None,
+                attempts=attempts,
+                error=failure,
+                enabled_streams=frozenset(),
+            )
+
+        subscription_id = subscription_id.strip()
+
+        async with self._lock:
+            record = self._subscriptions.setdefault(
+                subscription_key,
+                _SubscriptionRecord(subscription_id=subscription_id),
+            )
+            record.count += 1
+            record.streams = requested_streams
+            record.throttles = dict(selected_throttles)
+
+        return SubscriptionEnsureResult(
+            success=True,
+            subscription_id=subscription_id,
+            attempts=attempts,
+            enabled_streams=requested_streams,
+        )
 
     async def release_subscription(
         self,
         owner_id: str,
         symbol: str,
         timeframe: str | None,
+        *,
+        streams: Collection[str] | None = None,
+        throttles: Mapping[str, float | None] | None = None,
     ) -> SubscriptionReleaseResult:
-        """Release a previously ensured subscription if it exists."""
+        """Release or downgrade a previously ensured subscription."""
 
         normalized_symbol = symbol.strip().upper()
         key = _SubscriptionKey(
@@ -289,26 +382,91 @@ class MarketDataSubscriptionBootstrapper:
                     subscription_id=None,
                     attempts=0,
                 )
-            if record.count > 1:
-                record.count -= 1
+
+            remaining_streams = record.streams
+            if streams is not None:
+                remaining_streams = _normalise_streams(streams)
+            new_count = record.count - 1
+
+            if new_count <= 0 or not remaining_streams:
+                self._subscriptions.pop(key, None)
+                subscription_id = record.subscription_id
+                restore_record = _SubscriptionRecord(
+                    subscription_id=subscription_id,
+                    count=1,
+                    streams=record.streams,
+                    throttles=dict(record.throttles),
+                )
+            else:
+                effective_throttles = throttles or record.throttles
+                selected_throttles = _select_throttles(remaining_streams, effective_throttles)
+                needs_update = (
+                    remaining_streams != record.streams
+                    or not _throttles_match(record.throttles, selected_throttles, remaining_streams)
+                )
+                if not needs_update:
+                    record.count = new_count
+                    return SubscriptionReleaseResult(
+                        success=True,
+                        subscription_id=record.subscription_id,
+                        attempts=0,
+                        enabled_streams=record.streams,
+                    )
+
+                async def _restart() -> _T:
+                    request = MarketDataSubscriptionStartRequest(
+                        subscription_id=record.subscription_id,
+                        owner_id=owner_id,
+                        symbol=normalized_symbol,
+                        enable_dom="dom" in remaining_streams,
+                        enable_ticker="ticker" in remaining_streams,
+                        enable_bars="bar" in remaining_streams,
+                        dom_throttle_seconds=selected_throttles.get("dom"),
+                        ticker_throttle_seconds=selected_throttles.get("ticker"),
+                        bar_throttle_seconds=selected_throttles.get("bar"),
+                        metadata={"owner_id": owner_id, "timeframe": timeframe}
+                        if timeframe
+                        else {"owner_id": owner_id},
+                    )
+                    return await self._client.start_subscription(request)
+
+                success, response, attempts, error = await self._execute_with_retry(
+                    _restart
+                )
+                if not success or response is None:
+                    return SubscriptionReleaseResult(
+                        success=False,
+                        subscription_id=record.subscription_id,
+                        attempts=attempts,
+                        error=error,
+                        enabled_streams=record.streams,
+                    )
+
+                subscription_id = getattr(response, "subscription_id", None)
+                if isinstance(subscription_id, str) and subscription_id.strip():
+                    record.subscription_id = subscription_id.strip()
+                record.count = new_count
+                record.streams = remaining_streams
+                record.throttles = dict(selected_throttles)
                 return SubscriptionReleaseResult(
                     success=True,
                     subscription_id=record.subscription_id,
-                    attempts=0,
+                    attempts=attempts,
+                    enabled_streams=record.streams,
                 )
-            self._subscriptions.pop(key, None)
-            subscription_id = record.subscription_id
 
         async def _stop() -> _T:
             try:
                 return await self._client.stop_subscription(
-                    subscription_id, owner_id=owner_id
+                    restore_record.subscription_id, owner_id=owner_id
                 )
             except TypeError as exc:  # pragma: no cover - legacy clients without owner kwarg
                 message = str(exc)
                 if "owner_id" not in message:
                     raise
-                return await self._client.stop_subscription(subscription_id)
+                return await self._client.stop_subscription(
+                    restore_record.subscription_id
+                )
 
         try:
             success, _, attempts, error = await self._execute_with_retry(_stop)
@@ -316,41 +474,36 @@ class MarketDataSubscriptionBootstrapper:
             if exc.status_code == httpx.codes.NOT_FOUND:
                 return SubscriptionReleaseResult(
                     success=True,
-                    subscription_id=subscription_id,
+                    subscription_id=restore_record.subscription_id,
                     attempts=1,
+                    enabled_streams=frozenset(),
                 )
             async with self._lock:
-                self._subscriptions.setdefault(
-                    key,
-                    _SubscriptionRecord(subscription_id=subscription_id, count=1),
-                )
+                self._subscriptions.setdefault(key, restore_record)
             raise
         except Exception:
             async with self._lock:
-                self._subscriptions.setdefault(
-                    key,
-                    _SubscriptionRecord(subscription_id=subscription_id, count=1),
-                )
+                self._subscriptions.setdefault(key, restore_record)
             raise
 
         if success:
             return SubscriptionReleaseResult(
                 success=True,
-                subscription_id=subscription_id,
+                subscription_id=restore_record.subscription_id,
                 attempts=attempts,
+                enabled_streams=frozenset(),
             )
 
         async with self._lock:
             if key not in self._subscriptions:
-                self._subscriptions[key] = _SubscriptionRecord(
-                    subscription_id=subscription_id, count=1
-                )
+                self._subscriptions[key] = restore_record
 
         return SubscriptionReleaseResult(
             success=False,
-            subscription_id=subscription_id,
+            subscription_id=restore_record.subscription_id,
             attempts=attempts,
             error=error,
+            enabled_streams=frozenset(),
         )
 
     async def refresh_dom_snapshot(
