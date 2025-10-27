@@ -229,6 +229,72 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
     asyncio.run(_run())
 
 
+def test_unified_subscription_aggregates_one_minute_bars(monkeypatch):
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        manager = FakeDataLayerManager([])
+        events: List[Mapping[str, Any]] = []
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
+
+        async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+            events.append(dict(payload))
+
+        strategy = RecordingCandleStrategy(
+            name="aggregated", symbol="ES", interval="5m"
+        )
+        strategy.set_dependencies(
+            event_dispatcher=dispatcher,
+            data_layer_manager=manager,
+            runtime_telemetry=telemetry,
+        )
+
+        assert strategy.start() is True
+        topic = f"market.bar.{strategy.interval}-{strategy.symbol}"
+        base = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+        bars = [
+            {"open": 100.0, "high": 100.5, "low": 99.8, "close": 100.2, "volume": 1.0},
+            {"open": 100.2, "high": 100.7, "low": 100.1, "close": 100.6, "volume": 1.5},
+            {"open": 100.6, "high": 101.0, "low": 100.4, "close": 100.9, "volume": 0.8},
+            {"open": 100.9, "high": 101.2, "low": 100.5, "close": 100.7, "volume": 2.0},
+            {"open": 100.7, "high": 100.9, "low": 100.3, "close": 100.4, "volume": 1.2},
+            {"open": 100.4, "high": 100.8, "low": 100.0, "close": 100.5, "volume": 1.0},
+        ]
+        for index, bar in enumerate(bars):
+            timestamp = (base + timedelta(minutes=index)).isoformat()
+            payload = {
+                "symbol": "ES",
+                "timeframe": "bar_1m",
+                "bar": {"timestamp": timestamp, **bar},
+                "is_snapshot": False,
+            }
+            manager.event_bus.emit(topic=topic, payload=payload, symbol="ES")
+            await asyncio.sleep(0)
+
+        assert len(events) == 1
+        assert len(strategy.observed) == 1
+        aggregated = strategy.observed[-1]
+        assert aggregated["interval"] == "5m"
+        assert aggregated["start"] == base.isoformat()
+        assert aggregated["end"] == (base + timedelta(minutes=5)).isoformat()
+        assert aggregated["open"] == pytest.approx(100.0)
+        assert aggregated["close"] == pytest.approx(100.4)
+        assert aggregated["high"] == pytest.approx(101.2)
+        assert aggregated["low"] == pytest.approx(99.8)
+        assert aggregated["volume"] == pytest.approx(6.5)
+
+        dispatched = events[-1]
+        assert dispatched["interval"] == "5m"
+        assert dispatched["start"] == aggregated["start"]
+        assert dispatched["end"] == aggregated["end"]
+        assert dispatched["volume"] == pytest.approx(6.5)
+
+        assert strategy.stop() is True
+
+    asyncio.run(_run())
+
+
 def test_unified_subscription_continues_when_history_unavailable(
     monkeypatch, caplog
 ):
