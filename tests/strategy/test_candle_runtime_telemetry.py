@@ -213,7 +213,9 @@ def test_unified_candle_telemetry_populates_phase_metrics_and_logs(
             "is_snapshot": False,
         }
         manager.event_bus.emit(
-            topic=f"market.bar.{strategy.interval}", payload=payload, symbol="ES"
+            topic=f"market.bar.{strategy.interval}-{strategy.symbol}",
+            payload=payload,
+            symbol="ES",
         )
         await asyncio.sleep(0)
 
@@ -394,4 +396,3 @@ def test_unified_subscription_exception_updates_telemetry(
         log["message"].startswith("Unified candle subscription failed") for log in snapshot["logs"]
     )
     assert len(snapshot["logs"]) <= 20
-

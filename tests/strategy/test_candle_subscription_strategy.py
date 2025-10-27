@@ -198,13 +198,12 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
             "bar": bar_payload,
             "is_snapshot": False,
         }
-        manager.event_bus.emit(
-            topic=f"market.bar.{strategy.interval}", payload=payload, symbol="ES"
-        )
+        topic = f"market.bar.{strategy.interval}-{strategy.symbol}"
+        manager.event_bus.emit(topic=topic, payload=payload, symbol="ES")
         await asyncio.sleep(0)
 
         assert manager.event_bus.emissions
-        assert manager.event_bus.emissions[-1][0] == f"market.bar.{strategy.interval}"
+        assert manager.event_bus.emissions[-1][0] == topic
         assert strategy.observed
         assert events
         dispatched = events[-1]
@@ -278,8 +277,9 @@ def test_unified_subscription_continues_when_history_unavailable(
             "volume": 8.0,
             "is_closed": True,
         }
+        topic = f"market.bar.{strategy.interval}-{strategy.symbol}"
         manager.event_bus.emit(
-            topic=f"market.bar.{strategy.interval}",
+            topic=topic,
             payload={"symbol": "ES", "bar": bar_payload},
             symbol="ES",
         )
