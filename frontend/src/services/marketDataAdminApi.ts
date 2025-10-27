@@ -40,6 +40,24 @@ export interface MarketDataCoverageResult {
   dom: MarketDataCoverageStats | null;
 }
 
+export type HistoricalBackfillProgressMetadata = {
+  percent?: number | null;
+  status?: string | null;
+  message?: string | null;
+  etaSeconds?: number | null;
+} & Record<string, unknown>;
+
+export interface HistoricalBackfillJobSummary {
+  id: string;
+  executed: boolean;
+  progress: HistoricalBackfillProgressMetadata | null;
+}
+
+export interface HistoricalBackfillJobResponse {
+  job: HistoricalBackfillJobSummary;
+  metadata?: Record<string, unknown> | null;
+}
+
 export class MarketDataAdminError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -70,6 +88,48 @@ const toRecord = (value: unknown): Record<string, unknown> | null => {
   return value as Record<string, unknown>;
 };
 
+const toStringValue = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return null;
+};
+
+const normaliseBoolean = (value: unknown): boolean | null => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    if (value === 0) {
+      return false;
+    }
+    if (value === 1) {
+      return true;
+    }
+    return value > 0;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+      return null;
+    }
+    if (['true', '1', 'yes', 'y', 'done', 'finished', 'completed', 'success', 'succeeded'].includes(normalized)) {
+      return true;
+    }
+    if (['false', '0', 'no', 'n', 'pending', 'running', 'in_progress', 'processing', 'queued'].includes(normalized)) {
+      return false;
+    }
+  }
+  return null;
+};
+
 const normaliseNumber = (value: unknown): NullableNumber => {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : null;
@@ -98,6 +158,176 @@ const normalizeTimestamp = (value: unknown): NullableString => {
     return trimmed;
   }
   return new Date(parsed).toISOString();
+};
+
+const normalisePercent = (value: unknown): number | null => {
+  const numeric = normaliseNumber(value);
+  if (numeric == null) {
+    return null;
+  }
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  if (numeric >= 0 && numeric <= 1) {
+    return Math.max(0, Math.min(100, numeric * 100));
+  }
+  return Math.max(0, Math.min(100, numeric));
+};
+
+const normaliseEtaSeconds = (value: unknown): number | null => {
+  const numeric = normaliseNumber(value);
+  if (numeric == null || !Number.isFinite(numeric)) {
+    return null;
+  }
+  if (numeric < 0) {
+    return null;
+  }
+  return Math.round(numeric);
+};
+
+const resolveFirstString = (values: unknown[]): string | null => {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+  }
+  return null;
+};
+
+const resolveProgressSource = (
+  jobRecord: Record<string, unknown> | null,
+  fallback: Record<string, unknown> | null
+): Record<string, unknown> | null => {
+  const candidates: unknown[] = [];
+  if (jobRecord) {
+    candidates.push(jobRecord.progress, jobRecord.metadata, jobRecord.detail, jobRecord.details);
+  }
+  if (fallback) {
+    candidates.push(fallback.progress, fallback.metadata, fallback.detail, fallback.details);
+  }
+  for (const candidate of candidates) {
+    const record = toRecord(candidate);
+    if (record) {
+      return record;
+    }
+  }
+  return null;
+};
+
+export const normaliseBackfillProgressMetadata = (
+  value: unknown
+): HistoricalBackfillProgressMetadata | null => {
+  const record = toRecord(value);
+  if (!record) {
+    return null;
+  }
+  const metadata = { ...record } as HistoricalBackfillProgressMetadata;
+  const percentCandidate = normalisePercent(
+    record.percent ?? record.percentage ?? record.progress ?? record.value ?? record.completion ?? record.progress_percent
+  );
+  if (percentCandidate !== null) {
+    metadata.percent = percentCandidate;
+  } else if (typeof metadata.percent !== 'number') {
+    metadata.percent = null;
+  }
+  const status = resolveFirstString([record.status, record.state, record.stage, record.phase]);
+  metadata.status = status ?? null;
+  const message = resolveFirstString([record.message, record.description, record.detail]);
+  metadata.message = message ?? null;
+  const etaCandidate =
+    normaliseEtaSeconds(record.etaSeconds ?? record.eta_seconds ?? record.remaining_seconds ?? record.eta ?? record.eta_secs);
+  metadata.etaSeconds = etaCandidate;
+  return metadata;
+};
+
+const resolveBackfillJobId = (
+  jobRecord: Record<string, unknown> | null,
+  fallback: Record<string, unknown> | null
+): string | null => {
+  const candidates: unknown[] = [];
+  if (jobRecord) {
+    candidates.push(jobRecord.id, jobRecord.job_id, jobRecord.jobId, jobRecord.task_id, jobRecord.taskId);
+  }
+  if (fallback) {
+    candidates.push(fallback.job_id, fallback.jobId, fallback.id, fallback.task_id, fallback.taskId);
+  }
+  for (const candidate of candidates) {
+    const text = toStringValue(candidate);
+    if (text) {
+      return text;
+    }
+  }
+  return null;
+};
+
+const resolveBackfillExecuted = (
+  jobRecord: Record<string, unknown> | null,
+  fallback: Record<string, unknown> | null
+): boolean => {
+  const candidates: unknown[] = [];
+  if (jobRecord) {
+    candidates.push(jobRecord.executed, jobRecord.complete, jobRecord.completed, jobRecord.done, jobRecord.finished);
+    if (typeof jobRecord.status === 'string') {
+      candidates.push(jobRecord.status);
+    }
+  }
+  if (fallback) {
+    candidates.push(fallback.executed, fallback.complete, fallback.completed, fallback.done, fallback.finished);
+    if (typeof fallback.status === 'string') {
+      candidates.push(fallback.status);
+    }
+  }
+  for (const candidate of candidates) {
+    const normalized = normaliseBoolean(candidate);
+    if (normalized !== null) {
+      return normalized;
+    }
+    if (typeof candidate === 'string') {
+      const text = candidate.trim().toLowerCase();
+      if (['completed', 'success', 'succeeded', 'finished', 'done', 'executed'].includes(text)) {
+        return true;
+      }
+      if (['pending', 'running', 'queued', 'processing', 'started'].includes(text)) {
+        return false;
+      }
+    }
+  }
+  return false;
+};
+
+export const mapHistoricalBackfillJob = (
+  jobRecord: Record<string, unknown> | null,
+  fallback: Record<string, unknown> | null = null
+): HistoricalBackfillJobSummary => {
+  const jobId = resolveBackfillJobId(jobRecord, fallback);
+  if (!jobId) {
+    throw new MarketDataAdminError('历史补录响应缺少任务 ID');
+  }
+  const executed = resolveBackfillExecuted(jobRecord, fallback);
+  const progressRecord = resolveProgressSource(jobRecord, fallback);
+  const progress = normaliseBackfillProgressMetadata(progressRecord);
+  return {
+    id: jobId,
+    executed,
+    progress
+  };
+};
+
+const mapHistoricalBackfillResponse = (payload: unknown): HistoricalBackfillJobResponse => {
+  const record = toRecord(payload);
+  if (!record) {
+    throw new MarketDataAdminError('历史补录响应格式无效');
+  }
+  const jobRecord = toRecord(record.job) ?? null;
+  const job = mapHistoricalBackfillJob(jobRecord, record);
+  const metadata = toRecord(record.metadata) ?? null;
+  return {
+    job,
+    metadata
+  };
 };
 
 const compareTimestampValues = (left: string, right: string): number => {
@@ -561,7 +791,7 @@ export const fetchMarketDataRangesBySymbol = async (
 export const requestHistoricalBackfill = async (
   token: string,
   params: { symbol: string; secType?: string | null; timeframe?: string | null; durationYears?: number | null }
-): Promise<Record<string, unknown>> => {
+): Promise<HistoricalBackfillJobResponse> => {
   const body: Record<string, unknown> = { symbol: params.symbol };
   if (params.secType) {
     body.sec_type = params.secType;
@@ -570,10 +800,11 @@ export const requestHistoricalBackfill = async (
   if (params.durationYears && Number.isFinite(params.durationYears) && params.durationYears > 0) {
     body.duration_years = Math.floor(params.durationYears);
   }
-  return fetchJson<Record<string, unknown>>('/data/market/backfill/history', token, {
+  const response = await fetchJson<Record<string, unknown>>('/data/market/backfill/history', token, {
     method: 'POST',
     body: JSON.stringify(body)
   });
+  return mapHistoricalBackfillResponse(response);
 };
 
 export const __TESTING__ = {
@@ -582,5 +813,7 @@ export const __TESTING__ = {
   isDomDataType,
   aggregateCoverageBySymbol,
   collectStatsFromEntry,
-  compareTimestampValues
+  compareTimestampValues,
+  normaliseBackfillProgressMetadata,
+  mapHistoricalBackfillJob
 };
