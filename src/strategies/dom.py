@@ -12,7 +12,7 @@ from src.dom import DomSymbolConfig
 from src.server.market_data import MarketDataServiceError, MarketDataServiceUnavailable
 from src.strategy.base import BaseStrategy, StrategyError
 from src.strategy.runtime import DomRuntimeTelemetryService
-from src.strategy.types import StrategyIdentifier
+from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
 
 try:  # pragma: no cover - optional typing dependency
     from src.redis_client.pubsub import PubSubChannel
@@ -224,6 +224,9 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
         default=None, init=False, repr=False
     )
     runtime_telemetry: DomRuntimeTelemetryService | None = field(
+        default=None, init=False, repr=False
+    )
+    _telemetry_cached_session_key: StrategyIdentifier | None = field(
         default=None, init=False, repr=False
     )
     _last_runtime_status: str | None = field(default=None, init=False, repr=False)
@@ -507,29 +510,70 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
         identifier = getattr(self, "identifier", None)
         return identifier if identifier is not None else self.name
 
+    def _telemetry_identifier_candidates(self) -> tuple[StrategyIdentifier, ...]:
+        candidates: list[StrategyIdentifier] = []
+        cached = self._telemetry_cached_session_key
+        if cached is not None:
+            candidates.append(cached)
+        current_raw = self._telemetry_strategy_id()
+        current = normalize_strategy_identifier(current_raw)
+        if current is not None:
+            if current not in candidates:
+                candidates.append(current)
+        elif not candidates:
+            candidates.append(current_raw)
+        return tuple(candidates)
+
+    def _telemetry_warn_missing_session(
+        self, candidates: tuple[StrategyIdentifier, ...], operation: str
+    ) -> None:
+        if not candidates:
+            return
+        self.logger.warning(
+            "Telemetry session not found for identifiers %s while %s",
+            candidates,
+            operation,
+        )
+
     def _telemetry_start_session(self) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
+        strategy_id = self._telemetry_strategy_id()
+        self._telemetry_cached_session_key = None
         try:
             telemetry.start_session(
-                self._telemetry_strategy_id(),
+                strategy_id,
                 subscription_id=self.subscription_id,
                 symbol=self.symbol or None,
             )
         except Exception:  # pragma: no cover - defensive
+            self._telemetry_cached_session_key = None
             self.logger.exception("Failed to start telemetry session")
+        else:
+            cached = normalize_strategy_identifier(strategy_id)
+            self._telemetry_cached_session_key = cached
 
     def _telemetry_stop_session(self, reason: str | None = None) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
-        try:
-            telemetry.stop_session(self._telemetry_strategy_id(), reason=reason)
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to stop telemetry session")
+        candidates = self._telemetry_identifier_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.stop_session(candidate, reason=reason)
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to stop telemetry session")
+                return
+            else:
+                self._telemetry_cached_session_key = None
+                return
+        if last_error is not None:
+            self._telemetry_warn_missing_session(candidates, "stopping telemetry session")
 
     def _telemetry_record_snapshot(self, snapshot: Mapping[str, Any]) -> None:
         telemetry = self._telemetry()
@@ -542,17 +586,28 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
             subscription_id = str(subscription_id)
         if symbol is not None:
             symbol = str(symbol)
-        try:
-            telemetry.record_dom_snapshot(
-                self._telemetry_strategy_id(),
-                timestamp=timestamp,
-                subscription_id=subscription_id,
-                symbol=symbol,
+        candidates = self._telemetry_identifier_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.record_dom_snapshot(
+                    candidate,
+                    timestamp=timestamp,
+                    subscription_id=subscription_id,
+                    symbol=symbol,
+                )
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record DOM snapshot telemetry")
+                return
+            else:
+                return
+        if last_error is not None:
+            self._telemetry_warn_missing_session(
+                candidates, "recording DOM snapshot telemetry"
             )
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to record DOM snapshot telemetry")
 
     def _telemetry_log(
         self,
@@ -567,18 +622,29 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
             return
         if deduplicate and message == self._last_runtime_status:
             return
-        try:
-            telemetry.log_event(
-                self._telemetry_strategy_id(), message, level=level, tone=tone
-            )
-            if deduplicate:
-                self._last_runtime_status = message
+        candidates = self._telemetry_identifier_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.log_event(
+                    candidate, message, level=level, tone=tone
+                )
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to log telemetry event")
+                return
             else:
-                self._last_runtime_status = None
-        except KeyError:
-            return
-        except Exception:  # pragma: no cover - defensive
-            self.logger.exception("Failed to log telemetry event")
+                if deduplicate:
+                    self._last_runtime_status = message
+                else:
+                    self._last_runtime_status = None
+                return
+        if last_error is not None:
+            self._telemetry_warn_missing_session(
+                candidates, "logging telemetry event"
+            )
 
     @staticmethod
     def _parse_timestamp(value: Any) -> datetime | None:
