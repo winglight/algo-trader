@@ -559,8 +559,29 @@ def _serialize_schedule_model(
     return {"skip_weekends": schedule.skip_weekends, "windows": windows}
 
 
-def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
-    return {
+def _inject_template_metadata(
+    payload: dict[str, Any], strategy_type: str | None, registry: StrategyRegistry | None
+) -> None:
+    if registry is None or not isinstance(strategy_type, str) or not strategy_type:
+        return
+
+    template = registry.get_template(strategy_type)
+    if template is None:
+        return
+
+    if issubclass(template, CandleSubscriptionStrategy):
+        is_kline = getattr(template, "is_kline_strategy", None)
+        if is_kline is not None:
+            payload["is_kline_strategy"] = is_kline
+        data_feed_mode = getattr(template, "data_feed_mode", None)
+        if data_feed_mode is not None:
+            payload["data_feed_mode"] = data_feed_mode
+
+
+def _serialize_strategy_config(
+    config: StrategyConfigModel, registry: StrategyRegistry | None = None
+) -> dict[str, Any]:
+    payload = {
         "id": config.id,
         "name": config.title,
         "strategy_type": config.strategy_type,
@@ -587,9 +608,14 @@ def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
         "last_triggered_at": _isoformat(config.last_triggered_at),
     }
 
+    _inject_template_metadata(payload, config.strategy_type, registry)
+    return payload
 
-def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
-    payload = _serialize_strategy_config(record.to_config())
+
+def _serialize_strategy_record(
+    record: StrategyRecord, registry: StrategyRegistry | None = None
+) -> dict[str, Any]:
+    payload = _serialize_strategy_config(record.to_config(), registry)
     payload.setdefault("id", record.id)
     payload.setdefault("db_id", record.db_id)
     payload.update(
@@ -1378,6 +1404,7 @@ async def list_strategies(request: Request) -> dict[str, Any]:
             status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy repository unavailable"
         )
 
+    registry = _resolve_registry(request)
     records = await repository.list()
     if not records:
         return {"strategies": []}
@@ -1408,7 +1435,7 @@ async def list_strategies(request: Request) -> dict[str, Any]:
                 f"Persisted record for strategy '{name}' unavailable",
             )
 
-        payload = _serialize_strategy_record(record)
+        payload = _serialize_strategy_record(record, registry)
         payload.update(description)
         strategies.append(payload)
         seen_ids.add(record.id)
@@ -1416,7 +1443,7 @@ async def list_strategies(request: Request) -> dict[str, Any]:
     for record in records:
         if record.id in seen_ids:
             continue
-        strategies.append(_serialize_strategy_record(record))
+        strategies.append(_serialize_strategy_record(record, registry))
 
     return {"strategies": strategies}
 
@@ -1438,7 +1465,7 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         strategy = None
 
     config_model = record.to_config()
-    config_payload = _serialize_strategy_record(record)
+    config_payload = _serialize_strategy_record(record, registry)
 
     parameter_definitions = _resolve_parameter_definitions(
         strategy=strategy,
@@ -1842,6 +1869,7 @@ async def update_strategy_summary(
     strategy_id: int, request: Request, payload: StrategySummaryUpdatePayload
 ) -> dict[str, Any]:
     repository = _get_repository(request)
+    registry = _resolve_registry(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -1872,7 +1900,7 @@ async def update_strategy_summary(
         updated_record = await repository.save(config)
         return {
             "message": f"Summary updated for strategy '{runtime_name}'",
-            "config": _serialize_strategy_config(updated_record.to_config()),
+            "config": _serialize_strategy_config(updated_record.to_config(), registry),
             "summary": summary_payload,
         }
     else:
@@ -2017,6 +2045,7 @@ async def update_scanner_profile(
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    registry = _resolve_registry(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     try:
@@ -2087,7 +2116,7 @@ async def update_scanner_profile(
         "profile": profile_payload,
     }
     if repository is not None:
-        response["config"] = _serialize_strategy_config(updated_record.to_config())
+        response["config"] = _serialize_strategy_config(updated_record.to_config(), registry)
     return response
 
 
