@@ -79,6 +79,8 @@ const mergeRawPayload = (
 
 const METRIC_FIELDS: (keyof OrderItem)[] = ['commission', 'pnl', 'realizedPnl', 'unrealizedPnl'];
 
+const METRIC_TOLERANCE = 1e-9;
+
 const mergeOrderFields = (existing: OrderItem, incoming: Partial<OrderItem>): OrderItem => {
   const filtered: Partial<Record<keyof OrderItem, OrderItem[keyof OrderItem]>> = {};
   for (const key of Object.keys(incoming) as (keyof OrderItem)[]) {
@@ -87,14 +89,18 @@ const mergeOrderFields = (existing: OrderItem, incoming: Partial<OrderItem>): Or
       continue;
     }
 
-    if (
-      METRIC_FIELDS.includes(key) &&
-      typeof value === 'number' &&
-      value === 0 &&
-      existing[key] !== null &&
-      existing[key] !== undefined
-    ) {
-      continue;
+    if (METRIC_FIELDS.includes(key) && typeof value === 'number') {
+      const existingValue = existing[key];
+      const existingNumber =
+        typeof existingValue === 'number' ? existingValue : undefined;
+
+      if (
+        Math.abs(value) < METRIC_TOLERANCE &&
+        existingNumber !== undefined &&
+        Math.abs(existingNumber) >= METRIC_TOLERANCE
+      ) {
+        continue;
+      }
     }
 
     filtered[key] = value as OrderItem[keyof OrderItem];
