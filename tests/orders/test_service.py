@@ -402,6 +402,7 @@ async def test_submit_order_surfaces_ib_errors(orders_settings_factory):
         quantity=1,
         order_type=OrderType.MARKET,
         sec_type="FUT",
+        notes="Strategy: MNQ scalp",
     )
 
     with pytest.raises(OrderExecutionError, match="contract is not tradable"):
@@ -411,6 +412,9 @@ async def test_submit_order_surfaces_ib_errors(orders_settings_factory):
     assert len(records) == 1
     assert records[0].status is OrderStatus.REJECTED
     assert records[0].rejection_reason == "contract is not tradable"
+    assert records[0].notes is not None
+    assert "Strategy: MNQ scalp" in records[0].notes
+    assert "contract is not tradable" in records[0].notes
 
     await service.shutdown()
     await engine.dispose()
@@ -630,6 +634,8 @@ async def test_handle_trade_update_updates_status_and_costs_only(
     # ensure trade updates never create duplicate orders
     assert await repository.count(OrderQuery(symbol="AAPL")) == 1
 
+    await asyncio.sleep(getattr(service, "_flush_interval", 0.0) + 0.1)
+
     expected_status_channel = (
         f"{settings.redis_channel_prefix}{settings.redis_status_channel}"
     )
@@ -675,6 +681,7 @@ async def test_cancel_order_updates_status_and_notifies_publisher(
         order_type=OrderType.LIMIT,
         limit_price=150.0,
         order_source=OrderSource.MANUAL,
+        notes="Initial manual order",
     )
     record = await service.submit_order(submission)
     assert record.id is not None
@@ -684,6 +691,9 @@ async def test_cancel_order_updates_status_and_notifies_publisher(
     cancelled = await service.cancel_order(record.id, reason="user")
     assert cancelled.status is OrderStatus.CANCELLED
     assert int(str(external_identifier)) in ib_client.cancelled
+    assert cancelled.notes is not None
+    assert "Initial manual order" in cancelled.notes
+    assert "user" in cancelled.notes
 
     expected_status_channel = (
         f"{settings.redis_channel_prefix}{settings.redis_status_channel}"
@@ -698,8 +708,66 @@ async def test_cancel_order_updates_status_and_notifies_publisher(
     stored = await repository.get_by_id(record.id)
     assert stored is not None
     assert stored.status is OrderStatus.CANCELLED
+    assert stored.notes is not None
+    assert "Initial manual order" in stored.notes
+    assert "user" in stored.notes
 
     await service.shutdown()
+    await engine.dispose()
+
+
+async def test_handle_trade_update_appends_rejection_reason_to_notes(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        limit_price=170.0,
+        order_source=OrderSource.MANUAL,
+        notes="Strategy note",
+    )
+
+    record = await service.submit_order(submission)
+    assert record.id is not None
+    identifier = record.ib_order_id or record.client_order_id
+    assert identifier is not None
+
+    update = TradeUpdate(
+        ib_order_id=identifier,
+        status="Rejected",
+        rejection_reason="Insufficient margin",
+        event_time=datetime.now(timezone.utc),
+    )
+
+    updated = await service.handle_trade_update(update)
+    assert updated is not None
+    assert updated.status is OrderStatus.REJECTED
+    assert updated.rejection_reason == "Insufficient margin"
+    assert updated.notes is not None
+    assert "Strategy note" in updated.notes
+    assert "Insufficient margin" in updated.notes
+
+    await service.shutdown()
+
+    stored = await repository.get_by_id(record.id)
+    assert stored is not None
+    assert stored.notes is not None
+    assert "Strategy note" in stored.notes
+    assert "Insufficient margin" in stored.notes
+
     await engine.dispose()
 
 
