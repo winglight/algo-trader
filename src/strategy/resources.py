@@ -1794,7 +1794,7 @@ class StrategyServiceResources:
                 timeframe = resolved
                 break
         streams = _resolve_strategy_streams(strategy)
-        channels = _resolve_strategy_channels(strategy, timeframe, streams)
+        channels = _resolve_strategy_channels(strategy, timeframe, streams, symbol)
         demand = StrategySubscriptionDemand(
             symbol=symbol, timeframe=timeframe, streams=streams, channels=channels
         )
@@ -2218,9 +2218,40 @@ def _resolve_interval_token(
 
 
 def _resolve_strategy_channels(
-    strategy: BaseStrategy, timeframe: str | None, streams: FrozenSet[str]
+    strategy: BaseStrategy,
+    timeframe: str | None,
+    streams: FrozenSet[str],
+    symbol: str | None,
 ) -> Mapping[str, str]:
     hints: dict[str, str] = {}
+    prefix_value = getattr(strategy, "redis_channel_prefix", None)
+    prefix = prefix_value.strip() if isinstance(prefix_value, str) else ""
+
+    identifier = symbol
+    if not identifier:
+        raw_symbol = getattr(strategy, "symbol", None)
+        if raw_symbol is not None and not isinstance(raw_symbol, str):
+            raw_symbol = str(raw_symbol)
+        identifier = _normalise_symbol(raw_symbol if isinstance(raw_symbol, str) else None)
+
+    def _apply_channel_rules(candidate: str) -> str:
+        text = candidate.strip()
+        if not text:
+            return text
+        resolved = f"{prefix}{text}" if prefix else text
+        if any(token in resolved for token in ("*", "?")):
+            return resolved
+        if identifier:
+            suffix = identifier
+            if resolved.upper().endswith(f"-{suffix}"):
+                return resolved
+            if resolved.endswith("-"):
+                return f"{resolved}{suffix}"
+            return f"{resolved}-{suffix}"
+        if resolved.endswith("-"):
+            return f"{resolved}*"
+        return f"{resolved}-*"
+
     explicit_pairs = (
         ("bar_channel", "bar"),
         ("dom_channel", "dom"),
@@ -2233,7 +2264,7 @@ def _resolve_strategy_channels(
         text = value.strip()
         if not text:
             continue
-        hints[stream] = text
+        hints[stream] = _apply_channel_rules(text)
 
     data_layer_channel = getattr(strategy, "data_layer_channel", None)
     if isinstance(data_layer_channel, str):
@@ -2250,9 +2281,9 @@ def _resolve_strategy_channels(
                 if interval_token:
                     suffix = interval_token
                     base = base_channel.rstrip(".")
-                    hints.setdefault("bar", f"{base}.{suffix}")
+                    hints.setdefault("bar", _apply_channel_rules(f"{base}.{suffix}"))
                 else:
-                    hints.setdefault("bar", base_channel)
+                    hints.setdefault("bar", _apply_channel_rules(base_channel))
 
     filtered = {
         stream: channel
