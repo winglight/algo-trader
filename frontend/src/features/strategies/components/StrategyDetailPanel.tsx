@@ -3444,7 +3444,42 @@ function StrategyDetailPanel({
                           ) : (
                             <div className={styles.runtimePhaseEmpty}>暂无阶段指标</div>
                           )}
-                          {phase.logs.length ? (
+                          {phase.key === 'signal_generation' ? (
+                            phase.signalEvents.length ? (
+                              <div className={styles.runtimePhaseLogs}>
+                                <div className={styles.runtimePhaseLogsTitle}>信号事件</div>
+                                <ul className={styles.signalEventList}>
+                                  {phase.signalEvents.map((event, index) => (
+                                    <li
+                                      key={`${phase.key}-signal-${index}`}
+                                      className={styles.signalEventItem}
+                                      data-testid="signal-event-item"
+                                    >
+                                      <span
+                                        className={clsx(
+                                          styles.signalEventSide,
+                                          event.side === 'BUY'
+                                            ? styles.signalEventBuy
+                                            : styles.signalEventSell
+                                        )}
+                                      >
+                                        {event.side}
+                                      </span>
+                                      {event.timestamp ? (
+                                        <span className={styles.signalEventTimestamp}>
+                                          {event.timestamp}
+                                        </span>
+                                      ) : (
+                                        <span className={styles.signalEventTimestamp}>—</span>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ) : (
+                              <div className={styles.runtimePhaseEmpty}>暂无信号事件</div>
+                            )
+                          ) : phase.logs.length ? (
                             <div className={styles.runtimePhaseLogs}>
                               <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
                               <ul className={styles.runtimeLogList}>

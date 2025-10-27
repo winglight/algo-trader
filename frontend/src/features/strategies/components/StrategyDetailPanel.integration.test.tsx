@@ -1391,6 +1391,17 @@ const dependenciesFactory = () => {
     isKlineStrategy: true
   };
 
+  const signalRuntimeEvents = Array.from({ length: 12 }, (_, index) => {
+    const side = index % 2 === 0 ? 'BUY' : 'SELL';
+    return {
+      id: `sig-${index + 1}`,
+      level: 'info',
+      timestamp: `2024-05-02T00:${String(index + 1).padStart(2, '0')}:45Z`,
+      message: `${side} signal triggered`,
+      details: index % 3 === 0 ? { side: side.toLowerCase() } : undefined
+    };
+  });
+
   const klineRuntime: StrategyRuntimeDetail = {
     strategyId: klineId,
     status: { active: true, enabled: true },
@@ -1426,14 +1437,7 @@ const dependenciesFactory = () => {
           status: 'ready',
           reason: '策略加载完成',
           stats: { signals_generated: 5 },
-          events: [
-            {
-              id: 'sig-1',
-              level: 'info',
-              timestamp: '2024-05-02T00:00:45Z',
-              message: 'Generated 2 buy signals'
-            }
-          ]
+          events: signalRuntimeEvents
         },
         order_execution: {
           status: 'healthy',
@@ -1518,6 +1522,33 @@ const dependenciesFactory = () => {
   );
   const normalizedKlineMarkup = klineMarkup.replace(/\s+/g, ' ');
   assertKlineRuntimeMarkup(normalizedKlineMarkup, 'K线运行视图');
+  const signalEventMatches = normalizedKlineMarkup.match(/data-testid="signal-event-item"/g) ?? [];
+  assert(
+    signalEventMatches.length === 10,
+    '信号事件渲染数量应限制为最新的 10 条'
+  );
+  const expectedLatestTimestamp = new Date(
+    signalRuntimeEvents[signalRuntimeEvents.length - 1]!.timestamp
+  ).toLocaleString('zh-CN', { hour12: false });
+  const expectedOldestTimestamp = new Date(signalRuntimeEvents[2]!.timestamp).toLocaleString('zh-CN', {
+    hour12: false
+  });
+  assert(
+    normalizedKlineMarkup.includes(expectedLatestTimestamp),
+    '信号事件列表应展示最新事件的时间'
+  );
+  assert(
+    normalizedKlineMarkup.includes(expectedOldestTimestamp),
+    '信号事件列表应展示被截断后最早的事件时间'
+  );
+  assert(
+    normalizedKlineMarkup.includes('信号事件'),
+    '信号阶段应显示专用的信号事件标题'
+  );
+  assert(
+    normalizedKlineMarkup.includes('BUY</span>') && normalizedKlineMarkup.includes('SELL</span>'),
+    '信号事件项应仅包含买入 / 卖出标签'
+  );
 
   const meanReversionStore = configureStore({
     reducer: {
