@@ -20,7 +20,8 @@ const baseOrder = {
   updatedAt: '2024-01-01T00:00:00.000Z',
   commission: 1.5,
   pnl: 320,
-  realizedPnl: 300
+  realizedPnl: 300,
+  unrealizedPnl: 25
 };
 
 const stateWithFilledOrder = reducer(createBaseState(), upsertOrder(baseOrder));
@@ -48,6 +49,7 @@ assert(orderAfterUpsert.status === 'cancelled', 'Order status should update from
 assert(orderAfterUpsert.commission === 1.5, 'Commission should persist when subsequent payload omits metrics');
 assert(orderAfterUpsert.pnl === 320, 'PnL should persist when subsequent payload omits metrics');
 assert(orderAfterUpsert.realizedPnl === 300, 'Realized PnL should persist when subsequent payload omits metrics');
+assert(orderAfterUpsert.unrealizedPnl === 25, 'Unrealized PnL should persist when subsequent payload omits metrics');
 
 const afterStatusUpdateAction = reducer(
   afterStatusOnlyUpsert,
@@ -68,6 +70,70 @@ assert(orderAfterUpdate.status === 'filled', 'Order status should update through
 assert(orderAfterUpdate.commission === 1.5, 'Commission should persist when updateOrder receives null metrics');
 assert(orderAfterUpdate.pnl === 320, 'PnL should persist when updateOrder receives null metrics');
 assert(orderAfterUpdate.realizedPnl === 300, 'Realized PnL should persist when updateOrder receives null metrics');
+assert(orderAfterUpdate.unrealizedPnl === 25, 'Unrealized PnL should persist when updateOrder receives null metrics');
+
+const zeroMetricsUpdate = {
+  id: 'order-1',
+  symbol: 'ESM4',
+  side: 'buy' as const,
+  type: 'market' as const,
+  quantity: 2,
+  filled: 2,
+  status: 'filled' as const,
+  source: 'broker',
+  updatedAt: '2024-01-01T00:10:00.000Z',
+  commission: 0,
+  pnl: 0,
+  realizedPnl: 0,
+  unrealizedPnl: 0
+};
+
+const afterZeroMetricsUpsert = reducer(stateWithFilledOrder, upsertOrder(zeroMetricsUpdate));
+
+const orderAfterZeroUpsert = afterZeroMetricsUpsert.items[0];
+
+assert(
+  orderAfterZeroUpsert.commission === 1.5,
+  'Commission should not be replaced by zero-valued payloads'
+);
+assert(orderAfterZeroUpsert.pnl === 320, 'PnL should not be replaced by zero-valued payloads');
+assert(
+  orderAfterZeroUpsert.realizedPnl === 300,
+  'Realized PnL should not be replaced by zero-valued payloads'
+);
+assert(
+  orderAfterZeroUpsert.unrealizedPnl === 25,
+  'Unrealized PnL should not be replaced by zero-valued payloads'
+);
+
+const afterZeroMetricsUpdate = reducer(
+  afterZeroMetricsUpsert,
+  updateOrder({
+    id: 'order-1',
+    changes: {
+      commission: 0,
+      pnl: 0,
+      realizedPnl: 0,
+      unrealizedPnl: 0
+    }
+  })
+);
+
+const orderAfterZeroUpdate = afterZeroMetricsUpdate.items[0];
+
+assert(
+  orderAfterZeroUpdate.commission === 1.5,
+  'Commission should resist zero-valued updates through updateOrder'
+);
+assert(orderAfterZeroUpdate.pnl === 320, 'PnL should resist zero-valued updates through updateOrder');
+assert(
+  orderAfterZeroUpdate.realizedPnl === 300,
+  'Realized PnL should resist zero-valued updates through updateOrder'
+);
+assert(
+  orderAfterZeroUpdate.unrealizedPnl === 25,
+  'Unrealized PnL should resist zero-valued updates through updateOrder'
+);
 
 const snapshotOrder = {
   ...baseOrder,
