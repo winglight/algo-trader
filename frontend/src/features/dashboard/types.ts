@@ -466,6 +466,15 @@ export interface StrategyRiskSettings {
   updatedAt?: string | null;
 }
 
+export interface StrategyRiskLogEntry {
+  timestamp: string;
+  level: string;
+  action: string;
+  status?: string | null;
+  message?: string | null;
+  context?: Record<string, unknown> | null;
+}
+
 export interface NotificationItem {
   id: string;
   severity: 'info' | 'warning' | 'error';
