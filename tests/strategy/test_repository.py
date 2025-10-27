@@ -1,11 +1,17 @@
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import pytest
 
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
-from src.strategy.registry import StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
+from src.strategy.registry import (
+    StrategyConfigModel,
+    StrategyRegistry,
+    StrategyScheduleModel,
+    TimeWindowModel,
+)
 from src.strategy.repository import (
     STRATEGIES_SCHEMA,
     STRATEGY_RISK_SETTINGS_SCHEMA,
@@ -15,6 +21,7 @@ from src.strategy.repository import (
     StrategyRiskSettingsRepository,
 )
 from src.strategy.routes import _serialize_risk_settings, _serialize_strategy_record
+from src.strategies.candle import CandleSubscriptionStrategy
 
 
 @pytest.mark.anyio
@@ -336,6 +343,56 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
     payload = _serialize_strategy_record(record)
     assert payload["id"] == 77
     assert payload["db_id"] == 77
+    assert "is_kline_strategy" not in payload
+    assert "data_feed_mode" not in payload
+
+
+def test_candle_strategy_describe_includes_kline_metadata() -> None:
+    strategy = CandleSubscriptionStrategy(name="Test Candle")
+    description = strategy.describe()
+    assert description["is_kline_strategy"] is True
+    assert description["data_feed_mode"] == "kline"
+
+
+def test_serialize_strategy_record_marks_candle_templates() -> None:
+    registry = StrategyRegistry()
+
+    @dataclass
+    class DummyCandleStrategy(CandleSubscriptionStrategy):
+        name: str = "Dummy Candle"
+        strategy_type = "dummy_candle"
+
+    registry.register(DummyCandleStrategy)
+
+    timestamp = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    record = StrategyRecord(
+        id=101,
+        strategy_type="dummy_candle",
+        strategy_origin="internal",
+        title="Dummy Candle",
+        description="",
+        file_path="strategies/dummy_candle.py",
+        enabled=True,
+        parameters={},
+        schedule=None,
+        scanner_profile=None,
+        scanner_schedule=None,
+        child_strategy_type=None,
+        child_parameters={},
+        max_children=None,
+        selection_limit=None,
+        primary_symbol="ES",
+        data_source="unified",
+        trigger_count=0,
+        last_triggered_at=None,
+        created_at=timestamp,
+        updated_at=timestamp,
+        db_id=101,
+    )
+
+    payload = _serialize_strategy_record(record, registry)
+    assert payload["is_kline_strategy"] is True
+    assert payload["data_feed_mode"] == "kline"
 
 
 def test_serialize_risk_settings_returns_integer_identifiers() -> None:
