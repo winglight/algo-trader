@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, T
 
 from concurrent.futures import ThreadPoolExecutor
 from ib_async import IB, Order
+from ib_async.objects import ExecutionFilter
 
 from .config import IBGatewaySettings
 from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
@@ -578,7 +579,9 @@ class IBAsyncClient:
 
         return await self._run_with_ib_async(fetch)
 
-    async def request_executions(self) -> list[TradeUpdate]:
+    async def request_executions(
+        self, since: datetime | str | None = None
+    ) -> list[TradeUpdate]:
         """Request the latest executions from IB."""
 
         async def fetch(ib: IB) -> list[TradeUpdate]:
@@ -587,11 +590,32 @@ class IBAsyncClient:
                 LOGGER.debug("IB client does not expose reqExecutionsAsync; skipping poll")
                 return []
 
+            execution_filter: ExecutionFilter | None = None
+            if since is not None:
+                execution_filter = ExecutionFilter()
+                if isinstance(since, datetime):
+                    if since.tzinfo is None:
+                        normalized = since.replace(tzinfo=timezone.utc)
+                    else:
+                        normalized = since.astimezone(timezone.utc)
+                    execution_filter.time = normalized.strftime("%Y%m%d %H:%M:%S")
+                else:
+                    execution_filter.time = str(since)
+                account = getattr(self._settings, "account", None)
+                if account:
+                    execution_filter.acctCode = account
+
             try:
-                executions = await method()  # type: ignore[misc]
+                if execution_filter is None:
+                    executions = await method()  # type: ignore[misc]
+                else:
+                    executions = await method(execution_filter)  # type: ignore[misc]
             except TypeError:
                 try:
-                    executions = await method(None)  # type: ignore[misc]
+                    if execution_filter is None:
+                        executions = await method(None)  # type: ignore[misc]
+                    else:
+                        executions = await method()  # type: ignore[misc]
                 except Exception as exc:  # pragma: no cover - unexpected signature
                     LOGGER.exception("Failed to request executions from IB", exc_info=exc)
                     return []
