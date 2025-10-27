@@ -58,12 +58,22 @@ export interface KlineRuntimePhaseViewModel {
   metrics: RuntimeMetricItem[];
   logs: RuntimeLogEntry[];
   signalEvents: SignalEventViewModel[];
+  orderExecutions?: OrderExecutionViewModel[];
 }
 
 export interface KlineRuntimeMetricsViewModel {
   interval: string | null;
   intervalLabel: string | null;
   phases: KlineRuntimePhaseViewModel[];
+}
+
+export interface OrderExecutionViewModel {
+  id: string;
+  side: 'BUY' | 'SELL' | null;
+  symbol: string | null;
+  quantity: number | null;
+  status: string | null;
+  timestamp: string | null;
 }
 
 const toNumberOrNull = (value: unknown): number | null => {
@@ -127,6 +137,27 @@ const toStringOrNull = (value: unknown): string | null => {
       return null;
     }
     return value.toString();
+  }
+  if (value instanceof Date) {
+    try {
+      return value.toISOString();
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(value)) {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return null;
+    }
+  }
+  if (value && typeof value === 'object') {
+    try {
+      return JSON.stringify(value as Record<string, unknown>);
+    } catch {
+      return null;
+    }
   }
   return null;
 };
@@ -942,6 +973,134 @@ const collectSignalEvents = (record: Record<string, unknown> | null): SignalEven
   return events;
 };
 
+const ORDER_SYMBOL_KEYS = [
+  'symbol',
+  'ticker',
+  'contract',
+  'instrument',
+  'security',
+  'code'
+];
+
+const ORDER_QUANTITY_KEYS = [
+  'quantity',
+  'qty',
+  'size',
+  'amount',
+  'order_quantity',
+  'shares',
+  'lots'
+];
+
+const ORDER_STATUS_KEYS = [
+  'status',
+  'state',
+  'order_status',
+  'exec_status',
+  'result'
+];
+
+const normalizeDetailKey = (key: string): string => key.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+
+const pickFromDetailEntries = (
+  entries: RuntimeLogDetailEntry[],
+  keys: string[],
+  coercer: 'string' | 'number'
+): string | number | null => {
+  const normalizedKeys = new Set(keys.map((k) => normalizeDetailKey(k)));
+  for (const entry of entries) {
+    const normKey = normalizeDetailKey(entry.key);
+    if (normalizedKeys.has(normKey)) {
+      if (coercer === 'number') {
+        const n = toNumberOrNull(entry.value);
+        if (n !== null) return n;
+      } else {
+        const s = toStringOrNull(entry.value);
+        if (s !== null) return s;
+      }
+    }
+  }
+  return null;
+};
+
+const pickFromObjects = (
+  objects: Array<Record<string, unknown | undefined | null>>, 
+  keys: string[],
+  coercer: 'string' | 'number'
+): string | number | null => {
+  const normalizedKeys = new Set(keys.map((k) => normalizeDetailKey(k)));
+  for (const obj of objects) {
+    if (!obj) continue;
+    for (const [k, v] of Object.entries(obj)) {
+      const nk = normalizeDetailKey(k);
+      if (!normalizedKeys.has(nk)) continue;
+      if (coercer === 'number') {
+        const n = toNumberOrNull(v);
+        if (n !== null) return n;
+      } else {
+        const s = toStringOrNull(v);
+        if (s !== null) return s;
+      }
+    }
+  }
+  return null;
+};
+
+const collectOrderExecutions = (record: Record<string, unknown> | null): OrderExecutionViewModel[] => {
+  if (!record) return [];
+  const logRecords = sortLogRecords(
+    gatherLogRecords(
+      record['order_events'],
+      record['orders'],
+      record['events'],
+      record['logs'],
+      record['log_entries'],
+      record['logHistory'],
+      record['history'],
+      record['entries']
+    )
+  );
+
+  const items: OrderExecutionViewModel[] = [];
+  for (const lr of logRecords) {
+    const details = lr.details ?? [];
+    const raw = lr.raw ?? {};
+    const rawDetails = (raw['details'] ?? null) as Record<string, unknown> | null;
+    const payload = (raw['payload'] ?? null) as Record<string, unknown> | null;
+    const orderObj = (raw['order'] ?? null) as Record<string, unknown> | null;
+
+    const side = deriveSignalSide(lr);
+    const symbol =
+      (pickFromDetailEntries(details, ORDER_SYMBOL_KEYS, 'string') as string | null) ??
+      (pickFromObjects([raw, rawDetails ?? {}, payload ?? {}, orderObj ?? {}], ORDER_SYMBOL_KEYS, 'string') as
+        string | null);
+
+    const quantity =
+      (pickFromDetailEntries(details, ORDER_QUANTITY_KEYS, 'number') as number | null) ??
+      (pickFromObjects([raw, rawDetails ?? {}, payload ?? {}, orderObj ?? {}], ORDER_QUANTITY_KEYS, 'number') as
+        number | null);
+
+    const statusRaw =
+      (pickFromDetailEntries(details, ORDER_STATUS_KEYS, 'string') as string | null) ??
+      (pickFromObjects([raw, rawDetails ?? {}, payload ?? {}, orderObj ?? {}], ORDER_STATUS_KEYS, 'string') as
+        string | null);
+    const status = statusRaw ? statusRaw.trim().toUpperCase() : null;
+
+    if (!side && !symbol && quantity === null && !status) {
+      continue;
+    }
+    items.push({
+      id: lr.id,
+      side,
+      symbol: symbol ?? null,
+      quantity: quantity ?? null,
+      status,
+      timestamp: lr.timestamp ?? null
+    });
+    if (items.length >= 10) break;
+  }
+  return items;
+};
 const collectPhaseLogs = (record: Record<string, unknown> | null): RuntimeLogEntry[] => {
   if (!record) {
     return [];
@@ -994,6 +1153,7 @@ const buildKlinePhase = (
   const metrics = collectPhaseMetrics(phaseRecord);
   const logs = collectPhaseLogs(record);
   const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
+  const orderExecutions = key === 'order_execution' ? collectOrderExecutions(record) : [];
 
   return {
     key,
@@ -1003,7 +1163,8 @@ const buildKlinePhase = (
     statusTone,
     metrics,
     logs,
-    signalEvents
+    signalEvents,
+    orderExecutions
   };
 };
 

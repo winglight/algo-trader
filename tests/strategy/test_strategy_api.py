@@ -504,3 +504,190 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
     asyncio.run(app.state.strategy_engine.dispose())
+
+
+def test_strategy_risk_logs_require_logging_config(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    with client:
+        create_payload = {
+            "strategy_type": "test_dom_1",
+            "title": "DOM Strategy",
+            "enabled": True,
+            "parameters": {"symbol": "ES"},
+            "auto_start": False,
+        }
+        created = client.post("/strategies", json=create_payload)
+        assert created.status_code == 201
+        strategy = created.json()["strategy"]
+        persisted_id = strategy["id"]
+
+        # Without logging_config, risk-logs endpoint should return 503
+        response = client.get(f"/strategies/{persisted_id}/risk-logs")
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert response.json()["detail"] == "Logging is not configured"
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
+def test_strategy_risk_logs_404_when_log_missing(strategy_settings_factory):
+    from pathlib import Path
+    from src.app_logging.config import LoggingConfig
+
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    # Configure logging to a temporary directory without creating the file
+    tmp_dir = Path(__file__).parent / "tmp_risk_logs"
+    resources.logging_config = LoggingConfig(module_name="risk_test", log_dir=tmp_dir)
+
+    with client:
+        create_payload = {
+            "strategy_type": "test_dom_1",
+            "title": "DOM Strategy",
+            "enabled": True,
+            "parameters": {"symbol": "ES"},
+            "auto_start": False,
+        }
+        created = client.post("/strategies", json=create_payload)
+        assert created.status_code == 201
+        strategy = created.json()["strategy"]
+        persisted_id = strategy["id"]
+
+        # No log file should produce 404
+        response = client.get(f"/strategies/{persisted_id}/risk-logs")
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["detail"] == "Risk log file not found"
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
+def test_strategy_risk_logs_parsing_and_pagination(strategy_settings_factory):
+    import json
+    from pathlib import Path
+    import shutil
+    from src.app_logging.config import LoggingConfig
+
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    tmp_dir = Path(__file__).parent / "tmp_risk_logs_parse"
+    # Ensure a clean directory
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    resources.logging_config = LoggingConfig(module_name="risk_parse", log_dir=tmp_dir)
+    log_path = resources.logging_config.resolve_log_path()
+
+    with client:
+        # Create a strategy to obtain identifiers used for filtering
+        create_payload = {
+            "strategy_type": "test_dom_1",
+            "title": "DOM Strategy",
+            "enabled": True,
+            "parameters": {"symbol": "ES"},
+            "auto_start": False,
+        }
+        created = client.post("/strategies", json=create_payload)
+        assert created.status_code == 201
+        strategy_payload = created.json()["strategy"]
+        sid = strategy_payload["id"]
+        name = strategy_payload["name"]
+
+        # Craft JSON log lines including both matching and non-matching events
+        lines = [
+            {
+                "timestamp": "2024-01-01T12:00:00Z",
+                "level": "INFO",
+                "logger": "src.strategy",
+                "message": "Order blocked due to max_position",
+                "event": "strategy.order.blocked",
+                "strategy_id": sid,
+                "payload": {"rule": "max_position"},
+            },
+            {
+                "timestamp": "2024-01-01T12:05:00Z",
+                "level": "WARN",
+                "logger": "src.strategy",
+                "message": "Protective stop triggered",
+                "event": "strategy.protective_stop.triggered",
+                "payload": {"strategy_id": name, "risk_status": "COMPLETED"},
+            },
+            {
+                "timestamp": "2024-01-01T11:50:00Z",
+                "level": "INFO",
+                "logger": "src.strategy",
+                "message": "Normal info event",
+                "event": "strategy.start",
+            },
+            {
+                "timestamp": "2024-01-01T12:10:00Z",
+                "level": "ERROR",
+                "logger": "src.strategy",
+                "message": "Other strategy risk",
+                "event": "strategy.protective_stop.failed",
+                "strategy_id": "other",
+            },
+        ]
+
+        with log_path.open("w", encoding="utf-8") as handle:
+            for entry in lines:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+        # Page 1: should return the newest matching entry (12:05)
+        page1 = client.get(
+            f"/strategies/{sid}/risk-logs",
+            params={"page": 1, "page_size": 1},
+        )
+        assert page1.status_code == 200
+        payload1 = page1.json()
+        assert payload1["total"] == 2
+        assert payload1["has_next"] is True
+        assert payload1["page"] == 1
+        assert payload1["page_size"] == 1
+        assert isinstance(payload1.get("generated_at"), str)
+        assert len(payload1["entries"]) == 1
+
+        first = payload1["entries"][0]
+        assert first["action"] == "protective_stop"
+        assert first["status"] == "completed"  # from payload risk_status override
+        assert first["level"] == "WARN"
+        assert first["message"] == "Protective stop triggered"
+        assert isinstance(first.get("context"), dict)
+        assert first["context"]["event"] == "strategy.protective_stop.triggered"
+
+        # Page 2: should return the older matching entry (12:00)
+        page2 = client.get(
+            f"/strategies/{sid}/risk-logs",
+            params={"page": 2, "page_size": 1},
+        )
+        assert page2.status_code == 200
+        payload2 = page2.json()
+        assert payload2["total"] == 2
+        assert payload2["has_next"] is False
+        assert len(payload2["entries"]) == 1
+
+        second = payload2["entries"][0]
+        assert second["action"] == "order_block"
+        assert second["status"] == "blocked"
+        assert second["level"] == "INFO"
+        assert second["message"] == "Order blocked due to max_position"
+        assert second["context"]["event"] == "strategy.order.blocked"
+
+    # Cleanup resources and temp files
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+    try:
+        shutil.rmtree(tmp_dir)
+    except Exception:
+        pass
