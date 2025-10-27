@@ -1439,9 +1439,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._position: int = 0
         self._pending_orders: asyncio.Queue[StrategySignal] = asyncio.Queue()
 
-    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+    def _process_candle_event(self, event: Mapping[str, Any]) -> None:
         if event.get("type") not in {None, "candle"}:
             return
+
         price = event.get("close")
         if price is None:
             price = event.get("price")
@@ -1449,8 +1450,9 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         price_value = float(price)
 
-        if self._history.maxlen != int(getattr(self, "lookback", 20)):
-            self._history = deque(self._history, maxlen=int(getattr(self, "lookback", 20)))
+        lookback = int(getattr(self, "lookback", 20))
+        if self._history.maxlen != lookback:
+            self._history = deque(self._history, maxlen=lookback)
 
         self._history.append(price_value)
         if len(self._history) < self._history.maxlen:
@@ -1469,9 +1471,17 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if quantity <= 0:
             return
 
+        def enqueue(signal: StrategySignal) -> None:
+            try:
+                self._pending_orders.put_nowait(signal)
+            except asyncio.QueueFull:  # pragma: no cover - defensive guard
+                self.logger.warning(
+                    "MeanReversionStrategy pending order queue full; dropping signal %s", signal
+                )
+
         if self._position == 0:
             if zscore >= entry_threshold:
-                await self._pending_orders.put(
+                enqueue(
                     StrategySignal(
                         side="SELL",
                         quantity=quantity,
@@ -1481,7 +1491,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 )
                 self._position = -1
             elif zscore <= -entry_threshold:
-                await self._pending_orders.put(
+                enqueue(
                     StrategySignal(
                         side="BUY",
                         quantity=quantity,
@@ -1491,7 +1501,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 )
                 self._position = 1
         elif self._position > 0 and zscore >= exit_threshold:
-            await self._pending_orders.put(
+            enqueue(
                 StrategySignal(
                     side="SELL",
                     quantity=quantity,
@@ -1501,7 +1511,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             self._position = 0
         elif self._position < 0 and zscore <= -exit_threshold:
-            await self._pending_orders.put(
+            enqueue(
                 StrategySignal(
                     side="BUY",
                     quantity=quantity,
@@ -1510,6 +1520,12 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 )
             )
             self._position = 0
+
+    def on_candle(self, candle: Mapping[str, Any]) -> None:
+        self._process_candle_event(candle)
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        self._process_candle_event(event)
 
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
         orders: list[Mapping[str, Any]] = []
