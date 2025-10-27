@@ -15,12 +15,18 @@ from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings
 
 
+class _StubListener:
+    def __aiter__(self):  # pragma: no cover - interface stub
+        return self
+
+    async def __anext__(self):  # pragma: no cover - interface stub
+        await asyncio.sleep(0.1)
+        raise StopAsyncIteration
+
+
 class _StubPubSub:
     async def listen(self, pattern: str):  # pragma: no cover - interface stub
-        if False:
-            yield {}
-        while True:
-            await asyncio.sleep(0.1)
+        return _StubListener()
 
 
 class _StubMarketDataClient:
@@ -67,6 +73,7 @@ def _reset_data_source_manager_fixture() -> None:
 @pytest.mark.anyio("asyncio")
 async def test_strategy_resources_provides_unified_manager(monkeypatch, strategy_settings_factory) -> None:
     monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+    monkeypatch.setenv("MARKET_DATA_REDIS_BAR_CHANNEL", "market.bar")
 
     monkeypatch.setattr(
         "src.strategy.resources.MarketDataServiceClient",
@@ -76,6 +83,7 @@ async def test_strategy_resources_provides_unified_manager(monkeypatch, strategy
     settings = strategy_settings_factory({
         "market_data_rest_base_url": "http://market.test",
         "publish_status_events": False,
+        "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
     })
 
     redis_manager = RedisClientManager(RedisSettings(), client_factory=lambda _: None)
@@ -96,11 +104,18 @@ async def test_strategy_resources_provides_unified_manager(monkeypatch, strategy
 
     strategy = CandleSubscriptionStrategy(name="alpha", symbol="ES")
     telemetry = DomRuntimeTelemetryService(stale_after=1.0, max_logs=5)
+    bar_channel = resources.shared_dependencies.get("bar_channel")
+    assert bar_channel == "market.bar"
 
     strategy.set_dependencies(
         event_dispatcher=lambda *_: None,
         runtime_telemetry=telemetry,
+        bar_channel=bar_channel,
     )
+
+    expected_channel = "market.bar-ES"
+    assert strategy._resolve_bar_channel() == expected_channel
+    assert strategy._resolve_unified_event_channel() == expected_channel
 
     assert strategy.start() is True
     assert strategy._use_unified_data is True

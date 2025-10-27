@@ -171,6 +171,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._interval_delta = _interval_to_delta("1m")
             self.interval = "1m"
         self._candles = deque(maxlen=max(1, int(self.history_limit)))
+        self._use_unified_data = is_unified_mode(get_data_layer_mode())
         self._sync_required_market_streams()
 
     # ------------------------------------------------------------------
@@ -540,14 +541,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _resolve_bar_channel(self) -> str:
-        interval = (self.interval or "").strip().lower()
-        base_channel = (self.data_layer_channel or "").strip()
-        if not base_channel:
-            base_channel = "market.bar"
-        if interval:
-            base_channel = f"{base_channel.rstrip('.')}.{interval}"
-        prefix = (self.redis_channel_prefix or "").strip()
-        channel = f"{prefix}{base_channel}" if prefix else base_channel
+        base_channel = (getattr(self, "bar_channel", None) or "").strip()
+        if base_channel:
+            channel = self._resolve_channel(base_channel).rstrip(".")
+        else:
+            interval = (self.interval or "").strip().lower()
+            base_channel = (self.data_layer_channel or "").strip() or "market.bar"
+            channel = self._resolve_channel(base_channel).rstrip(".")
+            if interval:
+                channel = f"{channel}.{interval}"
         if any(token in channel for token in ("*", "?")):
             return channel
         identifier = (self.symbol or "").strip().upper()
@@ -563,11 +565,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _resolve_unified_event_channel(self) -> str:
-        base_channel = (self.data_layer_channel or "market.bar") or "market.bar"
-        channel = self._resolve_channel(base_channel).rstrip(".")
-        interval = (self.interval or "").strip()
-        if interval:
-            channel = f"{channel}.{interval}"
+        base_channel = (getattr(self, "bar_channel", None) or "").strip()
+        if base_channel:
+            channel = self._resolve_channel(base_channel).rstrip(".")
+        else:
+            base_channel = (self.data_layer_channel or "").strip() or "market.bar"
+            channel = self._resolve_channel(base_channel).rstrip(".")
+            interval = (self.interval or "").strip()
+            if interval:
+                channel = f"{channel}.{interval}"
         symbol = (self.symbol or "").strip().upper()
         if symbol:
             suffix = f"-{symbol}"
