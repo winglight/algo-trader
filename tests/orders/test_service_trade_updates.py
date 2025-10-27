@@ -199,6 +199,89 @@ async def test_commission_report_update_applies_pnl_and_commission(
     await engine.dispose()
 
 
+async def test_commission_report_zero_does_not_override_existing_value(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="GC",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="commission-zero-guard",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-commission-zero",
+        sec_type="FUT",
+        exchange="NYMEX",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=7777,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "NYMEX"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="NYMEX",
+        tif="DAY",
+    )
+
+    assert final_order.ib_order_id == "7777"
+
+    initial_update = TradeUpdate(
+        ib_order_id=7777,
+        commission=2.5,
+        event_time=now,
+        client_order_id="commission-zero-guard",
+        message={"commissionReport": {"commission": 2.5}},
+    )
+
+    after_initial = await service.handle_trade_update(initial_update)
+    assert after_initial is not None
+    assert after_initial.commission == pytest.approx(2.5)
+
+    zero_update = TradeUpdate(
+        ib_order_id=7777,
+        commission=0.0,
+        event_time=now + timedelta(seconds=1),
+        client_order_id="commission-zero-guard",
+        message={"commissionReport": {"commission": 0.0}},
+    )
+
+    after_zero = await service.handle_trade_update(zero_update)
+    assert after_zero is not None
+    assert after_zero.commission == pytest.approx(2.5)
+
+    stored_after_zero = await repository.get_by_id(after_zero.id)
+    assert stored_after_zero is not None
+    assert stored_after_zero.commission == pytest.approx(2.5)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_out_of_order_event_time_does_not_block_commission_updates(
     orders_settings_factory,
 ):
