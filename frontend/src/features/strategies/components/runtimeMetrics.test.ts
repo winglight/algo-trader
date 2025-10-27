@@ -278,6 +278,8 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
   snapshot: {
     summary: {
       bars_processed: 64,
+      interval: '5m',
+      interval_label: '5 Minutes',
       phases: [
         {
           key: 'subscription',
@@ -287,7 +289,8 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
           metrics: {
             reconnects: 2,
             last_latency_ms: 135.4,
-            heartbeat_ok: true
+            heartbeat_ok: true,
+            interval: '5m'
           },
           logs: [
             {
@@ -356,6 +359,12 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
 };
 
 const klineMetrics = buildKlineRuntimeMetrics(klineRuntimeDetail);
+assertEqual(klineMetrics.interval, '5m', 'K线指标模型应暴露运行区间');
+assertEqual(
+  klineMetrics.intervalLabel,
+  '5 Minutes',
+  'K线指标模型应映射友好的区间标签'
+);
 assertEqual(klineMetrics.phases.length, 4, 'K线运行指标应包含四个阶段');
 const subscriptionPhase = klineMetrics.phases.find((phase) => phase.key === 'subscription');
 assert(subscriptionPhase, '订阅阶段应存在');
