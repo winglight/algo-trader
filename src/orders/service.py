@@ -186,12 +186,13 @@ class OrderExecutionService:
         normalized_sec_type = sec_type.strip().upper()
         if normalized_sec_type == "FUT":
             symbol_key = symbol.strip().upper()
-            if symbol_key in _INDEX_FUTURE_SYMBOLS and normalized_exchange in {
-                "",
-                "GLOBEX",
-                "SMART",
-            }:
-                return "CME"
+            if normalized_exchange in {"", "GLOBEX", "SMART"}:
+                for root in _INDEX_FUTURE_SYMBOLS:
+                    if not symbol_key:
+                        break
+                    if symbol_key == root or symbol_key.startswith(root):
+                        return "CME"
+                # No explicit root match found; continue with default handling
         return normalized_exchange or (
             self._settings.default_future_exchange
             if normalized_sec_type == "FUT"
