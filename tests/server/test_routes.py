@@ -957,6 +957,25 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         }
     }
 
+    risk_logs_payload = {
+        "strategy_id": 101,
+        "page": 2,
+        "page_size": 5,
+        "total": 8,
+        "has_next": True,
+        "generated_at": "2024-05-01T11:00:00+00:00",
+        "entries": [
+            {
+                "timestamp": "2024-05-01T10:30:00+00:00",
+                "level": "WARNING",
+                "action": "halt",
+                "status": "triggered",
+                "message": "Max position exceeded",
+                "context": {"position": 12, "max_position": 10},
+            }
+        ],
+    }
+
     detail_payload = {
         "strategy": strategy_payload,
         "config": summary_payload,
@@ -1069,6 +1088,13 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             body = entry.get("json", {})
             risk_payload["risk_settings"].update(body)
             return httpx.Response(200, json=risk_payload)
+        if request.url.path == "/strategies/101/risk-logs":
+            params = entry["params"]
+            assert params["page_size"] == "5"
+            if "limit" in params:
+                assert params["limit"] == "10"
+            response_payload = {**risk_logs_payload, "page": int(params["page"]) }
+            return httpx.Response(200, json=response_payload)
         if request.url.path == "/strategies/101/candles":
             params = entry["params"]
             assert params["interval"] == "5m"
@@ -1859,6 +1885,17 @@ def test_strategy_proxy_routes(
     assert detail_risk_payload["strategy_id"] == 101
     assert detail_risk_payload["max_position"] == 2
 
+    risk_logs = client.get(
+        "/strategy/101/risk-logs",
+        params={"page": 2, "page_size": 5, "limit": 10},
+        headers=headers,
+    )
+    assert risk_logs.status_code == 200
+    risk_logs_payload = risk_logs.json()
+    assert risk_logs_payload["page"] == 2
+    assert risk_logs_payload["page_size"] == 5
+    assert risk_logs_payload["entries"][0]["message"] == "Max position exceeded"
+
     risk_update = client.post(
         "/strategy/101/risk-settings",
         json={"max_position": 3, "loss_threshold": 3000.0},
@@ -1911,6 +1948,16 @@ def test_strategy_proxy_routes(
     assert legacy_risk_payload["strategy_id"] == 101
     assert legacy_risk_payload["max_position"] == 3
 
+    legacy_risk_logs = client.get(
+        "/strategies/101/risk-logs",
+        params={"page": 1, "page_size": 5},
+        headers=headers,
+    )
+    assert legacy_risk_logs.status_code == 200
+    legacy_risk_logs_payload = legacy_risk_logs.json()
+    assert legacy_risk_logs_payload["page"] == 1
+    assert legacy_risk_logs_payload["entries"][0]["status"] == "triggered"
+
     legacy_candles = client.get(
         "/strategies/101/candles",
         params={"interval": "5m"},
@@ -1931,7 +1978,7 @@ def test_strategy_proxy_routes(
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
 
-    assert len(captured) == 25
+    assert len(captured) == 27
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"

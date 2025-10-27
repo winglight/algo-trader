@@ -659,6 +659,33 @@ class StrategyServiceClient:
             )
         return payload
 
+    async def get_risk_logs(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+        limit: int | None = None,
+    ) -> Mapping[str, Any]:
+        params: dict[str, Any] = {}
+        if page is not None:
+            params["page"] = page
+        if page_size is not None:
+            params["page_size"] = page_size
+        if limit is not None:
+            params["limit"] = limit
+
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/risk-logs",
+            params=params or None,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return self._validate_risk_logs_payload(payload)
+
     async def save_risk_settings(
         self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
     ) -> Mapping[str, Any]:
@@ -699,6 +726,86 @@ class StrategyServiceClient:
             if isinstance(record, Mapping):
                 return StrategyRecordPayload.model_validate(record)
         return None
+
+    @staticmethod
+    def _validate_risk_logs_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        required_scalar_fields: dict[str, type] = {
+            "page": int,
+            "page_size": int,
+            "total": int,
+            "has_next": bool,
+            "generated_at": str,
+        }
+        for field, expected_type in required_scalar_fields.items():
+            value = payload.get(field)
+            if not isinstance(value, expected_type):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+
+        strategy_identifier = payload.get("strategy_id")
+        if not isinstance(strategy_identifier, (str, int)):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+
+        entries = payload.get("entries")
+        if not isinstance(entries, list):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+
+        normalised_entries: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+            message = entry.get("message")
+            if not isinstance(message, str):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+
+            normalised_entry = dict(entry)
+
+            timestamp = normalised_entry.get("timestamp")
+            if timestamp is not None and not isinstance(timestamp, str):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+
+            level = normalised_entry.get("level")
+            if level is not None and not isinstance(level, str):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+
+            action = normalised_entry.get("action")
+            if action is not None and not isinstance(action, str):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+
+            status = normalised_entry.get("status")
+            if status is not None and not isinstance(status, str):
+                raise StrategyServiceResponseError(
+                    502, "Strategy service returned an unexpected payload"
+                )
+
+            context = normalised_entry.get("context")
+            if context is not None:
+                if not isinstance(context, Mapping):
+                    raise StrategyServiceResponseError(
+                        502, "Strategy service returned an unexpected payload"
+                    )
+                normalised_entry["context"] = dict(context)
+
+            normalised_entries.append(normalised_entry)
+
+        normalised_payload = dict(payload)
+        normalised_payload["entries"] = normalised_entries
+        return normalised_payload
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
