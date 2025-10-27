@@ -1497,6 +1497,25 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
             self._position = new_position
             self._telemetry_record_signal(signal.side)
+            # Track signal-generation phase telemetry for kline UI
+            try:
+                if not hasattr(self, "_signals_generated"):
+                    self._signals_generated = 0  # type: ignore[attr-defined]
+                self._signals_generated += 1  # type: ignore[attr-defined]
+            except Exception:
+                # Defensive: ensure counter does not break runtime
+                pass
+            self._telemetry_set_phase_status(
+                "signals",
+                status="ready",
+                status_code="signal_generated",
+            )
+            self._telemetry_update_phase_metrics(
+                "signals",
+                signals_generated=getattr(self, "_signals_generated", 1),
+                last_signal_side=signal.side,
+                last_signal_quantity=signal.quantity,
+            )
             details = dict(signal.metadata)
             details.update(
                 {
@@ -1510,6 +1529,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 f"Mean reversion {event} signal",
                 level="INFO",
                 tone=tone,
+                phase="signals",
                 details=details,
                 deduplicate=False,
             )

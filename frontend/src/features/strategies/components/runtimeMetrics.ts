@@ -355,7 +355,7 @@ const KLINE_PHASE_VARIANTS: Record<string, string[]> = {
   subscription: ['subscription', 'subscribe', 'data_subscription', 'market_subscription'],
   batch_aggregation: ['batch_aggregation', 'batch', 'aggregation', 'bar_builder', 'windowing'],
   signal_generation: ['signal_generation', 'signals', 'signal', 'strategy', 'decision'],
-  order_execution: ['order_execution', 'execution', 'order', 'trade_execution']
+  order_execution: ['order_execution', 'execution', 'order', 'trade_execution', 'dispatch', 'dispatcher']
 };
 
 const KLINE_PHASE_SEARCH_KEYS = [
@@ -369,7 +369,7 @@ const KLINE_PHASE_SEARCH_KEYS = [
 ];
 
 const humanizeRuntimeMetricLabel = (key: string): string => {
-  const normalized = key.replace(/[_\-]+/g, ' ').trim();
+  const normalized = key.replace(/[_-]+/g, ' ').trim();
   if (!normalized) {
     return key;
   }
