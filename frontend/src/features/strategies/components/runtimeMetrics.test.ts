@@ -272,6 +272,87 @@ const batchPhaseLogs = Array.from({ length: 22 }, (_, index) => ({
   message: `Batch ${index}`
 }));
 
+const signalPhaseEvents = [
+  {
+    id: 'signal-1',
+    level: 'info',
+    timestamp: '2024-05-01T00:01:00Z',
+    message: 'BUY signal triggered'
+  },
+  {
+    id: 'signal-2',
+    level: 'info',
+    timestamp: '2024-05-01T00:02:00Z',
+    message: 'SELL signal triggered'
+  },
+  {
+    id: 'signal-3',
+    level: 'info',
+    timestamp: '2024-05-01T00:03:00Z',
+    message: 'Signal emitted',
+    details: { side: 'buy' }
+  },
+  {
+    id: 'signal-4',
+    level: 'info',
+    timestamp: '2024-05-01T00:04:00Z',
+    message: 'Signal emitted',
+    details: { side: 'sell' }
+  },
+  {
+    id: 'signal-5',
+    level: 'info',
+    timestamp: '2024-05-01T00:05:00Z',
+    message: 'Strategy decision',
+    context: { decision: 'BUY' }
+  },
+  {
+    id: 'signal-6',
+    level: 'info',
+    timestamp: '2024-05-01T00:06:00Z',
+    message: 'Strategy decision',
+    context: { decision: 'SELL' }
+  },
+  {
+    id: 'signal-7',
+    level: 'info',
+    timestamp: '2024-05-01T00:07:00Z',
+    message: 'Momentum turned bullish'
+  },
+  {
+    id: 'signal-8',
+    level: 'info',
+    timestamp: '2024-05-01T00:08:00Z',
+    message: 'Momentum turned bearish'
+  },
+  {
+    id: 'signal-9',
+    level: 'info',
+    timestamp: '2024-05-01T00:09:00Z',
+    message: 'Long bias confirmed'
+  },
+  {
+    id: 'signal-10',
+    level: 'info',
+    timestamp: '2024-05-01T00:10:00Z',
+    message: 'Short bias confirmed'
+  },
+  {
+    id: 'signal-11',
+    level: 'info',
+    timestamp: '2024-05-01T00:11:00Z',
+    message: 'Signal update',
+    payload: { signal_side: 'buy' }
+  },
+  {
+    id: 'signal-12',
+    level: 'info',
+    timestamp: '2024-05-01T00:12:00Z',
+    message: 'Signal update',
+    payload: { signal_side: 'sell' }
+  }
+];
+
 const klineRuntimeDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/kline',
   status: { active: true, enabled: true },
@@ -322,14 +403,7 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
           },
           last_started_at: '2024-05-01T00:01:00Z',
           last_completed_at: '2024-05-01T00:01:05Z',
-          events: [
-            {
-              id: 'signal-1',
-              level: 'info',
-              timestamp: '2024-05-01T00:01:05Z',
-              message: 'Generated 3 signals'
-            }
-          ]
+          events: signalPhaseEvents
         }
       }
     },
@@ -417,6 +491,15 @@ if (signalPhase) {
   const generatedMetric = signalPhase.metrics.find((metric) => metric.key === 'signals_generated');
   assertEqual(generatedMetric?.value, '4', '信号阶段应合并统计指标');
   assertEqual(signalPhase.statusTone, 'success', '准备就绪状态应映射至成功语气');
+  assertEqual(signalPhase.signalEvents.length, 10, '信号事件应仅保留最新的 10 条记录');
+  const firstSignalEvent = signalPhase.signalEvents[0];
+  assertEqual(firstSignalEvent?.side, 'SELL', '最新信号事件应位于列表首位');
+  assert(
+    firstSignalEvent?.timestamp?.includes('00:12') ?? false,
+    '最新信号事件时间戳应来自最近的记录'
+  );
+  const lastSignalEvent = signalPhase.signalEvents[signalPhase.signalEvents.length - 1];
+  assertEqual(lastSignalEvent?.side, 'BUY', '第十条信号事件应保持时间顺序');
 }
 
 const executionPhase = klineMetrics.phases.find((phase) => phase.key === 'order_execution');
