@@ -71,6 +71,7 @@ class StubModelOpsClient:
         self.registry_calls = 0
         self.synthetic_enabled = synthetic_enabled
         self.toggle_calls: list[bool] = []
+        self.synthetic_status_calls = 0
 
     async def list_jobs(self) -> Any:
         self.jobs_calls += 1
@@ -81,6 +82,7 @@ class StubModelOpsClient:
         return self.registry_payload
 
     async def get_synthetic_dataset_enabled(self) -> bool:
+        self.synthetic_status_calls += 1
         return self.synthetic_enabled
 
     async def toggle_synthetic_dataset(self, enabled: bool) -> bool:
@@ -211,6 +213,7 @@ def test_toggle_synthetic_dataset_updates_flag(
     assert listing.status_code == 200
     listing_payload = listing.json()
     assert listing_payload["syntheticEnabled"] is True
+    assert stub.synthetic_status_calls == 1
 
 
 @pytest.mark.skipif(pa is None or pq is None, reason="pyarrow is required for parquet-backed datasets")
@@ -280,6 +283,7 @@ def test_generate_dataset_split_from_local_cache(
     listed_split = listing_payload["splits"][0]
     assert listed_split["symbol"] == "BTC-USDT"
     assert listed_split["rows"] == 3
+    assert stub.synthetic_status_calls >= 1
 
     feature_response = client.get(
         f"/ai-model-ops/datasets/splits/{DatasetSplit.TRAIN.value}/features"
