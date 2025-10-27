@@ -168,16 +168,18 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     if (!currentSymbol?.secType) {
       return `${yearsLabel}（默认窗口）`;
     }
-    return `${yearsLabel}（${currentSymbol.secType} 推荐：${derivedTimeframe}）`;
-  }, [currentSymbol?.secType, derivedTimeframe, durationYears]);
+    const recommended = formatBackfillWindow(derivedBackfillWindow);
+    return `${yearsLabel}（${currentSymbol.secType} 推荐：${recommended}）`;
+  }, [currentSymbol?.secType, derivedBackfillWindow, durationYears]);
 
   const recommendedWindowHint = useMemo(() => {
     const yearsLabel = `${durationYears} 年`;
     if (!currentSymbol?.secType) {
       return `将尝试补录最近 ${yearsLabel} 数据（默认窗口）`;
     }
-    return `将尝试补录最近 ${yearsLabel} 数据（依据 ${currentSymbol.secType} 推荐：${derivedTimeframe}）`;
-  }, [currentSymbol?.secType, derivedTimeframe, durationYears]);
+    const recommended = formatBackfillWindow(derivedBackfillWindow);
+    return `将尝试补录最近 ${yearsLabel} 数据（依据 ${currentSymbol.secType} 推荐：${recommended}）`;
+  }, [currentSymbol?.secType, derivedBackfillWindow, durationYears]);
 
   useEffect(() => {
     if (!open) {
