@@ -379,6 +379,47 @@ async def test_submit_future_order_normalises_exchange(orders_settings_factory):
     await engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "symbol,exchange",
+    [
+        ("MESZ4", "SMART"),
+        ("ESM4", "GLOBEX"),
+    ],
+)
+async def test_submit_index_future_with_expiry_forces_cme(
+    symbol: str,
+    exchange: str,
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol=symbol,
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        sec_type="FUT",
+        exchange=exchange,
+    )
+
+    record = await service.submit_order(submission)
+    assert record.exchange == "CME"
+    assert ib_client.future_requests
+    assert ib_client.future_requests[-1].exchange == "CME"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_submit_order_surfaces_ib_errors(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
