@@ -85,3 +85,41 @@ async def test_resources_wire_stop_handler_for_loss_breach() -> None:
     second = client.submissions[1]
     assert second.side is OrderSide.BUY
     assert second.quantity == pytest.approx(2.0)
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_handler_applies_contract_metadata() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(StrategyRiskConfig(strategy_id="gamma"))
+    client = _StubOrdersClient()
+
+    def metadata_provider(strategy_id: str) -> dict[str, str]:
+        assert strategy_id == "gamma"
+        return {
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "localSymbol": "MESZ4",
+            "tradingClass": "MES",
+            "multiplier": "5",
+            "lastTradeDateOrContractMonth": "20241213",
+        }
+
+    handler = ProtectiveStopHandler(
+        manager,
+        client,
+        metadata_provider=metadata_provider,
+    )
+
+    await manager.record_execution("gamma", symbol="MES", net_position=-2.0)
+    await handler.trigger_stop("gamma", "MES", "forced_flatten")
+
+    assert len(client.submissions) == 1
+    submission = client.submissions[0]
+    assert submission.side is OrderSide.BUY
+    assert submission.quantity == pytest.approx(2.0)
+    assert submission.sec_type == "FUT"
+    assert submission.exchange == "CME"
+    assert submission.local_symbol == "MESZ4"
+    assert submission.trading_class == "MES"
+    assert submission.multiplier == "5"
+    assert submission.last_trade_date == "20241213"
