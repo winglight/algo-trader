@@ -75,6 +75,20 @@ def test_dom_subscription_strategy_records_dom_snapshots():
         assert stopped_snapshot["summary"]["is_receiving_data"] is False
 
     asyncio.run(scenario())
+
+
+def test_dom_subscription_strategy_refreshes_subscription_id_on_symbol_change() -> None:
+    strategy = DOMSubscriptionStrategy(name="TestDOM", symbol="ES")
+
+    assert strategy.subscription_id == "ES"
+    applied = strategy.apply_parameter_updates({"symbol": "nq"})
+
+    assert applied["symbol"] == "NQ"
+    assert applied["subscription_id"] == "NQ"
+    assert strategy.subscription_id == "NQ"
+    assert strategy._resolve_channel("market.dom") == "market.dom-NQ"
+    assert strategy._accept_snapshot({"symbol": "NQ"}) is True
+    assert strategy._accept_snapshot({"symbol": "ES"}) is False
 def test_dom_structure_strategy_emits_telemetry(monkeypatch):
     telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
 
