@@ -11,6 +11,8 @@ import type {
   StrategyTemplateItem,
   StrategyDetailSummary,
   StrategyRiskSettings,
+  StrategyRiskLogEntry,
+  StrategyRiskLogSnapshot,
   StrategyRuntimeDetail,
   StrategyRuntimeSnapshotData,
   StrategyRunnerStatus,
@@ -287,6 +289,25 @@ export interface StrategyRiskSettingsPayload {
   updated_at?: string | null;
 }
 
+export interface StrategyRiskLogEntryPayload {
+  timestamp?: string | null;
+  level?: string | null;
+  action?: string | null;
+  status?: string | null;
+  message?: unknown;
+  context?: unknown;
+}
+
+export interface StrategyRiskLogsResponsePayload {
+  strategy_id?: number | string | null;
+  page?: number | string | null;
+  page_size?: number | string | null;
+  total?: number | string | null;
+  has_next?: boolean | null;
+  generated_at?: string | null;
+  entries?: StrategyRiskLogEntryPayload[] | null;
+}
+
 export interface StrategyDetailResponsePayload {
   strategy?: Record<string, unknown> | null;
   config?: StrategyConfigResponsePayload | null;
@@ -351,6 +372,13 @@ export interface StrategySummaryUpdateParams {
 export interface StrategyParameterUpdateParams {
   strategyId: number | string;
   parameters: Record<string, unknown>;
+}
+
+export interface StrategyRiskLogsParams {
+  strategyId: number | string;
+  page?: number;
+  pageSize?: number;
+  limit?: number;
 }
 
 export interface StrategyRiskSettingsMutation {
@@ -1658,6 +1686,31 @@ const mapRiskSettingsRecord = (
   };
 };
 
+const sanitizeRiskLogContext = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+};
+
+const mapRiskLogEntry = (payload?: StrategyRiskLogEntryPayload | null): StrategyRiskLogEntry => {
+  const messageRaw = payload?.message;
+  let message = '';
+  if (typeof messageRaw === 'string') {
+    message = messageRaw;
+  } else if (messageRaw != null) {
+    message = String(messageRaw);
+  }
+  return {
+    timestamp: typeof payload?.timestamp === 'string' ? payload.timestamp : null,
+    level: toStringOrNull(payload?.level),
+    action: toStringOrNull(payload?.action),
+    status: toStringOrNull(payload?.status),
+    message,
+    context: sanitizeRiskLogContext(payload?.context)
+  };
+};
+
 export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem => {
   const schedule = toStrategySchedule(payload);
   const parameters = Array.isArray(payload.parameters)
@@ -2005,6 +2058,24 @@ export const fetchStrategyRiskSettingsDetail = async (
   strategyId: string
 ): Promise<StrategyRiskSettingsResponse> => {
   return requestJson<StrategyRiskSettingsResponse>(`/strategy/${strategyId}/risk-settings`, token);
+};
+
+export const fetchStrategyRiskLogs = async (
+  token: string,
+  params: StrategyRiskLogsParams
+): Promise<StrategyRiskLogsResponsePayload> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  searchParams.set('page', String(params.page ?? 1));
+  if (params.pageSize) {
+    searchParams.set('page_size', String(params.pageSize));
+  }
+  if (params.limit) {
+    searchParams.set('limit', String(params.limit));
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/risk-logs${query ? `?${query}` : ''}`;
+  return requestJson<StrategyRiskLogsResponsePayload>(endpoint, token);
 };
 
 export const postStrategySummaryUpdate = async (
@@ -2546,6 +2617,31 @@ export const getStrategyRiskSettings = async (
 ): Promise<StrategyRiskSettings> => {
   const payload = await fetchStrategyRiskSettingsDetail(token, strategyId);
   return mapRiskSettingsRecord(strategyId, payload.risk_settings ?? null);
+};
+
+export const getStrategyRiskLogs = async (
+  token: string,
+  params: StrategyRiskLogsParams
+): Promise<StrategyRiskLogSnapshot> => {
+  const payload = await fetchStrategyRiskLogs(token, params);
+  const responseId = toIdentifier(payload.strategy_id, params.strategyId) ?? ensureStrategyId(params.strategyId);
+  const canonicalId = ensureStrategyId(responseId);
+  const entries = Array.isArray(payload.entries)
+    ? payload.entries.map((entry) => mapRiskLogEntry(entry))
+    : [];
+  const page = toNumber(payload.page) ?? params.page ?? 1;
+  const pageSize = toNumber(payload.page_size) ?? params.pageSize ?? entries.length;
+  const total = toNumber(payload.total) ?? entries.length;
+  const generatedAt = typeof payload.generated_at === 'string' ? payload.generated_at : null;
+  return {
+    strategyId: canonicalId,
+    page,
+    pageSize,
+    total,
+    hasNext: toBoolean(payload.has_next, false),
+    generatedAt,
+    entries
+  };
 };
 
 export const saveStrategyRiskSettingsRequest = async (

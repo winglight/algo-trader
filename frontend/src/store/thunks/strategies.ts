@@ -9,6 +9,7 @@ import type {
   StrategyTemplateItem,
   StrategyDetailSummary,
   StrategyRiskSettings,
+  StrategyRiskLogEntry,
   StrategyRuntimeDetail,
   StrategyCandlesSnapshot,
   ScannerChildRuntime,
@@ -38,10 +39,12 @@ import {
   getStrategyRuntimeSnapshot,
   updateStrategySummary,
   getStrategyRiskSettings,
+  getStrategyRiskLogs,
   saveStrategyRiskSettingsRequest,
   type StrategyRuntimeParams,
   type StrategySummaryUpdateParams,
   type StrategyRiskSettingsMutation,
+  type StrategyRiskLogsParams,
   getStrategyCandlesSnapshot,
   type StrategyCandlesParams,
   updateStrategyParametersRequest,
@@ -189,6 +192,19 @@ export const loadStrategyRiskSettings = createAsyncThunk<
   }
   const risk = await getStrategyRiskSettings(token, strategyId);
   return { id: strategyId, risk };
+});
+
+export const loadStrategyRiskLogs = createAsyncThunk<
+  { id: string; logs: StrategyRiskLogEntry[] },
+  StrategyRiskLogsParams,
+  { state: RootState }
+>('strategies/loadRiskLogs', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载风险日志');
+  }
+  const snapshot = await getStrategyRiskLogs(token, params);
+  return { id: snapshot.strategyId, logs: snapshot.entries };
 });
 
 export const saveStrategyRiskSettings = createAsyncThunk<
