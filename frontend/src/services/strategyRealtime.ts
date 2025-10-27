@@ -5,7 +5,9 @@ import {
   setStrategyMetrics,
   setStrategyPerformance,
   setStrategyCandles,
-  updateStrategyStatus
+  updateStrategyStatus,
+  setRealtimeScannerChildren,
+  setRealtimeScannerSelections
 } from '@store/slices/strategiesSlice';
 import { logout } from '@store/slices/authSlice';
 import type {
@@ -22,6 +24,9 @@ import {
   listStrategiesMapped,
   mapStrategyRecord,
   mapStrategyMetrics,
+  mapScannerChildren,
+  mapScannerRuntimeState,
+  mapScannerSelections,
   type StrategyRecordPayload,
   type StrategyMetricsResponse
 } from './strategyApi';
@@ -108,6 +113,18 @@ const normalizeIdentifier = (
   return null;
 };
 
+// Narrow unknown values into acceptable identifier candidate types
+const toIdCandidate = (value: unknown): string | number | null | undefined => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  return value == null ? null : undefined;
+};
+
 const DEFAULT_POLL_INTERVAL = 20000;
 
 const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval'> =
@@ -190,7 +207,7 @@ export class StrategyRealtimeClient {
       onOpen: () => {
         this.dispatch(setStrategyFallbackMode('websocket'));
         this.stopPolling();
-        this.send({ action: 'subscribe', topics: ['strategy.status', 'strategy.metric'] });
+        this.send({ action: 'subscribe', topics: ['strategy.status', 'strategy.metric', 'scanner_children', 'scanner_results'] });
       },
       onMessage: (data) => {
         this.handleMessage(data);
@@ -255,6 +272,15 @@ export class StrategyRealtimeClient {
     }
     if (event === 'strategy.metric') {
       this.handleMetric(payload as StrategyMetricEventPayload | undefined);
+      return;
+    }
+    if (event === 'scanner_children') {
+      this.handleScannerChildren(payload);
+      return;
+    }
+    if (event === 'scanner_results') {
+      this.handleScannerResults(payload);
+      return;
     }
   }
 
@@ -409,6 +435,66 @@ export class StrategyRealtimeClient {
     }
     this.queueMetricsRefresh(targetId);
     this.queueDetailRefresh(targetId);
+  }
+
+  private handleScannerChildren(payload: unknown) {
+    if (!payload || typeof payload !== 'object') {
+      return;
+    }
+    const record = payload as Record<string, unknown>;
+    const id = normalizeIdentifier(toIdCandidate(record['id']), toIdCandidate(record['strategy_id']));
+    if (!id) {
+      return;
+    }
+    try {
+      const rawChildren = record['children'];
+      const childrenInput = Array.isArray(rawChildren) ? rawChildren : [];
+      const children = mapScannerChildren(childrenInput) ?? [];
+      const parent =
+        typeof record['parent'] === 'object' && record['parent'] !== null
+          ? (record['parent'] as Record<string, unknown>)
+          : null;
+      const refreshedAtRaw = (record['refreshed_at'] ?? record['refreshedAt']);
+      const refreshedAt = typeof refreshedAtRaw === 'string' ? refreshedAtRaw : null;
+      const totalRaw = record['total'];
+      const total = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? totalRaw : children.length;
+      this.dispatch(
+        setRealtimeScannerChildren({ id, children, parent, refreshedAt, total })
+      );
+    } catch (error) {
+      console.warn('处理 scanner_children 事件失败：', error);
+    }
+  }
+
+  private handleScannerResults(payload: unknown) {
+    if (!payload || typeof payload !== 'object') {
+      return;
+    }
+    const record = payload as Record<string, unknown>;
+    const id = normalizeIdentifier(toIdCandidate(record['id']), toIdCandidate(record['strategy_id']));
+    if (!id) {
+      return;
+    }
+    try {
+      const runtimeInput =
+        (typeof record['runtime'] === 'object' && record['runtime'] !== null
+          ? (record['runtime'] as Record<string, unknown>)
+          : null) ??
+        (typeof record['scanner'] === 'object' && record['scanner'] !== null
+          ? (record['scanner'] as Record<string, unknown>)
+          : null);
+      const runtime = mapScannerRuntimeState(runtimeInput);
+      const rawSelections = record['selections'];
+      const selectionsInput = Array.isArray(rawSelections) ? rawSelections : [];
+      const selections = mapScannerSelections(selectionsInput) ?? [];
+      const refreshedAtRaw = (record['refreshed_at'] ?? record['refreshedAt']);
+      const refreshedAt = typeof refreshedAtRaw === 'string' ? refreshedAtRaw : null;
+      this.dispatch(
+        setRealtimeScannerSelections({ id, runtime, selections, refreshedAt })
+      );
+    } catch (error) {
+      console.warn('处理 scanner_results 事件失败：', error);
+    }
   }
 
   private handleMetric(payload: StrategyMetricEventPayload | undefined) {

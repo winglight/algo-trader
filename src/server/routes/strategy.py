@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,6 +33,7 @@ from ..strategy_templates import discover_local_strategy_templates
 __all__ = ["router", "compat_router", "legacy_router"]
 
 
+LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/strategy", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
 legacy_router = APIRouter(
@@ -337,10 +339,25 @@ class ScannerProfileUpdateRequest(BaseModel):
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
     client = getattr(request.app.state, "strategy_client", None)
     if client is None:
+        try:
+            LOGGER.error(
+                "strategy.routes.client_missing path=%s", request.url.path
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Strategy service client is not configured",
         )
+    try:
+        base_url = getattr(client, "_base_url", None)
+        LOGGER.debug(
+            "strategy.routes.client_ready path=%s base_url=%s",
+            request.url.path,
+            base_url,
+        )
+    except Exception:
+        pass
     return client
 
 
@@ -639,6 +656,15 @@ async def get_scanner_summary(
     try:
         return await client.get_scanner_summary(strategy_id)
     except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=scanner.summary strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
@@ -827,6 +853,15 @@ async def get_strategy_performance(
             page_size=page_size,
         )
     except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=performance strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
@@ -853,6 +888,15 @@ async def get_strategy_metrics(
     try:
         return await client.get_realtime_metrics(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=metrics strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
@@ -914,6 +958,15 @@ async def get_strategy_risk_logs(
             limit=limit,
         )
     except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=risk_logs strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),

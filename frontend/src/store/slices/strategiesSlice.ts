@@ -342,6 +342,51 @@ const strategiesSlice = createSlice({
       state.saveStatus = 'idle';
       state.saveError = null;
       delete state.operations.__create__;
+    },
+    setRealtimeScannerChildren(
+      state,
+      action: PayloadAction<{
+        id: string;
+        children: ScannerChildRuntime[];
+        parent?: Record<string, unknown> | null;
+        refreshedAt?: string | null;
+        total?: number;
+      }>
+    ) {
+      const { id, children, parent, refreshedAt, total } = action.payload;
+      state.scannerChildren[id] = {
+        items: children,
+        parent: parent ?? null,
+        refreshedAt: refreshedAt ?? null,
+        total: typeof total === 'number' && Number.isFinite(total) ? total : children.length,
+        status: 'succeeded',
+        error: undefined,
+        initialized: true
+      };
+    },
+    setRealtimeScannerSelections(
+      state,
+      action: PayloadAction<{
+        id: string;
+        runtime: ScannerRuntimeState | null;
+        selections: ScannerSelectionLite[];
+        overrides?: string[];
+        refreshedAt?: string | null;
+      }>
+    ) {
+      const { id, runtime, selections, overrides, refreshedAt } = action.payload;
+      const previous = state.scannerSelections[id];
+      state.scannerSelections[id] = {
+        runtime,
+        selections,
+        overrides: overrides ?? previous?.overrides ?? [],
+        refreshedAt: refreshedAt ?? null,
+        status: 'succeeded',
+        error: undefined,
+        initialized: true,
+        submitStatus: previous?.submitStatus ?? 'idle',
+        submitError: previous?.submitError
+      };
     }
   },
   extraReducers: (builder) => {
@@ -940,7 +985,9 @@ export const {
   setStrategyCandles,
   setStrategyFallbackMode,
   setStrategyOperationStatus,
-  resetStrategySave
+  resetStrategySave,
+  setRealtimeScannerChildren,
+  setRealtimeScannerSelections
 } = strategiesSlice.actions;
 
 export default strategiesSlice.reducer;
