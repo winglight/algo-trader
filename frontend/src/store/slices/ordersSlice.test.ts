@@ -135,6 +135,38 @@ assert(
   'Unrealized PnL should resist zero-valued updates through updateOrder'
 );
 
+const epsilonMetricsUpdate = reducer(
+  stateWithFilledOrder,
+  updateOrder({
+    id: 'order-1',
+    changes: {
+      commission: 5e-10,
+      pnl: 4e-10,
+      realizedPnl: 3e-10,
+      unrealizedPnl: 2e-10
+    }
+  })
+);
+
+const orderAfterEpsilonUpdate = epsilonMetricsUpdate.items[0];
+
+assert(
+  orderAfterEpsilonUpdate.commission === 1.5,
+  'Commission should ignore near-zero updates when an existing value is present'
+);
+assert(
+  orderAfterEpsilonUpdate.pnl === 320,
+  'PnL should ignore near-zero updates when an existing value is present'
+);
+assert(
+  orderAfterEpsilonUpdate.realizedPnl === 300,
+  'Realized PnL should ignore near-zero updates when an existing value is present'
+);
+assert(
+  orderAfterEpsilonUpdate.unrealizedPnl === 25,
+  'Unrealized PnL should ignore near-zero updates when an existing value is present'
+);
+
 const snapshotOrder = {
   ...baseOrder,
   id: 'order-2',
