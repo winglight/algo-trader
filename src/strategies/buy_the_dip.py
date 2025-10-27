@@ -263,10 +263,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _trigger_entry(
         self, price: float, latest_row: Mapping[str, float], candle: Mapping[str, Any]
     ) -> None:
-        queue = getattr(self, "queue_manager", None)
-        if queue is None:
-            self.logger.warning("Queue manager dependency missing; skip entry")
-            return
         risk = getattr(self, "risk_manager", None)
         if risk is not None:
             checker = getattr(risk, "check_circuit_breaker_before_new_order", None)
@@ -295,40 +291,59 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if self.take_profit_ticks > 0
             else None
         )
-        payload = {
-            "strategy": self.name,
+        metadata: Dict[str, Any] = {
+            "entry_price": float(price),
+            "rsi": float(latest_row.get("rsi", 0.0) or 0.0),
+            "z_cvd": float(latest_row.get("z_cvd", 0.0) or 0.0),
+            "ma_fast": float(latest_row.get("ma_fast", 0.0) or 0.0),
+            "ma_slow": float(latest_row.get("ma_slow", 0.0) or 0.0),
+            "interval_end_ns": candle.get("interval_end_ns"),
+            "quantity": float(quantity),
+        }
+        if stop_price is not None:
+            metadata["stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            metadata["take_profit"] = float(take_profit)
+
+        order_payload: Dict[str, Any] = {
+            "side": "BUY",
+            "quantity": float(quantity),
+            "order_type": "MARKET",
             "symbol": self.symbol,
-            "action": "BUY",
-            "qty": quantity,
-            "type": "MARKET",
-            "price": float(price),
             "exchange": exchange,
             "sec_type": sec_type,
-            "meta": {
-                "stop_loss": stop_price,
-                "take_profit": take_profit,
-                "rsi": float(latest_row.get("rsi", 0.0)),
-                "z_cvd": float(latest_row.get("z_cvd", 0.0)),
-                "ma_fast": float(latest_row.get("ma_fast", 0.0)),
-                "ma_slow": float(latest_row.get("ma_slow", 0.0)),
-                "interval_end_ns": candle.get("interval_end_ns"),
-            },
+            "reason": "buy_the_dip_entry",
+            "metadata": metadata,
         }
-        try:
-            task_id = queue.add_task("strategy_order", payload)
-        except Exception as exc:  # pragma: no cover - queue failure
-            self.logger.error("Failed to enqueue order: %s", exc)
+
+        if not self.queue_order(order_payload):
+            self.logger.warning(
+                "Failed to queue buy-the-dip order for runner",
+                extra={
+                    "event": "strategy.order.queue_failed",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": "BUY",
+                    "quantity": quantity,
+                },
+            )
             return
+
         self._last_signal_time = self._now()
-        self._last_order_payload = payload
-        self.logger.info(
-            "Buy-the-dip order queued",
-            task_id=task_id,
-            price=price,
-            qty=quantity,
-            rsi=latest_row.get("rsi"),
-            z_cvd=latest_row.get("z_cvd"),
-        )
+        self._last_order_payload = order_payload
+        log_extra = {
+            "event": "strategy.order.signal",
+            "strategy": self.name,
+            "symbol": self.symbol,
+            "side": "BUY",
+            "quantity": float(quantity),
+            "entry_price": float(price),
+        }
+        if stop_price is not None:
+            log_extra["stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            log_extra["take_profit"] = float(take_profit)
+        self.logger.info("Buy-the-dip order queued for execution", extra=log_extra)
 
     # ------------------------------------------------------------------
     def _determine_quantity(self, price: float) -> int:  # noqa: D401 - simple helper
