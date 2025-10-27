@@ -212,6 +212,46 @@ class StrategyRiskSettingsRequest(BaseModel):
         return payload
 
 
+class StrategyRiskLogEntry(BaseModel):
+    """Structured representation of a downstream risk log entry."""
+
+    timestamp: str | None = Field(
+        default=None, description="Timestamp when the risk event was recorded"
+    )
+    level: str | None = Field(
+        default=None, description="Logging level associated with the event"
+    )
+    action: str | None = Field(
+        default=None, description="Risk action that was evaluated or triggered"
+    )
+    status: str | None = Field(
+        default=None, description="Outcome status produced by the risk engine"
+    )
+    message: str = Field(..., description="Human readable risk log message")
+    context: dict[str, Any] | None = Field(
+        default=None, description="Optional contextual metadata for the event"
+    )
+
+
+class StrategyRiskLogsResponse(BaseModel):
+    """Paginated collection of strategy risk log entries."""
+
+    strategy_id: str | int = Field(
+        ..., description="Identifier of the strategy associated with the logs"
+    )
+    page: int = Field(..., description="Current page number being returned")
+    page_size: int = Field(..., description="Maximum number of entries per page")
+    total: int = Field(..., description="Total number of log entries available")
+    has_next: bool = Field(..., description="Whether additional pages are available")
+    generated_at: str = Field(
+        ..., description="Timestamp when the downstream service generated the response"
+    )
+    entries: list[StrategyRiskLogEntry] = Field(
+        default_factory=list,
+        description="Collection of risk log entries returned by the service",
+    )
+
+
 class ScannerChildSelectionRequest(BaseModel):
     """Payload describing a scanner selection to apply downstream."""
 
@@ -842,6 +882,46 @@ async def get_strategy_risk_settings(
         raise _handle_response_error(exc) from exc
 
 
+@router.get(
+    "/{strategy_id}/risk-logs",
+    response_model=StrategyRiskLogsResponse,
+    summary="Fetch recent risk management events",
+)
+async def get_strategy_risk_logs(
+    strategy_id: str,
+    request: Request,
+    page: int = Query(1, ge=1, description="Page of results to return"),
+    page_size: int = Query(
+        50,
+        ge=1,
+        le=500,
+        description="Number of entries to include in a single page",
+    ),
+    limit: int | None = Query(
+        None,
+        ge=1,
+        le=500,
+        description="Optional override limiting the number of returned entries",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyRiskLogsResponse:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_risk_logs(
+            strategy_id,
+            page=page,
+            page_size=page_size,
+            limit=limit,
+        )
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 @router.post(
     "/{strategy_id}/risk-settings",
     summary="Persist strategy risk settings",
@@ -1124,6 +1204,35 @@ async def legacy_get_risk_settings(
 ) -> dict[str, Any]:
     return await get_strategy_risk_settings(
         strategy_id=strategy_id, request=request, user=user
+    )
+
+
+@legacy_router.get("/{strategy_id}/risk-logs")
+async def legacy_get_risk_logs(
+    strategy_id: str,
+    request: Request,
+    page: int = Query(1, ge=1, description="Page of results to return"),
+    page_size: int = Query(
+        50,
+        ge=1,
+        le=500,
+        description="Number of entries to include in a single page",
+    ),
+    limit: int | None = Query(
+        None,
+        ge=1,
+        le=500,
+        description="Optional override limiting the number of returned entries",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyRiskLogsResponse:
+    return await get_strategy_risk_logs(
+        strategy_id=strategy_id,
+        request=request,
+        page=page,
+        page_size=page_size,
+        limit=limit,
+        user=user,
     )
 
 
