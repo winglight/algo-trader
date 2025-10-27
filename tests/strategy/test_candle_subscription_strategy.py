@@ -165,6 +165,7 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
             events.append(dict(payload))
 
         strategy = RecordingCandleStrategy(name="unified", symbol="ES")
+        strategy.redis_channel_prefix = "feed."
         strategy.set_dependencies(
             event_dispatcher=dispatcher,
             data_layer_manager=manager,
@@ -173,10 +174,11 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
 
         assert strategy.start() is True
         strategy_id = strategy._telemetry_strategy_id()
+        expected_channel = "feed.market.bar.1m-ES"
         assert manager.history_calls
-        assert all(request.channel == "market.bar" for request in manager.history_calls)
+        assert all(request.channel == expected_channel for request in manager.history_calls)
         assert manager.subscribe_calls
-        assert all(request.channel == "market.bar" for request in manager.subscribe_calls)
+        assert all(request.channel == expected_channel for request in manager.subscribe_calls)
         snapshot = telemetry.snapshot(strategy_id)
         _assert_candle_label(snapshot)
         assert _phase(snapshot, "subscription")["status"] == "connected"
@@ -198,13 +200,11 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
             "bar": bar_payload,
             "is_snapshot": False,
         }
-        manager.event_bus.emit(
-            topic=f"market.bar.{strategy.interval}", payload=payload, symbol="ES"
-        )
+        manager.event_bus.emit(topic=expected_channel, payload=payload, symbol="ES")
         await asyncio.sleep(0)
 
         assert manager.event_bus.emissions
-        assert manager.event_bus.emissions[-1][0] == f"market.bar.{strategy.interval}"
+        assert manager.event_bus.emissions[-1][0] == expected_channel
         assert strategy.observed
         assert events
         dispatched = events[-1]
@@ -255,6 +255,9 @@ def test_unified_subscription_continues_when_history_unavailable(
         assert strategy.start() is True
         assert manager.subscribe_calls
         assert manager.history_calls
+        expected_channel = "market.bar.1m-ES"
+        assert all(request.channel == expected_channel for request in manager.subscribe_calls)
+        assert all(request.channel == expected_channel for request in manager.history_calls)
         strategy_id = strategy._telemetry_strategy_id()
         snapshot = telemetry.snapshot(strategy_id)
         _assert_candle_label(snapshot)
@@ -279,7 +282,7 @@ def test_unified_subscription_continues_when_history_unavailable(
             "is_closed": True,
         }
         manager.event_bus.emit(
-            topic=f"market.bar.{strategy.interval}",
+            topic=expected_channel,
             payload={"symbol": "ES", "bar": bar_payload},
             symbol="ES",
         )
