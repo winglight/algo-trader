@@ -399,7 +399,10 @@ def create_app(
     market_data_helper = resources.market_data_bootstrapper
     helper_created = False
 
-    if provided_resources is None and resources.logging_config is None:
+    # Always ensure logging is configured at app startup. Even when callers
+    # provide a custom resources instance, default logging should be set if
+    # missing to avoid downstream endpoints (e.g. risk-logs) returning 503.
+    if resources.logging_config is None:
         resources.logging_config = build_logging_config(
             module_name="strategy_service",
             app_name=settings.app_name,
