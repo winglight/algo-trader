@@ -1439,6 +1439,17 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._position: int = 0
         self._pending_orders: asyncio.Queue[StrategySignal] = asyncio.Queue()
 
+    def _telemetry_record_signal(self, side: str) -> None:
+        telemetry = getattr(self, "runtime_telemetry", None)
+        if telemetry is None:
+            return
+        try:
+            telemetry.record_signal(self._telemetry_strategy_id(), side)
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record signal telemetry")
+
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         if event.get("type") not in {None, "candle"}:
             return
@@ -1469,47 +1480,80 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if quantity <= 0:
             return
 
+        async def enqueue_signal(
+            signal: StrategySignal,
+            *,
+            event: str,
+            tone: str,
+        ) -> None:
+            await self._pending_orders.put(signal)
+            self._telemetry_record_signal(signal.side)
+            details = dict(signal.metadata)
+            details.update(
+                {
+                    "side": signal.side,
+                    "quantity": signal.quantity,
+                    "reason": signal.reason,
+                    "position": self._position,
+                }
+            )
+            self._telemetry_log(
+                f"Mean reversion {event} signal",
+                level="INFO",
+                tone=tone,
+                details=details,
+                deduplicate=False,
+            )
+
         if self._position == 0:
             if zscore >= entry_threshold:
-                await self._pending_orders.put(
+                self._position = -1
+                await enqueue_signal(
                     StrategySignal(
                         side="SELL",
                         quantity=quantity,
                         reason="mean-reversion-entry",
                         metadata={"zscore": zscore, "price": price_value},
-                    )
+                    ),
+                    event="entry",
+                    tone="positive",
                 )
-                self._position = -1
             elif zscore <= -entry_threshold:
-                await self._pending_orders.put(
+                self._position = 1
+                await enqueue_signal(
                     StrategySignal(
                         side="BUY",
                         quantity=quantity,
                         reason="mean-reversion-entry",
                         metadata={"zscore": zscore, "price": price_value},
-                    )
+                    ),
+                    event="entry",
+                    tone="positive",
                 )
-                self._position = 1
         elif self._position > 0 and zscore >= exit_threshold:
-            await self._pending_orders.put(
+            self._position = 0
+            await enqueue_signal(
                 StrategySignal(
                     side="SELL",
                     quantity=quantity,
                     reason="mean-reversion-exit",
                     metadata={"zscore": zscore, "price": price_value},
-                )
+                ),
+                event="exit",
+                tone="neutral",
             )
-            self._position = 0
         elif self._position < 0 and zscore <= -exit_threshold:
-            await self._pending_orders.put(
+            self._position = 0
+            await enqueue_signal(
                 StrategySignal(
                     side="BUY",
                     quantity=quantity,
                     reason="mean-reversion-exit",
                     metadata={"zscore": zscore, "price": price_value},
-                )
+                ),
+                event="exit",
+                tone="neutral",
             )
-            self._position = 0
 
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
         orders: list[Mapping[str, Any]] = []
