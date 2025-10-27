@@ -7,6 +7,7 @@ from datetime import time
 from typing import Any, Mapping
 
 from urllib.parse import quote
+import logging
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -35,6 +36,8 @@ __all__ = [
     "StrategyServiceResponseError",
     "StrategyServiceUnavailable",
 ]
+
+LOGGER = logging.getLogger(__name__)
 
 
 class StrategyTemplatePayload(BaseModel):
@@ -814,6 +817,15 @@ class StrategyServiceClient:
                 timeout=self._timeout,
                 transport=self._transport,
             )
+            try:
+                LOGGER.info(
+                    "strategy.client.configured base_url=%s timeout=%s",
+                    self._base_url,
+                    self._timeout,
+                )
+            except Exception:
+                # Defensive: never break client init due to logging
+                pass
         return self._client
 
     async def _request(
@@ -834,17 +846,61 @@ class StrategyServiceClient:
                 request_kwargs["json"] = json
             if timeout is not None:
                 request_kwargs["timeout"] = timeout
+            try:
+                json_keys = list(json.keys())[:10] if isinstance(json, Mapping) else None
+                LOGGER.debug(
+                    "strategy.client.request method=%s path=%s params=%s json_keys=%s timeout=%s",
+                    method,
+                    path,
+                    params,
+                    json_keys,
+                    timeout or self._timeout,
+                )
+            except Exception:
+                pass
             response = await client.request(method, path, **request_kwargs)
         except httpx.RequestError as exc:
+            try:
+                LOGGER.exception(
+                    "strategy.client.unavailable method=%s path=%s base_url=%s",
+                    method,
+                    path,
+                    self._base_url,
+                )
+            except Exception:
+                pass
             raise StrategyServiceUnavailable("Strategy service request failed") from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
+            try:
+                snippet = (response.text or "")[:200]
+                LOGGER.warning(
+                    "strategy.client.http_error method=%s path=%s status=%s detail=%s body_snippet=%s",
+                    method,
+                    path,
+                    response.status_code,
+                    detail,
+                    snippet,
+                )
+            except Exception:
+                pass
             raise StrategyServiceResponseError(response.status_code, detail)
 
         try:
             data = response.json()
         except ValueError as exc:
+            try:
+                snippet = (response.text or "")[:200]
+                LOGGER.exception(
+                    "strategy.client.invalid_json method=%s path=%s status=%s body_snippet=%s",
+                    method,
+                    path,
+                    response.status_code,
+                    snippet,
+                )
+            except Exception:
+                pass
             raise StrategyServiceResponseError(
                 response.status_code,
                 "Strategy service returned invalid JSON",

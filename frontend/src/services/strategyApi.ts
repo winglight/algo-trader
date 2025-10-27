@@ -1423,7 +1423,7 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
   return entries.length ? entries : null;
 };
 
-const mapScannerSelections = (payload: unknown): ScannerSelectionLite[] | null => {
+export const mapScannerSelections = (payload: unknown): ScannerSelectionLite[] | null => {
   if (!Array.isArray(payload)) {
     return null;
   }
@@ -1486,7 +1486,7 @@ const normaliseChildStatus = (value: unknown): string | null => {
   return null;
 };
 
-const mapScannerChildren = (payload: unknown): ScannerChildRuntime[] | null => {
+export const mapScannerChildren = (payload: unknown): ScannerChildRuntime[] | null => {
   if (!Array.isArray(payload)) {
     return null;
   }
@@ -1530,7 +1530,7 @@ const mapScannerChildren = (payload: unknown): ScannerChildRuntime[] | null => {
   return children.length ? children : null;
 };
 
-const mapScannerRuntimeState = (payload: unknown): ScannerRuntimeState | null => {
+export const mapScannerRuntimeState = (payload: unknown): ScannerRuntimeState | null => {
   const record = toRecordOrNull(payload);
   if (!record) {
     return null;
