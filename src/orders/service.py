@@ -1246,6 +1246,15 @@ class OrderExecutionService:
                         continue
             return False
 
+        message_mapping = update.message if isinstance(update.message, Mapping) else None
+        fill_level_update = False
+        if message_mapping is not None:
+            fill_section = message_mapping.get("fill")
+            if isinstance(fill_section, Mapping):
+                fill_level_update = True
+        if update.last_fill_quantity is not None:
+            fill_level_update = True
+
         tolerance = 1e-9
         pnl_details_present = _has_pnl_details(update.message)
         applied_realized = False
@@ -1276,7 +1285,11 @@ class OrderExecutionService:
                 ):
                     allow_update = False
                 if allow_update:
-                    updates["realized_pnl"] = realized
+                    if fill_level_update:
+                        base = existing_realized if existing_realized is not None else 0.0
+                        updates["realized_pnl"] = base + realised_float
+                    else:
+                        updates["realized_pnl"] = realized
                     applied_realized = True
 
         unrealized = update.unrealized_pnl
@@ -1304,7 +1317,13 @@ class OrderExecutionService:
                 ):
                     allow_update = False
                 if allow_update:
-                    updates["unrealized_pnl"] = unrealized
+                    if fill_level_update:
+                        base = (
+                            existing_unrealized if existing_unrealized is not None else 0.0
+                        )
+                        updates["unrealized_pnl"] = base + unrealised_float
+                    else:
+                        updates["unrealized_pnl"] = unrealized
                     applied_unrealized = True
 
         if applied_realized or applied_unrealized:
@@ -1351,7 +1370,11 @@ class OrderExecutionService:
                     ):
                         allow_update = False
                 if allow_update:
-                    updates["commission"] = commission_value
+                    if fill_level_update and commission_float is not None:
+                        base = existing_commission if existing_commission is not None else 0.0
+                        updates["commission"] = base + commission_float
+                    else:
+                        updates["commission"] = commission_value
 
         if update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
