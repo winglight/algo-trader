@@ -868,10 +868,56 @@
   margin: 0;
 }
 
-.formGrid {
+.riskSection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  gap: 24px;
+  align-items: start;
+}
+
+.riskForm {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.riskLogsPanel {
+  background: #f6f8ff;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.riskLogsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.riskLogsMeta {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  margin-top: 4px;
+}
+
+.riskLogMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.riskLogAction {
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+  background: rgba(148, 163, 184, 0.16);
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .formRow {
@@ -1359,5 +1405,17 @@
 
   .runtimeMetricsGrid {
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  }
+
+  .riskSection {
+    grid-template-columns: 1fr;
+  }
+
+  .riskLogsPanel {
+    order: 2;
+  }
+
+  .riskForm {
+    order: 1;
   }
 }

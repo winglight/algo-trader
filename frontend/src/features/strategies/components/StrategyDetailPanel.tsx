@@ -10,6 +10,7 @@ import type {
   StrategyDetailSummary,
   StrategyParameterConfig,
   StrategyRiskSettings,
+  StrategyRiskLogEntry,
   StrategyRuntimeDetail,
   StrategyPerformancePoint,
   StrategyDistributionPoint,
@@ -28,6 +29,7 @@ import {
   updateStrategySummarySettings,
   loadStrategyRiskSettings,
   saveStrategyRiskSettings,
+  loadStrategyRiskLogs,
   loadStrategyCandles,
   updateStrategyParameters
 } from '@store/thunks/strategies';
@@ -64,6 +66,8 @@ interface DistributionBin {
 }
 
 const DEFAULT_DISTRIBUTION_BIN_COUNT = 12;
+
+const DEFAULT_RISK_LOG_LIMIT = 50;
 
 const extractNumericValues = (label: string): number[] => {
   if (!label) {
@@ -748,6 +752,143 @@ const isBrokenSubscriptionCause = (causeCode: string | null, cause: string | nul
   return false;
 };
 
+const formatRiskLogLabel = (value: string | null | undefined, fallback?: string | null): string | null => {
+  if (!value) {
+    return fallback ?? null;
+  }
+  const normalized = value.replace(/[_\s-]+/g, ' ').trim();
+  if (!normalized) {
+    return fallback ?? null;
+  }
+  return normalized
+    .split(' ')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+};
+
+const formatRiskLogStatus = (value: string | null | undefined): string => {
+  return formatRiskLogLabel(value, 'Info') ?? 'Info';
+};
+
+const formatRiskLogAction = (value: string | null | undefined): string | null => {
+  return formatRiskLogLabel(value, null);
+};
+
+const formatRiskContextValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : String(value);
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return String(value);
+    }
+  }
+  return String(value);
+};
+
+const buildRiskContextEntries = (
+  context: Record<string, unknown> | null | undefined
+): Array<{ key: string; value: string }> => {
+  if (!context) {
+    return [];
+  }
+  return Object.entries(context)
+    .filter(([key]) => Boolean(key))
+    .map(([key, value]) => ({ key, value: formatRiskContextValue(value) }))
+    .sort((left, right) => left.key.localeCompare(right.key));
+};
+
+const resolveRiskLogTone = (entry: StrategyRiskLogEntry): RuntimeLogTone => {
+  const status = normalizeDescriptor(entry.status);
+  if (status) {
+    if (
+      status.includes('fail') ||
+      status.includes('error') ||
+      status.includes('block') ||
+      status.includes('reject')
+    ) {
+      return 'error';
+    }
+    if (status.includes('warn') || status.includes('alert') || status.includes('degrade')) {
+      return 'warning';
+    }
+    if (status.includes('success') || status.includes('pass') || status.includes('ok')) {
+      return 'success';
+    }
+  }
+  const level = normalizeDescriptor(entry.level);
+  if (level) {
+    if (level === 'error' || level === 'critical' || level === 'fatal') {
+      return 'error';
+    }
+    if (level === 'warning' || level === 'warn') {
+      return 'warning';
+    }
+    if (level === 'debug') {
+      return 'debug';
+    }
+    if (level === 'success') {
+      return 'success';
+    }
+  }
+  return 'info';
+};
+
+interface RiskLogListProps {
+  entries: StrategyRiskLogEntry[];
+}
+
+const RiskLogList = ({ entries }: RiskLogListProps): JSX.Element => {
+  return (
+    <ul className={styles.runtimeLogList}>
+      {entries.map((entry, index) => {
+        const key = `${entry.timestamp ?? 'unknown'}-${index}`;
+        const toneClassName = RUNTIME_LOG_LEVEL_CLASS[resolveRiskLogTone(entry)] ?? styles.runtimeLogLevelInfo;
+        const statusLabel = formatRiskLogStatus(entry.status ?? entry.level ?? null);
+        const actionLabel = formatRiskLogAction(entry.action);
+        const contextEntries = buildRiskContextEntries(entry.context ?? null);
+        return (
+          <li key={key} className={styles.runtimeLogItem}>
+            <div className={styles.runtimeLogHeader}>
+              <div className={styles.riskLogMeta}>
+                <span className={clsx(styles.runtimeLogLevel, toneClassName)}>{statusLabel}</span>
+                {actionLabel ? <span className={styles.riskLogAction}>{actionLabel}</span> : null}
+              </div>
+              <span className={styles.runtimeLogTimestamp}>{formatTimestamp(entry.timestamp)}</span>
+            </div>
+            <div className={styles.runtimeLogMessage}>{entry.message || '—'}</div>
+            {contextEntries.length ? (
+              <dl className={styles.runtimeLogDetails}>
+                {contextEntries.map((detail) => (
+                  <div key={detail.key} className={styles.runtimeLogDetail}>
+                    <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                    <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+};
+
 const formatNumber = (value: MetricValue, fractionDigits = 2): string => {
   if (value === null || value === undefined) {
     return '—';
@@ -1252,6 +1393,7 @@ function StrategyDetailPanel({
   const pendingOrdersPageRef = useRef<number | null>(null);
   const resubscribeStrategyIdRef = useRef<string | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
+  const [loadedRiskLogs, setLoadedRiskLogs] = useState<boolean>(false);
   const [loadedSections, setLoadedSections] = useState<
     Partial<Record<StrategyPerformanceSection, boolean>>
   >({});
@@ -1300,6 +1442,15 @@ function StrategyDetailPanel({
   );
   const riskError = useAppSelector((state) =>
     strategy?.id ? state.strategies.riskError[strategy.id] : undefined
+  );
+  const riskLogsSnapshot = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskLogs[strategy.id] ?? null : null
+  );
+  const riskLogsStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskLogsStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const riskLogsError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskLogsError[strategy.id] : undefined
   );
   const summaryStatus = useAppSelector((state) =>
     strategy?.id ? state.strategies.summaryStatus[strategy.id] ?? 'idle' : 'idle'
@@ -1719,6 +1870,7 @@ function StrategyDetailPanel({
     pendingOrdersPageRef.current = null;
     setOrdersPage(1);
     setLoadedRisk(false);
+    setLoadedRiskLogs(false);
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
@@ -1908,6 +2060,23 @@ function StrategyDetailPanel({
         setLoadedRisk(false);
       });
   }, [dispatch, strategy?.id, activeTab, loadedRisk]);
+
+  useEffect(() => {
+    if (!strategy?.id || activeTab !== 'risk' || loadedRiskLogs) {
+      return;
+    }
+    setLoadedRiskLogs(true);
+    void dispatch(
+      loadStrategyRiskLogs({
+        strategyId: strategy.id,
+        limit: DEFAULT_RISK_LOG_LIMIT
+      })
+    )
+      .unwrap()
+      .catch(() => {
+        setLoadedRiskLogs(false);
+      });
+  }, [dispatch, strategy?.id, activeTab, loadedRiskLogs]);
 
   useEffect(() => {
     if (!performancePage || ordersSectionLoading) {
@@ -2258,9 +2427,30 @@ function StrategyDetailPanel({
   const runtimeLoading = runtimeStatus === 'loading';
   const riskLoading = riskStatus === 'loading';
   const riskFailed = riskStatus === 'failed';
+  const riskLogsLoading = riskLogsStatus === 'loading';
+  const riskLogsFailed = riskLogsStatus === 'failed';
   const riskSaving = riskSaveStatus === 'loading';
   const riskSaveSucceeded = riskSaveStatus === 'succeeded';
   const riskSaveFailed = riskSaveStatus === 'failed';
+  const riskLogEntries = useMemo<StrategyRiskLogEntry[]>(() => {
+    if (!riskLogsSnapshot?.entries) {
+      return [];
+    }
+    return riskLogsSnapshot.entries;
+  }, [riskLogsSnapshot]);
+  const riskLogsGeneratedAt = riskLogsSnapshot?.generatedAt ?? null;
+  const riskLogsTotal = riskLogsSnapshot?.total ?? riskLogEntries.length;
+  const riskLogsMetaText = useMemo(() => {
+    const parts: string[] = [];
+    if (riskLogsGeneratedAt) {
+      parts.push(`上次刷新：${formatTimestamp(riskLogsGeneratedAt)}`);
+    }
+    if (riskLogsTotal > 0) {
+      parts.push(`共 ${riskLogsTotal} 条`);
+    }
+    return parts.join(' · ');
+  }, [riskLogsGeneratedAt, riskLogsTotal]);
+  const riskLogsEmpty = riskLogEntries.length === 0;
   const runtimeRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
   const runtimeStatusText = runtimeDetail
     ? runtimeDetail.status.active
@@ -2455,6 +2645,23 @@ function StrategyDetailPanel({
         refresh: true
       })
     );
+  }, [dispatch, strategy?.id]);
+
+  const handleRefreshRiskLogs = useCallback(() => {
+    if (!strategy?.id) {
+      return;
+    }
+    void dispatch(
+      loadStrategyRiskLogs({
+        strategyId: strategy.id,
+        limit: DEFAULT_RISK_LOG_LIMIT,
+        refresh: true
+      })
+    )
+      .unwrap()
+      .catch(() => {
+        /* 忽略刷新错误以避免提示抖动 */
+      });
   }, [dispatch, strategy?.id]);
 
   const handleRunScanner = useCallback(() => {
@@ -3513,118 +3720,153 @@ function StrategyDetailPanel({
         ) : null}
 
         {activeTab === 'risk' ? (
-          <div className={styles.formGrid}>
-            {riskLoading ? (
-              <div className={styles.formHint}>风险配置加载中...</div>
-            ) : null}
-            {riskFailed ? (
-              <div className={clsx(styles.statusMessage, styles.statusError)}>
-                {riskError ?? '加载风险设置失败'}
-              </div>
-            ) : null}
-            <div className={styles.formRow}>
-              <label htmlFor="risk-max-position">Max Position Count</label>
-              <input
-                id="risk-max-position"
-                type="number"
-                value={riskMaxPosition}
-                onChange={(event) => setRiskMaxPosition(event.target.value)}
-                disabled={riskLoading || riskSaving || !strategy.id}
-                placeholder="Unlimited"
-              />
-              <span className={styles.formHint}>留空表示不限制持仓数量。</span>
-            </div>
-            <div className={styles.formRow}>
-              <label htmlFor="risk-loss-time">Unrealized loss duration threshold (minutes)</label>
-              <input
-                id="risk-loss-time"
-                type="number"
-                value={riskLossDuration}
-                onChange={(event) => setRiskLossDuration(event.target.value)}
-                disabled={riskLoading || riskSaving || !strategy.id}
-                placeholder="e.g., 15"
-              />
-            </div>
-            <div className={styles.formRow}>
-              <label htmlFor="risk-loss-threshold">Unrealized loss threshold</label>
-              <input
-                id="risk-loss-threshold"
-                type="number"
-                value={riskLossThreshold}
-                onChange={(event) => setRiskLossThreshold(event.target.value)}
-                disabled={riskLoading || riskSaving || !strategy.id}
-                placeholder="<= 0"
-              />
-            </div>
-            <div className={styles.formRow}>
-              <label>Controls</label>
-              <div className={styles.toggleRow}>
+          <div className={styles.riskSection}>
+            <div className={styles.riskForm}>
+              {riskLoading ? <div className={styles.formHint}>风险配置加载中...</div> : null}
+              {riskFailed ? (
+                <div className={clsx(styles.statusMessage, styles.statusError)}>
+                  {riskError ?? '加载风险设置失败'}
+                </div>
+              ) : null}
+              <div className={styles.formRow}>
+                <label htmlFor="risk-max-position">Max Position Count</label>
                 <input
-                  id="risk-forbid"
-                  type="checkbox"
-                  checked={riskForbidPyramiding}
-                  onChange={(event) => setRiskForbidPyramiding(event.target.checked)}
+                  id="risk-max-position"
+                  type="number"
+                  value={riskMaxPosition}
+                  onChange={(event) => setRiskMaxPosition(event.target.value)}
                   disabled={riskLoading || riskSaving || !strategy.id}
+                  placeholder="Unlimited"
                 />
-                <label htmlFor="risk-forbid">禁止加仓</label>
+                <span className={styles.formHint}>留空表示不限制持仓数量。</span>
               </div>
-              <div className={styles.toggleRow}>
+              <div className={styles.formRow}>
+                <label htmlFor="risk-loss-time">Unrealized loss duration threshold (minutes)</label>
                 <input
-                  id="risk-notify"
-                  type="checkbox"
-                  checked={riskNotifyOnBreach}
-                  onChange={(event) => setRiskNotifyOnBreach(event.target.checked)}
+                  id="risk-loss-time"
+                  type="number"
+                  value={riskLossDuration}
+                  onChange={(event) => setRiskLossDuration(event.target.value)}
                   disabled={riskLoading || riskSaving || !strategy.id}
+                  placeholder="e.g., 15"
                 />
-                <label htmlFor="risk-notify">触发阈值时发送通知</label>
+              </div>
+              <div className={styles.formRow}>
+                <label htmlFor="risk-loss-threshold">Unrealized loss threshold</label>
+                <input
+                  id="risk-loss-threshold"
+                  type="number"
+                  value={riskLossThreshold}
+                  onChange={(event) => setRiskLossThreshold(event.target.value)}
+                  disabled={riskLoading || riskSaving || !strategy.id}
+                  placeholder="<= 0"
+                />
+              </div>
+              <div className={styles.formRow}>
+                <label>Controls</label>
+                <div className={styles.toggleRow}>
+                  <input
+                    id="risk-forbid"
+                    type="checkbox"
+                    checked={riskForbidPyramiding}
+                    onChange={(event) => setRiskForbidPyramiding(event.target.checked)}
+                    disabled={riskLoading || riskSaving || !strategy.id}
+                  />
+                  <label htmlFor="risk-forbid">禁止加仓</label>
+                </div>
+                <div className={styles.toggleRow}>
+                  <input
+                    id="risk-notify"
+                    type="checkbox"
+                    checked={riskNotifyOnBreach}
+                    onChange={(event) => setRiskNotifyOnBreach(event.target.checked)}
+                    disabled={riskLoading || riskSaving || !strategy.id}
+                  />
+                  <label htmlFor="risk-notify">触发阈值时发送通知</label>
+                </div>
+              </div>
+              <div className={styles.formActions}>
+                <button
+                  type="button"
+                  className={clsx(styles.formButton, styles.formButtonSecondary)}
+                  onClick={() => {
+                    setRiskMaxPosition(baselineRisk.maxPosition);
+                    setRiskLossThreshold(baselineRisk.lossThreshold);
+                    setRiskLossDuration(baselineRisk.lossDuration);
+                    setRiskForbidPyramiding(baselineRisk.forbidPyramiding);
+                    setRiskNotifyOnBreach(baselineRisk.notifyOnBreach);
+                  }}
+                  disabled={!riskDirty || riskLoading || riskSaving}
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  className={clsx(styles.formButton, styles.formButtonPrimary)}
+                  onClick={() => {
+                    if (!strategy?.id) {
+                      return;
+                    }
+                    const payload = {
+                      strategyId: strategy.id,
+                      maxPosition: parseNumericInput(riskMaxPosition),
+                      lossThreshold: parseNumericInput(riskLossThreshold),
+                      lossDurationMinutes: parseNumericInput(riskLossDuration),
+                      forbidPyramiding: riskForbidPyramiding,
+                      notifyOnBreach: riskNotifyOnBreach
+                    };
+                    void dispatch(saveStrategyRiskSettings(payload));
+                  }}
+                  disabled={!riskDirty || riskSaving || !strategy.id}
+                >
+                  Save Settings
+                </button>
+              </div>
+              <div
+                className={clsx(
+                  styles.statusMessage,
+                  riskSaveSucceeded && styles.statusSuccess,
+                  (riskSaveFailed || riskError) && styles.statusError
+                )}
+              >
+                {riskMessage}
               </div>
             </div>
-            <div className={styles.formActions}>
-              <button
-                type="button"
-                className={clsx(styles.formButton, styles.formButtonSecondary)}
-                onClick={() => {
-                  setRiskMaxPosition(baselineRisk.maxPosition);
-                  setRiskLossThreshold(baselineRisk.lossThreshold);
-                  setRiskLossDuration(baselineRisk.lossDuration);
-                  setRiskForbidPyramiding(baselineRisk.forbidPyramiding);
-                  setRiskNotifyOnBreach(baselineRisk.notifyOnBreach);
-                }}
-                disabled={!riskDirty || riskLoading || riskSaving}
-              >
-                Reset
-              </button>
-              <button
-                type="button"
-                className={clsx(styles.formButton, styles.formButtonPrimary)}
-                onClick={() => {
-                  if (!strategy?.id) {
-                    return;
-                  }
-                  const payload = {
-                    strategyId: strategy.id,
-                    maxPosition: parseNumericInput(riskMaxPosition),
-                    lossThreshold: parseNumericInput(riskLossThreshold),
-                    lossDurationMinutes: parseNumericInput(riskLossDuration),
-                    forbidPyramiding: riskForbidPyramiding,
-                    notifyOnBreach: riskNotifyOnBreach
-                  };
-                  void dispatch(saveStrategyRiskSettings(payload));
-                }}
-                disabled={!riskDirty || riskSaving || !strategy.id}
-              >
-                Save Settings
-              </button>
-            </div>
-            <div
-              className={clsx(
-                styles.statusMessage,
-                riskSaveSucceeded && styles.statusSuccess,
-                (riskSaveFailed || riskError) && styles.statusError
-              )}
-            >
-              {riskMessage}
-            </div>
+            <aside className={styles.riskLogsPanel}>
+              <div className={styles.riskLogsHeader}>
+                <div>
+                  <div className={styles.sectionHeader}>Risk Activity</div>
+                  <div className={styles.riskLogsMeta}>
+                    {riskLogsMetaText || '最近事件记录'}
+                  </div>
+                </div>
+                <div className={styles.runtimeActions}>
+                  <button
+                    type="button"
+                    className={styles.refreshButton}
+                    onClick={handleRefreshRiskLogs}
+                    disabled={riskLogsLoading || !strategy?.id}
+                  >
+                    {riskLogsLoading ? '刷新中...' : 'Refresh'}
+                  </button>
+                </div>
+              </div>
+              {riskLogsFailed ? (
+                <div className={clsx(styles.statusMessage, styles.statusError)}>
+                  {riskLogsError ?? '加载风险日志失败'}
+                </div>
+              ) : null}
+              {riskLogsLoading && riskLogsEmpty ? (
+                <div className={styles.formHint}>风险日志加载中...</div>
+              ) : null}
+              {riskLogsLoading && !riskLogsEmpty ? (
+                <div className={styles.formHint}>刷新中，日志稍后更新。</div>
+              ) : null}
+              {!riskLogsLoading && !riskLogsFailed && riskLogsEmpty ? (
+                <div className={styles.formHint}>暂无风险事件日志。</div>
+              ) : null}
+              {!riskLogsEmpty ? <RiskLogList entries={riskLogEntries} /> : null}
+            </aside>
           </div>
         ) : null}
 

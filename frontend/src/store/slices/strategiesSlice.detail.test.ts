@@ -38,6 +38,7 @@ import {
   loadStrategyRuntime,
   updateStrategySummarySettings,
   saveStrategyRiskSettings,
+  loadStrategyRiskLogs,
   loadStrategyCandles,
   loadStrategyPerformance,
   updateStrategyParameters
@@ -46,7 +47,8 @@ import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
-  StrategyItem
+  StrategyItem,
+  StrategyRiskLogsPage
 } from '@features/dashboard/types';
 
 const canonicalId = 'alpha-id';
@@ -129,6 +131,25 @@ const riskSnapshot: StrategyRiskSettings = {
   notifyOnBreach: true,
   createdAt: '2024-05-01T00:00:00Z',
   updatedAt: '2024-05-01T00:05:10Z'
+};
+
+const riskLogsSnapshot: StrategyRiskLogsPage = {
+  strategyId: canonicalId,
+  page: 1,
+  pageSize: 20,
+  total: 1,
+  hasNext: false,
+  generatedAt: '2024-05-01T00:06:00Z',
+  entries: [
+    {
+      timestamp: '2024-05-01T00:05:30Z',
+      level: 'warning',
+      action: 'order_block',
+      status: 'failure',
+      message: 'Order blocked by risk manager',
+      context: { reason: 'position_limit', max: 4, attempted: 6 }
+    }
+  ]
 };
 
 const refreshedRuntime: StrategyRuntimeDetail = {
@@ -400,6 +421,54 @@ assert(updatedItem?.dataSource === 'md-secondary', 'item data source should upda
 assert(updatedItem?.strategyOrigin === 'external', 'item origin should update from summary save');
 assert(updatedItem?.triggerCount === 6, 'item trigger count should update from summary save');
 assert(updatedItem?.lastTriggeredAt === '2024-05-01T00:12:00Z', 'item last triggered should update from summary save');
+
+const riskLogsPending = reducer(
+  summaryFulfilled,
+  loadStrategyRiskLogs.pending('req-logs-1', { strategyId: canonicalId })
+);
+
+assert(
+  getStatus(riskLogsPending.riskLogsStatus, canonicalId) === 'loading',
+  'risk logs status should be loading while requesting'
+);
+assert(
+  riskLogsPending.riskLogsError[canonicalId] === undefined,
+  'risk logs error should clear on new request'
+);
+
+const riskLogsFulfilled = reducer(
+  riskLogsPending,
+  loadStrategyRiskLogs.fulfilled({ id: canonicalId, logs: riskLogsSnapshot }, 'req-logs-1', {
+    strategyId: canonicalId
+  })
+);
+
+assert(
+  getStatus(riskLogsFulfilled.riskLogsStatus, canonicalId) === 'succeeded',
+  'risk logs status should succeed after load'
+);
+assert(riskLogsFulfilled.riskLogsError[canonicalId] === undefined, 'risk logs error should remain cleared');
+assertDeepEqual(
+  riskLogsFulfilled.riskLogs[canonicalId],
+  riskLogsSnapshot,
+  'risk logs snapshot should store fulfilled payload'
+);
+
+const riskLogsRejected = reducer(
+  riskLogsFulfilled,
+  loadStrategyRiskLogs.rejected(new Error('risk logs failed'), 'req-logs-2', {
+    strategyId: canonicalId
+  })
+);
+
+assert(
+  getStatus(riskLogsRejected.riskLogsStatus, canonicalId) === 'failed',
+  'risk logs status should be failed on rejection'
+);
+assert(
+  riskLogsRejected.riskLogsError[canonicalId] === 'risk logs failed',
+  'risk logs error should capture rejection message'
+);
 
 const riskPending = reducer(
   summaryFulfilled,
