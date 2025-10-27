@@ -77,16 +77,27 @@ const mergeRawPayload = (
   return { ...(current ?? {}), ...next };
 };
 
-const mergeOrderFields = (
-  existing: OrderItem,
-  incoming: Partial<OrderItem>
-): OrderItem => {
+const METRIC_FIELDS: (keyof OrderItem)[] = ['commission', 'pnl', 'realizedPnl', 'unrealizedPnl'];
+
+const mergeOrderFields = (existing: OrderItem, incoming: Partial<OrderItem>): OrderItem => {
   const filtered: Partial<Record<keyof OrderItem, OrderItem[keyof OrderItem]>> = {};
   for (const key of Object.keys(incoming) as (keyof OrderItem)[]) {
     const value = incoming[key];
-    if (value !== null && value !== undefined) {
-      filtered[key] = value as OrderItem[keyof OrderItem];
+    if (value === null || value === undefined) {
+      continue;
     }
+
+    if (
+      METRIC_FIELDS.includes(key) &&
+      typeof value === 'number' &&
+      value === 0 &&
+      existing[key] !== null &&
+      existing[key] !== undefined
+    ) {
+      continue;
+    }
+
+    filtered[key] = value as OrderItem[keyof OrderItem];
   }
   return { ...existing, ...filtered } as OrderItem;
 };
