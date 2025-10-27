@@ -2476,7 +2476,8 @@ export const getStrategyDetailSnapshot = async (
             return accumulator;
           }, {})
         : null,
-      parameterDefinitions: record.parameters ?? null
+      parameterDefinitions: record.parameters ?? null,
+      isKlineStrategy: record.isKlineStrategy
     };
   } else {
     const fallbackId = toIdentifier(strategyId) ?? 'unknown-strategy';
