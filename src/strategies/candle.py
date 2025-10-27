@@ -523,6 +523,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return f"{prefix}{name}"
 
     # ------------------------------------------------------------------
+    def _resolve_bar_channel(self) -> str:
+        interval = (self.interval or "").strip().lower()
+        base_channel = (self.data_layer_channel or "").strip()
+        if not base_channel:
+            base_channel = "market.bar"
+        if interval:
+            base_channel = f"{base_channel.rstrip('.')}.{interval}"
+        prefix = (self.redis_channel_prefix or "").strip()
+        channel = f"{prefix}{base_channel}" if prefix else base_channel
+        if any(token in channel for token in ("*", "?")):
+            return channel
+        identifier = (self.symbol or "").strip().upper()
+        if identifier:
+            if channel.upper().endswith(f"-{identifier}"):
+                return channel
+            if channel.endswith("-"):
+                return f"{channel}{identifier}"
+            return f"{channel}-{identifier}"
+        if channel.endswith("-"):
+            return f"{channel}*"
+        return f"{channel}-*"
+
+    # ------------------------------------------------------------------
     def _accept_tick(self, tick: Mapping[str, Any]) -> bool:
         symbol = str(tick.get("symbol", "")).strip().upper()
         if symbol and symbol != (self.symbol or "").upper():
@@ -706,8 +729,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
                 return
         self._data_layer_manager = manager
+        channel = self._resolve_bar_channel()
         request = DataSubscriptionRequest(
-            channel=self.data_layer_channel,
+            channel=channel,
             symbol=self.symbol,
             interval=self.interval,
             options={"interval": self.interval},
@@ -757,7 +781,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         self._candles.append(normalised)
             self._history_backfill_failed = False
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
-        pattern = f"market.bar.{self.interval}"
+        pattern = channel
         token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
         self._event_bus_token = token
         self.logger.info(
