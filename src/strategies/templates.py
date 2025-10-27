@@ -1236,6 +1236,14 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 metadata_symbol = candidate_symbol.strip()
             elif isinstance(self.symbol, str) and self.symbol.strip():
                 metadata_symbol = self.symbol.strip()
+        telemetry = getattr(self, "runtime_telemetry", None)
+        strategy_id: StrategyIdentifier | None = None
+        if telemetry is not None:
+            try:
+                strategy_id = self._telemetry_strategy_id()
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to resolve telemetry strategy identifier")
+                strategy_id = None
         signal = StrategySignal(
             side=side,
             quantity=quantity,
@@ -1249,6 +1257,42 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         if metadata_symbol:
             signal.metadata.setdefault("symbol", metadata_symbol)
+        if telemetry is not None and strategy_id is not None:
+            try:
+                telemetry.record_threshold_hit(strategy_id)
+            except KeyError:
+                pass
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record threshold hit telemetry")
+            try:
+                telemetry.record_signal(strategy_id, side)
+            except KeyError:
+                pass
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record signal telemetry")
+            log_details = {
+                "side": side,
+                "imbalance": imbalance,
+                "bid_volume": bid_pressure,
+                "ask_volume": ask_pressure,
+                "quantity": quantity,
+                "symbol": signal.metadata.get("symbol") or metadata_symbol or event.get("symbol") or self.symbol,
+                "subscription_id": signal.metadata.get("subscription_id")
+                or contract_metadata.get("subscription_id")
+                or event.get("subscription_id"),
+            }
+            try:
+                telemetry.log_event(
+                    strategy_id,
+                    "Momentum signal generated",
+                    level="INFO",
+                    tone="positive",
+                    details=log_details,
+                )
+            except KeyError:
+                pass
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to log telemetry event")
         self._signals.append(signal)
         self._last_signal_time = now
 
