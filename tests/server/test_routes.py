@@ -4012,7 +4012,7 @@ def test_position_order_uses_primary_exchange() -> None:
 
 def test_normalise_submission_payload_for_futures() -> None:
     payload = {
-        "symbol": " mnq ",
+        "symbol": " mnqz4 ",
         "side": "sell",
         "order_type": "mkt",
         "quantity": 2,
@@ -4025,7 +4025,7 @@ def test_normalise_submission_payload_for_futures() -> None:
 
     normalized = _normalise_submission_payload(payload)
 
-    assert normalized["symbol"] == "MNQ"
+    assert normalized["symbol"] == "MNQZ4"
     assert normalized["side"] == "SELL"
     assert normalized["order_type"] == "MKT"
     assert normalized["tif"] == "DAY"
@@ -4033,6 +4033,24 @@ def test_normalise_submission_payload_for_futures() -> None:
     assert normalized["currency"] == "USD"
     assert normalized["order_source"] == "manual"
     assert "destination" not in normalized
+
+
+def test_normalise_submission_payload_for_futures_with_expiry_symbol() -> None:
+    payload = {
+        "symbol": " esu4 ",
+        "side": "buy",
+        "order_type": "limit",
+        "quantity": 1,
+        "exchange": "GLOBEX",
+        "sec_type": "fut",
+    }
+
+    normalized = _normalise_submission_payload(payload)
+
+    assert normalized["symbol"] == "ESU4"
+    assert normalized["side"] == "BUY"
+    assert normalized["order_type"] == "LIMIT"
+    assert normalized["exchange"] == "CME"
 
 
 def test_orders_proxy_error_response() -> None:
