@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from typing import Any
 
@@ -18,6 +19,8 @@ from ..service import (
 )
 
 __all__ = ["router"]
+
+LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/market", tags=["market-data-subscriptions"])
 
@@ -195,6 +198,7 @@ async def stop_subscription(
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, str]:
     subscription_id = payload.subscription_id
+    resolved_config: MarketDataSubscription | None = None
     if subscription_id is None:
         assert payload.symbol is not None  # validated by model
         try:
@@ -206,15 +210,59 @@ async def stop_subscription(
                 local_symbol=payload.local_symbol,
             )
         except SymbolSubscriptionNotFoundError as exc:
+            LOGGER.warning(
+                "Failed to resolve subscription for stop request: %s (context=%s)",
+                exc,
+                {
+                    "subscription_id": payload.subscription_id,
+                    "owner_id": payload.owner_id,
+                    "symbol": payload.symbol,
+                    "sec_type": payload.sec_type,
+                    "exchange": payload.exchange,
+                    "currency": payload.currency,
+                    "local_symbol": payload.local_symbol,
+                },
+            )
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except SymbolSubscriptionAmbiguousError as exc:
+            LOGGER.warning(
+                "Ambiguous subscription lookup for stop request: %s (context=%s)",
+                exc,
+                {
+                    "subscription_id": payload.subscription_id,
+                    "owner_id": payload.owner_id,
+                    "symbol": payload.symbol,
+                    "sec_type": payload.sec_type,
+                    "exchange": payload.exchange,
+                    "currency": payload.currency,
+                    "local_symbol": payload.local_symbol,
+                },
+            )
             raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        resolved_config = config
         subscription_id = config.subscription_id
     try:
         await service.remove_subscription(
             subscription_id, owner_id=payload.owner_id
         )
     except SubscriptionNotFoundError as exc:  # pragma: no cover - defensive
+        LOGGER.warning(
+            "Failed to stop subscription: %s (context=%s)",
+            exc,
+            {
+                "subscription_id": subscription_id,
+                "owner_id": payload.owner_id,
+                "symbol": getattr(resolved_config, "symbol", None) or payload.symbol,
+                "sec_type": getattr(resolved_config, "sec_type", None)
+                or payload.sec_type,
+                "exchange": getattr(resolved_config, "exchange", None)
+                or payload.exchange,
+                "currency": getattr(resolved_config, "currency", None)
+                or payload.currency,
+                "local_symbol": getattr(resolved_config, "local_symbol", None)
+                or payload.local_symbol,
+            },
+        )
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return {"subscription_id": subscription_id}
 
