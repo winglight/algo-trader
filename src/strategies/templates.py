@@ -1437,7 +1437,6 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         super().__post_init__()
         self._history: Deque[float] = deque(maxlen=int(getattr(self, "lookback", 20)))
         self._position: int = 0
-        self._pending_orders: asyncio.Queue[StrategySignal] = asyncio.Queue()
 
     def _telemetry_record_signal(self, side: str) -> None:
         telemetry = getattr(self, "runtime_telemetry", None)
@@ -1490,11 +1489,9 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             tone: str,
             new_position: int,
         ) -> None:
-            try:
-                self._pending_orders.put_nowait(signal)
-            except asyncio.QueueFull:  # pragma: no cover - defensive
+            if not self.queue_order(signal.as_dict()):
                 self.logger.warning(
-                    "Mean reversion signal queue full; dropping %s signal", event
+                    "Failed to queue mean reversion %s signal for execution", event
                 )
                 return
 
@@ -1574,10 +1571,3 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if getattr(self, "_use_unified_data", False) and event.get("type") == "candle":
             return
         self._process_candle_event(event)
-
-    async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
-        orders: list[Mapping[str, Any]] = []
-        while not self._pending_orders.empty():
-            signal = await self._pending_orders.get()
-            orders.append(signal.as_dict())
-        return orders

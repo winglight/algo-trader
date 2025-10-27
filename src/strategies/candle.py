@@ -123,6 +123,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _interval_delta: timedelta = field(default=timedelta(minutes=1), init=False, repr=False)
     _candles_lock: RLock = field(default_factory=RLock, init=False, repr=False)
+    _pending_orders: Deque[Mapping[str, Any]] = field(
+        default_factory=deque, init=False, repr=False
+    )
+    _pending_orders_lock: RLock = field(default_factory=RLock, init=False, repr=False)
     _connection_manager: Any | None = field(default=None, init=False, repr=False)
     _data_layer_manager: DataSourceManagerProtocol | None = field(
         default=None, init=False, repr=False
@@ -232,6 +236,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return False
         with self._candles_lock:
             self._candles.clear()
+        with self._pending_orders_lock:
+            self._pending_orders.clear()
         self._current_candle = None
         self._last_event_ts = None
         self._reset_runtime_counters()
@@ -879,6 +885,201 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def get_candles(self) -> list[Mapping[str, Any]]:
         with self._candles_lock:
             return [dict(item) for item in self._candles]
+
+    # ------------------------------------------------------------------
+    def _normalise_order_payload(
+        self, order: Mapping[str, Any]
+    ) -> Mapping[str, Any] | None:
+        if not isinstance(order, Mapping):
+            self.logger.warning(
+                "Ignoring non-mapping order payload for strategy %s", self.name
+            )
+            return None
+
+        payload: dict[str, Any] = dict(order)
+        metadata: dict[str, Any]
+        raw_metadata = payload.get("metadata")
+        if isinstance(raw_metadata, Mapping):
+            metadata = dict(raw_metadata)
+        else:
+            legacy_meta = payload.pop("meta", None)
+            if isinstance(legacy_meta, Mapping):
+                metadata = dict(legacy_meta)
+            else:
+                metadata = {}
+        payload["metadata"] = metadata
+
+        if "side" not in payload and "action" in payload:
+            payload["side"] = payload.pop("action")
+        side_value = payload.get("side")
+        if side_value is None:
+            self.logger.warning(
+                "Skipping order without side for strategy %s", self.name
+            )
+            return None
+        try:
+            side = str(side_value).strip().upper()
+        except Exception:
+            self.logger.warning(
+                "Skipping order with invalid side for strategy %s: %r",
+                self.name,
+                side_value,
+            )
+            return None
+        if not side:
+            self.logger.warning(
+                "Skipping order without side for strategy %s", self.name
+            )
+            return None
+        payload["side"] = side
+
+        if "quantity" not in payload and "qty" in payload:
+            payload["quantity"] = payload.pop("qty")
+        quantity_value = payload.get("quantity")
+        if quantity_value is None:
+            quantity_value = metadata.get("quantity")
+        try:
+            quantity = float(quantity_value)
+        except (TypeError, ValueError):
+            self.logger.warning(
+                "Skipping order with invalid quantity for strategy %s: %r",
+                self.name,
+                quantity_value,
+            )
+            return None
+        if quantity <= 0:
+            self.logger.warning(
+                "Skipping non-positive quantity order for strategy %s: %r",
+                self.name,
+                quantity_value,
+            )
+            return None
+        payload["quantity"] = quantity
+
+        if "order_type" not in payload and "type" in payload:
+            payload["order_type"] = payload.pop("type")
+        order_type_value = payload.get("order_type")
+        if isinstance(order_type_value, str) and order_type_value.strip():
+            payload["order_type"] = order_type_value.strip().upper()
+        else:
+            payload["order_type"] = "MARKET"
+
+        for price_key in ("price", "limit_price", "stop_price"):
+            value = payload.get(price_key)
+            if value is None:
+                continue
+            try:
+                payload[price_key] = float(value)
+            except (TypeError, ValueError):
+                self.logger.debug(
+                    "Dropping invalid %s value for strategy %s order payload: %r",
+                    price_key,
+                    self.name,
+                    value,
+                )
+                payload.pop(price_key, None)
+
+        symbol_value = payload.get("symbol")
+        if not symbol_value:
+            symbol_value = metadata.get("symbol") or self.symbol
+        if isinstance(symbol_value, str):
+            symbol_text = symbol_value.strip().upper()
+        elif symbol_value is None:
+            symbol_text = ""
+        else:
+            symbol_text = str(symbol_value).strip().upper()
+        if symbol_text:
+            payload["symbol"] = symbol_text
+            metadata.setdefault("symbol", symbol_text)
+        else:
+            payload.pop("symbol", None)
+
+        metadata.setdefault("strategy", self.name)
+        metadata.setdefault("interval", self.interval)
+
+        reason = payload.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            payload["reason"] = str(reason)
+
+        for key in (
+            "exchange",
+            "sec_type",
+            "account",
+            "client_order_id",
+            "command_id",
+            "rule_id",
+        ):
+            value = payload.get(key)
+            if value is None:
+                meta_value = metadata.get(key)
+                if meta_value is not None:
+                    payload[key] = meta_value
+
+        payload.setdefault("strategy", self.name)
+
+        return payload
+
+    # ------------------------------------------------------------------
+    def queue_order(self, order: Mapping[str, Any]) -> bool:
+        normalised = self._normalise_order_payload(order)
+        if normalised is None:
+            return False
+        with self._pending_orders_lock:
+            self._pending_orders.append(normalised)
+            pending_count = len(self._pending_orders)
+        self.logger.debug(
+            "Queued order for strategy %s (pending=%d): %s",
+            self.name,
+            pending_count,
+            normalised,
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_DISPATCH,
+            status="dispatching",
+            status_code="orders_pending",
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_DISPATCH,
+            queued_orders=pending_count,
+        )
+        return True
+
+    # ------------------------------------------------------------------
+    async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
+        with self._pending_orders_lock:
+            if not self._pending_orders:
+                return []
+            pending = list(self._pending_orders)
+            self._pending_orders.clear()
+
+        orders: list[Mapping[str, Any]] = []
+        for entry in pending:
+            payload = dict(entry)
+            metadata = payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                payload["metadata"] = dict(metadata)
+            orders.append(payload)
+
+        self.logger.debug(
+            "Dispatching %d queued candle order(s) via strategy runner",
+            len(orders),
+        )
+
+        if orders:
+            last_order = orders[-1]
+            self._telemetry_set_phase_status(
+                self._PHASE_DISPATCH,
+                status="dispatching",
+                status_code="orders_ready",
+            )
+            self._telemetry_update_phase_metrics(
+                self._PHASE_DISPATCH,
+                queued_orders=0,
+                last_order_side=last_order.get("side"),
+                last_order_quantity=last_order.get("quantity"),
+            )
+
+        return orders
 
     # ------------------------------------------------------------------
     def _ensure_unified_subscription(self) -> None:
