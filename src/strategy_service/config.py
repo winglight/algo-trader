@@ -13,6 +13,7 @@ except Exception:  # pragma: no cover - executed when PyYAML is absent
     yaml = None  # type: ignore[assignment]
 
 from scripts._env_shared import _parse_env_file
+from scripts.pubsub_channels import resolve_account_channels
 
 __all__ = [
     "IBGatewaySettings",
@@ -112,6 +113,8 @@ class StrategyServiceSettings:
     orders_channel_prefix: str | None = None
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
+    account_channel_prefix: str | None = None
+    account_positions_channel: str | None = "account.positions"
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy"
     service_registry_scheme: str = "http"
@@ -342,6 +345,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ORDERS_SERVICE_NAME": defaults.orders_service_name,
         "STRATEGY_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
         "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
+        "STRATEGY_ACCOUNT_POSITIONS_CHANNEL": defaults.account_positions_channel,
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
         "STRATEGY_IB_HOST": defaults.ib_gateway.host,
@@ -407,6 +411,15 @@ def _build_strategy_env(env: Mapping[str, object] | None) -> dict[str, str]:
 
     merged: dict[str, str] = dict(baseline)
     merged.update(explicit_env)
+    
+    # Resolve account channels from shared configuration
+    account_channels = resolve_account_channels(merged)
+    for key, value in account_channels.items():
+        if key == "channel_prefix":
+            merged["ACCOUNT_REDIS_CHANNEL_PREFIX"] = value
+        elif key == "positions_channel":
+            merged["ACCOUNT_REDIS_POSITIONS_CHANNEL"] = value
+    
     return merged
 
 
@@ -580,6 +593,27 @@ def load_strategy_service_settings(
     )
     if not orders_fill_channel:
         orders_fill_channel = defaults.orders_fill_channel
+    
+    # Account channel configuration
+    account_channel_prefix = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ACCOUNT_CHANNEL_PREFIX",
+            "ACCOUNT_REDIS_CHANNEL_PREFIX",
+        )
+    )
+    if account_channel_prefix is None:
+        account_channel_prefix = defaults.account_channel_prefix
+    account_positions_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ACCOUNT_POSITIONS_CHANNEL",
+            "ACCOUNT_REDIS_POSITIONS_CHANNEL",
+        )
+    )
+    if not account_positions_channel:
+        account_positions_channel = defaults.account_positions_channel
+    
     service_registry_enabled = _coerce_bool(
         env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
         default=defaults.service_registry_enabled,
@@ -747,6 +781,8 @@ def load_strategy_service_settings(
         orders_channel_prefix=orders_channel_prefix,
         orders_status_channel=orders_status_channel,
         orders_fill_channel=orders_fill_channel,
+        account_channel_prefix=account_channel_prefix,
+        account_positions_channel=account_positions_channel,
         service_registry_enabled=service_registry_enabled,
         service_registry_name=service_registry_name,
         service_registry_scheme=service_registry_scheme,
