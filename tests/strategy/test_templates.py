@@ -5,6 +5,36 @@ from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.templates import DomMomentumStrategy, MeanReversionStrategy
 
 
+class StubTelemetryService:
+    def __init__(self) -> None:
+        self.signals: list[tuple[str, str]] = []
+        self.logs: list[dict[str, object]] = []
+
+    def record_signal(self, identifier: str, side: str) -> None:
+        self.signals.append((identifier, side))
+
+    def log_event(
+        self,
+        identifier: str,
+        message: str,
+        *,
+        level: str | None = None,
+        tone: str | None = None,
+        details: dict | None = None,
+        phase: str | None = None,
+    ) -> None:
+        self.logs.append(
+            {
+                "identifier": identifier,
+                "message": message,
+                "level": level,
+                "tone": tone,
+                "details": details,
+                "phase": phase,
+            }
+        )
+
+
 def test_dom_momentum_strategy_generates_signal():
     telemetry = DomRuntimeTelemetryService(
         clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -100,7 +130,9 @@ def test_dom_momentum_strategy_uses_cached_telemetry_identifier():
 
 
 def test_mean_reversion_strategy_generates_orders():
+    telemetry = StubTelemetryService()
     strategy = MeanReversionStrategy(name="mean-test")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
 
     async def scenario():
         for price in range(100, 140):
@@ -116,3 +148,8 @@ def test_mean_reversion_strategy_generates_orders():
     assert exit_orders, "expected exit order"
     assert entry_orders[0]["side"] in {"BUY", "SELL"}
     assert exit_orders[0]["reason"].startswith("mean-reversion-exit")
+    expected_identifier = strategy._telemetry_strategy_id()
+    assert telemetry.signals[:2] == [
+        (expected_identifier, entry_orders[0]["side"]),
+        (expected_identifier, exit_orders[0]["side"]),
+    ]
