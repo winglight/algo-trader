@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -197,6 +197,8 @@ class FakeIB:
         self.pnlEvent = DummyEvent()
         self.req_pnl_calls: list[tuple[str, str]] = []
         self.cancel_pnl_calls: list[tuple[str, str]] = []
+        self.execution_requests: list = []
+        self.execution_results: list = []
 
     def _allocate_req_id(self) -> int:
         req_id = self._next_req_id
@@ -330,6 +332,10 @@ class FakeIB:
         )
         return list(self.historical_ticks)
 
+    async def reqExecutionsAsync(self, exec_filter=None):
+        self.execution_requests.append(exec_filter)
+        return list(self.execution_results)
+
 
 class AsyncFakeIB(FakeIB):
     def __init__(self):
@@ -428,6 +434,25 @@ def test_connect_and_disconnect():
         assert fake_ib.connect_calls == [("ib", 4002, 7, settings.connect_timeout, settings.read_only)]
         await client.disconnect()
         assert fake_ib.disconnect_called
+
+    asyncio.run(main())
+
+
+def test_request_executions_applies_since_filter():
+    async def main():
+        settings = IBGatewaySettings(account="DU123")
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib)
+
+        since = datetime(2024, 5, 3, 8, 34, tzinfo=timezone(timedelta(hours=-4)))
+        await client.request_executions(since=since)
+        await client.disconnect()
+
+        assert fake_ib.execution_requests, "Expected execution filter to be captured"
+        filter_arg = fake_ib.execution_requests[-1]
+        assert filter_arg is not None
+        assert getattr(filter_arg, "time", None) == "20240503 12:34:00"
+        assert getattr(filter_arg, "acctCode", None) == "DU123"
 
     asyncio.run(main())
 
