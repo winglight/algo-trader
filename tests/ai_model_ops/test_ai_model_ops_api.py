@@ -337,9 +337,17 @@ def test_dataset_endpoints_manage_state() -> None:
     assert isinstance(initial_payload["splits"], list)
     assert initial_payload["syntheticEnabled"] is False
 
+    status_response = client.get("/ai-model-ops/datasets/synthetic")
+    assert status_response.status_code == 200
+    assert status_response.json()["syntheticEnabled"] is False
+
     toggle_response = client.post("/ai-model-ops/datasets/synthetic", json={"enabled": True})
     assert toggle_response.status_code == 200
     assert toggle_response.json()["syntheticEnabled"] is True
+
+    status_response = client.get("/ai-model-ops/datasets/synthetic")
+    assert status_response.status_code == 200
+    assert status_response.json()["syntheticEnabled"] is True
 
     creation_payload = {
         "symbol": "BTC-USDT",
