@@ -108,6 +108,17 @@ async def stop_market_subscription(
             detail=str(exc),
         ) from exc
     except MarketDataServiceResponseError as exc:
+        LOGGER.warning(
+            (
+                "Downstream subscription stop failed "
+                "(status=%s detail=%s subscription_id=%s owner_id=%s context=%s)"
+            ),
+            exc.status_code,
+            exc.detail,
+            payload.subscription_id,
+            payload.owner_id,
+            exc.context,
+        )
         raise _handle_response_error(exc) from exc
 
 
