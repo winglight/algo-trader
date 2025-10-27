@@ -281,8 +281,11 @@ async def test_candle_strategy_requests_bar_stream(
     monkeypatch, strategy_settings_factory
 ) -> None:
     monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+    monkeypatch.setenv("MARKET_DATA_REDIS_BAR_CHANNEL", "market.bar")
     helper = RecordingBootstrapper()
-    settings = strategy_settings_factory({})
+    settings = strategy_settings_factory(
+        {"MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar"}
+    )
     resources = StrategyServiceResources()
     resources.initialise(settings)
     resources.market_data_throttles = {"bar": 0.25, "dom": 0.1}
@@ -308,7 +311,7 @@ async def test_candle_strategy_requests_bar_stream(
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
-    assert channels.get("bar") == "market.bar.1m-ES"
+    assert channels.get("bar") == "market.bar-ES"
 
 
 @pytest.mark.anyio(backend="asyncio")
