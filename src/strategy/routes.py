@@ -50,7 +50,7 @@ LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_RISK_LOG_PAGE_SIZE = 20
 _MAX_RISK_LOG_PAGE_SIZE = 100
-_RISK_EVENT_NAMES = {"strategy.order.blocked"}
+_RISK_EVENT_NAMES = {"strategy.order.blocked", "strategy.risk.evaluated"}
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
@@ -2418,6 +2418,8 @@ def _derive_action(event: str | None, payload: Mapping[str, Any] | None) -> str 
         return None
     if event == "strategy.order.blocked":
         return "order_block"
+    if event == "strategy.risk.evaluated":
+        return "risk_evaluate"
     if event.startswith("strategy.protective_stop."):
         return "protective_stop"
     return event

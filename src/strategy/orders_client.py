@@ -498,6 +498,17 @@ class StrategyOrderExecutor:
             reason,
             current_position,
         )
+        # Emit a structured risk evaluation event for UI risk logs
+        try:
+            self._log_risk_evaluation(
+                strategy,
+                permitted,
+                reason,
+                order,
+                current_position,
+            )
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to emit structured risk evaluation event for %s", strategy.name)
         if not permitted:
             self._log_violation(strategy, reason, order)
             return False
@@ -540,6 +551,40 @@ class StrategyOrderExecutor:
                 )
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception("Failed to record telemetry violation for %s", strategy.name)
+
+    def _log_risk_evaluation(
+        self,
+        strategy: BaseStrategy,
+        permitted: bool,
+        reason: str | None,
+        order: Mapping[str, Any],
+        current_position: float,
+    ) -> None:
+        """Emit a structured log entry for risk evaluation outcomes.
+
+        This ensures the risk logs API can surface both blocked and permitted decisions.
+        """
+        identifier = _strategy_identifier(strategy)
+        normalized_strategy_id = (
+            normalize_strategy_identifier(identifier) or str(identifier)
+        )
+        status = "permitted" if permitted else "blocked"
+        # Use the strategy logger so the event field is captured by LogReader
+        strategy.logger.info(
+            "Risk evaluation result",
+            extra={
+                "event": "strategy.risk.evaluated",
+                "payload": {
+                    "strategy_id": normalized_strategy_id,
+                    "strategy_name": strategy.name,
+                    "risk_action": "risk_evaluate",
+                    "risk_status": status,
+                    "reason": reason,
+                    "position": current_position,
+                    "order": dict(order),
+                },
+            },
+        )
 
     def _build_submission(
         self, strategy: BaseStrategy, order: Mapping[str, Any]
