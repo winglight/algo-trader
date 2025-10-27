@@ -1571,6 +1571,8 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._process_candle_event(candle)
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        if getattr(self, "_use_unified_data", False) and event.get("type") == "candle":
+            return
         self._process_candle_event(event)
 
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
