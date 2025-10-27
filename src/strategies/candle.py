@@ -99,6 +99,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
     """Base strategy that aggregates ticker updates into candles."""
 
     strategy_type: ClassVar[str] = "CandleSubscriptionStrategy"
+    is_kline_strategy: ClassVar[bool] = True
+    data_feed_mode: ClassVar[str] = "kline"
     _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
     _PHASE_AGGREGATION: ClassVar[str] = "aggregation"
     _PHASE_DISPATCH: ClassVar[str] = "dispatch"
