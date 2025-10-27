@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+from types import MethodType
 
 import pytest
 
@@ -28,6 +30,7 @@ def anyio_backend() -> str:
 
 async def test_trade_updates_apply_with_client_identifier(
     orders_settings_factory,
+    monkeypatch,
 ):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
@@ -37,6 +40,23 @@ async def test_trade_updates_apply_with_client_identifier(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    monkeypatch.setattr(service, "_ensure_flush_task", lambda: None)
+
+    update_calls: list[dict[str, object]] = []
+
+    original_update_fields = service._repository.update_fields
+
+    async def tracking_update_fields(self, order_id, updates):
+        update_calls.append(dict(updates))
+        return await original_update_fields(order_id, updates)
+
+    monkeypatch.setattr(
+        service._repository,
+        "update_fields",
+        MethodType(tracking_update_fields, service._repository),
     )
 
     submission = OrderSubmission(
@@ -57,25 +77,42 @@ async def test_trade_updates_apply_with_client_identifier(
         now=now,
     )
 
-    early_update = TradeUpdate(
+    zero_update = TradeUpdate(
+        ib_order_id=3210,
+        status="Filled",
+        filled=0.0,
+        remaining=10.0,
+        commission=0.0,
+        realized_pnl=0.0,
+        event_time=now,
+        client_order_id="client-123",
+    )
+
+    later_update = TradeUpdate(
         ib_order_id=3210,
         status="Filled",
         filled=5.0,
         remaining=5.0,
         commission=1.25,
         realized_pnl=2.75,
-        event_time=now,
+        event_time=now + timedelta(milliseconds=5),
         client_order_id="client-123",
     )
 
-    result = await service.handle_trade_update(early_update)
-    assert result is not None
-    assert result.filled_quantity == pytest.approx(5.0)
-    assert result.remaining_quantity == pytest.approx(5.0)
-    assert result.commission == pytest.approx(1.25)
-    assert result.pnl == pytest.approx(2.75)
+    first_result = await service.handle_trade_update(zero_update)
+    assert first_result is not None
+    second_result = await service.handle_trade_update(later_update)
+    assert second_result is not None
 
-    cache_key = str(early_update.ib_order_id)
+    await service._flush_order_updates()
+
+    assert len(update_calls) == 1
+    assert update_calls[0]["filled_quantity"] == pytest.approx(5.0)
+    assert update_calls[0]["remaining_quantity"] == pytest.approx(5.0)
+    assert update_calls[0]["commission"] == pytest.approx(1.25)
+    assert update_calls[0]["realized_pnl"] == pytest.approx(2.75)
+
+    cache_key = str(later_update.ib_order_id)
     async with service._pending_updates_lock:
         assert cache_key not in service._pending_updates
 
@@ -115,6 +152,7 @@ async def test_trade_updates_apply_with_client_identifier(
         if channel == fill_channel
     ]
     assert fill_messages
+    assert len(fill_messages) == 1
     assert fill_messages[-1]["fill_delta"] == pytest.approx(5.0)
 
     await service.shutdown()
@@ -132,7 +170,9 @@ async def test_commission_report_update_applies_pnl_and_commission(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     submission = OrderSubmission(
         symbol="CL",
@@ -183,6 +223,9 @@ async def test_commission_report_update_applies_pnl_and_commission(
 
     updated = await service.handle_trade_update(commission_update)
     assert updated is not None
+
+    await asyncio.sleep(service._flush_interval * 2)
+
     assert updated.commission == pytest.approx(3.25)
     assert updated.realized_pnl == pytest.approx(4.5)
     assert updated.unrealized_pnl == pytest.approx(1.75)
@@ -210,7 +253,9 @@ async def test_out_of_order_event_time_does_not_block_commission_updates(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     submission = OrderSubmission(
         symbol="GC",
@@ -274,6 +319,9 @@ async def test_out_of_order_event_time_does_not_block_commission_updates(
 
     updated_order = await service.handle_trade_update(commission_update)
     assert updated_order is not None
+
+    await asyncio.sleep(service._flush_interval * 2)
+
     assert updated_order.commission == pytest.approx(2.5)
     assert updated_order.realized_pnl == pytest.approx(1.0)
     assert updated_order.unrealized_pnl == pytest.approx(0.5)
@@ -301,7 +349,9 @@ async def test_zero_commission_update_does_not_override_existing_value(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     submission = OrderSubmission(
         symbol="CL",
@@ -372,6 +422,9 @@ async def test_zero_commission_update_does_not_override_existing_value(
 
     refreshed = await service.handle_trade_update(stale_zero_update)
     assert refreshed is not None
+
+    await asyncio.sleep(service._flush_interval * 2)
+
     assert refreshed.commission == pytest.approx(3.25)
 
     stored = await repository.get_by_id(refreshed.id)
@@ -391,7 +444,9 @@ async def test_zero_pnl_update_without_details_is_ignored(orders_settings_factor
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     submission = OrderSubmission(
         symbol="CL",
@@ -472,6 +527,9 @@ async def test_zero_pnl_update_without_details_is_ignored(orders_settings_factor
 
     retained = await service.handle_trade_update(zero_update)
     assert retained is not None
+
+    await asyncio.sleep(service._flush_interval * 2)
+
     assert retained.realized_pnl == pytest.approx(3250.0)
     assert retained.commission == pytest.approx(4.75)
 
@@ -493,7 +551,9 @@ async def test_trade_updates_buffer_with_only_ib_identifier(orders_settings_fact
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     submission = OrderSubmission(
         symbol="MSFT",
@@ -570,7 +630,9 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     stale_order = OrderRecord(
         symbol="ES",
@@ -672,6 +734,8 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
     assert updated_order.realized_pnl == pytest.approx(8.75)
     assert updated_order.unrealized_pnl == pytest.approx(1.1)
 
+    await asyncio.sleep(service._flush_interval * 2)
+
     stored_final = await repository.get_by_id(updated_order.id)
     assert stored_final is not None
     assert stored_final.commission == pytest.approx(5.5)
@@ -693,7 +757,9 @@ async def test_rejected_order_updates_persist_rejection_reason_and_pnl(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     submission = OrderSubmission(
         symbol="MSFT",
@@ -733,6 +799,8 @@ async def test_rejected_order_updates_persist_rejection_reason_and_pnl(
     assert result.commission == pytest.approx(4.5)
     assert result.pnl == pytest.approx(-10.5)
 
+    await asyncio.sleep(service._flush_interval * 2)
+
     order_result = OrderResult(
         order_id=9876,
         status="Submitted",
@@ -758,6 +826,8 @@ async def test_rejected_order_updates_persist_rejection_reason_and_pnl(
     assert final_order.realized_pnl == pytest.approx(-12.25)
     assert final_order.unrealized_pnl == pytest.approx(1.75)
 
+    await asyncio.sleep(service._flush_interval * 2)
+
     stored = await repository.get_by_id(final_order.id or -1)
     assert stored is not None
     assert stored.rejection_reason == "insufficient margin"
@@ -780,7 +850,9 @@ async def test_trade_update_infers_filled_status_from_quantities(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     order = await repository.create(
         OrderRecord(
@@ -805,10 +877,18 @@ async def test_trade_update_infers_filled_status_from_quantities(
 
     updated = await service._apply_trade_update(order, update)
 
+    await asyncio.sleep(service._flush_interval * 2)
+
     assert updated.status is OrderStatus.FILLED
     assert updated.remaining_quantity == pytest.approx(0.0)
     assert updated.filled_quantity == pytest.approx(2.0)
-    assert updated.executed_at == event_time.replace(tzinfo=None)
+
+    stored = await repository.get_by_id(order.id or -1)
+    assert stored is not None
+    assert stored.status is OrderStatus.FILLED
+    assert stored.remaining_quantity == pytest.approx(0.0)
+    assert stored.filled_quantity == pytest.approx(2.0)
+    assert stored.executed_at == event_time.replace(tzinfo=None)
 
     status_channel = service._channel(settings.redis_status_channel)
     status_messages = [
@@ -847,7 +927,9 @@ async def test_trade_update_does_not_override_explicit_terminal_state(
         settings,
         ib_client_factory=None,
         publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
     )
+
 
     order = await repository.create(
         OrderRecord(
@@ -873,10 +955,19 @@ async def test_trade_update_does_not_override_explicit_terminal_state(
 
     updated = await service._apply_trade_update(order, update)
 
+    await asyncio.sleep(service._flush_interval * 2)
+
     assert updated.status is OrderStatus.CANCELLED
     assert updated.remaining_quantity == pytest.approx(0.0)
     assert updated.filled_quantity == pytest.approx(1.0)
     assert updated.executed_at is None
+
+    stored = await repository.get_by_id(order.id or -1)
+    assert stored is not None
+    assert stored.status is OrderStatus.CANCELLED
+    assert stored.remaining_quantity == pytest.approx(0.0)
+    assert stored.filled_quantity == pytest.approx(1.0)
+    assert stored.executed_at is None
 
     status_channel = service._channel(settings.redis_status_channel)
     status_messages = [
