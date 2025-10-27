@@ -1,21 +1,15 @@
 import asyncio
-from dataclasses import dataclass
 
 import pytest
 
-from src.common.market_data.bootstrap import SubscriptionReleaseResult
+from src.common.market_data.bootstrap import (
+    SubscriptionEnsureResult,
+    SubscriptionReleaseResult,
+)
 from src.risk.models import RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.server.market_data import MarketDataServiceUnavailable
-
-
-@dataclass
-class _EnsureResult:
-    success: bool
-    subscription_id: str | None = None
-    attempts: int = 1
-    error: Exception | None = None
 
 
 class SlowBootstrapper:
@@ -23,13 +17,34 @@ class SlowBootstrapper:
         self.ensure_called = asyncio.Event()
         self._resume = asyncio.Event()
 
-    async def ensure_subscription(self, owner_id, symbol, timeframe, throttles, metadata=None):
+    async def ensure_subscription(
+        self,
+        owner_id,
+        symbol,
+        timeframe,
+        throttles,
+        *,
+        streams,
+        metadata=None,
+    ) -> SubscriptionEnsureResult:
         self.ensure_called.set()
         await self._resume.wait()
-        return _EnsureResult(success=True, subscription_id=f"{symbol}:{timeframe or 'none'}")
+        return SubscriptionEnsureResult(
+            success=True,
+            subscription_id=f"{symbol}:{timeframe or 'none'}",
+            attempts=1,
+            enabled_streams=frozenset(streams),
+        )
 
-    async def release_subscription(self, owner_id, symbol, timeframe):
-        return SubscriptionReleaseResult(success=True, subscription_id=None, attempts=1)
+    async def release_subscription(
+        self, owner_id, symbol, timeframe, *, streams=None, throttles=None
+    ) -> SubscriptionReleaseResult:
+        return SubscriptionReleaseResult(
+            success=True,
+            subscription_id=None,
+            attempts=1,
+            enabled_streams=frozenset(streams or []),
+        )
 
     def resume(self) -> None:
         self._resume.set()
@@ -39,12 +54,28 @@ class FailingBootstrapper:
     def __init__(self) -> None:
         self.ensure_calls = 0
 
-    async def ensure_subscription(self, owner_id, symbol, timeframe, throttles, metadata=None):
+    async def ensure_subscription(
+        self,
+        owner_id,
+        symbol,
+        timeframe,
+        throttles,
+        *,
+        streams,
+        metadata=None,
+    ) -> SubscriptionEnsureResult:
         self.ensure_calls += 1
         raise MarketDataServiceUnavailable("service unavailable")
 
-    async def release_subscription(self, owner_id, symbol, timeframe):
-        return SubscriptionReleaseResult(success=True, subscription_id=None, attempts=1)
+    async def release_subscription(
+        self, owner_id, symbol, timeframe, *, streams=None, throttles=None
+    ) -> SubscriptionReleaseResult:
+        return SubscriptionReleaseResult(
+            success=True,
+            subscription_id=None,
+            attempts=1,
+            enabled_streams=frozenset(streams or []),
+        )
 
 
 @pytest.mark.asyncio

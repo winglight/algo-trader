@@ -14,7 +14,12 @@ from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings
 from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
-from src.strategy.resources import StrategyServiceResources
+from src.strategy.resources import (
+    StrategyServiceResources,
+    StrategySubscriptionDemand,
+)
+from src.strategies.candle import CandleSubscriptionStrategy
+from src.strategies.dom import DOMSubscriptionStrategy
 
 
 class DummyStrategy(BaseStrategy):
@@ -24,8 +29,17 @@ class DummyStrategy(BaseStrategy):
 
 class RecordingBootstrapper:
     def __init__(self) -> None:
-        self.ensured: list[tuple[str, str, str | None, dict[str, float | None], dict[str, str]]] = []
-        self.released: list[tuple[str, str, str | None]] = []
+        self.ensured: list[
+            tuple[
+                str,
+                str,
+                str | None,
+                dict[str, float | None],
+                frozenset[str],
+                dict[str, str],
+            ]
+        ] = []
+        self.released: list[tuple[str, str, str | None, frozenset[str]]] = []
         self._ids: dict[tuple[str, str | None], str] = {}
 
     async def ensure_subscription(
@@ -34,13 +48,17 @@ class RecordingBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles,  # type: ignore[override]
+        *,
+        streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
+        stream_set = frozenset(streams)
         payload = (
             owner_id,
             symbol,
             timeframe,
             dict(throttles),
+            stream_set,
             dict(metadata or {}),
         )
         self.ensured.append(payload)
@@ -50,17 +68,26 @@ class RecordingBootstrapper:
             success=True,
             subscription_id=subscription_id,
             attempts=1,
+            enabled_streams=stream_set,
         )
 
     async def release_subscription(
-        self, owner_id: str, symbol: str, timeframe: str | None
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        *,
+        streams=None,
+        throttles=None,
     ) -> SubscriptionReleaseResult:
-        self.released.append((owner_id, symbol, timeframe))
+        stream_set = frozenset(streams or [])
+        self.released.append((owner_id, symbol, timeframe, stream_set))
         subscription_id = self._ids.get((symbol, timeframe)) or f"{symbol}:{timeframe or 'none'}"
         return SubscriptionReleaseResult(
             success=True,
             subscription_id=subscription_id,
             attempts=1,
+            enabled_streams=stream_set,
         )
 
 
@@ -104,22 +131,36 @@ async def test_strategy_resources_coordinate_market_data(
     )
 
     assert await resources.seed_market_data_subscriptions() is True
-    assert len(helper.ensured) == 1
-    owner_id, symbol, timeframe, throttles, metadata = helper.ensured[0]
+    assert helper.ensured, "expected market data subscription to be seeded"
+    owner_id, symbol, timeframe, throttles, streams, metadata = helper.ensured[-1]
     assert owner_id == "strategy-service"
     assert symbol == "ES"
     assert timeframe == "bar_1m"
-    assert metadata["strategy_origin"] == "external"
+    assert streams == frozenset({"bar"})
+    assert any(
+        entry[-1].get("strategy_origin") == "external" for entry in helper.ensured
+    ), "expected at least one external strategy ensure"
 
+    ensure_count = len(helper.ensured)
     await runner._dispatch_started(alpha)
     await runner._dispatch_started(beta)
-    assert len(helper.ensured) == 1
+    assert len(helper.ensured) == ensure_count
 
     await runner._dispatch_stopped(alpha)
-    assert helper.released == []
+    assert helper.released[-1] == (
+        "strategy-service",
+        "ES",
+        "bar_1m",
+        frozenset({"bar"}),
+    )
 
     await runner._dispatch_stopped(beta)
-    assert helper.released == [("strategy-service", "ES", "bar_1m")]
+    assert helper.released[-1] == (
+        "strategy-service",
+        "ES",
+        "bar_1m",
+        frozenset(),
+    )
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -152,10 +193,11 @@ async def test_create_runner_attaches_unified_market_data_handlers(
     await runner._dispatch_started(gamma)
 
     assert helper.ensured, "expected market data subscription to be ensured on start"
-    owner_id, symbol, timeframe, _, _ = helper.ensured[-1]
+    owner_id, symbol, timeframe, _, streams, _ = helper.ensured[-1]
     assert owner_id == "strategy-service"
     assert symbol == "ES"
     assert timeframe == "bar_1m"
+    assert streams == frozenset({"bar"})
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -180,16 +222,18 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
     metadata = resources._strategy_metadata_payload("futures")
     ensured = await coordinator.ensure(
         "futures",
-        "ES",
-        "1s",
+        StrategySubscriptionDemand(
+            symbol="ES", timeframe="1s", streams=frozenset({"bar"})
+        ),
         metadata=metadata,
     )
     assert ensured is True
     assert helper.ensured, "expected futures subscription to be requested"
 
-    _, symbol, timeframe, _, payload = helper.ensured[-1]
+    _, symbol, timeframe, _, streams, payload = helper.ensured[-1]
     assert symbol == "ES"
     assert timeframe == "bar_1s"
+    assert streams == frozenset({"bar"})
     assert payload.get("sec_type") == "FUT"
     assert payload.get("exchange") == "CME"
     assert payload.get("tradingClass") == "ES"
@@ -198,6 +242,7 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
 
     expiry = payload.get("lastTradeDateOrContractMonth")
     assert isinstance(expiry, str) and expiry.isdigit() and len(expiry) in {6, 8}
+
     contract_month = payload.get("contractMonth")
     assert isinstance(contract_month, str) and contract_month.isdigit()
 
@@ -218,6 +263,137 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
     assert contract.secType == "FUT"
     assert contract.tradingClass == "ES"
     assert contract.lastTradeDateOrContractMonth
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_candle_strategy_requests_bar_stream(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+    helper = RecordingBootstrapper()
+    settings = strategy_settings_factory({})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+    resources.market_data_throttles = {"bar": 0.25, "dom": 0.1}
+    resources.set_market_data_dependencies(bootstrapper=helper)
+
+    runner = resources.create_runner()
+    resources.attach_market_data_handlers(runner)
+
+    candle = CandleSubscriptionStrategy(name="candle", symbol="ES", interval="1m")
+    resources.manager.register(candle, auto_start=False)
+    resources._strategy_configs["candle"] = StrategyConfigModel(
+        strategy_id="candle",
+        strategy_type="candle_strategy",
+        title="Candle",
+        primary_symbol="ES",
+        strategy_origin="internal",
+    )
+
+    await runner._dispatch_started(candle)
+
+    assert helper.ensured, "expected candle strategy to request market data"
+    _, symbol, timeframe, _, streams, _ = helper.ensured[-1]
+    assert symbol == "ES"
+    assert timeframe == "bar_1m"
+    assert streams == frozenset({"bar"})
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_dom_strategy_requests_dom_stream(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+    helper = RecordingBootstrapper()
+    settings = strategy_settings_factory({})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+    resources.market_data_throttles = {"bar": 0.2, "dom": 0.05}
+    resources.set_market_data_dependencies(bootstrapper=helper)
+
+    runner = resources.create_runner()
+    resources.attach_market_data_handlers(runner)
+
+    dom_strategy = DOMSubscriptionStrategy(name="dom", symbol="ES")
+    dom_strategy.timeframe = "1m"
+    resources.manager.register(dom_strategy, auto_start=False)
+    resources._strategy_configs["dom"] = StrategyConfigModel(
+        strategy_id="dom",
+        strategy_type="dom_strategy",
+        title="DOM",
+        primary_symbol="ES",
+        strategy_origin="external",
+    )
+
+    await runner._dispatch_started(dom_strategy)
+
+    assert helper.ensured, "expected dom strategy to request market data"
+    _, symbol, timeframe, _, streams, _ = helper.ensured[-1]
+    assert symbol == "ES"
+    assert timeframe == "bar_1m"
+    assert streams == frozenset({"dom"})
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_mixed_strategies_downgrade_streams_on_stop(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+    helper = RecordingBootstrapper()
+    settings = strategy_settings_factory({})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+    resources.market_data_throttles = {"bar": 0.1, "dom": 0.05}
+    resources.set_market_data_dependencies(bootstrapper=helper)
+
+    runner = resources.create_runner()
+    resources.attach_market_data_handlers(runner)
+
+    candle = CandleSubscriptionStrategy(name="candle-mix", symbol="ES", interval="1m")
+    dom_strategy = DOMSubscriptionStrategy(name="dom-mix", symbol="ES")
+    dom_strategy.timeframe = "1m"
+
+    resources.manager.register(candle, auto_start=False)
+    resources.manager.register(dom_strategy, auto_start=False)
+    resources._strategy_configs["candle-mix"] = StrategyConfigModel(
+        strategy_id="candle-mix",
+        strategy_type="candle_strategy",
+        title="CandleMix",
+        primary_symbol="ES",
+        strategy_origin="internal",
+    )
+    resources._strategy_configs["dom-mix"] = StrategyConfigModel(
+        strategy_id="dom-mix",
+        strategy_type="dom_strategy",
+        title="DOMMix",
+        primary_symbol="ES",
+        strategy_origin="external",
+    )
+
+    await runner._dispatch_started(candle)
+    await runner._dispatch_started(dom_strategy)
+
+    assert len(helper.ensured) >= 2
+    _, _, _, _, candle_streams, _ = helper.ensured[-2]
+    _, _, _, _, union_streams, _ = helper.ensured[-1]
+    assert candle_streams == frozenset({"bar"})
+    assert union_streams == frozenset({"bar", "dom"})
+
+    await runner._dispatch_stopped(candle)
+    assert helper.released[-1] == (
+        "strategy-service",
+        "ES",
+        "bar_1m",
+        frozenset({"dom"}),
+    )
+
+    await runner._dispatch_stopped(dom_strategy)
+    assert helper.released[-1] == (
+        "strategy-service",
+        "ES",
+        "bar_1m",
+        frozenset(),
+    )
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -245,6 +421,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
                     str,
                     str | None,
                     dict[str, float | None],
+                    frozenset[str],
                     dict[str, str],
                 ]
             ] = []
@@ -255,6 +432,8 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
             symbol: str,
             timeframe: str | None,
             throttles,
+            *,
+            streams,
             metadata=None,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append(
@@ -263,6 +442,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
                     symbol,
                     timeframe,
                     dict(throttles),
+                    frozenset(streams),
                     dict(metadata or {}),
                 )
             )
@@ -270,15 +450,23 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
                 success=True,
                 subscription_id="auto",
                 attempts=1,
+                enabled_streams=frozenset(streams),
             )
 
         async def release_subscription(
-            self, owner_id: str, symbol: str, timeframe: str | None
+            self,
+            owner_id: str,
+            symbol: str,
+            timeframe: str | None,
+            *,
+            streams=None,
+            throttles=None,
         ) -> SubscriptionReleaseResult:
             return SubscriptionReleaseResult(
                 success=True,
                 subscription_id="auto",
                 attempts=1,
+                enabled_streams=frozenset(streams or []),
             )
 
     monkeypatch.setattr(
@@ -332,13 +520,17 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
     coordinator = resources.subscription_coordinator
     assert coordinator is not None
 
-    ensured = await coordinator.ensure("alpha", "ES", "1m")
+    ensured = await coordinator.ensure(
+        "alpha",
+        StrategySubscriptionDemand(symbol="ES", timeframe="1m", streams=frozenset({"bar"})),
+    )
     assert ensured is True
 
     assert bootstrapper.ensure_calls, "expected ensure_subscription to be invoked"
-    owner_id, symbol, timeframe, throttles, metadata = bootstrapper.ensure_calls[0]
+    owner_id, symbol, timeframe, throttles, streams, metadata = bootstrapper.ensure_calls[0]
     assert owner_id == "strategy-service"
     assert symbol == "ES"
     assert timeframe == "bar_1m"
+    assert streams == frozenset({"bar"})
     assert "dom" in throttles and "bar" in throttles
     assert metadata.get("source") == "strategy-service"
