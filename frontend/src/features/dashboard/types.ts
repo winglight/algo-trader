@@ -300,6 +300,7 @@ export interface StrategyItem {
   dataSource?: string | null;
   filePath?: string | null;
   strategyOrigin?: string | null;
+  isKlineStrategy?: boolean;
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
 }
@@ -449,6 +450,7 @@ export interface StrategyDetailSummary {
   updatedAt?: string | null;
   parameters?: Record<string, unknown> | null;
   parameterDefinitions?: StrategyParameterConfig[] | null;
+  isKlineStrategy?: boolean;
 }
 
 export interface StrategyRiskSettings {

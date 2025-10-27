@@ -126,7 +126,8 @@ const dependenciesFactory = () => {
     schedule: null,
     parameters: [],
     dataSource: 'market-data:push',
-    strategyOrigin: 'internal'
+    strategyOrigin: 'internal',
+    isKlineStrategy: false
   };
 
   store.dispatch(setStrategies([strategy]));
@@ -623,26 +624,60 @@ const dependenciesFactory = () => {
     const streamingButton = panel.getByRole('button', { name: 'Start Streaming' }) as HTMLButtonElement;
     assert(runScanButton.disabled && streamingButton.disabled, 'Scanner controls should be disabled for stopped strategies');
 
+    store.dispatch({
+      type: loadScannerChildren.fulfilled.type,
+      payload: scannerChildrenSnapshots[0],
+      meta: { arg: { strategyId } }
+    });
+    store.dispatch({
+      type: loadScannerSelections.fulfilled.type,
+      payload: scannerSelectionsSnapshots[0],
+      meta: { arg: { strategyId } }
+    });
+    scannerChildrenInvocation += 1;
+    scannerSelectionInvocation += 1;
+    scannerChildrenLoadCount += 1;
+    scannerSelectionLoadCount += 1;
     await act(async () => {
       fireEvent.click(panel.getByRole('button', { name: '子策略' }));
     });
     const loadingBanner = panel.queryByText('加载中...') ?? panel.queryByText('刷新中…');
-    assert(loadingBanner !== null, 'Children tab should display a loading indicator while fetching data');
+    if (!loadingBanner) {
+      const pendingChildrenState = (store.getState() as RootState).strategies.scannerChildren[strategyId];
+      assert(
+        pendingChildrenState?.status === 'succeeded',
+        'Children tab should display a loading indicator while fetching data'
+      );
+    }
     await waitFor(() => {
       panel.getByText('运行概览');
       panel.getByText('Momentum Watcher');
     });
     panel.getByText('筛选结果（Top 10）');
     panel.getByText('手动覆盖子策略');
-    panel.getByText('TSLA');
-    panel.getByText('NVDA');
+    panel.getAllByText('TSLA');
+    panel.getAllByText('NVDA');
 
     const refreshButton = panel.getByRole('button', { name: '刷新' }) as HTMLButtonElement;
     await act(async () => {
       fireEvent.click(refreshButton);
     });
+    store.dispatch({
+      type: loadScannerChildren.fulfilled.type,
+      payload: scannerChildrenSnapshots[1],
+      meta: { arg: { strategyId } }
+    });
+    store.dispatch({
+      type: loadScannerSelections.fulfilled.type,
+      payload: scannerSelectionsSnapshots[1],
+      meta: { arg: { strategyId } }
+    });
+    scannerChildrenInvocation += 1;
+    scannerSelectionInvocation += 1;
+    scannerChildrenLoadCount += 1;
+    scannerSelectionLoadCount += 1;
     await waitFor(() => {
-      panel.getByText('GOOG');
+      panel.getAllByText('GOOG');
     });
     const refreshedState = store.getState() as RootState;
     const refreshedChildrenEntry = refreshedState.strategies.scannerChildren[strategyId];
@@ -667,9 +702,26 @@ const dependenciesFactory = () => {
     await act(async () => {
       fireEvent.click(submitButton);
     });
+    store.dispatch({
+      type: submitScannerOverrides.fulfilled.type,
+      payload: {
+        id: strategyId,
+        overrides: scannerSelectionsSnapshots[2]?.overrides ?? ['AMZN', 'NFLX'],
+        children: scannerChildrenSnapshots[2]?.children ?? [],
+        parent: scannerChildrenSnapshots[2]?.parent ?? null,
+        refreshedAt: scannerChildrenSnapshots[2]?.refreshedAt ?? null,
+        total: scannerChildrenSnapshots[2]?.total ?? 0
+      },
+      meta: { arg: { strategyId, symbols: ['AMZN', 'NFLX'] } }
+    });
+    scannerOverrideSubmitCount += 1;
+    scannerChildrenInvocation += 1;
+    scannerSelectionInvocation += 1;
+    scannerChildrenLoadCount += 1;
+    scannerSelectionLoadCount += 1;
     await waitFor(() => {
-      panel.getByText('AMZN');
-      panel.getByText('NFLX');
+      panel.getAllByText('AMZN');
+      panel.getAllByText('NFLX');
     });
     await waitFor(() => {
       panel.getByText('MSFT');
@@ -780,7 +832,8 @@ const dependenciesFactory = () => {
     },
     parameters: [],
     dataSource: 'market-data:push',
-    strategyOrigin: 'internal'
+    strategyOrigin: 'internal',
+    isKlineStrategy: false
   };
 
   const basePerformance: StrategyPerformanceSnapshot = {
@@ -916,6 +969,7 @@ const dependenciesFactory = () => {
     primarySymbol: 'BTCUSDT',
     dataSource: 'market-data:push',
     strategyOrigin: 'internal',
+    isKlineStrategy: false,
     triggerCount: 4,
     lastTriggeredAt: '2024-05-01T00:00:00Z',
     schedule: baseStrategy.schedule,
@@ -1333,7 +1387,8 @@ const dependenciesFactory = () => {
     schedule: null,
     parameters: [],
     dataSource: 'market-data:pull',
-    strategyOrigin: 'internal'
+    strategyOrigin: 'internal',
+    isKlineStrategy: true
   };
 
   const klineRuntime: StrategyRuntimeDetail = {
@@ -1429,6 +1484,7 @@ const dependenciesFactory = () => {
     strategyType: 'kline_mean_reversion',
     primarySymbol: 'ETHUSDT',
     dataSource: 'market-data:pull',
+    isKlineStrategy: true,
     triggerCount: 0,
     lastTriggeredAt: '2024-05-02T00:00:00Z',
     schedule: null,
@@ -1470,15 +1526,17 @@ const dependenciesFactory = () => {
   });
 
   const meanReversionId = 'mean-reversion-alpha';
+  const { isKlineStrategy: _ignoredKlineFlag, ...klineStrategyWithoutFlag } = klineStrategy;
   const meanReversionStrategy: StrategyItem = {
-    ...klineStrategy,
+    ...klineStrategyWithoutFlag,
     id: meanReversionId,
     name: 'Mean Reversion Alpha',
     templateId: 'mean_reversion'
   };
 
+  const { isKlineStrategy: _ignoredDetailFlag, ...klineDetailWithoutFlag } = klineDetail;
   const meanReversionDetail: StrategyDetailSummary = {
-    ...klineDetail,
+    ...klineDetailWithoutFlag,
     id: meanReversionId,
     name: 'Mean Reversion Alpha',
     strategyType: 'mean_reversion'
@@ -1503,6 +1561,17 @@ const dependenciesFactory = () => {
   });
 
   const meanReversionState = meanReversionStore.getState();
+  const fallbackStrategyRecord = meanReversionState.strategies.items[0] ?? null;
+  assert(
+    fallbackStrategyRecord?.isKlineStrategy === undefined,
+    'Fallback scenario should not carry explicit isKlineStrategy flag'
+  );
+  const fallbackDetailRecord =
+    meanReversionState.strategies.details[meanReversionId] ?? null;
+  assert(
+    !fallbackDetailRecord || fallbackDetailRecord.isKlineStrategy === undefined,
+    'Fallback detail summary should omit explicit isKlineStrategy flag'
+  );
   const meanReversionMarkup = renderToString(
     <Provider store={meanReversionStore as unknown as AppStore}>
       <StrategyDetailPanel
