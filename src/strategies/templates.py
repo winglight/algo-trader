@@ -1450,18 +1450,21 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to record signal telemetry")
 
-    async def on_market_event(self, event: Mapping[str, Any]) -> None:
-        if event.get("type") not in {None, "candle"}:
+    def _process_candle_event(self, candle: Mapping[str, Any]) -> None:
+        if candle.get("type") not in {None, "candle"}:
             return
-        price = event.get("close")
+
+        price = candle.get("close")
         if price is None:
-            price = event.get("price")
+            price = candle.get("price")
         if price is None:
             return
+
         price_value = float(price)
 
-        if self._history.maxlen != int(getattr(self, "lookback", 20)):
-            self._history = deque(self._history, maxlen=int(getattr(self, "lookback", 20)))
+        lookback = int(getattr(self, "lookback", 20))
+        if self._history.maxlen != lookback:
+            self._history = deque(self._history, maxlen=lookback)
 
         self._history.append(price_value)
         if len(self._history) < self._history.maxlen:
@@ -1480,13 +1483,22 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if quantity <= 0:
             return
 
-        async def enqueue_signal(
+        def enqueue_signal(
             signal: StrategySignal,
             *,
             event: str,
             tone: str,
+            new_position: int,
         ) -> None:
-            await self._pending_orders.put(signal)
+            try:
+                self._pending_orders.put_nowait(signal)
+            except asyncio.QueueFull:  # pragma: no cover - defensive
+                self.logger.warning(
+                    "Mean reversion signal queue full; dropping %s signal", event
+                )
+                return
+
+            self._position = new_position
             self._telemetry_record_signal(signal.side)
             details = dict(signal.metadata)
             details.update(
@@ -1507,8 +1519,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         if self._position == 0:
             if zscore >= entry_threshold:
-                self._position = -1
-                await enqueue_signal(
+                enqueue_signal(
                     StrategySignal(
                         side="SELL",
                         quantity=quantity,
@@ -1517,10 +1528,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     ),
                     event="entry",
                     tone="positive",
+                    new_position=-1,
                 )
             elif zscore <= -entry_threshold:
-                self._position = 1
-                await enqueue_signal(
+                enqueue_signal(
                     StrategySignal(
                         side="BUY",
                         quantity=quantity,
@@ -1529,10 +1540,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     ),
                     event="entry",
                     tone="positive",
+                    new_position=1,
                 )
         elif self._position > 0 and zscore >= exit_threshold:
-            self._position = 0
-            await enqueue_signal(
+            enqueue_signal(
                 StrategySignal(
                     side="SELL",
                     quantity=quantity,
@@ -1541,10 +1552,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 ),
                 event="exit",
                 tone="neutral",
+                new_position=0,
             )
         elif self._position < 0 and zscore <= -exit_threshold:
-            self._position = 0
-            await enqueue_signal(
+            enqueue_signal(
                 StrategySignal(
                     side="BUY",
                     quantity=quantity,
@@ -1553,7 +1564,14 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 ),
                 event="exit",
                 tone="neutral",
+                new_position=0,
             )
+
+    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        self._process_candle_event(candle)
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        self._process_candle_event(event)
 
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
         orders: list[Mapping[str, Any]] = []
