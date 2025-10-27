@@ -1083,6 +1083,10 @@ class OrderExecutionService:
                 LOGGER.exception(
                     "Failed to flush buffered trade updates for order %s", order_id
                 )
+                async with self._pending_order_updates_lock:
+                    bucket = self._pending_order_updates.setdefault(order_id, [])
+                    bucket[:0] = buffered
+                self._flush_event.set()
                 continue
             if updated is None:
                 LOGGER.error(
