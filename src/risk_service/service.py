@@ -391,8 +391,18 @@ class RiskService:
         to_ensure = desired_keys - current_keys
 
         for symbol, timeframe in to_release:
+            throttles = throttles_cache.get((symbol, timeframe))
+            if throttles is None:
+                throttles = self._resolve_throttles(symbol, timeframe)
+                throttles_cache[(symbol, timeframe)] = throttles
             try:
-                result = await helper.release_subscription(owner_id, symbol, timeframe)
+                result = await helper.release_subscription(
+                    owner_id,
+                    symbol,
+                    timeframe,
+                    streams=frozenset(),
+                    throttles=throttles,
+                )
             except Exception:
                 LOGGER.exception(
                     "Failed to release market data subscription for %s (%s)",
@@ -419,6 +429,17 @@ class RiskService:
                 throttles_cache[(symbol, timeframe)] = throttles
             if not throttles:
                 continue
+            stream_keys = {
+                ("bar" if name in {"bar", "bars"} else name)
+                for name in (
+                    str(key).strip().lower()
+                    for key in throttles.keys()
+                    if isinstance(key, str)
+                )
+                if name
+            }
+            if not stream_keys:
+                stream_keys = {"bar"}
             rule_ids = desired[(symbol, timeframe)]
             metadata = self._build_subscription_metadata(symbol, timeframe, rule_ids)
             try:
@@ -427,6 +448,7 @@ class RiskService:
                     symbol,
                     timeframe,
                     throttles,
+                    streams=stream_keys,
                     metadata=metadata,
                 )
             except MarketDataServiceUnavailable as exc:

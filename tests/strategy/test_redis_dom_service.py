@@ -39,8 +39,8 @@ class _StubPubSub:
 
 class _StubBootstrapper:
     def __init__(self) -> None:
-        self.ensured: list[tuple[str, str, str | None, dict[str, float | None]]] = []
-        self.released: list[tuple[str, str, str | None]] = []
+        self.ensured: list[tuple[str, str, str | None, dict[str, float | None], frozenset[str]]] = []
+        self.released: list[tuple[str, str, str | None, frozenset[str]]] = []
         self._ids: dict[tuple[str, str | None], str] = {}
 
     async def ensure_subscription(
@@ -49,15 +49,19 @@ class _StubBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles,
+        *,
+        streams,
     ) -> SubscriptionEnsureResult:
         payload = dict(throttles or {})
-        self.ensured.append((owner_id, symbol, timeframe, payload))
+        stream_set = frozenset(streams)
+        self.ensured.append((owner_id, symbol, timeframe, payload, stream_set))
         subscription_id = f"{symbol}-subscription"
         self._ids[(symbol, timeframe)] = subscription_id
         return SubscriptionEnsureResult(
             success=True,
             subscription_id=subscription_id,
             attempts=1,
+            enabled_streams=stream_set,
         )
 
     async def release_subscription(
@@ -65,13 +69,18 @@ class _StubBootstrapper:
         owner_id: str,
         symbol: str,
         timeframe: str | None,
+        *,
+        streams=None,
+        throttles=None,
     ) -> SubscriptionReleaseResult:
-        self.released.append((owner_id, symbol, timeframe))
+        stream_set = frozenset(streams or [])
+        self.released.append((owner_id, symbol, timeframe, stream_set))
         subscription_id = self._ids.get((symbol, timeframe)) or f"{symbol}-subscription"
         return SubscriptionReleaseResult(
             success=True,
             subscription_id=subscription_id,
             attempts=1,
+            enabled_streams=stream_set,
         )
 
 
@@ -116,13 +125,15 @@ async def test_redis_dom_service_dispatches_snapshots():
     assert snapshot.received_at.tzinfo is not None
 
     assert bootstrapper.ensured == [
-        ("strategy-dom", "ES", None, {"dom": 0.05}),
+        ("strategy-dom", "ES", None, {"dom": 0.05}, frozenset({"dom"})),
     ]
 
     await service.stop_symbol("ES")
     await service.stop()
 
-    assert bootstrapper.released == [("strategy-dom", "ES", None)]
+    assert bootstrapper.released == [
+        ("strategy-dom", "ES", None, frozenset())
+    ]
     assert pubsub.listen_calls == ["market.dom-*"]
 
 
