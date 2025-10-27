@@ -44,6 +44,11 @@ export interface RuntimeMetricItem {
   value: string;
 }
 
+export interface SignalEventViewModel {
+  side: 'BUY' | 'SELL';
+  timestamp: string | null;
+}
+
 export interface KlineRuntimePhaseViewModel {
   key: string;
   title: string;
@@ -52,6 +57,7 @@ export interface KlineRuntimePhaseViewModel {
   statusTone: RuntimeLogTone;
   metrics: RuntimeMetricItem[];
   logs: RuntimeLogEntry[];
+  signalEvents: SignalEventViewModel[];
 }
 
 export interface KlineRuntimeMetricsViewModel {
@@ -291,8 +297,20 @@ const parseLogTimestampValue = (value: unknown): number | null => {
   return null;
 };
 
-const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
-  const entries: { entry: RuntimeLogEntry; timestampValue: number | null; order: number }[] = [];
+interface NormalizedLogRecord {
+  id: string;
+  level: string;
+  tone: RuntimeLogTone;
+  timestamp: string | null;
+  timestampValue: number | null;
+  message: string;
+  details: RuntimeLogDetailEntry[];
+  raw: Record<string, unknown>;
+  order: number;
+}
+
+const gatherLogRecords = (...sources: unknown[]): NormalizedLogRecord[] => {
+  const records: NormalizedLogRecord[] = [];
   let order = 0;
   for (const source of sources) {
     if (!Array.isArray(source)) {
@@ -310,36 +328,47 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
       const timestampValue = parseLogTimestampValue(timestampRaw);
       const message = toStringOrNull(record.message) ?? '';
       const details = parseLogDetails(record.details);
-      entries.push({
-        entry: {
-          id: toStringOrNull(record.id) ?? `log-${entries.length}`,
-          level: levelText.toUpperCase(),
-          tone,
-          timestamp,
-          message,
-          details
-        },
+      records.push({
+        id: toStringOrNull(record.id) ?? `log-${records.length}`,
+        level: levelText.toUpperCase(),
+        tone,
+        timestamp,
         timestampValue,
+        message,
+        details,
+        raw: record,
         order
       });
       order += 1;
     }
   }
+  return records;
+};
 
-  return entries
-    .sort((left, right) => {
-      if (left.timestampValue !== null && right.timestampValue !== null) {
-        if (right.timestampValue !== left.timestampValue) {
-          return right.timestampValue - left.timestampValue;
-        }
-      } else if (left.timestampValue !== null) {
-        return -1;
-      } else if (right.timestampValue !== null) {
-        return 1;
+const sortLogRecords = (records: NormalizedLogRecord[]): NormalizedLogRecord[] => {
+  return [...records].sort((left, right) => {
+    if (left.timestampValue !== null && right.timestampValue !== null) {
+      if (right.timestampValue !== left.timestampValue) {
+        return right.timestampValue - left.timestampValue;
       }
-      return right.order - left.order;
-    })
-    .map((item) => item.entry);
+    } else if (left.timestampValue !== null) {
+      return -1;
+    } else if (right.timestampValue !== null) {
+      return 1;
+    }
+    return right.order - left.order;
+  });
+};
+
+const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
+  return sortLogRecords(gatherLogRecords(...sources)).map((item) => ({
+    id: item.id,
+    level: item.level,
+    tone: item.tone,
+    timestamp: item.timestamp,
+    message: item.message,
+    details: item.details
+  }));
 };
 
 const normalizePhaseKey = (value: string): string => value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
@@ -774,6 +803,145 @@ const collectPhaseMetrics = (record: Record<string, unknown>): RuntimeMetricItem
   return ordered;
 };
 
+const normalizeSignalFieldKey = (value: string): string => value.replace(/[^a-z]+/gi, '').toLowerCase();
+
+const SIGNAL_SIDE_KEYWORDS = new Set([
+  'side',
+  'signalside',
+  'signal',
+  'orderside',
+  'order',
+  'orderaction',
+  'trade',
+  'tradeaction',
+  'direction',
+  'decision',
+  'action',
+  'position'
+]);
+
+const normalizeSignalSideString = (value: string): 'BUY' | 'SELL' | null => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  if (/\bbuy\b/.test(normalized) || /\blong\b/.test(normalized)) {
+    return 'BUY';
+  }
+  if (/\bsell\b/.test(normalized) || /\bshort\b/.test(normalized)) {
+    return 'SELL';
+  }
+  if (normalized === 'bullish') {
+    return 'BUY';
+  }
+  if (normalized === 'bearish') {
+    return 'SELL';
+  }
+  return null;
+};
+
+const extractSignalSideFromValue = (value: unknown, depth = 0): 'BUY' | 'SELL' | null => {
+  if (value === null || value === undefined || depth > 4) {
+    return null;
+  }
+  if (typeof value === 'string') {
+    return normalizeSignalSideString(value);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 0) {
+      return 'BUY';
+    }
+    if (value < 0) {
+      return 'SELL';
+    }
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const derived = extractSignalSideFromValue(item, depth + 1);
+      if (derived) {
+        return derived;
+      }
+    }
+    return null;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>);
+    for (const [key, nested] of entries) {
+      const normalizedKey = normalizeSignalFieldKey(key);
+      if (SIGNAL_SIDE_KEYWORDS.has(normalizedKey)) {
+        const derived = extractSignalSideFromValue(nested, depth + 1);
+        if (derived) {
+          return derived;
+        }
+      }
+    }
+    for (const [, nested] of entries) {
+      if (nested && typeof nested === 'object') {
+        const derived = extractSignalSideFromValue(nested, depth + 1);
+        if (derived) {
+          return derived;
+        }
+      }
+    }
+  }
+  return null;
+};
+
+const deriveSignalSide = (record: NormalizedLogRecord): 'BUY' | 'SELL' | null => {
+  for (const key of Object.keys(record.raw)) {
+    const normalizedKey = normalizeSignalFieldKey(key);
+    if (SIGNAL_SIDE_KEYWORDS.has(normalizedKey)) {
+      const direct = extractSignalSideFromValue((record.raw as Record<string, unknown>)[key], 1);
+      if (direct) {
+        return direct;
+      }
+    }
+  }
+  for (const detail of record.details) {
+    const derived = extractSignalSideFromValue(detail.value, 1);
+    if (derived) {
+      return derived;
+    }
+  }
+  const messageDerived = extractSignalSideFromValue(record.message, 1);
+  if (messageDerived) {
+    return messageDerived;
+  }
+  return extractSignalSideFromValue(record.raw, 1);
+};
+
+const collectSignalEvents = (record: Record<string, unknown> | null): SignalEventViewModel[] => {
+  if (!record) {
+    return [];
+  }
+  const logRecords = sortLogRecords(
+    gatherLogRecords(
+      record['signal_events'],
+      record['signalEvents'],
+      record['events'],
+      record['logs'],
+      record['log_entries'],
+      record['logHistory'],
+      record['history'],
+      record['entries']
+    )
+  );
+
+  const events: SignalEventViewModel[] = [];
+  for (const logRecord of logRecords) {
+    const side = deriveSignalSide(logRecord);
+    if (!side) {
+      continue;
+    }
+    events.push({ side, timestamp: logRecord.timestamp });
+    if (events.length >= 10) {
+      break;
+    }
+  }
+  return events;
+};
+
 const collectPhaseLogs = (record: Record<string, unknown> | null): RuntimeLogEntry[] => {
   if (!record) {
     return [];
@@ -825,6 +993,7 @@ const buildKlinePhase = (
   const statusTone = determinePhaseTone(status, statusDescriptor);
   const metrics = collectPhaseMetrics(phaseRecord);
   const logs = collectPhaseLogs(record);
+  const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
 
   return {
     key,
@@ -833,7 +1002,8 @@ const buildKlinePhase = (
     statusDescriptor,
     statusTone,
     metrics,
-    logs
+    logs,
+    signalEvents
   };
 };
 
