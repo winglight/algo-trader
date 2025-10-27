@@ -280,10 +280,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         range_boundary: float,
         candle_ts: datetime,
     ) -> None:
-        queue = getattr(self, "queue_manager", None)
-        if queue is None:
-            self.logger.warning("Queue manager dependency missing; skip order")
-            return
         risk_manager = getattr(self, "risk_manager", None)
         if risk_manager is not None:
             checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
@@ -310,40 +306,56 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             return
         target = self._compute_target(side, entry_price, risk)
         exchange, sec_type = self._resolve_instrument(self.symbol)
-        payload = {
-            "strategy": self.name,
+        metadata: Dict[str, Any] = {
+            "entry_price": float(entry_price),
+            "stop_loss": float(stop_price),
+            "take_profit": float(target),
+            "range_high": float(self._range_high or 0.0),
+            "range_low": float(self._range_low or 0.0),
+            "range_boundary": float(range_boundary),
+            "risk_points": float(risk),
+            "risk_multiple": 2.0 if risk <= self.risk_threshold_points else 1.0,
+            "timestamp": candle_ts.astimezone(timezone.utc).isoformat(),
+            "quantity": float(quantity),
+        }
+
+        order_payload: Dict[str, Any] = {
+            "side": side,
+            "quantity": float(quantity),
+            "order_type": "MARKET",
             "symbol": self.symbol,
-            "action": side,
-            "qty": quantity,
-            "type": "MARKET",
-            "price": float(entry_price),
             "exchange": exchange,
             "sec_type": sec_type,
-            "meta": {
-                "stop_loss": float(stop_price),
-                "take_profit": float(target),
-                "range_high": float(self._range_high or 0.0),
-                "range_low": float(self._range_low or 0.0),
-                "range_boundary": float(range_boundary),
-                "risk_points": float(risk),
-                "risk_multiple": 2.0 if risk <= self.risk_threshold_points else 1.0,
-                "timestamp": candle_ts.astimezone(timezone.utc).isoformat(),
-            },
+            "reason": "orb_fvg_entry",
+            "metadata": metadata,
         }
-        try:
-            task_id = queue.add_task("strategy_order", payload)
-        except Exception:  # pragma: no cover - queue failure
-            self.logger.exception("Failed to enqueue ORB order")
+
+        if not self.queue_order(order_payload):
+            self.logger.warning(
+                "Failed to queue ORB FVG order for runner",
+                extra={
+                    "event": "strategy.order.queue_failed",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": side,
+                    "quantity": quantity,
+                },
+            )
             return
-        self.logger.info(
-            "ORB FVG order queued side=%s entry=%.2f stop=%.2f target=%.2f qty=%s",
-            side,
-            entry_price,
-            stop_price,
-            target,
-            quantity,
-        )
-        self.logger.debug("ORB payload: %s", payload)
+
+        log_extra = {
+            "event": "strategy.order.signal",
+            "strategy": self.name,
+            "symbol": self.symbol,
+            "side": side,
+            "quantity": float(quantity),
+            "entry_price": float(entry_price),
+            "stop_loss": float(stop_price),
+            "take_profit": float(target),
+            "risk_points": float(risk),
+        }
+        self.logger.info("ORB FVG order queued for execution", extra=log_extra)
+        self.logger.debug("ORB payload: %s", order_payload)
 
     # ------------------------------------------------------------------
     def _compute_stop(self, side: str, candles: list[Mapping[str, float]]) -> Optional[float]:
