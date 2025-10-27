@@ -89,7 +89,7 @@ const createProps = (
   strategyId: 'parent-1',
   strategyName: 'Mean Reversion Scanner',
   runtime: baseRuntime,
-  children: [baseChild],
+  childItems: [baseChild],
   selections: [baseSelection],
   overrides: baseRuntime.overrides,
   loading: false,

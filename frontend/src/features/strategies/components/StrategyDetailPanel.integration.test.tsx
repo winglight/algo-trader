@@ -553,6 +553,7 @@ const dependenciesFactory = () => {
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    void init;
     const requestUrl = typeof input === 'string' || input instanceof URL ? input : input.url;
     const target = new URL(requestUrl);
     if (target.pathname === `/strategy/${strategyId}/performance`) {
@@ -1305,7 +1306,7 @@ const dependenciesFactory = () => {
         performanceRefreshes += 1;
         return { performance: updatedPerformance, metrics: updatedMetrics };
       },
-      getStrategyMetricsSnapshot: async (_token, _params) => updatedMetrics,
+      getStrategyMetricsSnapshot: async () => updatedMetrics,
       getStrategyCandlesSnapshot: async () => updatedCandles
     }
   });
@@ -1443,16 +1444,19 @@ const dependenciesFactory = () => {
           status: 'healthy',
           status_reason: '执行通道正常',
           status_cause_code: 'router/ok',
-          counts: { orders_sent: 2, orders_filled: 2 },
-          log_entries: [
-            {
-              id: 'exec-1',
-              level: 'warning',
-              timestamp: '2024-05-02T00:01:10Z',
-              message: 'Order retry scheduled',
-              details: { order_id: 'K-1' }
+          counts: { orders_sent: 12, orders_filled: 10 },
+          log_entries: Array.from({ length: 12 }, (_, index) => ({
+            id: `exec-${index + 1}`,
+            level: index % 3 === 0 ? 'warning' : 'info',
+            timestamp: `2024-05-02T00:${String(10 + index).padStart(2, '0')}Z`,
+            message: index % 3 === 0 ? 'Order retry scheduled' : 'Order sent',
+            details: {
+              symbol: 'ETHUSDT',
+              side: index % 2 === 0 ? 'buy' : 'sell',
+              quantity: 0.1 * (index + 1),
+              status: index % 4 === 0 ? 'filled' : 'sent'
             }
-          ]
+          }))
         }
       }
     },
@@ -1527,6 +1531,10 @@ const dependenciesFactory = () => {
     signalEventMatches.length === 10,
     '信号事件渲染数量应限制为最新的 10 条'
   );
+  const orderItemMatches = normalizedKlineMarkup.match(/data-testid="order-execution-item"/g) ?? [];
+  assert(orderItemMatches.length === 10, '订单列表渲染数量应限制为最新的 10 条');
+  assert(normalizedKlineMarkup.includes('订单列表'), '执行阶段应显示订单列表标题');
+  assert(normalizedKlineMarkup.includes('ETHUSDT'), '订单项应包含标的代码');
   const expectedLatestTimestamp = new Date(
     signalRuntimeEvents[signalRuntimeEvents.length - 1]!.timestamp
   ).toLocaleString('zh-CN', { hour12: false });
@@ -1558,6 +1566,7 @@ const dependenciesFactory = () => {
 
   const meanReversionId = 'mean-reversion-alpha';
   const { isKlineStrategy: _ignoredKlineFlag, ...klineStrategyWithoutFlag } = klineStrategy;
+  void _ignoredKlineFlag;
   const meanReversionStrategy: StrategyItem = {
     ...klineStrategyWithoutFlag,
     id: meanReversionId,
@@ -1566,6 +1575,7 @@ const dependenciesFactory = () => {
   };
 
   const { isKlineStrategy: _ignoredDetailFlag, ...klineDetailWithoutFlag } = klineDetail;
+  void _ignoredDetailFlag;
   const meanReversionDetail: StrategyDetailSummary = {
     ...klineDetailWithoutFlag,
     id: meanReversionId,

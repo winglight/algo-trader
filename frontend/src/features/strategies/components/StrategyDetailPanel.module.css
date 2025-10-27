@@ -821,6 +821,78 @@
   color: #f87171;
 }
 
+/* Order execution list */
+.orderExecutionList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orderExecutionItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  gap: 12px;
+}
+
+.orderSide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.18);
+  color: rgba(71, 85, 105, 0.92);
+}
+
+.orderBuy {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+}
+
+.orderSell {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+.orderSymbol {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
+
+.orderQuantity {
+  width: 84px;
+  text-align: right;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
+
+.orderStatus {
+  min-width: 100px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.orderTimestamp {
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
 .signalEventTimestamp {
   font-size: 0.8rem;
   color: var(--color-text-tertiary);
@@ -922,6 +994,49 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+/* Risk tab responsive two-column layout */
+.riskSection {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.riskForm {
+  min-width: 0;
+}
+
+.riskLogsPanel {
+  min-width: 0;
+  border-left: 1px solid rgba(148, 163, 184, 0.18);
+  padding-left: 16px;
+}
+
+.riskLogsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.riskLogsControls {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .riskSection {
+    grid-template-columns: 1fr;
+  }
+  .riskLogsPanel {
+    border-left: none;
+    padding-left: 0;
+    border-top: 1px solid rgba(148, 163, 184, 0.18);
+    padding-top: 12px;
+  }
 }
 
 .formRow {

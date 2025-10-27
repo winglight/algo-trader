@@ -514,6 +514,44 @@ if (executionPhase) {
   const executionLog = executionPhase.logs[0];
   assert(executionLog?.details.length === 1, '执行阶段日志详情应被展开');
   assertEqual(executionLog?.tone, 'warning', '执行阶段日志语气应映射为 warning');
+  assert(executionPhase.orderExecutions && executionPhase.orderExecutions.length === 1, '执行阶段应包含订单执行列表');
+  const firstOrder = executionPhase.orderExecutions?.[0];
+  assertEqual(firstOrder?.id, 'exec-1', '订单执行应包含日志 ID 作为标识');
+  assert(firstOrder?.timestamp?.includes('2024') ?? false, '订单执行项应包含可读时间戳');
+  assertEqual(firstOrder?.side, null, '当无方向时应返回 null');
+  assertEqual(firstOrder?.symbol, null, '当无标的时应返回 null');
+  assertEqual(firstOrder?.quantity, null, '当无数量时应返回 null');
+  assertEqual(firstOrder?.status, null, '当无状态时应返回 null');
+}
+
+// 验证嵌套详情的字符串化与订单提取
+const nestedDetail = JSON.parse(JSON.stringify(klineRuntimeDetail)) as StrategyRuntimeDetail;
+const snapshotIndexable = nestedDetail.snapshot as unknown as Record<string, unknown>;
+const workflow = snapshotIndexable['workflow'];
+if (workflow && typeof workflow === 'object') {
+  const orderExecution = (workflow as Record<string, unknown>)['order_execution'];
+  if (orderExecution && typeof orderExecution === 'object') {
+    const logEntries = (orderExecution as Record<string, unknown>)['log_entries'];
+    if (Array.isArray(logEntries)) {
+      logEntries.push({
+        id: 'exec-2',
+        level: 'info',
+        timestamp: '2024-05-01T00:03:00Z',
+        message: 'Complex details',
+        details: { context: { router: 'alpha' }, legs: ['BTCUSDT', 'ETHUSDT'], attempts: 2 }
+      });
+    }
+  }
+}
+const nestedMetrics = buildKlineRuntimeMetrics(nestedDetail);
+const nestedExecPhase = nestedMetrics.phases.find((p) => p.key === 'order_execution');
+assert(nestedExecPhase, '包含嵌套详情时执行阶段仍应存在');
+const complexLog = nestedExecPhase?.logs.find((l) => l.id === 'exec-2');
+assert(complexLog, '复杂详情日志应被映射');
+if (complexLog) {
+  const values = complexLog.details.map((d) => String(d.value)).join(' | ');
+  assert(values.includes('BTCUSDT') && values.includes('ETHUSDT'), '数组应被字符串化为可读形式');
+  assert(values.includes('router') && values.includes('alpha'), '对象应被字符串化并保留键值');
 }
 
 const emptyKlineMetrics = buildKlineRuntimeMetrics(null);
