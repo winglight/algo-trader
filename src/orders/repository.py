@@ -194,6 +194,50 @@ class OrderRepository(BaseRepository):
         rows = await self.fetch_all(sql, active_statuses)
         return [OrderRecord.from_row(row) for row in rows]
 
+    async def list_orders_missing_trade_metrics(
+        self, *, tolerance: float = 1e-9
+    ) -> list[OrderRecord]:
+        available = await self._get_available_columns()
+        if "filled_quantity" not in available:
+            return []
+
+        metric_columns = [
+            column for column in ("commission", "realized_pnl", "unrealized_pnl") if column in available
+        ]
+        if not metric_columns:
+            return []
+
+        abs_tolerance = abs(float(tolerance))
+        metric_clauses: list[str] = []
+        params: list[Any] = []
+        for column in metric_columns:
+            metric_clauses.append(f"({column} IS NULL OR ABS({column}) <= ?)")
+            params.append(abs_tolerance)
+
+        conditions = ["filled_quantity IS NOT NULL", "filled_quantity > 0"]
+        if "is_deleted" in available:
+            conditions.append("is_deleted = 0")
+        if metric_clauses:
+            conditions.append("(" + " OR ".join(metric_clauses) + ")")
+
+        where_sql = " AND ".join(conditions)
+        order_by: list[str] = []
+        if "executed_at" in available:
+            order_by.append("executed_at ASC")
+        if "created_at" in available:
+            order_by.append("created_at ASC")
+        if "id" in available:
+            order_by.append("id ASC")
+
+        sql = "SELECT * FROM orders"
+        if where_sql:
+            sql += f" WHERE {where_sql}"
+        if order_by:
+            sql += " ORDER BY " + ", ".join(order_by)
+
+        rows = await self.fetch_all(sql, params)
+        return [OrderRecord.from_row(row) for row in rows]
+
     async def _build_filters(self, query: OrderQuery) -> tuple[str, list[Any]]:
         conditions: list[str] = []
         params: list[Any] = []

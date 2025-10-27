@@ -411,6 +411,23 @@ class OrderExecutionService:
         client = await self._ensure_ib_client()
         updates: list[TradeUpdate] = []
 
+        missing_metrics = await self._repository.list_orders_missing_trade_metrics()
+        buffer = timedelta(minutes=5)
+        backfill_filters: dict[str | None, datetime] = {}
+        for record in missing_metrics:
+            timestamp = record.executed_at or record.created_at
+            if timestamp is None:
+                continue
+            if timestamp.tzinfo is None:
+                normalized = timestamp.replace(tzinfo=timezone.utc)
+            else:
+                normalized = timestamp.astimezone(timezone.utc)
+            candidate = normalized - buffer
+            account_key = (record.account or "").strip() or None
+            existing = backfill_filters.get(account_key)
+            if existing is None or candidate < existing:
+                backfill_filters[account_key] = candidate
+
         poll_open = getattr(client, "request_open_orders", None)
         if callable(poll_open):
             try:
@@ -420,10 +437,33 @@ class OrderExecutionService:
 
         poll_exec = getattr(client, "request_executions", None)
         if callable(poll_exec):
-            try:
-                updates.extend(await poll_exec())
-            except Exception:  # pragma: no cover - network failure
-                LOGGER.exception("Failed to poll executions from IB")
+            if backfill_filters:
+                client_settings = getattr(client, "_settings", None)
+                original_account = getattr(client_settings, "account", None)
+                for account, since_time in sorted(
+                    backfill_filters.items(), key=lambda item: ((item[0] or ""), item[1])
+                ):
+                    target_account = account or original_account
+                    try:
+                        if (
+                            client_settings is not None
+                            and getattr(client_settings, "account", None) != target_account
+                        ):
+                            client_settings.account = target_account  # type: ignore[attr-defined]
+                        updates.extend(await poll_exec(since=since_time))
+                    except Exception:  # pragma: no cover - network failure
+                        LOGGER.exception("Failed to poll executions from IB")
+                    finally:
+                        if (
+                            client_settings is not None
+                            and getattr(client_settings, "account", None) != original_account
+                        ):
+                            client_settings.account = original_account  # type: ignore[attr-defined]
+            else:
+                try:
+                    updates.extend(await poll_exec())
+                except Exception:  # pragma: no cover - network failure
+                    LOGGER.exception("Failed to poll executions from IB")
 
         processed: dict[int, OrderRecord] = {}
         for update in updates:
@@ -439,6 +479,7 @@ class OrderExecutionService:
         if not processed:
             return []
 
+        await self._flush_order_updates()
         return [processed[order_id] for order_id in sorted(processed)]
 
     async def handle_trade_update(

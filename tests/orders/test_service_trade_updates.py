@@ -242,6 +242,90 @@ async def test_commission_report_update_applies_pnl_and_commission(
     await engine.dispose()
 
 
+async def test_sync_with_broker_backfills_missing_commission(orders_settings_factory):
+    engine, repository = await _create_repository()
+    settings = orders_settings_factory()
+
+    executed_at = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
+    order = OrderRecord(
+        symbol="AAPL",
+        action=OrderSide.BUY.value,
+        side=OrderSide.BUY,
+        quantity=10.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.FILLED,
+        executed_at=executed_at,
+        filled_quantity=10.0,
+        remaining_quantity=0.0,
+        commission=0.0,
+        realized_pnl=0.0,
+        unrealized_pnl=0.0,
+        account="DU777",
+        ib_order_id="7001",
+        client_order_id="client-7001",
+    )
+    stored = await repository.create(order)
+    assert stored.id is not None
+
+    trade_update = TradeUpdate(
+        ib_order_id=stored.ib_order_id,
+        status="Filled",
+        filled=10.0,
+        remaining=0.0,
+        commission=3.25,
+        realized_pnl=5.75,
+        event_time=datetime.now(timezone.utc),
+        client_order_id=stored.client_order_id,
+    )
+
+    class BackfillIBClient:
+        def __init__(self, update: TradeUpdate) -> None:
+            self.update = update
+            self.since_args: list[datetime | str | None] = []
+            self.trade_update_handler = None
+
+        def set_trade_update_handler(self, handler):
+            self.trade_update_handler = handler
+
+        async def request_open_orders(self):
+            return []
+
+        async def request_executions(self, since=None):
+            self.since_args.append(since)
+            return [self.update]
+
+        async def disconnect(self):  # pragma: no cover - cleanup helper
+            return None
+
+    ib_client = BackfillIBClient(trade_update)
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=None,
+        flush_interval=0.05,
+    )
+
+    updates = await service.sync_with_broker()
+
+    assert ib_client.since_args
+    since_arg = ib_client.since_args[0]
+    assert isinstance(since_arg, datetime)
+    assert since_arg.tzinfo is timezone.utc
+    expected_since = executed_at - timedelta(minutes=5)
+    assert since_arg == expected_since
+
+    assert updates
+    await service._flush_order_updates()
+    refreshed = await repository.get_by_id(stored.id)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(3.25)
+    assert refreshed.realized_pnl == pytest.approx(5.75)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_commission_report_zero_does_not_override_existing_value(
     orders_settings_factory,
 ):
