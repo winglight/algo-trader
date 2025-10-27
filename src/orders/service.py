@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping
 from uuid import uuid4
@@ -92,6 +92,16 @@ class BulkCancelResult:
     failed: list[tuple[int, str]]
 
 
+@dataclass(slots=True)
+class _BufferedOrderUpdate:
+    """Represent a pending order update awaiting background flush."""
+
+    order: OrderRecord | None
+    updates: dict[str, Any]
+    event_time: datetime
+    trade_update: TradeUpdate
+
+
 class OrderExecutionService:
     """Coordinate order submissions, persistence, and event notifications."""
 
@@ -102,6 +112,7 @@ class OrderExecutionService:
         *,
         ib_client_factory: Callable[[], IBAsyncClient] | None = None,
         publisher: PubSubChannel | None = None,
+        flush_interval: float = 2.5,
     ) -> None:
         self._repository = repository
         self._settings = settings
@@ -111,6 +122,12 @@ class OrderExecutionService:
         self._ib_lock = asyncio.Lock()
         self._pending_updates: dict[str, list[TradeUpdate]] = {}
         self._pending_updates_lock = asyncio.Lock()
+        self._pending_order_updates: dict[int, list[_BufferedOrderUpdate]] = {}
+        self._pending_order_updates_lock = asyncio.Lock()
+        self._buffered_order_state: dict[int, OrderRecord] = {}
+        self._flush_interval = max(float(flush_interval), 0.05)
+        self._flush_event = asyncio.Event()
+        self._flush_task: asyncio.Task[None] | None = None
         self._last_trade_event: dict[int, datetime] = {}
 
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
@@ -171,9 +188,20 @@ class OrderExecutionService:
         """Prepare the service for handling requests."""
 
         await self._ensure_ib_client()
+        self._ensure_flush_task()
 
     async def shutdown(self) -> None:
         """Release resources held by the service."""
+
+        task = self._flush_task
+        self._flush_task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        await self._flush_order_updates()
 
         client = self._ib_client
         self._ib_client = None
@@ -437,6 +465,11 @@ class OrderExecutionService:
             )
             return None
 
+        if order.id is not None:
+            buffered = self._buffered_order_state.get(order.id)
+            if buffered is not None:
+                order = self._snapshot_order(buffered)
+
         return await self._apply_trade_update(order, update)
 
     async def _create_pending_record(
@@ -685,6 +718,11 @@ class OrderExecutionService:
         ]
         updated = await self._replay_cached_updates(updated, identifiers)
 
+        if updated.id is not None:
+            buffered = self._buffered_order_state.get(updated.id)
+            if buffered is not None:
+                updated = self._snapshot_order(buffered)
+
         return updated
 
     @staticmethod
@@ -898,6 +936,182 @@ class OrderExecutionService:
             seen.add(marker)
             unique.append(item)
         return unique
+
+    def _ensure_flush_task(self) -> None:
+        task = self._flush_task
+        if task is not None and not task.done():
+            return
+        self._flush_task = asyncio.create_task(
+            self._flush_order_updates_loop(),
+            name="orders.service.flush-order-updates",
+        )
+
+    async def _flush_order_updates_loop(self) -> None:
+        try:
+            while True:
+                try:
+                    await asyncio.wait_for(
+                        self._flush_event.wait(),
+                        timeout=self._flush_interval,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                self._flush_event.clear()
+                await self._flush_order_updates()
+        except asyncio.CancelledError:
+            self._flush_event.clear()
+            await self._flush_order_updates()
+            raise
+
+    async def _buffer_order_update(
+        self,
+        order: OrderRecord,
+        updates: dict[str, Any],
+        event_time: datetime,
+        update: TradeUpdate,
+    ) -> None:
+        if order.id is None:
+            raise OrderNotFoundError("order is missing a primary key identifier")
+        if not updates:
+            return
+        async with self._pending_order_updates_lock:
+            bucket = self._pending_order_updates.setdefault(order.id, [])
+            base_snapshot = self._snapshot_order(order) if not bucket else None
+            entry = _BufferedOrderUpdate(
+                order=base_snapshot,
+                updates=dict(updates),
+                event_time=event_time,
+                trade_update=update,
+            )
+            bucket.append(entry)
+        self._flush_event.set()
+        self._ensure_flush_task()
+
+    def _snapshot_order(self, order: OrderRecord) -> OrderRecord:
+        copier = getattr(order, "model_copy", None)
+        if callable(copier):
+            return copier()
+        return replace(order)
+
+    def _copy_order_with_updates(
+        self, order: OrderRecord, updates: Mapping[str, Any]
+    ) -> OrderRecord:
+        copier = getattr(order, "model_copy", None)
+        payload = dict(updates)
+        if callable(copier):
+            return copier(update=payload)
+        try:
+            return replace(order, **payload)
+        except TypeError:
+            clone = replace(order)
+            for key, value in payload.items():
+                setattr(clone, key, value)
+            return clone
+
+    def _merge_buffered_updates(
+        self, current: dict[str, Any], incoming: Mapping[str, Any]
+    ) -> None:
+        zero_allowed = {
+            "filled_quantity",
+            "remaining_quantity",
+            "status",
+            "executed_at",
+            "avg_fill_price",
+            "fill_price",
+        }
+        tolerance = 1e-9
+        for key, value in incoming.items():
+            existing = current.get(key)
+            if value is None:
+                if existing is None:
+                    current[key] = None
+                continue
+            if (
+                key not in zero_allowed
+                and isinstance(value, (int, float))
+                and existing is not None
+            ):
+                try:
+                    candidate_float = float(value)
+                    existing_float = float(existing)
+                except (TypeError, ValueError):
+                    candidate_float = None
+                    existing_float = None
+                if (
+                    candidate_float is not None
+                    and existing_float is not None
+                    and abs(existing_float) > tolerance
+                    and abs(candidate_float) <= tolerance
+                ):
+                    continue
+            current[key] = value
+
+    async def _flush_order_updates(self) -> None:
+        self._flush_event.clear()
+        async with self._pending_order_updates_lock:
+            pending = self._pending_order_updates
+            if not pending:
+                return
+            self._pending_order_updates = {}
+
+        for order_id, buffered in pending.items():
+            if not buffered:
+                continue
+            base_order = next((item.order for item in buffered if item.order is not None), None)
+            if base_order is None:
+                base_order = await self._repository.get_by_id(order_id)
+                if base_order is None:
+                    continue
+
+            merged: dict[str, Any] = {}
+            latest_event_time = buffered[0].event_time
+            latest_update = buffered[0].trade_update
+            for item in buffered:
+                if item.event_time >= latest_event_time:
+                    latest_event_time = item.event_time
+                    latest_update = item.trade_update
+                self._merge_buffered_updates(merged, item.updates)
+
+            if not merged:
+                continue
+
+            previous_filled = base_order.filled_quantity or 0.0
+            status_before = base_order.status
+            try:
+                updated = await self._repository.update_fields(order_id, merged)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to flush buffered trade updates for order %s", order_id
+                )
+                continue
+            if updated is None:
+                LOGGER.error(
+                    "Failed to update order %s during buffered flush; repository returned None",
+                    order_id,
+                )
+                continue
+
+            self._buffered_order_state.pop(order_id, None)
+
+            status_after = updated.status
+            status_changed = status_after != status_before
+
+            await self._maybe_publish_status(
+                updated,
+                latest_event_time,
+                status_changed,
+                latest_update,
+            )
+
+            current_filled = updated.filled_quantity or 0.0
+            fill_delta = max(current_filled - previous_filled, 0.0)
+            if fill_delta > 0:
+                await self._maybe_publish_fill(
+                    updated,
+                    latest_event_time,
+                    fill_delta,
+                    latest_update,
+                )
 
     async def _apply_trade_update(
         self, order: OrderRecord, update: TradeUpdate
@@ -1159,23 +1373,12 @@ class OrderExecutionService:
         if not updates:
             return order
 
-        if order.id is None:
-            raise OrderNotFoundError("order is missing a primary key identifier")
+        await self._buffer_order_update(order, updates, event_time, update)
 
-        previous_filled = order.filled_quantity or 0.0
-
-        updated = await self._repository.update_fields(order.id, updates)
-        if updated is None:
-            raise OrderNotFoundError("failed to update order record for trade event")
-
-        await self._maybe_publish_status(updated, event_time, status_changed, update)
-
-        current_filled = updated.filled_quantity or 0.0
-        fill_delta = max(current_filled - previous_filled, 0.0)
-        if fill_delta > 0:
-            await self._maybe_publish_fill(updated, event_time, fill_delta, update)
-
-        return updated
+        predicted = self._copy_order_with_updates(order, updates)
+        if order.id is not None:
+            self._buffered_order_state[order.id] = predicted
+        return predicted
 
     def _normalise_identifier(self, identifier: str | int | None) -> str | None:
         if identifier is None:
