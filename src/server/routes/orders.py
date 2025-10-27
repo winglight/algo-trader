@@ -149,7 +149,15 @@ def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
         normalized["sec_type"] = sec_type
     if sec_type == "FUT":
         symbol_key = symbol or str(normalized.get("symbol", "")).strip().upper()
-        if exchange_value in {None, "", "GLOBEX", "SMART"} and symbol_key in _INDEX_FUTURE_SYMBOLS:
+        base_symbol = next(
+            (
+                future_symbol
+                for future_symbol in sorted(_INDEX_FUTURE_SYMBOLS, key=len, reverse=True)
+                if symbol_key.startswith(future_symbol)
+            ),
+            None,
+        )
+        if exchange_value in {None, "", "GLOBEX", "SMART"} and base_symbol is not None:
             exchange_value = "CME"
     if exchange_value:
         normalized["exchange"] = exchange_value
