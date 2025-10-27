@@ -242,6 +242,129 @@ async def test_commission_report_update_applies_pnl_and_commission(
     await engine.dispose()
 
 
+async def test_fill_level_commission_reports_accumulate_totals(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="CL",
+        side=OrderSide.BUY,
+        quantity=2,
+        order_type=OrderType.MARKET,
+        client_order_id="commission-accumulate",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-commission-accumulate",
+        sec_type="FUT",
+        exchange="NYMEX",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=8888,
+        status="Submitted",
+        filled=0.0,
+        remaining=2.0,
+        avg_fill_price=None,
+        contract={"exchange": "NYMEX"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="NYMEX",
+        tif="DAY",
+    )
+
+    assert final_order.ib_order_id == "8888"
+
+    first_update = TradeUpdate(
+        ib_order_id=8888,
+        commission=1.25,
+        realized_pnl=3.5,
+        unrealized_pnl=0.4,
+        event_time=now,
+        client_order_id="commission-accumulate",
+        message={
+            "source": "commissionReportEvent",
+            "fill": {
+                "commissionReport": {
+                    "commission": 1.25,
+                    "realizedPNL": 3.5,
+                    "unrealizedPNL": 0.4,
+                }
+            },
+        },
+    )
+
+    after_first = await service.handle_trade_update(first_update)
+    assert after_first is not None
+    assert after_first.commission == pytest.approx(1.25)
+    assert after_first.realized_pnl == pytest.approx(3.5)
+    assert after_first.unrealized_pnl == pytest.approx(0.4)
+    assert after_first.pnl == pytest.approx(3.9)
+
+    second_update = TradeUpdate(
+        ib_order_id=8888,
+        commission=0.75,
+        realized_pnl=1.1,
+        unrealized_pnl=-0.1,
+        event_time=now + timedelta(milliseconds=5),
+        client_order_id="commission-accumulate",
+        message={
+            "source": "commissionReportEvent",
+            "fill": {
+                "commissionReport": {
+                    "commission": 0.75,
+                    "realizedPNL": 1.1,
+                    "unrealizedPNL": -0.1,
+                }
+            },
+        },
+    )
+
+    after_second = await service.handle_trade_update(second_update)
+    assert after_second is not None
+
+    await service._flush_order_updates()
+
+    expected_commission = 2.0
+    expected_realized = 4.6
+    expected_unrealized = 0.3
+    expected_total = expected_realized + expected_unrealized
+
+    assert after_second.commission == pytest.approx(expected_commission)
+    assert after_second.realized_pnl == pytest.approx(expected_realized)
+    assert after_second.unrealized_pnl == pytest.approx(expected_unrealized)
+    assert after_second.pnl == pytest.approx(expected_total)
+
+    stored = await repository.get_by_id(after_second.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(expected_commission)
+    assert stored.realized_pnl == pytest.approx(expected_realized)
+    assert stored.unrealized_pnl == pytest.approx(expected_unrealized)
+    assert stored.pnl == pytest.approx(expected_total)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_sync_with_broker_backfills_missing_commission(orders_settings_factory):
     engine, repository = await _create_repository()
     settings = orders_settings_factory()
