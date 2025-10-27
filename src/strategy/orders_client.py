@@ -510,13 +510,22 @@ class StrategyOrderExecutor:
         order: Mapping[str, Any],
     ) -> None:
         message = reason or "Order blocked by risk manager"
+        identifier = _strategy_identifier(strategy)
+        normalized_strategy_id = (
+            normalize_strategy_identifier(identifier) or str(identifier)
+        )
         strategy.logger.warning(
             message,
             extra={
                 "event": "strategy.order.blocked",
-                "strategy": strategy.name,
-                "order": dict(order),
-                "reason": reason or "risk_blocked",
+                "payload": {
+                    "strategy_id": normalized_strategy_id,
+                    "strategy_name": strategy.name,
+                    "risk_action": "order_block",
+                    "risk_status": "failure",
+                    "reason": reason or "risk_blocked",
+                    "order": dict(order),
+                },
             },
         )
         telemetry = getattr(strategy, "runtime_telemetry", None)
