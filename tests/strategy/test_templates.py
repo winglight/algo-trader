@@ -1,10 +1,18 @@
 import asyncio
+from datetime import datetime, timezone
 
+from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.templates import DomMomentumStrategy, MeanReversionStrategy
 
 
 def test_dom_momentum_strategy_generates_signal():
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
     strategy = DomMomentumStrategy(name="dom-test")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy_id = strategy._telemetry_strategy_id()
+    telemetry.start_session(strategy_id, symbol=strategy.symbol)
 
     async def scenario():
         await strategy.on_market_event(
@@ -32,6 +40,19 @@ def test_dom_momentum_strategy_generates_signal():
     assert order["reason"] == "dom-pressure"
     assert order["metadata"]["sec_type"] == "FUT"
     assert order["metadata"]["symbol"] == "ESM4"
+
+    snapshot = telemetry.snapshot(strategy_id)
+    assert snapshot["summary"]["threshold_hits"] == 1
+    assert snapshot["summary"]["buy_signals"] == 1
+    log_entry = next(
+        (entry for entry in snapshot["logs"] if entry["message"] == "Momentum signal generated"),
+        None,
+    )
+    assert log_entry is not None
+    assert log_entry["details"]["imbalance"] == 250.0
+    assert log_entry["details"]["bid_volume"] == 300.0
+    assert log_entry["details"]["ask_volume"] == 50.0
+    assert log_entry["details"]["symbol"] == "ESM4"
 
 
 def test_mean_reversion_strategy_generates_orders():
