@@ -63,6 +63,7 @@ class DummyIBClient:
         self.cancelled: list[int] = []
         self.fail_next_cancel = False
         self.trade_update_handler = None
+        self.execution_since_args: list = []
 
     async def place_stock_order(self, request):
         self.stock_requests.append(request)
@@ -87,7 +88,8 @@ class DummyIBClient:
     async def request_open_orders(self):
         return []
 
-    async def request_executions(self):
+    async def request_executions(self, since=None):
+        self.execution_since_args.append(since)
         return []
 
 
@@ -103,7 +105,8 @@ class PollingIBClient(DummyIBClient):
         self.polled = True
         return [self.poll_update]
 
-    async def request_executions(self):
+    async def request_executions(self, since=None):
+        self.execution_since_args.append(since)
         return []
 
 
@@ -121,10 +124,11 @@ class AggregatingPollingIBClient(DummyIBClient):
         self.open_polled = True
         return list(self.open_updates)
 
-    async def request_executions(self):
+    async def request_executions(self, since=None):
         if self.executions_polled:
             return []
         self.executions_polled = True
+        self.execution_since_args.append(since)
         return list(self.execution_updates)
 
 
@@ -164,6 +168,7 @@ async def _create_repository() -> tuple[object, OrderRepository]:
                 exchange TEXT,
                 sec_type TEXT,
                 notes TEXT,
+                account TEXT,
                 commission REAL,
                 pnl REAL,
                 realized_pnl REAL,
