@@ -1507,8 +1507,8 @@ class OrderExecutionService:
                         not details_present
                         and existing_magnitude is not None
                         and existing_magnitude > incoming_magnitude + tolerance
-                ):
-                    allow_update = False
+                    ):
+                        allow_update = False
                 if allow_update:
                     if accumulate_metrics and commission_float is not None:
                         base = existing_commission if existing_commission is not None else 0.0
