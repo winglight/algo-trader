@@ -1086,10 +1086,15 @@ def create_app(
             )
             backfill_queue = TaskQueue(queue_settings)
             queue_map[settings.backfill_queue_name] = backfill_queue
-    backfill_manager = resources.backfill_manager or BackfillManager(
-        backfill_queue,
-        catalog=catalog,
-    )
+    if resources.backfill_manager is None:
+        backfill_manager = BackfillManager(
+            backfill_queue,
+            catalog=catalog,
+            websocket_hub=hub,
+        )
+    else:
+        backfill_manager = resources.backfill_manager
+        backfill_manager.set_websocket_hub(hub)
     app.state.backfill_manager = backfill_manager
     resources.backfill_manager = backfill_manager
 
