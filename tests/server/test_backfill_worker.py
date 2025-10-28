@@ -49,6 +49,16 @@ class _StubMarketDataClient:
         )
 
 
+class _FailingStorage:
+    def __init__(self, error: RuntimeError) -> None:
+        self._error = error
+        self.calls = 0
+
+    async def cache_bars(self, *args, **kwargs):
+        self.calls += 1
+        raise self._error
+
+
 @pytest.mark.anyio()
 async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend) -> None:
     if anyio_backend != "asyncio":
@@ -93,3 +103,54 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend)
     assert files, "backfill worker did not persist parquet output"
     stored_job = await manager.get_job(job.id)
     assert stored_job.metadata["record_count"] == 3
+
+
+@pytest.mark.anyio()
+async def test_backfill_worker_marks_job_failed_on_runtime_error(tmp_path, anyio_backend) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Backfill worker requires the asyncio backend")
+
+    catalog = MarketDataCatalog(base_path=tmp_path)
+    queue = TaskQueue(QueueSettings(name="backfill-failure-test"))
+    manager = BackfillManager(queue, catalog=catalog)
+    client = _StubMarketDataClient()
+    storage_error = RuntimeError("storage misconfigured for test")
+    storage = _FailingStorage(storage_error)
+    worker = MarketDataBackfillWorker(
+        manager,
+        queue,
+        catalog,
+        market_data_client=client,
+        storage=storage,
+    )
+
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=2)
+    job = await manager.enqueue_backfill(
+        symbol="ES",
+        data_type="bar_1m",
+        start=start,
+        end=end,
+    )
+
+    await worker.start()
+    try:
+        with anyio.fail_after(5):
+            while True:
+                stored_job = await manager.get_job(job.id)
+                if stored_job.status == "failed":
+                    break
+                await anyio.sleep(0.05)
+    finally:
+        await worker.stop()
+
+    stored_job = await manager.get_job(job.id)
+    assert stored_job.status == "failed"
+    assert stored_job.error == str(storage_error)
+    assert any(str(storage_error) in entry for entry in stored_job.logs)
+    assert stored_job.logs.count("Backfill worker dequeued job") == 1
+    assert stored_job.attempts == 1
+    assert storage.calls == 1
+    assert queue.size() == 0
+    assert queue.inflight() == 0
+    assert not queue.dead_letters
