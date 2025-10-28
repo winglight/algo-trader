@@ -86,6 +86,8 @@ def _default_content() -> str:
             if account_settings.market_data_ticker_throttle_seconds is None
             else account_settings.market_data_ticker_throttle_seconds
         ),
+        "ACCOUNT_SERVICE_DISCOVERY_ENABLED": account_settings.service_discovery_enabled,
+        "ACCOUNT_SERVICE_DISCOVERY_KEY": account_settings.service_discovery_registry_key,
     }
 
     for key, value in computed_values.items():

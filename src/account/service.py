@@ -419,6 +419,9 @@ class AccountDataService:
                     continue
                 channel_map[str(key)] = text
         self._market_data_channels = channel_map
+        ticker_channel = channel_map.get("ticker")
+        if ticker_channel:
+            self._ticker_channel_prefix = ticker_channel
 
         if helper is None or self._market_data_owner_id is None:
             self._market_data_subscriptions.clear()
