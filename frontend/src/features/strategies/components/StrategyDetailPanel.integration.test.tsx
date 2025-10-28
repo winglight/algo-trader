@@ -4,7 +4,8 @@ import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { JSDOM } from 'jsdom';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
-import StrategyDetailPanel from './StrategyDetailPanel';
+import StrategyDetailPanel, { RiskLogList } from './StrategyDetailPanel';
+import type { RiskLogView } from './StrategyDetailPanel';
 import strategiesReducer, {
   setStrategies,
   setStrategyMetrics,
@@ -1628,4 +1629,88 @@ const dependenciesFactory = () => {
   assertKlineRuntimeMarkup(normalizedMeanReversionMarkup, '均值回归模板视图');
 
   console.log('Strategy detail panel realtime UI test passed');
+})();
+
+(() => {
+  const noop = () => undefined;
+  const logs: RiskLogView[] = [
+    {
+      timestamp: '2024-06-12T12:00:00Z',
+      level: 'warning',
+      status: 'breach',
+      action: 'position_limit',
+      summary: '持仓风险警报',
+      message: 'Position limit breached',
+      checks: [
+        {
+          id: 'position-limit',
+          label: '最大持仓',
+          status: 'fail',
+          reason: '持仓数量 12 超出阈值 10',
+          currentValue: '12',
+          threshold: '10'
+        }
+      ],
+      details: []
+    },
+    {
+      timestamp: '2024-06-12T11:58:00Z',
+      level: 'info',
+      status: 'ok',
+      action: 'daily_check',
+      summary: '所有风险检查通过',
+      message: 'All checks passed',
+      checks: [
+        {
+          id: 'drawdown',
+          label: '最大回撤',
+          status: 'pass',
+          reason: '当前回撤 2% 低于阈值 5%',
+          currentValue: '2%',
+          threshold: '5%'
+        },
+        {
+          id: 'volatility',
+          label: '波动率',
+          status: 'warning',
+          reason: null,
+          currentValue: '18%',
+          threshold: '20%'
+        }
+      ],
+      details: [{ key: 'source', value: 'automated' }]
+    },
+    {
+      timestamp: '2024-06-12T11:50:00Z',
+      level: 'info',
+      status: null,
+      action: null,
+      summary: null,
+      message: 'Legacy log entry without checks',
+      checks: [],
+      details: []
+    }
+  ];
+
+  const markup = renderToString(
+    <RiskLogList logs={logs} status="succeeded" error={undefined} onRefresh={noop} disabled={false} />
+  );
+
+  assert(markup.includes('持仓风险警报'), 'Risk log list should render the primary summary text');
+  assert(markup.includes('最大持仓'), 'Risk log list should display check labels');
+  assert(markup.includes('失败'), 'Risk log list should surface failing status text');
+  assert(markup.includes('通过'), 'Risk log list should surface passing status text');
+  assert(markup.includes('警告'), 'Risk log list should surface warning status text');
+  assert(
+    markup.includes('持仓数量 12 超出阈值 10'),
+    'Risk log list should show the detailed failure reason'
+  );
+  assert(markup.includes('12'), 'Risk log list should render the current value for each check');
+  assert(markup.includes('10'), 'Risk log list should render the threshold value for each check');
+  assert(markup.includes('暂无说明'), 'Risk log list should provide a fallback reason when missing');
+  assert(
+    markup.includes('Legacy log entry without checks'),
+    'Risk log list should fall back to the raw message when summary data is unavailable'
+  );
+  console.log('Strategy risk log list rendering test passed');
 })();
