@@ -87,6 +87,8 @@ class _StrategyState:
     last_update: datetime | None = None
     stop_task: asyncio.Task[None] | None = None
     loss_stop_requested: bool = False
+    loss_breach_started_at: datetime | None = None
+    last_unrealized_pnl: float = 0.0
 
     def cancel_stop(self) -> None:
         task = self.stop_task
@@ -171,6 +173,7 @@ class StrategyRiskManager:
             return StrategyRiskDecision(permitted=True)
 
         violations: list[StrategyViolation] = []
+        state = self._state.get(key)
 
         quantity = max(float(request.quantity), 0.0)
         if quantity <= 0.0:
@@ -225,16 +228,32 @@ class StrategyRiskManager:
             unrealized = request.unrealized_pnl or 0.0
             total_pnl = realized + unrealized
             if total_pnl <= -abs(max_loss) - 1e-9:
+                block_new_exposure = True
+                remaining = 0.0
+                if config.stop_timeout is not None and config.stop_timeout > 0:
+                    started_at = state.loss_breach_started_at if state else None
+                    if started_at is None:
+                        block_new_exposure = False
+                        remaining = config.stop_timeout
+                    else:
+                        now = datetime.now(timezone.utc)
+                        elapsed = (now - started_at).total_seconds()
+                        remaining = max(config.stop_timeout - elapsed, 0.0)
+                        if remaining > 0.0:
+                            block_new_exposure = False
+
                 current_abs = abs(request.current_position)
                 projected_abs = abs(projected)
-                if projected_abs > current_abs + 1e-9:
+                if block_new_exposure and projected_abs > current_abs + 1e-9:
+                    message = (
+                        f"Total PnL {total_pnl:.2f} breaches daily loss limit "
+                        f"-{abs(max_loss):.2f} (unrealized {unrealized:.2f}, "
+                        f"loss_timer_remaining {remaining:.2f}s)"
+                    )
                     violations.append(
                         StrategyViolation(
                             code="max_daily_loss",
-                            message=(
-                                f"Total PnL {total_pnl:.2f} breaches daily loss limit "
-                                f"-{abs(max_loss):.2f}"
-                            ),
+                            message=message,
                         )
                     )
         permitted = not violations
@@ -267,62 +286,124 @@ class StrategyRiskManager:
             if unrealized_pnl is not None:
                 state.unrealized_pnl = float(unrealized_pnl)
             state.last_update = datetime.now(timezone.utc)
+            state.last_unrealized_pnl = state.unrealized_pnl
 
             if abs(state.net_position) < 1e-9:
                 state.cancel_stop()
                 state.loss_stop_requested = False
+                state.loss_breach_started_at = None
                 return None
 
             max_loss = config.max_daily_loss
             if max_loss is not None:
                 total_pnl = state.realized_pnl + state.unrealized_pnl
-                if (
-                    total_pnl <= -abs(max_loss) - 1e-9
-                    and not state.loss_stop_requested
-                    and state.symbol is not None
-                ):
-                    state.loss_stop_requested = True
-                    handler = self._stop_handler
-                    if handler is not None:
-                        trigger = (handler, key, state.symbol, "loss_breach")
+                if total_pnl <= -abs(max_loss) - 1e-9:
+                    now = datetime.now(timezone.utc)
+                    if state.loss_breach_started_at is None:
+                        state.loss_breach_started_at = now
 
-            state.cancel_stop()
-            if config.stop_timeout is not None and config.stop_timeout > 0:
-                loop = asyncio.get_running_loop()
-                state.stop_task = loop.create_task(
-                    self._issue_scheduled_stop(key, config, state.symbol)
-                )
+                    if config.stop_timeout is not None and config.stop_timeout > 0:
+                        handler = self._stop_handler
+                        if (
+                            handler is not None
+                            and not state.loss_stop_requested
+                            and state.symbol is not None
+                        ):
+                            elapsed = (
+                                now - state.loss_breach_started_at
+                            ).total_seconds()
+                            delay = max(config.stop_timeout - elapsed, 0.0)
+                            if state.stop_task is None or state.stop_task.done():
+                                loop = asyncio.get_running_loop()
+                                state.stop_task = loop.create_task(
+                                    self._issue_loss_stop(
+                                        key,
+                                        config,
+                                        state.symbol,
+                                        state.loss_breach_started_at,
+                                        delay,
+                                    )
+                                )
+                    else:
+                        if (
+                            state.symbol is not None
+                            and not state.loss_stop_requested
+                        ):
+                            handler = self._stop_handler
+                            state.loss_stop_requested = True
+                            if handler is not None:
+                                trigger = (handler, key, state.symbol, "loss_breach")
+                else:
+                    state.cancel_stop()
+                    state.loss_stop_requested = False
+                    state.loss_breach_started_at = None
+            else:
+                state.cancel_stop()
+                state.loss_stop_requested = False
+                state.loss_breach_started_at = None
 
         if trigger is not None:
             handler, strategy_key, stop_symbol, reason = trigger
-            try:
-                await handler.trigger_stop(strategy_key, stop_symbol, reason)
-            except Exception:  # pragma: no cover - defensive
-                _LOGGER.exception(
-                    "Stop handler failed for strategy %s (%s)", strategy_key, reason
-                )
+            await self._trigger_stop_safely(handler, strategy_key, stop_symbol, reason)
 
-    async def _issue_scheduled_stop(
+    async def _trigger_stop_safely(
+        self,
+        handler: StopHandler,
+        strategy_id: StrategyIdentifier,
+        symbol: str,
+        reason: str,
+    ) -> None:
+        try:
+            await handler.trigger_stop(strategy_id, symbol, reason)
+        except Exception:  # pragma: no cover - defensive
+            _LOGGER.exception(
+                "Stop handler failed for strategy %s (%s)", strategy_id, reason
+            )
+
+    async def _issue_loss_stop(
         self,
         strategy_id: StrategyIdentifier,
         config: StrategyRiskConfig,
-        symbol: str | None,
+        symbol: str,
+        started_at: datetime,
+        delay: float,
     ) -> None:
         try:
-            await asyncio.sleep(config.stop_timeout or 0.0)
+            if delay > 0:
+                await asyncio.sleep(delay)
+
             handler = self._stop_handler
-            if handler is None or symbol is None:
+            if handler is None:
                 return None
-            state = self._state.get(strategy_id)
-            if state is None or abs(state.net_position) < 1e-9:
-                return None
-            await handler.trigger_stop(strategy_id, symbol, config.stop_reason)
+
+            trigger = False
+            reason = "loss_breach"
+
+            async with self._lock:
+                state = self._state.get(strategy_id)
+                if (
+                    state is not None
+                    and not state.loss_stop_requested
+                    and state.loss_breach_started_at == started_at
+                    and abs(state.net_position) >= 1e-9
+                    and config.max_daily_loss is not None
+                ):
+                    total_pnl = state.realized_pnl + state.unrealized_pnl
+                    if total_pnl <= -abs(config.max_daily_loss) - 1e-9:
+                        state.loss_stop_requested = True
+                        state.last_unrealized_pnl = state.unrealized_pnl
+                        trigger = True
+                        symbol = state.symbol or symbol
+
+            if trigger and symbol is not None:
+                await self._trigger_stop_safely(handler, strategy_id, symbol, reason)
         except asyncio.CancelledError:  # pragma: no cover - defensive
             raise
         finally:
-            state = self._state.get(strategy_id)
-            if state is not None:
-                state.stop_task = None
+            async with self._lock:
+                state = self._state.get(strategy_id)
+                if state is not None and state.stop_task is asyncio.current_task():
+                    state.stop_task = None
 
     def current_state(
         self, strategy_id: StrategyIdentifier
@@ -342,6 +423,10 @@ class StrategyRiskManager:
             "last_update": state.last_update.isoformat() if state.last_update else None,
             "stop_pending": state.stop_task is not None and not state.stop_task.done(),
             "loss_stop_requested": state.loss_stop_requested,
+            "loss_breach_started_at": state.loss_breach_started_at.isoformat()
+            if state.loss_breach_started_at
+            else None,
+            "last_unrealized_pnl": state.last_unrealized_pnl,
         }
 
     @staticmethod
