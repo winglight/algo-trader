@@ -16,6 +16,7 @@ from src.server.services import (
     parse_managed_services,
 )
 from .discovery import ServiceInstance, build_service_url, normalize_service_url
+from .websocket import MARKET_DATA_BACKFILL_TOPIC_PREFIX
 
 __all__ = [
     "AppSettings",
@@ -215,6 +216,7 @@ class AppSettings:
                     )
         default_market_topics = {"market.ticker", "market.dom", "market.depth", "market.bar"}
         websocket_channels.update(default_market_topics)
+        websocket_channels.add(MARKET_DATA_BACKFILL_TOPIC_PREFIX)
         if self.websocket_channel_prefix:
             prefixed_topics = {
                 f"{self.websocket_channel_prefix}{topic}" for topic in default_market_topics
@@ -223,6 +225,9 @@ class AppSettings:
             for topic in default_market_topics:
                 prefixed = f"{self.websocket_channel_prefix}{topic}"
                 channel_mappings.setdefault(prefixed, channel_mappings.get(topic, topic))
+            websocket_channels.add(
+                f"{self.websocket_channel_prefix}{MARKET_DATA_BACKFILL_TOPIC_PREFIX}"
+            )
         channel_mappings.setdefault("market.ticker", "market.ticker")
         channel_mappings.setdefault("market.dom", "market.dom")
         channel_mappings.setdefault("market.depth", "market.depth")
