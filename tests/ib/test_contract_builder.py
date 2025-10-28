@@ -4,7 +4,11 @@ from datetime import date
 
 import pytest
 
+from ib_async import Future
+
 from src.ib.contract_builder import (
+    ContractParams,
+    IBContractFactory,
     _infer_future_expiry,
     _nearest_vix_expiry,
     _vix_monthly_settlement,
@@ -47,3 +51,25 @@ def test_infer_future_expiry_respects_vix_offset() -> None:
     metadata: dict[str, object] = {"expiry_offset": 2}
     expiry = _infer_future_expiry("VX", metadata, today=date(2024, 3, 21))
     assert expiry == "20240619"
+
+
+def test_vix_future_defaults_to_cfe_exchange() -> None:
+    factory = IBContractFactory()
+    params = ContractParams(symbol="VX", sec_type="FUT")
+
+    result = factory.build(params)
+
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
+    assert getattr(result.contract, "primaryExchange", None) in (None, "")
+
+
+def test_vix_future_smart_exchange_sets_primary_hint() -> None:
+    factory = IBContractFactory()
+    params = ContractParams(symbol="VX", sec_type="FUT", exchange="SMART")
+
+    result = factory.build(params)
+
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
+    assert getattr(result.contract, "primaryExchange", None) == "SMART"
