@@ -168,6 +168,8 @@ get_service_default_env() {
     risk) echo "${project_root}/config/risk_service.env" ;;
     strategy) echo "${project_root}/config/strategy_service.env" ;;
     optimizer) echo "${project_root}/config/optimizer_service.env" ;;
+    ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env" ;;
+    news) echo "${project_root}/config/news_service.env" ;;
     *) return 1 ;;
   esac
 }
@@ -181,6 +183,8 @@ get_service_fallback_env() {
     risk) echo "${project_root}/config/risk_service.env.example" ;;
     strategy) echo "${project_root}/config/strategy_service.env.example" ;;
     optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
+    ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env.example" ;;
+    news) echo "${project_root}/config/news_service.env.example" ;;
     *) return 1 ;;
   esac
 }
