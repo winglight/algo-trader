@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+import asyncio
+
 import pytest
 
 from src.strategies.buy_the_dip import BuyTheDipStrategy
@@ -60,7 +62,7 @@ def make_candles(close: float, length: int = 60) -> list[dict[str, Any]]:
     return base
 
 
-def test_buy_the_dip_triggers_order_when_conditions_met(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_buy_the_dip_triggers_order_when_conditions_met() -> None:
     strategy = BuyTheDipStrategy()
     strategy.cooldown_seconds = 0.0
     strategy.dip_threshold = 0.001
@@ -73,19 +75,17 @@ def test_buy_the_dip_triggers_order_when_conditions_met(monkeypatch: pytest.Monk
             strategy._candles.append(candle)  # type: ignore[attr-defined]
     queue = FakeQueueManager()
     strategy.set_dependencies(queue_manager=queue)
-    monkeypatch.setattr(strategy, "_now", lambda: 1_000_000.0)
-
     latest = candles[-1]
     strategy.on_candle(latest)
+    orders = asyncio.run(strategy.generate_orders())
 
-    assert len(queue.tasks) == 1
-    task = queue.tasks[0]
-    assert task["type"] == "strategy_order"
-    payload = task["payload"]
-    assert payload["action"] == "BUY"
-    assert payload["qty"] == strategy.default_quantity
-    assert payload["meta"]["stop_loss"] < payload["price"]
-    assert payload["meta"]["take_profit"] > payload["price"]
+    assert len(orders) == 1
+    payload = orders[0]
+    assert payload["side"] == "BUY"
+    assert payload["quantity"] == pytest.approx(float(strategy.default_quantity))
+    meta = payload["metadata"]
+    assert meta["stop_loss"] < meta["entry_price"]
+    assert meta["take_profit"] > meta["entry_price"]
 
 
 def test_buy_the_dip_respects_cooldown_and_risk(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,19 +102,38 @@ def test_buy_the_dip_respects_cooldown_and_risk(monkeypatch: pytest.MonkeyPatch)
     queue = FakeQueueManager()
     risk = FakeRiskManager(permitted=False, reason="breaker")
     strategy.set_dependencies(queue_manager=queue, risk_manager=risk)
-    monkeypatch.setattr(strategy, "_now", lambda: 1_000_000.0)
+    clock: Dict[str, float] = {"monotonic": 0.0, "wall": 0.0}
+
+    def monotonic_now() -> float:
+        return clock["monotonic"]
+
+    def wall_clock_now() -> float:
+        return clock["wall"]
+
+    def advance(monotonic: float = 0.0, wall: float = 0.0) -> None:
+        clock["monotonic"] += monotonic
+        clock["wall"] += wall
+
+    monkeypatch.setattr(strategy, "_monotonic_now", monotonic_now)
+    monkeypatch.setattr(strategy, "_wall_clock_now", wall_clock_now)
 
     strategy.on_candle(candles[-1])
-    assert len(queue.tasks) == 0
+    assert asyncio.run(strategy.generate_orders()) == []
     assert risk.calls == 1
 
     risk.permitted = True
     strategy.on_candle(candles[-1])
-    assert len(queue.tasks) == 1
+    first_orders = asyncio.run(strategy.generate_orders())
+    assert len(first_orders) == 1
 
     # Cooldown should block immediate second signal
     strategy.on_candle(candles[-1])
-    assert len(queue.tasks) == 1
+    assert asyncio.run(strategy.generate_orders()) == []
+
+    advance(monotonic=35.0, wall=35.0)
+    strategy.on_candle(candles[-1])
+    follow_up_orders = asyncio.run(strategy.generate_orders())
+    assert len(follow_up_orders) == 1
 
 
 def test_apply_parameter_updates_resubscribes(monkeypatch: pytest.MonkeyPatch) -> None:
