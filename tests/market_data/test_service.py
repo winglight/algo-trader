@@ -22,6 +22,7 @@ from src.market_data import (
 )
 from src.market_data.service import (
     _SubscriptionHandle,
+    _build_contract_qualification_candidates,
     _infer_future_expiry,
     _normalise_index_future_exchange,
     _format_ib_timestamp,
@@ -419,6 +420,25 @@ def test_default_contract_factory_promotes_index_future_symbol(
 )
 def test_normalise_index_future_exchange(symbol: str, exchange: str, expected: str) -> None:
     assert _normalise_index_future_exchange(symbol, exchange) == expected
+
+
+def test_build_contract_qualification_candidates_includes_cfe_for_vix() -> None:
+    contract = Future(
+        symbol="VX",
+        lastTradeDateOrContractMonth="202406",
+        exchange="CME",
+        currency="USD",
+    )
+
+    candidates = _build_contract_qualification_candidates(contract)
+
+    exchanges = {getattr(candidate, "exchange", None) for candidate in candidates}
+    assert "CFE" in exchanges
+    assert any(
+        getattr(candidate, "primaryExchange", None) == "CME"
+        for candidate in candidates
+        if getattr(candidate, "exchange", None) == "CFE"
+    )
 
 
 @pytest.mark.anyio

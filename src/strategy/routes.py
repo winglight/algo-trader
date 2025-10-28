@@ -42,6 +42,7 @@ from ..server.market_data import (
 from ..server.logs import LogReader
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
+from src.strategy.scanner.strategy import ScannerStrategy as BaseScannerStrategy
 
 __all__ = ["router", "include_routes"]
 
@@ -59,6 +60,10 @@ _CANDLE_BASE_PATH = (
 )
 _DOM_BASE_NAME = DOMSubscriptionStrategy.__name__
 _DOM_BASE_PATH = f"{DOMSubscriptionStrategy.__module__}.{DOMSubscriptionStrategy.__name__}"
+_SCANNER_BASE_NAME = BaseScannerStrategy.__name__
+_SCANNER_BASE_PATH = (
+    f"{BaseScannerStrategy.__module__}.{BaseScannerStrategy.__name__}"
+)
 
 
 def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
@@ -96,6 +101,8 @@ def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
         return _CANDLE_BASE_NAME, _CANDLE_BASE_PATH
     if issubclass(cls, DOMSubscriptionStrategy):
         return _DOM_BASE_NAME, _DOM_BASE_PATH
+    if issubclass(cls, BaseScannerStrategy):
+        return _SCANNER_BASE_NAME, _SCANNER_BASE_PATH
     return None
 
 
