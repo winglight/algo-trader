@@ -198,6 +198,39 @@ const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
   { label: 'All', value: 'all' }
 ];
 
+const KLINE_INTERVAL_PARAMETER_NAMES = ['timeframe', 'bar_interval', 'barInterval', 'interval', 'time_frame'];
+const KLINE_LOOKBACK_PARAMETER_NAMES = ['lookback', 'lookback_window', 'window', 'history'];
+const KLINE_AGGREGATION_PARAMETER_NAMES = ['aggregation', 'aggregation_window', 'bars_per_aggregation', 'batch_size'];
+
+type KlineOptionSource = { label: string; value: string | number | boolean };
+
+const DEFAULT_KLINE_INTERVAL_OPTIONS: KlineOptionSource[] = [
+  { label: '1 Minute', value: '1m' },
+  { label: '3 Minutes', value: '3m' },
+  { label: '5 Minutes', value: '5m' },
+  { label: '15 Minutes', value: '15m' },
+  { label: '30 Minutes', value: '30m' },
+  { label: '1 Hour', value: '1h' },
+  { label: '4 Hours', value: '4h' },
+  { label: '1 Day', value: '1d' }
+];
+
+const DEFAULT_KLINE_LOOKBACK_OPTIONS: KlineOptionSource[] = [
+  { label: '7 Days', value: '7d' },
+  { label: '14 Days', value: '14d' },
+  { label: '30 Days', value: '30d' },
+  { label: '90 Days', value: '90d' },
+  { label: '180 Days', value: '180d' },
+  { label: '365 Days', value: '365d' }
+];
+
+const DEFAULT_KLINE_AGGREGATION_OPTIONS: KlineOptionSource[] = [
+  { label: 'VWAP', value: 'VWAP' },
+  { label: 'OHLC', value: 'OHLC' },
+  { label: 'EMA', value: 'EMA' },
+  { label: 'SMA', value: 'SMA' }
+];
+
 const KPI_CONFIG: Array<{
   label: string;
   keys: string[];
@@ -2717,6 +2750,309 @@ function StrategyDetailPanel({
     return [];
   }, [detail?.parameterDefinitions, strategy?.parameters, detailParameters, normalizedStrategyFilePath, getParameterValue]);
 
+  type KlineParameterField = 'interval' | 'lookback' | 'aggregation';
+
+  interface KlineParameterInfo {
+    name: string | null;
+    definition: StrategyParameterConfig | null;
+    currentValue: unknown;
+  }
+
+  interface NormalizedKlineOption {
+    label: string;
+    value: string;
+    rawValue: unknown;
+  }
+
+  const toOptionValueString = (value: unknown): string => {
+    if (value === null || value === undefined) {
+      return '';
+    }
+    if (typeof value === 'string') {
+      return value;
+    }
+    return String(value);
+  };
+
+  const findKlineParameterInfo = useCallback(
+    (candidates: string[]): KlineParameterInfo => {
+      for (const name of candidates) {
+        if (detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, name)) {
+          return {
+            name,
+            definition: parameterDefinitions.find((definition) => definition.name === name) ?? null,
+            currentValue: detailParameters[name]
+          };
+        }
+      }
+      for (const name of candidates) {
+        const definition = parameterDefinitions.find((item) => item.name === name);
+        if (definition) {
+          const value =
+            definition.value ?? definition.defaultValue ?? null;
+          return {
+            name: definition.name,
+            definition,
+            currentValue: value
+          };
+        }
+      }
+      return { name: null, definition: null, currentValue: null };
+    },
+    [detailParameters, parameterDefinitions]
+  );
+
+  const buildKlineOptions = useCallback(
+    (
+      info: KlineParameterInfo,
+      fallback: KlineOptionSource[]
+    ): NormalizedKlineOption[] => {
+      const optionSources:
+        | Array<{ label: string; value: unknown }>
+        | null = info.definition?.options?.length
+        ? info.definition.options.map((option) => ({ label: option.label, value: option.value }))
+        : fallback;
+      const normalized: NormalizedKlineOption[] = optionSources
+        ? optionSources
+            .map((option) => ({
+              label: option.label,
+              value: toOptionValueString(option.value),
+              rawValue: option.value
+            }))
+            .filter((option) => option.value !== '')
+        : [];
+      const currentValueString = toOptionValueString(info.currentValue);
+      if (currentValueString) {
+        const exists = normalized.some((option) => option.value === currentValueString);
+        if (!exists) {
+          normalized.push({
+            label: currentValueString,
+            value: currentValueString,
+            rawValue: info.currentValue
+          });
+        }
+      }
+      return normalized.length ? normalized : [];
+    },
+    []
+  );
+
+  const parameterValuesAreEquivalent = (a: unknown, b: unknown): boolean => {
+    return toOptionValueString(a) === toOptionValueString(b);
+  };
+
+  const klineIntervalInfo = useMemo(
+    () => findKlineParameterInfo(KLINE_INTERVAL_PARAMETER_NAMES),
+    [findKlineParameterInfo]
+  );
+  const klineLookbackInfo = useMemo(
+    () => findKlineParameterInfo(KLINE_LOOKBACK_PARAMETER_NAMES),
+    [findKlineParameterInfo]
+  );
+  const klineAggregationInfo = useMemo(
+    () => findKlineParameterInfo(KLINE_AGGREGATION_PARAMETER_NAMES),
+    [findKlineParameterInfo]
+  );
+
+  const klineIntervalOptions = useMemo(
+    () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),
+    [buildKlineOptions, klineIntervalInfo]
+  );
+  const klineLookbackOptions = useMemo(
+    () => buildKlineOptions(klineLookbackInfo, DEFAULT_KLINE_LOOKBACK_OPTIONS),
+    [buildKlineOptions, klineLookbackInfo]
+  );
+  const klineAggregationOptions = useMemo(
+    () => buildKlineOptions(klineAggregationInfo, DEFAULT_KLINE_AGGREGATION_OPTIONS),
+    [buildKlineOptions, klineAggregationInfo]
+  );
+
+  const klineIntervalOptionMap = useMemo(() => {
+    return new Map<string, unknown>(klineIntervalOptions.map((option) => [option.value, option.rawValue]));
+  }, [klineIntervalOptions]);
+  const klineLookbackOptionMap = useMemo(() => {
+    return new Map<string, unknown>(klineLookbackOptions.map((option) => [option.value, option.rawValue]));
+  }, [klineLookbackOptions]);
+  const klineAggregationOptionMap = useMemo(() => {
+    return new Map<string, unknown>(
+      klineAggregationOptions.map((option) => [option.value, option.rawValue])
+    );
+  }, [klineAggregationOptions]);
+
+  const [klineEditingState, setKlineEditingState] = useState<{
+    field: KlineParameterField;
+    value: string;
+  } | null>(null);
+  const [klinePendingField, setKlinePendingField] = useState<KlineParameterField | null>(null);
+
+  useEffect(() => {
+    setKlineEditingState(null);
+    setKlinePendingField(null);
+  }, [strategy?.id]);
+
+  const getKlineInfo = useCallback(
+    (field: KlineParameterField): {
+      info: KlineParameterInfo;
+      options: NormalizedKlineOption[];
+      optionMap: Map<string, unknown>;
+    } => {
+      switch (field) {
+        case 'interval':
+          return {
+            info: klineIntervalInfo,
+            options: klineIntervalOptions,
+            optionMap: klineIntervalOptionMap
+          };
+        case 'lookback':
+          return {
+            info: klineLookbackInfo,
+            options: klineLookbackOptions,
+            optionMap: klineLookbackOptionMap
+          };
+        case 'aggregation':
+        default:
+          return {
+            info: klineAggregationInfo,
+            options: klineAggregationOptions,
+            optionMap: klineAggregationOptionMap
+          };
+      }
+    },
+    [
+      klineAggregationInfo,
+      klineAggregationOptionMap,
+      klineAggregationOptions,
+      klineIntervalInfo,
+      klineIntervalOptionMap,
+      klineIntervalOptions,
+      klineLookbackInfo,
+      klineLookbackOptionMap,
+      klineLookbackOptions
+    ]
+  );
+
+  const beginKlineParameterEdit = useCallback(
+    (field: KlineParameterField) => {
+      if (klinePendingField) {
+        return;
+      }
+      const { info, options } = getKlineInfo(field);
+      if (!info.name) {
+        dispatch(
+          addToast({
+            message: '暂时无法识别该参数的实际配置项，无法编辑。',
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        return;
+      }
+      if (!options.length) {
+        dispatch(
+          addToast({
+            message: '该参数暂无可选项。',
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        return;
+      }
+      setKlineEditingState({
+        field,
+        value:
+          klineEditingState?.field === field && klineEditingState.value
+            ? klineEditingState.value
+            : (() => {
+                const currentValueString = toOptionValueString(info.currentValue);
+                if (currentValueString) {
+                  return options.some((option) => option.value === currentValueString)
+                    ? currentValueString
+                    : options[0]!.value;
+                }
+                return options[0]!.value;
+              })()
+      });
+    },
+    [dispatch, getKlineInfo, klineEditingState, klinePendingField]
+  );
+
+  const cancelKlineParameterEdit = useCallback(
+    (field: KlineParameterField) => {
+      setKlineEditingState((previous) => {
+        if (!previous || previous.field !== field) {
+          return previous;
+        }
+        if (klinePendingField === field) {
+          return previous;
+        }
+        return null;
+      });
+    },
+    [klinePendingField]
+  );
+
+  const changeKlineParameterDraft = useCallback((field: KlineParameterField, value: string) => {
+    setKlineEditingState((previous) => {
+      if (!previous || previous.field !== field) {
+        return previous;
+      }
+      return { ...previous, value };
+    });
+  }, []);
+
+  const submitKlineParameter = useCallback(
+    async (field: KlineParameterField) => {
+      if (!strategy?.id) {
+        return;
+      }
+      const editing = klineEditingState;
+      if (!editing || editing.field !== field) {
+        return;
+      }
+      const { info, optionMap } = getKlineInfo(field);
+      if (!info.name) {
+        dispatch(
+          addToast({
+            message: '未找到对应的参数名称，无法保存。',
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        return;
+      }
+      const resolvedValue = optionMap.get(editing.value) ?? editing.value;
+      if (parameterValuesAreEquivalent(info.currentValue, resolvedValue)) {
+        setKlineEditingState(null);
+        return;
+      }
+      setKlinePendingField(field);
+      try {
+        await dispatch(
+          updateStrategyParameters({
+            strategyId: strategy.id,
+            parameters: { [info.name]: resolvedValue }
+          })
+        ).unwrap();
+        setKlineEditingState(null);
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : '保存参数失败';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+      } finally {
+        setKlinePendingField(null);
+      }
+    },
+    [dispatch, getKlineInfo, klineEditingState, strategy?.id]
+  );
+
   const resolveParameterValue = (names: string[]): string | null => {
     for (const name of names) {
       const value = getParameterValue(name);
@@ -2749,6 +3085,36 @@ function StrategyDetailPanel({
     'bars_per_aggregation',
     'batch_size'
   ]);
+
+  const klineIntervalSelectOptions = useMemo(
+    () => klineIntervalOptions.map((option) => ({ label: option.label, value: option.value })),
+    [klineIntervalOptions]
+  );
+  const klineLookbackSelectOptions = useMemo(
+    () => klineLookbackOptions.map((option) => ({ label: option.label, value: option.value })),
+    [klineLookbackOptions]
+  );
+  const klineAggregationSelectOptions = useMemo(
+    () => klineAggregationOptions.map((option) => ({ label: option.label, value: option.value })),
+    [klineAggregationOptions]
+  );
+
+  const klineIntervalSelectValue =
+    klineEditingState?.field === 'interval'
+      ? klineEditingState.value
+      : toOptionValueString(klineIntervalInfo.currentValue);
+  const klineLookbackSelectValue =
+    klineEditingState?.field === 'lookback'
+      ? klineEditingState.value
+      : toOptionValueString(klineLookbackInfo.currentValue);
+  const klineAggregationSelectValue =
+    klineEditingState?.field === 'aggregation'
+      ? klineEditingState.value
+      : toOptionValueString(klineAggregationInfo.currentValue);
+
+  const canEditKlineInterval = Boolean(strategy?.id && klineIntervalInfo.name);
+  const canEditKlineLookback = Boolean(strategy?.id && klineLookbackInfo.name);
+  const canEditKlineAggregation = Boolean(strategy?.id && klineAggregationInfo.name);
 
   const parameterCount = parameterDefinitions.length;
 
@@ -3161,6 +3527,39 @@ function StrategyDetailPanel({
                   intervalLabel={klineIntervalLabel}
                   lookbackLabel={klineLookbackLabel}
                   aggregationLabel={klineAggregationLabel}
+                  intervalOptions={klineIntervalSelectOptions}
+                  lookbackOptions={klineLookbackSelectOptions}
+                  aggregationOptions={klineAggregationSelectOptions}
+                  intervalValue={klineIntervalSelectValue}
+                  lookbackValue={klineLookbackSelectValue}
+                  aggregationValue={klineAggregationSelectValue}
+                  isIntervalEditing={klineEditingState?.field === 'interval'}
+                  isLookbackEditing={klineEditingState?.field === 'lookback'}
+                  isAggregationEditing={klineEditingState?.field === 'aggregation'}
+                  intervalDisabled={klinePendingField === 'interval'}
+                  lookbackDisabled={klinePendingField === 'lookback'}
+                  aggregationDisabled={klinePendingField === 'aggregation'}
+                  onIntervalStartEdit={() => beginKlineParameterEdit('interval')}
+                  onLookbackStartEdit={() => beginKlineParameterEdit('lookback')}
+                  onAggregationStartEdit={() => beginKlineParameterEdit('aggregation')}
+                  onIntervalChange={(value) => changeKlineParameterDraft('interval', value)}
+                  onLookbackChange={(value) => changeKlineParameterDraft('lookback', value)}
+                  onAggregationChange={(value) => changeKlineParameterDraft('aggregation', value)}
+                  onIntervalSave={() => {
+                    void submitKlineParameter('interval');
+                  }}
+                  onLookbackSave={() => {
+                    void submitKlineParameter('lookback');
+                  }}
+                  onAggregationSave={() => {
+                    void submitKlineParameter('aggregation');
+                  }}
+                  onIntervalCancel={() => cancelKlineParameterEdit('interval')}
+                  onLookbackCancel={() => cancelKlineParameterEdit('lookback')}
+                  onAggregationCancel={() => cancelKlineParameterEdit('aggregation')}
+                  canEditInterval={canEditKlineInterval}
+                  canEditLookback={canEditKlineLookback}
+                  canEditAggregation={canEditKlineAggregation}
                   optimizerAssessment={optimizerAssessment}
                   placeholder="例如：MNQ"
                 />
