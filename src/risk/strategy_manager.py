@@ -55,6 +55,7 @@ class StrategyOrderRequest:
     unrealized_pnl: float | None = None
     floating_loss: float | None = None
     loss_duration: float | None = None
+    position_source: str | None = None
 
 
 @dataclass(slots=True)
@@ -260,6 +261,7 @@ class StrategyRiskManager:
                     details={
                         "projected_position": projected,
                         "current_position": request.current_position,
+                        "position_source": request.position_source,
                     },
                 )
             )
@@ -304,6 +306,7 @@ class StrategyRiskManager:
                     "current_position": current_position,
                     "projected_position": projected,
                     "same_direction": same_direction,
+                    "position_source": request.position_source,
                 },
             )
         )
