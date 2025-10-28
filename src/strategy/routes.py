@@ -904,7 +904,7 @@ def _risk_record_to_config(
         if record.max_position is not None
         else None
     )
-    max_daily_loss = (
+    max_unrealized_loss = (
         float(record.loss_threshold)
         if record.loss_threshold is not None
         else None
@@ -919,7 +919,7 @@ def _risk_record_to_config(
         strategy_id=record.strategy_ref_id,
         max_position=max_position,
         max_trade_quantity=max_position,
-        max_daily_loss=max_daily_loss,
+        max_unrealized_loss=max_unrealized_loss,
         allow_add_ons=not record.forbid_pyramiding,
         stop_timeout=stop_timeout,
     )
