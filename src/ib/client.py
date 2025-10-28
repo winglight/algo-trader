@@ -76,6 +76,9 @@ class PositionItem:
     currency: str | None
     position: float
     avg_cost: float
+    local_symbol: str | None = None
+    primary_exchange: str | None = None
+    trading_class: str | None = None
 
 
 LOGGER = logging.getLogger(__name__)
@@ -541,6 +544,9 @@ class IBAsyncClient:
                         currency=_safe_get(contract, "currency"),
                         position=float(getattr(pos, "position", 0.0) or 0.0),
                         avg_cost=float(getattr(pos, "avgCost", 0.0) or 0.0),
+                        local_symbol=_safe_get(contract, "localSymbol"),
+                        primary_exchange=_safe_get(contract, "primaryExchange"),
+                        trading_class=_safe_get(contract, "tradingClass"),
                     )
                 )
             return result
