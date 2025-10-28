@@ -478,6 +478,9 @@ class StrategyOrderExecutor:
         strategy_risk_metadata: dict[str, Any] | None = None
         risk_engine_metadata: dict[str, Any] | None = None
 
+        floating_loss: float | None = None
+        loss_duration: float | None = None
+
         if risk_manager is not None:
             state = risk_manager.current_state(strategy_key)
             if state is not None:
@@ -487,6 +490,23 @@ class StrategyOrderExecutor:
                     current_position = 0.0
                 realized = _coerce_float(state.get("realized_pnl"))
                 unrealized = _coerce_float(state.get("unrealized_pnl"))
+                floating_loss = _coerce_float(state.get("unrealized_pnl"))
+                if floating_loss is not None:
+                    floating_loss = min(floating_loss, 0.0)
+                loss_duration = _coerce_float(state.get("loss_duration"))
+                if loss_duration is None:
+                    started_raw = state.get("loss_breach_started_at")
+                    started_at: datetime | None = None
+                    if isinstance(started_raw, str):
+                        with suppress(ValueError):
+                            started_at = datetime.fromisoformat(started_raw)
+                    if isinstance(started_raw, datetime):
+                        started_at = started_raw
+                    if started_at is not None:
+                        loss_duration = max(
+                            (datetime.now(timezone.utc) - started_at).total_seconds(),
+                            0.0,
+                        )
 
         provider = self._position_provider
         if provider is not None:
@@ -528,6 +548,8 @@ class StrategyOrderExecutor:
                 current_position=current_position,
                 realized_pnl=realized,
                 unrealized_pnl=unrealized,
+                floating_loss=floating_loss,
+                loss_duration=loss_duration,
             )
             decision: StrategyRiskDecision = risk_manager.assess_order(
                 strategy_key, request

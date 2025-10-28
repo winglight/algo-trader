@@ -35,6 +35,8 @@ def _build_request(**kwargs) -> StrategyOrderRequest:
         "current_position": 0.0,
         "realized_pnl": 0.0,
         "unrealized_pnl": 0.0,
+        "floating_loss": None,
+        "loss_duration": None,
     }
     defaults.update(kwargs)
     return StrategyOrderRequest(**defaults)  # type: ignore[arg-type]
@@ -91,19 +93,21 @@ def test_enforces_daily_loss_limit() -> None:
 
     decision = manager.assess_order(
         303,
-        _build_request(realized_pnl=-60.0, unrealized_pnl=-50.0),
+        _build_request(unrealized_pnl=-120.0, floating_loss=-120.0),
     )
 
     assert not decision.permitted
     violation = next(
         violation for violation in decision.violations if violation.code == "max_daily_loss"
     )
-    assert "unrealized -50.00" in violation.message
+    assert "Floating loss -120.00" in violation.message
     assert "loss_timer_remaining 0.00s" in violation.message
     evaluation = _get_evaluation(decision, "max_daily_loss")
     assert not evaluation.passed
-    assert evaluation.current_value == pytest.approx(-110.0)
+    assert evaluation.current_value == pytest.approx(-120.0)
     assert evaluation.threshold == pytest.approx(-100.0)
+    assert evaluation.details is not None
+    assert evaluation.details.get("floating_loss") == pytest.approx(-120.0)
 
 
 def test_allows_position_reduction_after_loss_breach() -> None:
@@ -118,8 +122,8 @@ def test_allows_position_reduction_after_loss_breach() -> None:
             current_position=5.0,
             side=OrderSide.SELL,
             quantity=2.5,
-            realized_pnl=-50.0,
-            unrealized_pnl=-40.0,
+            unrealized_pnl=-80.0,
+            floating_loss=-80.0,
         ),
     )
 
@@ -127,7 +131,7 @@ def test_allows_position_reduction_after_loss_breach() -> None:
     assert all(violation.code != "max_daily_loss" for violation in decision.violations)
     evaluation = _get_evaluation(decision, "max_daily_loss")
     assert evaluation.passed
-    assert "does not increase exposure" in evaluation.message
+    assert "breach active" in evaluation.message
 
 
 def test_blocks_additional_exposure_after_loss_breach() -> None:
@@ -142,8 +146,8 @@ def test_blocks_additional_exposure_after_loss_breach() -> None:
             current_position=-3.0,
             side=OrderSide.SELL,
             quantity=2.0,
-            realized_pnl=-35.0,
-            unrealized_pnl=-35.0,
+            unrealized_pnl=-70.0,
+            floating_loss=-70.0,
         ),
     )
 
@@ -171,8 +175,8 @@ def test_allows_additional_exposure_before_timeout_elapsed() -> None:
             current_position=-3.0,
             side=OrderSide.SELL,
             quantity=2.0,
-            realized_pnl=-35.0,
-            unrealized_pnl=-35.0,
+            unrealized_pnl=-70.0,
+            floating_loss=-70.0,
         ),
     )
 
@@ -200,8 +204,8 @@ def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
             current_position=-3.0,
             side=OrderSide.SELL,
             quantity=2.0,
-            realized_pnl=-35.0,
-            unrealized_pnl=-35.0,
+            unrealized_pnl=-70.0,
+            floating_loss=-70.0,
         ),
     )
 
@@ -229,7 +233,7 @@ def test_record_execution_uses_loss_duration_for_timeout(caplog: pytest.LogCaptu
             symbol="ES",
             net_position=1.0,
             realized_pnl=-10.0,
-            unrealized_pnl=-45.0,
+            unrealized_pnl=-55.0,
             loss_duration=2.0,
         )
 
@@ -240,7 +244,8 @@ def test_record_execution_uses_loss_duration_for_timeout(caplog: pytest.LogCaptu
                 side=OrderSide.BUY,
                 quantity=1.0,
                 realized_pnl=-10.0,
-                unrealized_pnl=-45.0,
+                unrealized_pnl=-55.0,
+                floating_loss=-55.0,
             ),
         )
 
