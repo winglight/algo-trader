@@ -37,6 +37,7 @@ def _build_request(**kwargs) -> StrategyOrderRequest:
         "unrealized_pnl": 0.0,
         "floating_loss": None,
         "loss_duration": None,
+        "position_source": None,
     }
     defaults.update(kwargs)
     return StrategyOrderRequest(**defaults)  # type: ignore[arg-type]
@@ -54,7 +55,11 @@ def test_rejects_orders_exceeding_position_limit() -> None:
 
     decision = manager.assess_order(
         101,
-        _build_request(quantity=3.0),
+        _build_request(
+            quantity=3.0,
+            current_position=1.0,
+            position_source="account_snapshot",
+        ),
     )
 
     assert isinstance(decision, StrategyRiskDecision)
@@ -62,8 +67,11 @@ def test_rejects_orders_exceeding_position_limit() -> None:
     assert any(violation.code == "max_position" for violation in decision.violations)
     evaluation = _get_evaluation(decision, "max_position")
     assert not evaluation.passed
-    assert evaluation.current_value == pytest.approx(3.0)
+    assert evaluation.current_value == pytest.approx(4.0)
     assert evaluation.threshold == pytest.approx(2.0)
+    assert evaluation.details is not None
+    assert evaluation.details.get("current_position") == pytest.approx(1.0)
+    assert evaluation.details.get("position_source") == "account_snapshot"
 
 
 def test_blocks_add_on_orders_when_disabled() -> None:
