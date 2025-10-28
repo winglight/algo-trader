@@ -105,6 +105,16 @@ async def test_risk_logging_includes_non_zero_position_from_provider(caplog: pyt
     provider = resources._create_position_provider()
     assert provider is not None
 
+    resources.ingest_account_snapshot(
+        {
+            "metrics": {
+                "positions": {
+                    "AAPL": {"quantity": 3.5},
+                }
+            }
+        }
+    )
+
     risk_manager = StrategyRiskManager()
     risk_manager.register_strategy(StrategyRiskConfig(strategy_id=7, max_position=1.0))
 
@@ -113,6 +123,7 @@ async def test_risk_logging_includes_non_zero_position_from_provider(caplog: pyt
         orders_client,
         risk_manager=risk_manager,
         position_provider=provider,
+        position_snapshot_lookup=resources.snapshot_position,
     )
 
     strategy = _StrategyStub(identifier=7, name="risk-test")
@@ -121,9 +132,9 @@ async def test_risk_logging_includes_non_zero_position_from_provider(caplog: pyt
     order = {"symbol": "AAPL", "side": "BUY", "quantity": 1}
     await executor.handle_orders(strategy, [order])
 
-    assert account_client.calls == 1
+    assert account_client.calls == 0
     assert not orders_client.submissions
-    entry = resources._position_cache.get("7:AAPL")
+    entry = resources._position_cache.get("AAPL")
     assert entry is not None
     assert getattr(entry, "position") == pytest.approx(3.5)
 
@@ -135,5 +146,6 @@ async def test_risk_logging_includes_non_zero_position_from_provider(caplog: pyt
     assert records, "expected risk evaluation log entry"
     payload = records[-1].payload
     assert payload["position"] == pytest.approx(3.5)
+    assert payload["position_source"] == "account_snapshot"
     assert payload["risk_status"] == "blocked"
     assert payload["reason"]
