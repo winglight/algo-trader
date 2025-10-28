@@ -654,6 +654,72 @@ def test_get_account_pnl_uses_global_event_listener():
 
     assert snapshot == {"RealizedPnL": 1.25, "UnrealizedPnL": -0.75}
     assert fake_ib.req_pnl_calls == [(fake_ib.account_id, "")]
+    assert fake_ib.cancel_pnl_calls == []
+
+
+def test_get_account_pnl_reuses_existing_subscription():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+
+        await client.connect()
+
+        async def emit_snapshot() -> None:
+            await asyncio.sleep(0)
+            fake_ib.pnlEvent.emit(
+                SimpleNamespace(
+                    account=fake_ib.account_id,
+                    modelCode="",
+                    realizedPnL=4.5,
+                    unrealizedPnL=1.25,
+                )
+            )
+
+        first_task = asyncio.create_task(client.get_account_pnl())
+        emitter = asyncio.create_task(emit_snapshot())
+        first_snapshot = await first_task
+        await emitter
+
+        second_snapshot = await client.get_account_pnl()
+        return first_snapshot, second_snapshot, fake_ib
+
+    first_snapshot, second_snapshot, fake_ib = asyncio.run(main())
+
+    assert first_snapshot == {"RealizedPnL": 4.5, "UnrealizedPnL": 1.25}
+    assert second_snapshot == first_snapshot
+    assert fake_ib.req_pnl_calls == [(fake_ib.account_id, "")]
+
+
+def test_disconnect_cancels_pnl_subscription():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+
+        await client.connect()
+
+        async def emit_snapshot() -> None:
+            await asyncio.sleep(0)
+            fake_ib.pnlEvent.emit(
+                SimpleNamespace(
+                    account=fake_ib.account_id,
+                    modelCode="",
+                    realizedPnL=2.0,
+                    unrealizedPnL=3.0,
+                )
+            )
+
+        task = asyncio.create_task(client.get_account_pnl())
+        emitter = asyncio.create_task(emit_snapshot())
+        await task
+        await emitter
+
+        await client.disconnect()
+        return fake_ib
+
+    fake_ib = asyncio.run(main())
+
     assert fake_ib.cancel_pnl_calls == [(fake_ib.account_id, "")]
 
 
