@@ -452,7 +452,17 @@ class ProtectiveStopHandler:
             rule_id="protective_stop",
             notes=f"auto_stop:{reason}",
         )
-        self._apply_contract_metadata(strategy_id, symbol, submission)
+        metadata = self._contract_metadata(strategy_id, symbol)
+        strategy_name = (
+            _metadata_value(metadata, "strategy_name", "strategyName")
+            if metadata
+            else None
+        )
+        if strategy_name:
+            submission.strategy_name = strategy_name
+        self._apply_contract_metadata(
+            strategy_id, symbol, submission, metadata=metadata
+        )
 
         self._logger.warning(
             "Triggering protective stop for %s on %s (side=%s, qty=%.4f, reason=%s)",
@@ -537,9 +547,15 @@ class ProtectiveStopHandler:
         return metadata
 
     def _apply_contract_metadata(
-        self, strategy_id: StrategyIdentifier, symbol: str, submission: OrderSubmissionRequest
+        self,
+        strategy_id: StrategyIdentifier,
+        symbol: str,
+        submission: OrderSubmissionRequest,
+        *,
+        metadata: Mapping[str, str] | None = None,
     ) -> None:
-        metadata = self._contract_metadata(strategy_id, symbol)
+        if metadata is None:
+            metadata = self._contract_metadata(strategy_id, symbol)
         if not metadata:
             return
 
@@ -574,6 +590,10 @@ class ProtectiveStopHandler:
         )
         if expiry:
             submission.last_trade_date = expiry
+
+        strategy_name = _metadata_value(metadata, "strategy_name", "strategyName")
+        if strategy_name:
+            submission.strategy_name = strategy_name
 
 
 class StrategyMarketDataCoordinator:
@@ -2221,6 +2241,9 @@ class StrategyServiceResources:
         metadata: dict[str, str] = {}
         config = self.get_strategy_config(strategy_id)
         if config is not None:
+            display_name = config.description or config.title
+            if display_name:
+                metadata["strategy_name"] = str(display_name)
             if config.strategy_origin:
                 metadata["strategy_origin"] = config.strategy_origin
             if config.data_source:

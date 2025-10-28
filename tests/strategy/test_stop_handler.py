@@ -102,6 +102,7 @@ async def test_protective_stop_handler_applies_contract_metadata() -> None:
             "tradingClass": "MES",
             "multiplier": "5",
             "lastTradeDateOrContractMonth": "20241213",
+            "strategy_name": "Gamma Futures",
         }
 
     handler = ProtectiveStopHandler(
@@ -123,3 +124,4 @@ async def test_protective_stop_handler_applies_contract_metadata() -> None:
     assert submission.trading_class == "MES"
     assert submission.multiplier == "5"
     assert submission.last_trade_date == "20241213"
+    assert submission.strategy_name == "Gamma Futures"
