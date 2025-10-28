@@ -514,6 +514,12 @@ def _third_friday(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
+def _increment_month(year: int, month: int) -> tuple[int, int]:
+    if month == 12:
+        return year + 1, 1
+    return year, month + 1
+
+
 def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> int | None:
     if not year_code or not year_code.isdigit():
         return None
@@ -574,6 +580,51 @@ def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> 
         year += 1
 
 
+def _resolve_future_root(symbol: str, metadata: Mapping[str, Any]) -> str | None:
+    candidates: tuple[Any, ...] = (
+        symbol,
+        metadata.get("resolved_symbol"),
+        metadata.get("symbol"),
+        metadata.get("root"),
+        metadata.get("root_symbol"),
+        metadata.get("rootSymbol"),
+        metadata.get("trading_class"),
+        metadata.get("tradingClass"),
+    )
+
+    for candidate in candidates:
+        token = _string_upper(candidate)
+        if not token:
+            continue
+        match = re.match(r"^([A-Z]{1,3})", token)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _vix_monthly_settlement(year: int, month: int) -> date:
+    next_year, next_month = _increment_month(year, month)
+    third_friday_next_month = _third_friday(next_year, next_month)
+    return third_friday_next_month - timedelta(days=30)
+
+
+def _nearest_vix_expiry(*, today: date | None = None, offset: int = 0) -> str:
+    if today is None:
+        today = date.today()
+
+    month_offset = max(0, int(offset))
+    year = today.year
+    month = today.month
+
+    while True:
+        settlement = _vix_monthly_settlement(year, month)
+        if settlement >= today:
+            if month_offset == 0:
+                return settlement.strftime("%Y%m%d")
+            month_offset -= 1
+        year, month = _increment_month(year, month)
+
+
 def _infer_future_expiry(
     symbol: str,
     metadata: Mapping[str, Any],
@@ -588,12 +639,16 @@ def _infer_future_expiry(
 
     offset_value = metadata.get("expiry_offset") or metadata.get("front_month_offset")
     try:
-        quarter_offset = int(offset_value) if offset_value is not None else 0
+        month_offset = int(offset_value) if offset_value is not None else 0
     except (TypeError, ValueError):
-        quarter_offset = 0
+        month_offset = 0
+
+    root = _resolve_future_root(symbol, metadata) or ""
+    if root == "VX":
+        return _nearest_vix_expiry(today=today, offset=month_offset)
 
     if symbol.upper() in INDEX_FUTURE_SYMBOLS:
-        return _nearest_quarterly_expiry(today=today, offset=quarter_offset)
+        return _nearest_quarterly_expiry(today=today, offset=month_offset)
 
     return ""
 
