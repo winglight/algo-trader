@@ -19,43 +19,7 @@ from src.strategy.repository import (
 )
 from src.strategy.routes import include_routes
 
-
-ORDERS_SCHEMA_SQL = """
-CREATE TABLE orders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ib_order_id TEXT,
-    client_order_id TEXT,
-    symbol TEXT NOT NULL,
-    action TEXT,
-    side TEXT,
-    quantity REAL,
-    order_type TEXT,
-    price REAL,
-    limit_price REAL,
-    stop_price REAL,
-    status TEXT NOT NULL,
-    created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now')),
-    executed_at TEXT,
-    fill_price REAL,
-    filled_quantity REAL,
-    remaining_quantity REAL,
-    order_source TEXT,
-    strategy TEXT,
-    strategy_name TEXT,
-    rule_id TEXT,
-    parent_order_id TEXT,
-    exchange TEXT,
-    sec_type TEXT,
-    notes TEXT,
-    commission REAL,
-    pnl REAL,
-    realized_pnl REAL,
-    unrealized_pnl REAL,
-    rejection_reason TEXT,
-    is_deleted INTEGER DEFAULT 0
-)
-"""
+from tests.orders.schema import orders_schema_sql
 
 
 def test_strategy_routes_persist_configuration() -> None:
@@ -67,7 +31,7 @@ def test_strategy_routes_persist_configuration() -> None:
         async with session_factory() as session:
             await session.execute(STRATEGIES_SCHEMA)
             await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
-            await session.execute(ORDERS_SCHEMA_SQL)
+            await session.execute(orders_schema_sql())
 
     asyncio.run(_prepare())
 
