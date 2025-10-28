@@ -33,6 +33,33 @@ interface KlineSummarySectionProps {
   intervalLabel?: string | null;
   lookbackLabel?: string | null;
   aggregationLabel?: string | null;
+  intervalOptions: Array<{ label: string; value: string }>;
+  lookbackOptions: Array<{ label: string; value: string }>;
+  aggregationOptions: Array<{ label: string; value: string }>;
+  intervalValue: string;
+  lookbackValue: string;
+  aggregationValue: string;
+  isIntervalEditing: boolean;
+  isLookbackEditing: boolean;
+  isAggregationEditing: boolean;
+  intervalDisabled?: boolean;
+  lookbackDisabled?: boolean;
+  aggregationDisabled?: boolean;
+  onIntervalStartEdit: () => void;
+  onLookbackStartEdit: () => void;
+  onAggregationStartEdit: () => void;
+  onIntervalChange: (value: string) => void;
+  onLookbackChange: (value: string) => void;
+  onAggregationChange: (value: string) => void;
+  onIntervalSave: () => void;
+  onLookbackSave: () => void;
+  onAggregationSave: () => void;
+  onIntervalCancel: () => void;
+  onLookbackCancel: () => void;
+  onAggregationCancel: () => void;
+  canEditInterval?: boolean;
+  canEditLookback?: boolean;
+  canEditAggregation?: boolean;
   optimizerAssessment?: OptimizerAssessment | null;
   placeholder?: string;
 }
@@ -62,6 +89,33 @@ const KlineSummarySection = ({
   intervalLabel,
   lookbackLabel,
   aggregationLabel,
+  intervalOptions,
+  lookbackOptions,
+  aggregationOptions,
+  intervalValue,
+  lookbackValue,
+  aggregationValue,
+  isIntervalEditing,
+  isLookbackEditing,
+  isAggregationEditing,
+  intervalDisabled = false,
+  lookbackDisabled = false,
+  aggregationDisabled = false,
+  onIntervalStartEdit,
+  onLookbackStartEdit,
+  onAggregationStartEdit,
+  onIntervalChange,
+  onLookbackChange,
+  onAggregationChange,
+  onIntervalSave,
+  onLookbackSave,
+  onAggregationSave,
+  onIntervalCancel,
+  onLookbackCancel,
+  onAggregationCancel,
+  canEditInterval = true,
+  canEditLookback = true,
+  canEditAggregation = true,
   optimizerAssessment,
   placeholder = '例如：MNQ'
 }: KlineSummarySectionProps) => {
@@ -71,6 +125,81 @@ const KlineSummarySection = ({
       : '默认全天';
 
   const summaryToneClassName = summaryTone ? toneClassNameMap[summaryTone] : undefined;
+
+  const renderEditableSelect = (
+    props: {
+      label: string;
+      value: string;
+      options: Array<{ label: string; value: string }>;
+      disabled: boolean;
+      isEditing: boolean;
+      canEdit: boolean;
+      onStartEdit: () => void;
+      onChange: (value: string) => void;
+      onSave: () => void;
+      onCancel: () => void;
+      testId: string;
+      displayValue: string | null | undefined;
+    }
+  ) => {
+    const {
+      label,
+      value,
+      options,
+      disabled,
+      isEditing,
+      canEdit,
+      onStartEdit,
+      onChange,
+      onSave,
+      onCancel,
+      testId,
+      displayValue
+    } = props;
+    return (
+      <div className={styles.field}>
+        <div className={panelStyles.detailLabel}>{label}</div>
+        <div
+          className={clsx(
+            panelStyles.detailValue,
+            canEdit && panelStyles.detailValueEditable,
+            isEditing && panelStyles.detailValueEditing,
+            !canEdit && styles.readonlyValue
+          )}
+          onDoubleClick={canEdit ? onStartEdit : undefined}
+        >
+          {isEditing ? (
+            <select
+              className={panelStyles.detailInlineInput}
+              value={value}
+              onChange={(event: ChangeEvent<HTMLSelectElement>) => onChange(event.target.value)}
+              onKeyDown={(event: KeyboardEvent<HTMLSelectElement>) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  onSave();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  onCancel();
+                }
+              }}
+              onBlur={onCancel}
+              disabled={disabled}
+              aria-label={label}
+              data-testid={testId}
+            >
+              {options.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            displayValue ?? '未配置'
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section className={clsx(panelStyles.sectionCard, styles.klineCard)}>
@@ -118,18 +247,48 @@ const KlineSummarySection = ({
           <div className={panelStyles.detailLabel}>Data Feed</div>
           <div className={panelStyles.detailValue}>{dataSourceLabel || 'Market Data Feed'}</div>
         </div>
-        <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>Kline Interval</div>
-          <div className={panelStyles.detailValue}>{intervalLabel || '未配置'}</div>
-        </div>
-        <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>Lookback Window</div>
-          <div className={panelStyles.detailValue}>{lookbackLabel || '未配置'}</div>
-        </div>
-        <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>Aggregation</div>
-          <div className={panelStyles.detailValue}>{aggregationLabel || '未配置'}</div>
-        </div>
+        {renderEditableSelect({
+          label: 'Kline Interval',
+          value: intervalValue,
+          options: intervalOptions,
+          disabled: intervalDisabled,
+          isEditing: isIntervalEditing,
+          canEdit: canEditInterval,
+          onStartEdit: onIntervalStartEdit,
+          onChange: onIntervalChange,
+          onSave: onIntervalSave,
+          onCancel: onIntervalCancel,
+          testId: 'kline-interval-select',
+          displayValue: intervalLabel
+        })}
+        {renderEditableSelect({
+          label: 'Lookback Window',
+          value: lookbackValue,
+          options: lookbackOptions,
+          disabled: lookbackDisabled,
+          isEditing: isLookbackEditing,
+          canEdit: canEditLookback,
+          onStartEdit: onLookbackStartEdit,
+          onChange: onLookbackChange,
+          onSave: onLookbackSave,
+          onCancel: onLookbackCancel,
+          testId: 'kline-lookback-select',
+          displayValue: lookbackLabel
+        })}
+        {renderEditableSelect({
+          label: 'Aggregation',
+          value: aggregationValue,
+          options: aggregationOptions,
+          disabled: aggregationDisabled,
+          isEditing: isAggregationEditing,
+          canEdit: canEditAggregation,
+          onStartEdit: onAggregationStartEdit,
+          onChange: onAggregationChange,
+          onSave: onAggregationSave,
+          onCancel: onAggregationCancel,
+          testId: 'kline-aggregation-select',
+          displayValue: aggregationLabel
+        })}
         <div className={styles.field}>
           <div className={panelStyles.detailLabel}>交易时段</div>
           <div className={panelStyles.detailValue}>{scheduleHint}</div>
