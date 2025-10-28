@@ -12,6 +12,8 @@ import pytest
 
 from ib_async import Contract, Future, Stock
 
+import src.ib.contract_builder as ib_contract_builder
+
 from src.market_data import (
     MarketDataService,
     MarketDataServiceError,
@@ -521,6 +523,65 @@ def test_infer_future_expiry_from_local_symbol() -> None:
         today=date(2024, 5, 1),
     )
     assert expiry == "20251219"
+
+
+@pytest.mark.anyio
+async def test_resolve_contract_infers_vix_future_expiry(
+    market_data_service_settings_factory, monkeypatch
+) -> None:
+    class FixedDate(date):
+        @classmethod
+        def today(cls) -> date:  # type: ignore[override]
+            return date(2024, 3, 10)
+
+    monkeypatch.setattr(ib_contract_builder, "date", FixedDate)
+
+    expected_expiry = ib_contract_builder._nearest_vix_expiry(
+        today=FixedDate.today()
+    )
+
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CFE"}
+    )
+    service = MarketDataService(settings)
+
+    subscription = MarketDataSubscription(
+        symbol="VX",
+        sec_type="FUT",
+        exchange="CFE",
+        enable_dom=False,
+        enable_ticker=False,
+    )
+
+    qualified = Future(
+        symbol="VX",
+        lastTradeDateOrContractMonth=expected_expiry,
+        exchange="CFE",
+        currency="USD",
+    )
+    qualified.conId = 654321
+
+    class DummyIBClient:
+        def __init__(self) -> None:
+            self.calls: list[Future] = []
+
+        async def qualify_contract(self, candidate: Any) -> Any:
+            self.calls.append(candidate)
+            return [qualified]
+
+    client = DummyIBClient()
+    service._ib_client = client  # type: ignore[assignment]
+
+    contract = await service._resolve_contract(subscription)
+
+    assert contract is qualified
+    assert subscription.contract is qualified
+    assert contract.conId == 654321
+    assert client.calls
+    inferred = client.calls[0]
+    assert getattr(inferred, "lastTradeDateOrContractMonth", None) == expected_expiry
+
+    await service.shutdown()
 
 
 @pytest.mark.anyio
