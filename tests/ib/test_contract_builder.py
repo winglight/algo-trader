@@ -53,14 +53,14 @@ def test_infer_future_expiry_respects_vix_offset() -> None:
     assert expiry == "20240619"
 
 
-def test_vix_future_defaults_to_cfe_exchange() -> None:
+def test_vix_future_defaults_to_cboe_exchange() -> None:
     factory = IBContractFactory()
     params = ContractParams(symbol="VX", sec_type="FUT")
 
     result = factory.build(params)
 
-    assert result.exchange == "CFE"
-    assert result.contract.exchange == "CFE"
+    assert result.exchange == "CBOE"
+    assert result.contract.exchange == "CBOE"
     assert getattr(result.contract, "primaryExchange", None) in (None, "")
 
 
@@ -70,6 +70,6 @@ def test_vix_future_smart_exchange_sets_primary_hint() -> None:
 
     result = factory.build(params)
 
-    assert result.exchange == "CFE"
-    assert result.contract.exchange == "CFE"
+    assert result.exchange == "CBOE"
+    assert result.contract.exchange == "CBOE"
     assert getattr(result.contract, "primaryExchange", None) == "SMART"
