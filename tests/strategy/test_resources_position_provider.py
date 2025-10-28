@@ -1,6 +1,8 @@
+import asyncio
 import inspect
 import logging
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -38,6 +40,42 @@ class _StrategyStub:
         self.logger = logging.getLogger(f"strategy.{name}")
         self.runtime_telemetry = None
         self.runtime_config = None
+
+
+class _RecordingRiskManager:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, dict[str, Any]]] = []
+
+    async def record_execution(self, strategy_id: Any, **payload: Any) -> None:
+        self.calls.append((strategy_id, dict(payload)))
+
+
+class _SingleMessageListener:
+    def __init__(self, message: Any) -> None:
+        self._message = message
+        self._delivered = False
+
+    def __aiter__(self) -> "_SingleMessageListener":
+        return self
+
+    async def __anext__(self) -> Any:
+        if not self._delivered:
+            self._delivered = True
+            return self._message
+        raise StopAsyncIteration
+
+    async def aclose(self) -> None:  # pragma: no cover - compatibility hook
+        return None
+
+
+class _StubPubSubChannel:
+    def __init__(self, message: Any) -> None:
+        self.message = message
+        self.channels: list[str] = []
+
+    async def listen(self, channel: str) -> _SingleMessageListener:
+        self.channels.append(channel)
+        return _SingleMessageListener(self.message)
 
 
 def _build_positions_response(
@@ -149,3 +187,109 @@ async def test_risk_logging_includes_non_zero_position_from_provider(caplog: pyt
     assert payload["position_source"] == "account_snapshot"
     assert payload["risk_status"] == "blocked"
     assert payload["reason"]
+
+
+@pytest.mark.asyncio
+async def test_start_position_subscriber_uses_prefixed_channel() -> None:
+    from src.strategy_service.config import StrategyServiceSettings
+
+    settings = StrategyServiceSettings(
+        account_channel_prefix="qa.", account_positions_channel="custom.positions"
+    )
+
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+
+    class _CapturingSubscriber:
+        def __init__(self) -> None:
+            self.channels: list[str] = []
+
+        async def start(self, channel: str) -> None:
+            self.channels.append(channel)
+
+    subscriber = _CapturingSubscriber()
+    resources.position_subscriber = subscriber
+
+    await resources.start_position_subscriber()
+
+    assert subscriber.channels == ["qa.custom.positions"]
+
+
+@pytest.mark.asyncio
+async def test_start_position_subscriber_supports_legacy_channel() -> None:
+    legacy_settings = SimpleNamespace(
+        account_channel_prefix="legacy.",
+        account_positions_channel=None,
+        redis_positions_channel="legacy.positions",
+    )
+
+    resources = StrategyServiceResources()
+    resources._settings = legacy_settings
+
+    class _CapturingSubscriber:
+        def __init__(self) -> None:
+            self.channels: list[str] = []
+
+        async def start(self, channel: str) -> None:
+            self.channels.append(channel)
+
+    subscriber = _CapturingSubscriber()
+    resources.position_subscriber = subscriber
+
+    await resources.start_position_subscriber()
+
+    assert subscriber.channels == ["legacy.legacy.positions"]
+
+
+@pytest.mark.asyncio
+async def test_position_subscriber_updates_cache_and_risk_manager() -> None:
+    message = {
+        "positions": [
+            {
+                "symbol": "AAPL",
+                "position": 5,
+                "unrealized_pnl": 10,
+                "loss_duration": 15,
+                "loss_started_at": "2024-05-30T15:30:00Z",
+            }
+        ]
+    }
+    pubsub = _StubPubSubChannel(message)
+    from src.strategy_service.config import StrategyServiceSettings
+
+    strategy_id = "strategy-1"
+    resources = StrategyServiceResources(pubsub_channel=pubsub)
+    settings = StrategyServiceSettings(account_channel_prefix="acct.")
+    resources.initialise(settings)
+    resources._strategies_by_symbol = {"AAPL": {strategy_id}}
+
+    risk_manager = _RecordingRiskManager()
+    resources.risk_manager = risk_manager
+    resources.position_subscriber = resources._create_position_subscriber()
+
+    await resources.start_position_subscriber()
+    listener_task = resources.position_subscriber._listener_task
+    assert listener_task is not None
+    await asyncio.wait_for(listener_task, timeout=0.1)
+
+    entry = resources._position_cache.get("AAPL")
+    assert entry is not None
+    assert getattr(entry, "position") == pytest.approx(5.0)
+    assert getattr(entry, "unrealized_pnl") == pytest.approx(10.0)
+    assert getattr(entry, "loss_duration") == pytest.approx(15.0)
+
+    alias_entry = resources._position_cache.get("strategy-1:AAPL")
+    assert alias_entry is entry
+
+    assert pubsub.channels == ["acct.account.positions"]
+    assert risk_manager.calls == [
+        (
+            strategy_id,
+            {
+                "symbol": "AAPL",
+                "net_position": 5.0,
+                "unrealized_pnl": 10.0,
+                "loss_duration": 15.0,
+            },
+        )
+    ]
