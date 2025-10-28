@@ -51,6 +51,15 @@ const mockDirectoryItems = [
   }
 ];
 
+const refreshedDirectoryItems = [
+  {
+    symbol: 'CL',
+    data_type: 'bar_1m',
+    sec_type: 'FUT',
+    exchange: 'NYMEX'
+  }
+];
+
 const createJsonResponse = (payload: unknown) => ({
   ok: true,
   status: 200,
@@ -64,6 +73,9 @@ const createJsonResponse = (payload: unknown) => ({
 ) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : '';
   fetchCalls.push({ url, init });
+  if (url.includes('/data/market/catalog/refresh')) {
+    return createJsonResponse({ items: refreshedDirectoryItems });
+  }
   if (url.includes('/data/market/ranges') && url.includes('symbol=')) {
     return createJsonResponse({ items: [] });
   }
@@ -306,6 +318,66 @@ await (async () => {
   await cleanup();
 })();
 
-marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
-
 console.log('MarketDataModal interval and duration interaction test passed');
+
+await (async () => {
+  fetchCalls.length = 0;
+  progressHandlers = {};
+  subscriptionDisposed = false;
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+
+  await waitFor(() => {
+    const select = document.getElementById('market-data-symbol') as HTMLSelectElement | null;
+    if (!select) {
+      throw new Error('Symbol selector should be rendered');
+    }
+    if (select.value !== 'ES') {
+      throw new Error('Initial symbol should be ES');
+    }
+  });
+
+  const refreshButton = Array.from(document.querySelectorAll('button')).find((element) =>
+    element.textContent?.includes('刷新目录')
+  ) as HTMLButtonElement | undefined;
+  if (!refreshButton) {
+    throw new Error('Refresh button should exist');
+  }
+
+  await user.click(refreshButton);
+
+  await waitFor(() => {
+    const postCall = fetchCalls.find((call) => call.url.includes('/data/market/catalog/refresh'));
+    if (!postCall) {
+      throw new Error('Refresh request should be issued');
+    }
+    if ((postCall.init?.method ?? 'GET').toUpperCase() !== 'POST') {
+      throw new Error('Refresh request should use POST method');
+    }
+  });
+
+  await waitFor(() => {
+    const select = document.getElementById('market-data-symbol') as HTMLSelectElement | null;
+    if (!select) {
+      throw new Error('Symbol selector should remain rendered');
+    }
+    const options = Array.from(select.options).map((option) => option.value);
+    if (!options.includes('CL')) {
+      throw new Error('Refreshed directory options should include CL');
+    }
+    if (select.value !== 'CL') {
+      throw new Error('Selected symbol should update to refreshed entry');
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal directory refresh test passed');
+
+marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
