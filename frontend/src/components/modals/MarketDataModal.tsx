@@ -4,7 +4,11 @@ import styles from './MarketDataModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { SymbolInfo } from '@features/dashboard/types';
 import { addToast } from '@store/slices/toastSlice';
-import { fetchMarketDirectory } from '@services/marketDirectoryApi';
+import {
+  fetchMarketDirectory,
+  refreshMarketDirectory,
+  type MarketDirectoryResult
+} from '@services/marketDirectoryApi';
 import {
   fetchMarketDataRangesBySymbol,
   requestHistoricalBackfill,
@@ -302,22 +306,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       setError('当前会话缺少认证信息');
       return;
     }
+    const applyDirectoryResult = (result: MarketDirectoryResult) => {
+      setSymbols(result.symbols);
+      if (result.symbols.length) {
+        const firstSymbol = result.symbols[0].symbol;
+        setSelectedSymbol((previous) =>
+          previous && result.symbols.some((item) => item.symbol === previous) ? previous : firstSymbol
+        );
+      } else {
+        setSelectedSymbol('');
+      }
+      setError(null);
+    };
     setDirectoryLoading(true);
-    void fetchMarketDirectory(token)
-      .then((result) => {
-        setSymbols(result.symbols);
-        if (result.symbols.length) {
-          const firstSymbol = result.symbols[0].symbol;
-          setSelectedSymbol((previous) => (previous && result.symbols.some((item) => item.symbol === previous) ? previous : firstSymbol));
+    const refreshDirectory = async () => {
+      try {
+        const result = await refreshMarketDirectory(token);
+        applyDirectoryResult(result);
+      } catch (refreshError) {
+        try {
+          const fallbackResult = await fetchMarketDirectory(token);
+          applyDirectoryResult(fallbackResult);
+        } catch (fallbackError) {
+          const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : null;
+          const refreshMessage = refreshError instanceof Error ? refreshError.message : null;
+          setError(fallbackMessage ?? refreshMessage ?? '刷新行情目录失败');
         }
-      })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : '刷新行情目录失败';
-        setError(message);
-      })
-      .finally(() => {
+      } finally {
         setDirectoryLoading(false);
-      });
+      }
+    };
+    void refreshDirectory();
   }, [token]);
 
   const finalizeBackfill = useCallback(
