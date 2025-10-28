@@ -40,7 +40,12 @@ class _StrategyStub:
         self.runtime_config = None
 
 
-def _build_positions_response(position_value: float) -> AccountPositionsResponse:
+def _build_positions_response(
+    position_value: float,
+    *,
+    unrealized: float | None = None,
+    loss_duration: float | None = None,
+) -> AccountPositionsResponse:
     position = AccountPosition(
         account="TEST",
         contract_id=1,
@@ -50,6 +55,8 @@ def _build_positions_response(position_value: float) -> AccountPositionsResponse
         currency="USD",
         position=position_value,
         avg_cost=150.0,
+        unrealized_pnl=unrealized,
+        loss_duration=loss_duration,
     )
     return AccountPositionsResponse(
         account="TEST",
@@ -74,8 +81,11 @@ async def test_position_provider_supports_async_and_cache_behavior() -> None:
     value = await first_result
     assert value == pytest.approx(2.0)
     assert account_client.calls == 1
-    assert resources._position_cache.get("AAPL") == pytest.approx(2.0)
-    assert resources._position_cache.get("strategy-1:AAPL") == pytest.approx(2.0)
+    entry = resources._position_cache.get("AAPL")
+    assert entry is not None
+    assert getattr(entry, "position") == pytest.approx(2.0)
+    alias_entry = resources._position_cache.get("strategy-1:AAPL")
+    assert alias_entry is entry
 
     second_result = provider("strategy-1", "AAPL")
     assert not inspect.isawaitable(second_result)
@@ -113,7 +123,9 @@ async def test_risk_logging_includes_non_zero_position_from_provider(caplog: pyt
 
     assert account_client.calls == 1
     assert not orders_client.submissions
-    assert resources._position_cache.get("7:AAPL") == pytest.approx(3.5)
+    entry = resources._position_cache.get("7:AAPL")
+    assert entry is not None
+    assert getattr(entry, "position") == pytest.approx(3.5)
 
     records = [
         record
