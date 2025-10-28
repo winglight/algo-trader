@@ -1699,7 +1699,9 @@ const dependenciesFactory = () => {
   assert(markup.includes('持仓风险警报'), 'Risk log list should render the primary summary text');
   assert(markup.includes('最大持仓'), 'Risk log list should display check labels');
   assert(markup.includes('失败'), 'Risk log list should surface failing status text');
+  assert(markup.includes('✕'), 'Risk log list should display the failing status icon');
   assert(markup.includes('通过'), 'Risk log list should surface passing status text');
+  assert(markup.includes('✓'), 'Risk log list should display the passing status icon');
   assert(markup.includes('警告'), 'Risk log list should surface warning status text');
   assert(
     markup.includes('持仓数量 12 超出阈值 10'),
