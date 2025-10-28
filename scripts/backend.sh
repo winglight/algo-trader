@@ -61,8 +61,7 @@ pid_names=()
 
 RELOAD_ENABLED=1
 
-SERVICE_ORDER=(
-  api
+SERVICE_ORDER=(  
   account
   orders
   market_data
@@ -71,6 +70,7 @@ SERVICE_ORDER=(
   optimizer
   ai_model_ops
   news
+  api
 )
 
 PID_FILE="${project_root}/logs/backend.pids"
