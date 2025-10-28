@@ -46,7 +46,7 @@ async def test_resources_wire_stop_handler_for_loss_breach() -> None:
     resources.initialise()
 
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id="beta", max_daily_loss=25.0)
+        StrategyRiskConfig(strategy_id="beta", max_unrealized_loss=25.0)
     )
 
     await manager.record_execution(
@@ -54,7 +54,7 @@ async def test_resources_wire_stop_handler_for_loss_breach() -> None:
         symbol="NQ",
         net_position=1.5,
         realized_pnl=-15.0,
-        unrealized_pnl=-12.5,
+        unrealized_pnl=-30.0,
     )
 
     assert len(client.submissions) == 1
@@ -78,7 +78,7 @@ async def test_resources_wire_stop_handler_for_loss_breach() -> None:
         symbol="NQ",
         net_position=-2.0,
         realized_pnl=-20.0,
-        unrealized_pnl=-6.0,
+        unrealized_pnl=-28.0,
     )
 
     assert len(client.submissions) == 2

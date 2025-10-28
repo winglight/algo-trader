@@ -37,7 +37,7 @@ class StrategyRiskConfig:
     strategy_id: StrategyIdentifier
     max_position: float | None = None
     max_trade_quantity: float | None = None
-    max_daily_loss: float | None = None
+    max_unrealized_loss: float | None = None
     allow_add_ons: bool = True
     stop_timeout: float | None = None  # seconds before scheduling a protective stop
     stop_reason: str = "scheduled_stop_timeout"
@@ -196,7 +196,7 @@ class StrategyRiskManager:
             "strategy_id": config.strategy_id,
             "max_position": config.max_position,
             "max_trade_quantity": config.max_trade_quantity,
-            "max_daily_loss": config.max_daily_loss,
+            "max_unrealized_loss": config.max_unrealized_loss,
             "allow_add_ons": config.allow_add_ons,
             "stop_timeout": config.stop_timeout,
             "stop_reason": config.stop_reason,
@@ -311,27 +311,29 @@ class StrategyRiskManager:
             )
         )
 
-        max_loss = config.max_daily_loss
+        max_loss = config.max_unrealized_loss
         if max_loss is not None:
-            floating_loss: float | None = None
+            unrealized_value: float | None = None
             for candidate in (
-                request.floating_loss,
                 request.unrealized_pnl,
+                request.floating_loss,
                 state.unrealized_pnl if state is not None else None,
             ):
                 if candidate is None:
                     continue
                 try:
-                    value = float(candidate)
+                    unrealized_value = float(candidate)
                 except (TypeError, ValueError):
                     continue
-                floating_loss = min(value, 0.0)
-                break
-            if floating_loss is None:
-                floating_loss = 0.0
+                else:
+                    break
+            if unrealized_value is None:
+                unrealized_value = 0.0
+
+            unrealized_loss = min(unrealized_value, 0.0)
 
             limit = -abs(max_loss)
-            breach = floating_loss <= limit - tolerance
+            breach = unrealized_loss <= limit - tolerance
             block_new_exposure = False
             loss_timer_remaining: float | None = None
 
@@ -376,44 +378,44 @@ class StrategyRiskManager:
                 if block_new_exposure and projected_abs > current_abs + tolerance:
                     daily_loss_passed = False
                     base_message = (
-                        f"Floating loss {floating_loss:.2f} breaches daily loss limit {limit:.2f}"
+                        f"Unrealized loss {unrealized_loss:.2f} breaches unrealized loss limit {limit:.2f}"
                     )
                     if timer_fragment is not None:
                         base_message = f"{base_message} ({timer_fragment})"
                     message = base_message
                     violations.append(
-                        StrategyViolation(code="max_daily_loss", message=message)
+                        StrategyViolation(code="max_unrealized_loss", message=message)
                     )
                 elif block_new_exposure:
                     base_message = (
-                        f"Floating loss {floating_loss:.2f} breach active; order does not increase exposure"
+                        f"Unrealized loss {unrealized_loss:.2f} breach active; order does not increase exposure"
                     )
                     if timer_fragment is not None:
                         base_message = f"{base_message} ({timer_fragment})"
                     message = base_message
                 else:
                     base_message = (
-                        f"Floating loss {floating_loss:.2f} within loss timer grace period"
+                        f"Unrealized loss {unrealized_loss:.2f} within loss timer grace period"
                     )
                     if timer_fragment is not None:
                         base_message = f"{base_message} ({timer_fragment})"
                     message = base_message
             else:
                 message = (
-                    f"Floating loss {floating_loss:.2f} within daily loss limit {limit:.2f}"
+                    f"Unrealized loss {unrealized_loss:.2f} within unrealized loss limit {limit:.2f}"
                 )
 
             evaluations.append(
                 StrategyRiskEvaluationResult(
-                    code="max_daily_loss",
+                    code="max_unrealized_loss",
                     passed=daily_loss_passed,
                     message=message,
-                    current_value=floating_loss,
+                    current_value=unrealized_loss,
                     threshold=limit,
                     details={
                         "realized_pnl": request.realized_pnl,
                         "unrealized_pnl": request.unrealized_pnl,
-                        "floating_loss": floating_loss,
+                        "unrealized_loss": unrealized_loss,
                         "loss_duration": loss_duration,
                         "loss_timer_remaining": loss_timer_remaining if breach else None,
                         "block_new_exposure": block_new_exposure,
@@ -471,10 +473,9 @@ class StrategyRiskManager:
                 state.loss_duration_logged = False
                 return None
 
-            max_loss = config.max_daily_loss
+            max_loss = config.max_unrealized_loss
             if max_loss is not None:
-                total_pnl = state.realized_pnl + state.unrealized_pnl
-                if total_pnl <= -abs(max_loss) - 1e-9:
+                if state.unrealized_pnl <= -abs(max_loss) - 1e-9:
                     now = datetime.now(timezone.utc)
                     duration_seconds = None
                     if loss_duration is not None:
@@ -612,10 +613,9 @@ class StrategyRiskManager:
                     and not state.loss_stop_requested
                     and state.loss_breach_started_at == started_at
                     and abs(state.net_position) >= 1e-9
-                    and config.max_daily_loss is not None
+                    and config.max_unrealized_loss is not None
                 ):
-                    total_pnl = state.realized_pnl + state.unrealized_pnl
-                    if total_pnl <= -abs(config.max_daily_loss) - 1e-9:
+                    if state.unrealized_pnl <= -abs(config.max_unrealized_loss) - 1e-9:
                         state.loss_stop_requested = True
                         state.last_unrealized_pnl = state.unrealized_pnl
                         trigger = True
