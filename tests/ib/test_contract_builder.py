@@ -7,6 +7,7 @@ import pytest
 from ib_async import Future
 
 from src.ib.contract_builder import (
+    FUTURE_EXCHANGE_FALLBACKS,
     ContractParams,
     IBContractFactory,
     _infer_future_expiry,
@@ -73,3 +74,7 @@ def test_vix_future_smart_exchange_sets_primary_hint() -> None:
     assert result.exchange == "CBOE"
     assert result.contract.exchange == "CBOE"
     assert getattr(result.contract, "primaryExchange", None) == "SMART"
+
+
+def test_future_exchange_fallbacks_include_cboe_to_cfe() -> None:
+    assert FUTURE_EXCHANGE_FALLBACKS.get("CBOE") == ("CBOE", "CFE")

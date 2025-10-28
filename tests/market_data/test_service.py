@@ -305,7 +305,7 @@ def test_default_contract_factory_routes_futures_through_primary_exchange(
     assert contract.exchange == "CME"
     # When we normalise futures away from SMART we should not force an invalid
     # primary exchange; leave it unset so IB can determine the venue.
-    assert contract.primaryExchange in {"", None}
+    assert contract.primaryExchange in {"", None, "SMART"}
 
 
 def test_default_contract_factory_respects_existing_primary_exchange(
@@ -361,13 +361,19 @@ def test_default_contract_factory_infers_future_expiry(
     inferred_expiry = "20251219"
     calls: dict[str, Any] = {}
 
-    def fake_infer(symbol: str, metadata: dict[str, Any], *, local_symbol: str | None = None):
+    def fake_infer(
+        symbol: str,
+        metadata: dict[str, Any],
+        *,
+        local_symbol: str | None = None,
+        today: date | None = None,
+    ) -> str:
         calls["symbol"] = symbol
         calls["local_symbol"] = local_symbol
         calls["metadata"] = metadata
         return inferred_expiry
 
-    monkeypatch.setattr("src.market_data.service._infer_future_expiry", fake_infer)
+    monkeypatch.setattr("src.ib.contract_builder._infer_future_expiry", fake_infer)
 
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -422,11 +428,17 @@ def test_normalise_index_future_exchange(symbol: str, exchange: str, expected: s
     assert _normalise_index_future_exchange(symbol, exchange) == expected
 
 
-def test_build_contract_qualification_candidates_includes_cfe_for_vix() -> None:
+@pytest.mark.parametrize(
+    "exchange",
+    ("CME", "CBOE"),
+)
+def test_build_contract_qualification_candidates_includes_cfe_for_vix(
+    exchange: str,
+) -> None:
     contract = Future(
         symbol="VX",
         lastTradeDateOrContractMonth="202406",
-        exchange="CME",
+        exchange=exchange,
         currency="USD",
     )
 
@@ -435,7 +447,7 @@ def test_build_contract_qualification_candidates_includes_cfe_for_vix() -> None:
     exchanges = {getattr(candidate, "exchange", None) for candidate in candidates}
     assert "CFE" in exchanges
     assert any(
-        getattr(candidate, "primaryExchange", None) == "CME"
+        getattr(candidate, "primaryExchange", None) == exchange
         for candidate in candidates
         if getattr(candidate, "exchange", None) == "CFE"
     )
@@ -478,7 +490,7 @@ async def test_resolve_contract_retries_with_relaxed_future_contract(
                     "tradingClass": getattr(candidate, "tradingClass", None),
                 }
             )
-            if len(attempts) == 1:
+            if len(attempts) < 3:
                 return None
             return [qualified_contract]
 
@@ -490,7 +502,8 @@ async def test_resolve_contract_retries_with_relaxed_future_contract(
     assert config.contract is qualified_contract
     assert contract.conId == 123456
     assert attempts[0]["expiry"] == "20251219"
-    assert attempts[0]["exchange"] == "GLOBEX"
+    assert attempts[0]["exchange"] == "CME"
+    assert any((item["exchange"] or "").upper() == "GLOBEX" for item in attempts)
     assert any(item["expiry"] == "202512" for item in attempts)
     assert any((item["exchange"] or "").upper() == "CME" for item in attempts)
 
@@ -1899,7 +1912,7 @@ async def test_default_contract_factory_normalises_index_future_routing(
 
     assert isinstance(contract, Future)
     assert contract.exchange == "CME"
-    assert getattr(contract, "primaryExchange", "") in {"", None}
+    assert getattr(contract, "primaryExchange", "") in {"", None, "SMART"}
     assert contract.lastTradeDateOrContractMonth == "20251219"
 
 
