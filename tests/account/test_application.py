@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 import time
 
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Sequence
 
 import pytest
 
@@ -16,6 +16,7 @@ from src.account import AccountServiceResources, create_app
 from src.account.service import AccountDataService, AccountDataUnavailable
 from src.app_logging.config import LoggingConfig
 from src.ib.client import AccountSummaryItem, PositionItem
+from src.common.market_data.bootstrap import SubscriptionEnsureResult, SubscriptionReleaseResult
 from src.queue_manager.queue import TaskQueue
 from src.queue_manager.settings import QueueSettings
 
@@ -76,6 +77,80 @@ class DummyRedisManager:
 class UnavailableRedisClient(DummyRedisClient):
     async def publish(self, channel: str, payload: str) -> int:  # pragma: no cover - simple stub
         raise ConnectionError("redis unavailable")
+
+
+class RecordingMarketDataHelper:
+    def __init__(self) -> None:
+        self.ensure_calls: list[dict[str, Any]] = []
+        self.release_calls: list[dict[str, Any]] = []
+
+    async def ensure_subscription(
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        throttles: Mapping[str, float | None],
+        *,
+        streams: Sequence[str] | str | None,
+        metadata: Mapping[str, Any] | None = None,
+        channels: Mapping[str, str] | None = None,
+    ) -> SubscriptionEnsureResult:
+        stream_values: tuple[str, ...]
+        if streams is None:
+            stream_values = tuple()
+        elif isinstance(streams, str):
+            stream_values = (streams,)
+        else:
+            stream_values = tuple(streams)
+        record = {
+            "owner_id": owner_id,
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "streams": stream_values,
+            "throttles": dict(throttles or {}),
+            "channels": dict(channels or {}),
+            "metadata": dict(metadata or {}),
+        }
+        self.ensure_calls.append(record)
+        return SubscriptionEnsureResult(
+            success=True,
+            subscription_id=f"sub-{symbol}",
+            attempts=1,
+            enabled_streams=frozenset(stream_values),
+        )
+
+    async def release_subscription(
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        *,
+        streams: Sequence[str] | str | None = None,
+        throttles: Mapping[str, float | None] | None = None,
+        channels: Mapping[str, str] | None = None,
+    ) -> SubscriptionReleaseResult:
+        stream_values: tuple[str, ...]
+        if streams is None:
+            stream_values = tuple()
+        elif isinstance(streams, str):
+            stream_values = (streams,)
+        else:
+            stream_values = tuple(streams)
+        record = {
+            "owner_id": owner_id,
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "streams": stream_values,
+            "throttles": dict(throttles or {}),
+            "channels": dict(channels or {}),
+        }
+        self.release_calls.append(record)
+        return SubscriptionReleaseResult(
+            success=True,
+            subscription_id=f"sub-{symbol}",
+            attempts=1,
+            enabled_streams=frozenset(),
+        )
 
 
 class FailingRedisManager:
@@ -362,7 +437,6 @@ async def test_account_endpoint_uses_cache(tmp_path, account_settings_factory) -
         assert summary_payload["metrics"]["UnrealizedPnL"] == pytest.approx(
             pnl_values["UnrealizedPnL"]
         )
-
         ib_client.summary_items = _build_summary(account_id, value="120000")
         ib_client.queue_pnl_snapshot(None)
         refreshed = client.get("/account", params={"refresh": "true"})
@@ -376,6 +450,46 @@ async def test_account_endpoint_uses_cache(tmp_path, account_settings_factory) -
             pnl_values["UnrealizedPnL"]
         )
         assert ib_client.pnl_calls == 2
+
+
+@pytest.mark.anyio("asyncio")
+async def test_refresh_bootstraps_market_data_subscriptions(account_settings_factory) -> None:
+    settings = account_settings_factory({"ACCOUNT_PUBLISH_ON_STARTUP": False})
+    account_id = "DU777777"
+    ib_client = DummyIBClient(
+        _build_summary(account_id),
+        _build_positions(account_id),
+    )
+    helper = RecordingMarketDataHelper()
+
+    service = AccountDataService(
+        settings,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+        redis_manager=None,
+    )
+
+    service.configure_market_data_helper(
+        helper,
+        owner_id="account-service",
+        throttles={"ticker": 0.25},
+        channels={"ticker": service._ticker_channel_prefix},
+    )
+
+    await service.refresh()
+
+    assert len(helper.ensure_calls) == 2
+    ensured_symbols = {call["symbol"] for call in helper.ensure_calls}
+    assert ensured_symbols == {"ES", "AAPL"}
+
+    await service.refresh()
+    assert len(helper.ensure_calls) == 2  # no duplicate ensures
+
+    ib_client.position_items = []
+    await service.refresh()
+    released_symbols = {call["symbol"] for call in helper.release_calls}
+    assert released_symbols == {"ES", "AAPL"}
+
+    await service.shutdown()
 
 
 @pytest.mark.anyio("asyncio")

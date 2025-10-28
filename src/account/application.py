@@ -20,6 +20,7 @@ from ..common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
@@ -277,6 +278,39 @@ def create_app(
         command_queue=subscription_queue,
     )
 
+    market_data_helper = resources.market_data_helper
+    helper_created = False
+    if (
+        market_data_helper is None
+        and settings.market_data_rest_base_url
+        and settings.market_data_owner_id
+    ):
+        market_data_helper = MarketDataSubscriptionBootstrapper(
+            settings.market_data_rest_base_url,
+            timeout=settings.market_data_rest_timeout,
+        )
+        resources.market_data_helper = market_data_helper
+        helper_created = True
+
+    ticker_prefix = (
+        settings.market_data_channel_prefix
+        if settings.market_data_channel_prefix is not None
+        else settings.redis_channel_prefix or ""
+    )
+    ticker_channel_base = settings.market_data_ticker_channel or "market.ticker"
+    ticker_channel = f"{ticker_prefix or ''}{ticker_channel_base}" if ticker_channel_base else None
+
+    throttles: dict[str, float] = {}
+    if settings.market_data_ticker_throttle_seconds is not None:
+        throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+
+    account_service.configure_market_data_helper(
+        market_data_helper,
+        owner_id=settings.market_data_owner_id,
+        throttles=throttles or None,
+        channels={"ticker": ticker_channel} if ticker_channel else None,
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger = None
@@ -324,6 +358,8 @@ def create_app(
             app.state.database_engine = database_engine
 
         app.state.account_service = account_service
+        if market_data_helper is not None:
+            app.state.market_data_helper = market_data_helper
 
         await account_service.startup()
 
@@ -355,6 +391,8 @@ def create_app(
                 except ServiceRegistrationError:
                     LOGGER.exception("Failed to unregister account service from Redis")
             await account_service.shutdown()
+            if helper_created and market_data_helper is not None:
+                await market_data_helper.aclose()
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if database_engine is not None:

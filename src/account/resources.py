@@ -12,6 +12,7 @@ from ..redis_client.manager import RedisClientManager
 if TYPE_CHECKING:  # pragma: no cover - for type hints only
     from ..database.engine import AsyncEngine
     from ..ib.client import IBAsyncClient
+    from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 __all__ = ["AccountServiceResources"]
 
@@ -25,3 +26,4 @@ class AccountServiceResources:
     database_factory: Callable[[], "AsyncEngine"] | None = None
     queues: Mapping[str, TaskQueue] = field(default_factory=dict)
     ib_client_factory: Callable[[], "IBAsyncClient"] | None = None
+    market_data_helper: "MarketDataSubscriptionBootstrapper | None" = None

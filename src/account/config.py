@@ -54,6 +54,13 @@ class AccountServiceSettings:
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
+    market_data_service_name: str | None = "market-data"
+    market_data_rest_base_url: str | None = None
+    market_data_rest_timeout: float = 5.0
+    market_data_owner_id: str | None = "account-service"
+    market_data_channel_prefix: str | None = ""
+    market_data_ticker_channel: str | None = "market.ticker"
+    market_data_ticker_throttle_seconds: float | None = 0.25
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -66,6 +73,25 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _coerce_optional_float(value: str | None, *, default: float | None) -> float | None:
+    if value is None:
+        return default
+    token = value.strip()
+    if not token:
+        return default
+    try:
+        return float(token)
+    except ValueError:
+        return default
+
+
+def _optional_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    return text or None
 
 
 def _stringify_env_value(value: object) -> str:
@@ -121,6 +147,15 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
     }
+
+    baseline["ACCOUNT_MARKET_DATA_SERVICE_NAME"] = defaults.market_data_service_name or ""
+    baseline["ACCOUNT_MARKET_DATA_BASE_URL"] = defaults.market_data_rest_base_url or ""
+    baseline["ACCOUNT_MARKET_DATA_TIMEOUT"] = defaults.market_data_rest_timeout
+    baseline["ACCOUNT_MARKET_DATA_OWNER_ID"] = defaults.market_data_owner_id or ""
+    baseline["ACCOUNT_MARKET_DATA_CHANNEL_PREFIX"] = defaults.market_data_channel_prefix or ""
+    baseline["ACCOUNT_MARKET_DATA_TICKER_CHANNEL"] = defaults.market_data_ticker_channel or ""
+    throttle = defaults.market_data_ticker_throttle_seconds
+    baseline["ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"] = "" if throttle is None else throttle
 
     if defaults.price_normalization_rules:
         baseline["ACCOUNT_PRICE_NORMALIZATION_RULES"] = ",".join(
@@ -267,6 +302,47 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         default=defaults.price_normalization_rules,
     )
 
+    market_data_service_name = _optional_str(
+        env_map.get("ACCOUNT_MARKET_DATA_SERVICE_NAME")
+    )
+    if market_data_service_name is None:
+        market_data_service_name = defaults.market_data_service_name
+
+    market_data_rest_base_url = _optional_str(
+        env_map.get("ACCOUNT_MARKET_DATA_BASE_URL")
+    )
+    if market_data_rest_base_url is None:
+        market_data_rest_base_url = defaults.market_data_rest_base_url
+
+    market_data_rest_timeout = _coerce_optional_float(
+        env_map.get("ACCOUNT_MARKET_DATA_TIMEOUT"),
+        default=defaults.market_data_rest_timeout,
+    )
+    if market_data_rest_timeout is None or market_data_rest_timeout <= 0:
+        market_data_rest_timeout = defaults.market_data_rest_timeout
+
+    market_data_owner_id = _optional_str(
+        env_map.get("ACCOUNT_MARKET_DATA_OWNER_ID")
+    )
+    if market_data_owner_id is None:
+        market_data_owner_id = defaults.market_data_owner_id
+
+    market_data_channel_prefix = env_map.get(
+        "ACCOUNT_MARKET_DATA_CHANNEL_PREFIX",
+        defaults.market_data_channel_prefix or "",
+    )
+
+    market_data_ticker_channel = _optional_str(
+        env_map.get("ACCOUNT_MARKET_DATA_TICKER_CHANNEL")
+    )
+    if market_data_ticker_channel is None:
+        market_data_ticker_channel = defaults.market_data_ticker_channel
+
+    market_data_ticker_throttle_seconds = _coerce_optional_float(
+        env_map.get("ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        default=defaults.market_data_ticker_throttle_seconds,
+    )
+
     return AccountServiceSettings(
         app_name=app_name,
         version=version,
@@ -299,6 +375,13 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         service_registry_docker_container=service_registry_docker_container,
         service_registry_docker_host=service_registry_docker_host,
         price_normalization_rules=price_normalization_rules,
+        market_data_service_name=market_data_service_name,
+        market_data_rest_base_url=market_data_rest_base_url,
+        market_data_rest_timeout=market_data_rest_timeout,
+        market_data_owner_id=market_data_owner_id,
+        market_data_channel_prefix=market_data_channel_prefix,
+        market_data_ticker_channel=market_data_ticker_channel,
+        market_data_ticker_throttle_seconds=market_data_ticker_throttle_seconds,
     )
 
 
