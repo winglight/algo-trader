@@ -74,7 +74,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class ScannerStrategy(BaseStrategy):
     """Parent strategy coordinating IB scanner selections and child strategies."""
 
