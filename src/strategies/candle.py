@@ -8,7 +8,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import threading
 from threading import Event, RLock
-from typing import Any, Awaitable, Callable, ClassVar, Deque, Mapping, MutableMapping, Sequence
+import time
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Deque,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 
 from src.data_layer import (
     BusSubscriptionToken,
@@ -110,6 +120,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     ticker_channel: str = "market.ticker"
     redis_channel_prefix: str | None = None
     data_layer_channel: str = "market.bar"
+    cooldown_seconds: float = 0.0
+    signal_frequency_seconds: float = 0.0
+    max_loss_streak: int = 3
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
     _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
@@ -170,6 +183,48 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _unified_bucket: MutableMapping[str, Any] | None = field(
         default=None, init=False, repr=False
     )
+    breaker_tripped: bool = field(default=False, init=False)
+    loss_streak: int = field(default=0, init=False)
+    _order_cooldown_until: float = field(default=0.0, init=False, repr=False)
+    _last_order_wall: float | None = field(default=None, init=False, repr=False)
+
+    parameter_definitions: ClassVar[Mapping[str, Mapping[str, Any]]] = {
+        "symbol": {
+            "type": "str",
+            "allow_null": True,
+            "default": "",
+            "description": "Symbol to subscribe for candle updates.",
+        },
+        "interval": {
+            "type": "str",
+            "default": "1m",
+            "description": "Bar interval for aggregated candle data.",
+        },
+        "history_limit": {
+            "type": "int",
+            "default": 200,
+            "min": 1,
+            "description": "Number of historical candles to retain.",
+        },
+        "cooldown_seconds": {
+            "type": "float",
+            "default": 0.0,
+            "min": 0.0,
+            "description": "Seconds to wait before accepting another order.",
+        },
+        "signal_frequency_seconds": {
+            "type": "float",
+            "default": 0.0,
+            "min": 0.0,
+            "description": "Minimum wall-clock spacing between queued orders.",
+        },
+        "max_loss_streak": {
+            "type": "int",
+            "default": 3,
+            "min": 1,
+            "description": "Consecutive losses allowed before tripping the breaker.",
+        },
+    }
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -183,6 +238,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._candles = deque(maxlen=max(1, int(self.history_limit)))
         self._use_unified_data = is_unified_mode(get_data_layer_mode())
         self._sync_required_market_streams()
+        self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
+        self.signal_frequency_seconds = max(0.0, float(self.signal_frequency_seconds))
+        try:
+            self.max_loss_streak = max(1, int(self.max_loss_streak))
+        except Exception:
+            self.max_loss_streak = 1
+        self.loss_streak = 0
+        self.breaker_tripped = False
+        self._order_cooldown_until = 0.0
+        self._last_order_wall = None
+        self.set_parameter_definitions({})
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -192,6 +258,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if isinstance(value, str):
                 return value.strip().upper()
             return str(value).upper()
+        if name == "cooldown_seconds":
+            return max(0.0, float(value))
+        if name == "signal_frequency_seconds":
+            return max(0.0, float(value))
+        if name == "max_loss_streak":
+            return max(1, int(value))
         return super()._normalise_parameter_value(name, value)
 
     # ------------------------------------------------------------------
@@ -227,6 +299,74 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.runtime_telemetry = runtime_telemetry
 
     # ------------------------------------------------------------------
+    def set_parameter_definitions(
+        self, definitions: Mapping[str, Mapping[str, Any]]
+    ) -> None:  # type: ignore[override]
+        merged: dict[str, dict[str, Any]] = {}
+        for key, meta in self._candle_parameter_definitions().items():
+            merged[key] = dict(meta)
+        for name, metadata in (definitions or {}).items():
+            if not isinstance(metadata, Mapping):
+                continue
+            merged[name] = dict(metadata)
+        super().set_parameter_definitions(merged)
+
+    # ------------------------------------------------------------------
+    def _candle_parameter_definitions(self) -> Mapping[str, Mapping[str, Any]]:
+        return {
+            "symbol": {
+                "type": "str",
+                "allow_null": True,
+                "default": (self.symbol or "").upper(),
+                "description": "Symbol to subscribe for candle updates.",
+            },
+            "interval": {
+                "type": "str",
+                "default": self.interval,
+                "description": "Bar interval for aggregated candle data.",
+            },
+            "history_limit": {
+                "type": "int",
+                "default": int(self.history_limit),
+                "min": 1,
+                "description": "Number of historical candles to retain.",
+            },
+            "cooldown_seconds": {
+                "type": "float",
+                "default": float(self.cooldown_seconds),
+                "min": 0.0,
+                "description": "Seconds to wait before accepting another order.",
+            },
+            "signal_frequency_seconds": {
+                "type": "float",
+                "default": float(self.signal_frequency_seconds),
+                "min": 0.0,
+                "description": "Minimum wall-clock spacing between queued orders.",
+            },
+            "max_loss_streak": {
+                "type": "int",
+                "default": int(self.max_loss_streak),
+                "min": 1,
+                "description": "Consecutive losses allowed before tripping the breaker.",
+            },
+        }
+
+    # ------------------------------------------------------------------
+    def _monotonic_now(self) -> float:
+        return time.monotonic()
+
+    # ------------------------------------------------------------------
+    def _wall_clock_now(self) -> float:
+        return datetime.now(timezone.utc).timestamp()
+
+    # ------------------------------------------------------------------
+    def _reset_order_guards(self) -> None:
+        self._order_cooldown_until = 0.0
+        self._last_order_wall = None
+        self.loss_streak = 0
+        self.breaker_tripped = False
+
+    # ------------------------------------------------------------------
     def start(self) -> bool:
         if not self.symbol:
             self.logger.warning("Candle subscription requires a symbol")
@@ -238,6 +378,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._candles.clear()
         with self._pending_orders_lock:
             self._pending_orders.clear()
+        self._reset_order_guards()
         self._current_candle = None
         self._last_event_ts = None
         self._reset_runtime_counters()
@@ -1045,6 +1186,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
         normalised = self._normalise_order_payload(order)
         if normalised is None:
             return False
+        if self.breaker_tripped:
+            self.logger.warning(
+                "Breaker tripped for strategy %s; blocking order queue", self.name
+            )
+            return False
+        cooldown = max(0.0, float(self.cooldown_seconds))
+        now_monotonic = self._monotonic_now()
+        if cooldown > 0.0 and now_monotonic < self._order_cooldown_until:
+            self.logger.debug(
+                "Order suppressed by cooldown guard for strategy %s", self.name
+            )
+            return False
+        frequency = max(0.0, float(self.signal_frequency_seconds))
+        now_wall = self._wall_clock_now()
+        last_wall = self._last_order_wall
+        if frequency > 0.0 and last_wall is not None:
+            if now_wall - last_wall < frequency:
+                self.logger.debug(
+                    "Order suppressed by frequency guard for strategy %s", self.name
+                )
+                return False
         with self._pending_orders_lock:
             self._pending_orders.append(normalised)
             pending_count = len(self._pending_orders)
@@ -1063,7 +1225,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._PHASE_DISPATCH,
             queued_orders=pending_count,
         )
+        self._order_cooldown_until = now_monotonic + cooldown
+        self._last_order_wall = now_wall
         return True
+
+    # ------------------------------------------------------------------
+    def record_trade_result(self, pnl: float) -> None:
+        if pnl < 0:
+            self.loss_streak += 1
+            if self.loss_streak >= max(1, int(self.max_loss_streak)):
+                self.breaker_tripped = True
+        else:
+            self.loss_streak = 0
+            self.breaker_tripped = False
 
     # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
