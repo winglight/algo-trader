@@ -1389,9 +1389,87 @@ class OrderExecutionService:
         if update.last_fill_quantity is not None:
             fill_level_update = True
 
-        accumulate_metrics = fill_level_update
+        def _derive_fallback_fill_marker() -> str | None:
+            """Attempt to create a deterministic marker when broker data lacks one."""
+
+            epsilon = 1e-9
+            event_dt = update.event_time
+            if event_dt is not None:
+                if event_dt.tzinfo is None:
+                    event_dt = event_dt.replace(tzinfo=timezone.utc)
+                else:
+                    event_dt = event_dt.astimezone(timezone.utc)
+
+            qty = _coerce_float(update.last_fill_quantity)
+            if event_dt is not None and qty is not None and abs(qty) > epsilon:
+                price_val: float | None = None
+                if update.last_fill_price is not None:
+                    price_val = _coerce_float(update.last_fill_price)
+                if price_val is None and update.avg_fill_price is not None:
+                    price_val = _coerce_float(update.avg_fill_price)
+
+                filled_total = (
+                    _coerce_float(update.filled) if update.filled is not None else None
+                )
+
+                parts = [
+                    f"time:{event_dt.isoformat()}",
+                    f"qty:{qty:.10g}",
+                ]
+                if price_val is not None:
+                    parts.append(f"price:{price_val:.10g}")
+                if filled_total is not None:
+                    parts.append(f"filled:{filled_total:.10g}")
+                return "|".join(parts)
+
+            commission_map: Mapping[str, Any] | None = None
+            if isinstance(message_mapping, Mapping):
+                fill_section = message_mapping.get("fill")
+                if isinstance(fill_section, Mapping):
+                    candidate = fill_section.get("commissionReport")
+                    if isinstance(candidate, Mapping):
+                        commission_map = candidate
+                if commission_map is None:
+                    candidate = message_mapping.get("commissionReport")
+                    if isinstance(candidate, Mapping):
+                        commission_map = candidate
+
+            if commission_map is not None:
+                metric_parts: list[str] = []
+                for key in (
+                    "commission",
+                    "realizedPNL",
+                    "unrealizedPNL",
+                    "mktRealizedPNL",
+                    "mktUnrealizedPNL",
+                ):
+                    value = commission_map.get(key)
+                    if value is None:
+                        continue
+                    coerced = _coerce_float(value)
+                    if coerced is None or abs(coerced) <= epsilon:
+                        continue
+                    metric_parts.append(f"{key}:{coerced:.10g}")
+
+                if not metric_parts:
+                    return None
+
+                parts: list[str] = []
+                if event_dt is not None:
+                    parts.append(f"time:{event_dt.isoformat()}")
+                filled_total = _coerce_float(update.filled)
+                if filled_total is not None and abs(filled_total) > epsilon:
+                    parts.append(f"filled:{filled_total:.10g}")
+                parts.extend(metric_parts)
+                return "|".join(parts)
+
+            return None
+
+        accumulate_metrics = False
         if fill_level_update and order_pk is not None:
             marker = self._extract_fill_marker(message_mapping)
+            if not marker:
+                marker = _derive_fallback_fill_marker()
             if marker:
                 accumulate_metrics = self._register_fill_marker(order_pk, marker)
 

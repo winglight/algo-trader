@@ -365,6 +365,123 @@ async def test_fill_level_commission_reports_accumulate_totals(
     await engine.dispose()
 
 
+async def test_status_snapshot_updates_do_not_increment_metrics(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.SELL,
+        quantity=5,
+        order_type=OrderType.MARKET,
+        client_order_id="status-snapshot",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-status-snapshot",
+        sec_type="STK",
+        exchange="SMART",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=5150,
+        status="Submitted",
+        filled=0.0,
+        remaining=5.0,
+        avg_fill_price=None,
+        contract={"exchange": "SMART"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="STK",
+        exchange="SMART",
+        tif="DAY",
+    )
+
+    assert final_order.id is not None
+    assert final_order.ib_order_id == "5150"
+
+    status_snapshot_message = {
+        "source": "orderStatus",
+        "fill": {
+            "status": {
+                "filled": 5.0,
+                "remaining": 0.0,
+                "avgPrice": 189.25,
+            }
+        },
+    }
+
+    first_snapshot = TradeUpdate(
+        ib_order_id=5150,
+        status="Filled",
+        commission=7.5,
+        realized_pnl=12.0,
+        unrealized_pnl=1.25,
+        filled=5.0,
+        remaining=0.0,
+        event_time=now,
+        client_order_id="status-snapshot",
+        message=status_snapshot_message,
+    )
+
+    after_first = await service.handle_trade_update(first_snapshot)
+    assert after_first is not None
+    assert after_first.commission == pytest.approx(7.5)
+    assert after_first.realized_pnl == pytest.approx(12.0)
+    assert after_first.unrealized_pnl == pytest.approx(1.25)
+    assert after_first.pnl == pytest.approx(13.25)
+
+    duplicate_snapshot = TradeUpdate(
+        ib_order_id=5150,
+        status="Filled",
+        commission=7.5,
+        realized_pnl=12.0,
+        unrealized_pnl=1.25,
+        filled=5.0,
+        remaining=0.0,
+        event_time=now,
+        client_order_id="status-snapshot",
+        message=status_snapshot_message,
+    )
+
+    after_second = await service.handle_trade_update(duplicate_snapshot)
+    assert after_second is not None
+    assert after_second.commission == pytest.approx(7.5)
+    assert after_second.realized_pnl == pytest.approx(12.0)
+    assert after_second.unrealized_pnl == pytest.approx(1.25)
+    assert after_second.pnl == pytest.approx(13.25)
+
+    await service._flush_order_updates()
+
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(7.5)
+    assert stored.realized_pnl == pytest.approx(12.0)
+    assert stored.unrealized_pnl == pytest.approx(1.25)
+    assert stored.pnl == pytest.approx(13.25)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_duplicate_fill_updates_do_not_double_count(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
