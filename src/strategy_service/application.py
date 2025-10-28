@@ -1200,6 +1200,13 @@ def create_app(
             except Exception:
                 LOGGER.exception("Failed to start position subscriber")
 
+        if resources.account_snapshot_listener is not None:
+            try:
+                await resources.start_account_snapshot_listener()
+                LOGGER.info("Account snapshot listener started successfully")
+            except Exception:
+                LOGGER.exception("Failed to start account snapshot listener")
+
         if market_data_helper is not None and settings.market_data_rest_instruments:
             throttles = strategy_throttles or {}
             if not throttles:
@@ -1336,6 +1343,12 @@ def create_app(
                     LOGGER.info("Position subscriber stopped successfully")
                 except Exception:
                     LOGGER.exception("Failed to stop position subscriber")
+            if resources.account_snapshot_listener is not None:
+                try:
+                    await resources.stop_account_snapshot_listener()
+                    LOGGER.info("Account snapshot listener stopped successfully")
+                except Exception:
+                    LOGGER.exception("Failed to stop account snapshot listener")
             if resources.subscription_coordinator is not None:
                 await resources.subscription_coordinator.release_all()
             await _call_lifecycle(scanner_scheduler, "stop", "shutdown")

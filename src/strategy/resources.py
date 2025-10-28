@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, FrozenSet, Iterable, Mapping, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, FrozenSet, Iterable, Mapping, Sequence, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
 from .metrics import (
@@ -202,6 +202,13 @@ def _parse_timestamp(value: object) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+def _coerce_float(value: object) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _extract_future_root(symbol: str | None) -> str:
@@ -993,6 +1000,89 @@ class _CachedPositionEntry:
     loss_started_at: datetime | None = None
 
 
+def _extract_account_snapshot_quantities(
+    payload: Mapping[str, Any] | None,
+) -> dict[str, float]:
+    """Extract per-symbol quantities from an account snapshot payload."""
+
+    if not isinstance(payload, Mapping):
+        return {}
+
+    quantities: dict[str, float] = {}
+
+    def _consume(container: object) -> None:
+        if isinstance(container, Mapping):
+            for key, value in container.items():
+                symbol_candidate = None
+                quantity: float | None = None
+                if isinstance(value, Mapping):
+                    symbol_candidate = value.get("symbol") or value.get("ticker")
+                    for field_name in ("quantity", "position", "net_position", "net", "value"):
+                        quantity = _coerce_float(value.get(field_name))
+                        if quantity is not None:
+                            break
+                    if quantity is None and len(value) == 1:
+                        quantity = _coerce_float(next(iter(value.values())))
+                else:
+                    quantity = _coerce_float(value)
+                if symbol_candidate is None:
+                    symbol_candidate = key
+                symbol_key = _normalise_symbol(symbol_candidate)
+                if symbol_key and quantity is not None:
+                    quantities[symbol_key] = quantity
+        elif isinstance(container, Sequence) and not isinstance(
+            container, (str, bytes, bytearray)
+        ):
+            for item in container:
+                if not isinstance(item, Mapping):
+                    continue
+                symbol_candidate = item.get("symbol") or item.get("ticker") or item.get("code")
+                if not symbol_candidate:
+                    # Fall back to a nested field name when the symbol is represented as the key.
+                    for key in ("contract", "instrument", "name"):
+                        symbol_candidate = item.get(key)
+                        if symbol_candidate:
+                            break
+                quantity = None
+                for field_name in ("quantity", "position", "net_position", "net", "value"):
+                    quantity = _coerce_float(item.get(field_name))
+                    if quantity is not None:
+                        break
+                symbol_key = _normalise_symbol(symbol_candidate)
+                if symbol_key and quantity is not None:
+                    quantities[symbol_key] = quantity
+
+    # Known locations for per-symbol quantities.
+    for key in ("positions", "position_metrics", "positions_summary"):
+        _consume(payload.get(key))
+
+    metrics = payload.get("metrics")
+    if isinstance(metrics, Mapping):
+        for key in ("positions", "position_metrics", "positions_summary"):
+            _consume(metrics.get(key))
+        for metric_key, value in metrics.items():
+            if not isinstance(metric_key, str):
+                continue
+            symbol_key = None
+            lowered = metric_key.lower()
+            if lowered.startswith("position:"):
+                symbol_key = metric_key.split(":", 1)[1]
+            elif lowered.startswith("net_position:"):
+                symbol_key = metric_key.split(":", 1)[1]
+            elif lowered.startswith("position_"):
+                symbol_key = metric_key[len("position_") :]
+            if symbol_key is None:
+                continue
+            normalized_symbol = _normalise_symbol(symbol_key)
+            if not normalized_symbol:
+                continue
+            quantity = _coerce_float(value)
+            if quantity is not None:
+                quantities[normalized_symbol] = quantity
+
+    return quantities
+
+
 @dataclass(slots=True)
 class StrategyServiceResources:
     """Collection of components required by the strategy service."""
@@ -1032,6 +1122,7 @@ class StrategyServiceResources:
     predictive_news_provider: Callable[[str, str, int | None], Any] | None = None
     account_client: AccountServiceClient | None = None
     position_subscriber: Any | None = None
+    account_snapshot_listener: Any | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -1048,6 +1139,9 @@ class StrategyServiceResources:
         default=False, init=False, repr=False
     )
     _position_cache: dict[str, "_CachedPositionEntry"] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _account_snapshot_cache: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
     _strategy_configs_by_id: dict[StrategyIdentifier, StrategyConfigModel] = field(
@@ -1109,6 +1203,7 @@ class StrategyServiceResources:
             reverse.setdefault(symbol, set()).add(strategy_id)
         self._risk_symbol_index = symbol_index
         self._strategies_by_symbol = reverse
+        self._synchronise_snapshot_aliases()
 
     def _strategies_for_symbol(self, symbol: str | None) -> set[StrategyIdentifier]:
         normalised = _normalise_symbol(symbol) if symbol is not None else None
@@ -1116,6 +1211,121 @@ class StrategyServiceResources:
             return set()
         strategies = self._strategies_by_symbol.get(normalised)
         return set(strategies) if strategies else set()
+
+    def _snapshot_alias_key(
+        self, strategy_id: StrategyIdentifier | str | None, symbol_key: str
+    ) -> str | None:
+        if strategy_id is None:
+            return None
+        normalized = normalize_strategy_identifier(strategy_id)
+        if normalized is None:
+            text = str(strategy_id).strip()
+            normalized = text or None
+        if not normalized:
+            return None
+        return f"{normalized}:{symbol_key}"
+
+    def _synchronise_snapshot_aliases(self) -> None:
+        if not self._account_snapshot_cache:
+            return
+
+        alias_keys = [
+            key for key in self._account_snapshot_cache.keys() if ":" in key
+        ]
+        for key in alias_keys:
+            self._account_snapshot_cache.pop(key, None)
+            self._position_cache.pop(key, None)
+
+        base_items = [
+            (key, value)
+            for key, value in self._account_snapshot_cache.items()
+            if ":" not in key
+        ]
+        for symbol_key, quantity in base_items:
+            entry = self._position_cache.get(symbol_key)
+            if entry is None or not isinstance(entry, _CachedPositionEntry):
+                entry = _CachedPositionEntry()
+                self._position_cache[symbol_key] = entry
+            entry.position = quantity
+            for strategy_id in self._strategies_for_symbol(symbol_key):
+                alias_key = self._snapshot_alias_key(strategy_id, symbol_key)
+                if alias_key is None:
+                    continue
+                self._account_snapshot_cache[alias_key] = quantity
+                self._position_cache[alias_key] = entry
+
+    def ingest_account_snapshot(self, snapshot: Mapping[str, Any]) -> None:
+        """Update caches using quantities derived from an account snapshot."""
+
+        quantities = _extract_account_snapshot_quantities(snapshot)
+        if not quantities:
+            return
+
+        for symbol_key, quantity in quantities.items():
+            entry = self._position_cache.get(symbol_key)
+            if entry is None or not isinstance(entry, _CachedPositionEntry):
+                entry = _CachedPositionEntry()
+                self._position_cache[symbol_key] = entry
+            entry.position = quantity
+            self._account_snapshot_cache[symbol_key] = quantity
+
+        self._synchronise_snapshot_aliases()
+
+    def snapshot_position(
+        self, strategy_key: StrategyIdentifier | str | None, symbol: str
+    ) -> float | None:
+        symbol_key = _normalise_symbol(symbol)
+        if not symbol_key:
+            return None
+        lookup_keys: list[str] = []
+        alias = self._snapshot_alias_key(strategy_key, symbol_key)
+        if alias is not None:
+            lookup_keys.append(alias)
+        lookup_keys.append(symbol_key)
+        for key in lookup_keys:
+            value = self._account_snapshot_cache.get(key)
+            if value is not None:
+                return float(value)
+        return None
+
+    def _create_account_snapshot_listener(self) -> Any | None:
+        if self.pubsub_channel is None:
+            return None
+
+        class AccountSnapshotListener:
+            def __init__(self, resources: "StrategyServiceResources") -> None:
+                self._resources = resources
+                self._pubsub = resources.pubsub_channel
+                self._task: asyncio.Task[None] | None = None
+
+            async def start(self, channel: str) -> None:
+                if self._task is not None:
+                    return
+                self._task = asyncio.create_task(self._listen(channel))
+
+            async def stop(self) -> None:
+                task = self._task
+                if task is None:
+                    return
+                self._task = None
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+            async def _listen(self, channel: str) -> None:
+                try:
+                    listener = await self._pubsub.listen(channel)
+                    async for payload in listener:
+                        if isinstance(payload, Mapping):
+                            self._resources.ingest_account_snapshot(payload)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    LOGGER.warning("Account snapshot listener error: %s", exc)
+
+        return AccountSnapshotListener(self)
 
     def _create_position_provider(self) -> Callable[..., float | Awaitable[float]] | None:
         """Create a position provider capable of returning cached or remote positions."""
@@ -1294,7 +1504,7 @@ class StrategyServiceResources:
         """Create a position subscriber that listens to position updates."""
         if self.pubsub_channel is None:
             return None
-        
+
         class PositionSubscriber:
             def __init__(self, resources: "StrategyServiceResources"):
                 self._resources = resources
@@ -1415,6 +1625,38 @@ class StrategyServiceResources:
         if self.position_subscriber is not None:
             await self.position_subscriber.stop()
             LOGGER.info("Position subscriber stopped")
+
+    async def start_account_snapshot_listener(self) -> None:
+        """Start the account snapshot listener if configured."""
+
+        if self._settings is None:
+            return
+
+        settings = self._settings
+        if self.account_snapshot_listener is None:
+            self.account_snapshot_listener = self._create_account_snapshot_listener()
+        listener = self.account_snapshot_listener
+        if listener is None:
+            return
+        channel_name = (
+            getattr(settings, "redis_account_channel", None)
+            or getattr(settings, "account_snapshot_channel", None)
+            or "account.snapshots"
+        )
+        prefix = getattr(settings, "account_channel_prefix", None) or ""
+        channel = f"{prefix}{channel_name}"
+        await listener.start(channel)
+        LOGGER.info("Account snapshot listener started on channel: %s", channel)
+
+    async def stop_account_snapshot_listener(self) -> None:
+        """Stop the account snapshot listener if active."""
+
+        listener = self.account_snapshot_listener
+        if listener is None:
+            return
+
+        await listener.stop()
+        LOGGER.info("Account snapshot listener stopped")
 
     def _ensure_predictive_runner(
         self, settings: "StrategyServiceSettings"
@@ -1672,10 +1914,17 @@ class StrategyServiceResources:
         if self.account_client is not None:
             position_provider = self._create_position_provider()
             self.shared_dependencies.setdefault("position_provider", position_provider)
-            
+
             if self.redis_manager is not None and self.position_subscriber is None:
                 self.position_subscriber = self._create_position_subscriber()
-        
+
+        if self.account_snapshot_listener is None and self.pubsub_channel is not None:
+            self.account_snapshot_listener = self._create_account_snapshot_listener()
+
+        self.shared_dependencies.setdefault(
+            "snapshot_position_lookup", self.snapshot_position
+        )
+
         if (
             self.orders_client is None
             and settings is not None
@@ -1700,6 +1949,7 @@ class StrategyServiceResources:
                 risk_evaluator=evaluator_callable,
                 metadata_provider=metadata_provider,
                 position_provider=position_provider,
+                position_snapshot_lookup=self.snapshot_position,
                 strategy_hierarchy=self.strategy_hierarchy,
             )
         if (
