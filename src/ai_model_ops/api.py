@@ -56,6 +56,7 @@ def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
     summary = schemas.CachedDatasetSplit(
         id=split_id,
         symbol=settings.data.default_symbol,
+        interval=settings.data.default_interval,
         lookback_window=f"{settings.data.sequence_length} rows",
         created_at=now,
         rows=settings.data.sequence_length,
@@ -110,6 +111,7 @@ def _register_dataset_split(
     summary = schemas.CachedDatasetSplit(
         id=identifier,
         symbol=payload.symbol,
+        interval=payload.interval,
         lookback_window=f"{payload.lookback} rows",
         created_at=created_at,
         rows=payload.lookback,
@@ -595,6 +597,12 @@ def list_cached_splits(settings=SettingsDependency) -> schemas.CachedDatasetSpli
     return schemas.CachedDatasetSplitResponse(
         splits=list(splits),
         synthetic_enabled=_SYNTHETIC_DATASET_ENABLED,
+        defaults=schemas.DatasetDefaults(
+            cache_path=settings.data.cache_path,
+            default_symbol=settings.data.default_symbol,
+            default_interval=settings.data.default_interval,
+            sequence_length=settings.data.sequence_length,
+        ),
     )
 
 
@@ -620,6 +628,7 @@ def get_split_features(split_id: str, settings=SettingsDependency) -> schemas.Fe
             summary = schemas.CachedDatasetSplit(
                 id=split_id,
                 symbol=settings.data.default_symbol,
+                interval=settings.data.default_interval,
                 lookback_window="256 rows",
                 created_at=datetime.now(UTC),
                 rows=settings.data.sequence_length,
