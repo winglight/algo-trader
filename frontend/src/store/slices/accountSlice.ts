@@ -1,5 +1,6 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { AccountSummary, MarketTickerSnapshot, PositionItem } from '@features/dashboard/types';
+import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { setTickerSnapshot } from '@store/slices/marketSlice';
 
@@ -89,12 +90,22 @@ const accountSlice = createSlice({
         return;
       }
       const normalized = normalizeSymbol(symbol);
+      const normalizedRoot = extractRootSymbol(normalized);
       for (const position of state.positions) {
-        if (normalizeSymbol(position.symbol) !== normalized) {
+        const positionSymbol = normalizeSymbol(position.symbol);
+        if (positionSymbol === normalized) {
+          position.markPrice = price;
+          position.pnl = computeFloatingPnl(position, price);
           continue;
         }
-        position.markPrice = price;
-        position.pnl = computeFloatingPnl(position, price);
+        if (!normalizedRoot) {
+          continue;
+        }
+        const positionRoot = extractRootSymbol(positionSymbol);
+        if (positionRoot && positionRoot === normalizedRoot) {
+          position.markPrice = price;
+          position.pnl = computeFloatingPnl(position, price);
+        }
       }
     }
   },
@@ -124,12 +135,22 @@ const accountSlice = createSlice({
           return;
         }
         const normalized = normalizeSymbol(snapshot.symbol);
+        const normalizedRoot = extractRootSymbol(normalized);
         for (const position of state.positions) {
-          if (normalizeSymbol(position.symbol) !== normalized) {
+          const positionSymbol = normalizeSymbol(position.symbol);
+          if (positionSymbol === normalized) {
+            position.markPrice = price;
+            position.pnl = computeFloatingPnl(position, price);
             continue;
           }
-          position.markPrice = price;
-          position.pnl = computeFloatingPnl(position, price);
+          if (!normalizedRoot) {
+            continue;
+          }
+          const positionRoot = extractRootSymbol(positionSymbol);
+          if (positionRoot && positionRoot === normalizedRoot) {
+            position.markPrice = price;
+            position.pnl = computeFloatingPnl(position, price);
+          }
         }
       });
   }
