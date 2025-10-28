@@ -22,10 +22,7 @@ from _env_shared import (
     set_value_from_template,
 )
 from src.account.config import AccountServiceSettings, load_account_settings
-from src.account.environment import ACCOUNT_ENV_PRIMARY_PATHS
-
-
-TEMPLATE_PATH = ROOT_DIR / "config/account.env.example"
+TEMPLATE_PATH = ROOT_DIR / "config/account_service.env.example"
 
 
 def _account_settings_env() -> dict[str, str]:
@@ -142,7 +139,7 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=ACCOUNT_ENV_PRIMARY_PATHS[0],
+        default=Path("config/account_service.env"),
         help="Path to the environment file to generate (default: config/account_service.env)",
     )
     parser.add_argument(
