@@ -1180,4 +1180,55 @@ await (async () => {
   );
 })();
 
+(() => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ES',
+    timeframeProvider: () => '1m'
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['lastSubscribedSymbol'] = 'ES';
+
+  const handler = client as unknown as { handleEvent: (payload: unknown) => void };
+  handler.handleEvent({
+    event: 'market.ticker-ES',
+    payload: {
+      symbol: 'ESM4',
+      bid: 4300.25,
+      ask: 4300.5,
+      last: 4300.25,
+      close: 4298.75,
+      timestamp: '2024-05-01T12:35:56Z'
+    }
+  });
+
+  const tickerAction = dispatched.find((action) => action.type === 'market/setTickerSnapshot');
+  if (!tickerAction) {
+    throw new Error('month symbol ticker event should dispatch ticker snapshot');
+  }
+  assert(
+    tickerAction.payload?.symbol === 'ES',
+    'ticker snapshot should normalize month symbols to subscribed root symbol'
+  );
+  const pricingAction = dispatched.find((action) => action.type === 'account/updatePositionPricing');
+  if (!pricingAction) {
+    throw new Error('month symbol ticker event should dispatch position pricing update');
+  }
+  assert(
+    pricingAction.payload?.symbol === 'ES',
+    'position pricing updates should target the subscribed root symbol when month symbols arrive'
+  );
+})();
+
 console.log('marketRealtime normalization helpers tests passed');
