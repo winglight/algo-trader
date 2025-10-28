@@ -61,6 +61,8 @@ class AccountServiceSettings:
     market_data_channel_prefix: str | None = ""
     market_data_ticker_channel: str | None = "market.ticker"
     market_data_ticker_throttle_seconds: float | None = 0.25
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -156,6 +158,8 @@ def load_account_example_defaults() -> dict[str, str]:
     baseline["ACCOUNT_MARKET_DATA_TICKER_CHANNEL"] = defaults.market_data_ticker_channel or ""
     throttle = defaults.market_data_ticker_throttle_seconds
     baseline["ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"] = "" if throttle is None else throttle
+    baseline["ACCOUNT_SERVICE_DISCOVERY_ENABLED"] = defaults.service_discovery_enabled
+    baseline["ACCOUNT_SERVICE_DISCOVERY_KEY"] = defaults.service_discovery_registry_key
 
     if defaults.price_normalization_rules:
         baseline["ACCOUNT_PRICE_NORMALIZATION_RULES"] = ",".join(
@@ -343,6 +347,15 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         default=defaults.market_data_ticker_throttle_seconds,
     )
 
+    service_discovery_enabled = _coerce_bool(
+        env_map.get("ACCOUNT_SERVICE_DISCOVERY_ENABLED"),
+        default=defaults.service_discovery_enabled,
+    )
+    service_discovery_registry_key = env_map.get(
+        "ACCOUNT_SERVICE_DISCOVERY_KEY",
+        defaults.service_discovery_registry_key,
+    )
+
     return AccountServiceSettings(
         app_name=app_name,
         version=version,
@@ -382,6 +395,8 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_ticker_channel=market_data_ticker_channel,
         market_data_ticker_throttle_seconds=market_data_ticker_throttle_seconds,
+        service_discovery_enabled=service_discovery_enabled,
+        service_discovery_registry_key=service_discovery_registry_key,
     )
 
 

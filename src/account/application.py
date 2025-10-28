@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import parse_qs, urlparse
 from typing import Callable, Mapping
 
@@ -20,6 +20,8 @@ from ..common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from ..shared import ServiceConfigResolver
+from ..server.discovery import RedisServiceDiscovery, ServiceDiscoveryError
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
@@ -280,39 +282,11 @@ def create_app(
 
     market_data_helper = resources.market_data_helper
     helper_created = False
-    if (
-        market_data_helper is None
-        and settings.market_data_rest_base_url
-        and settings.market_data_owner_id
-    ):
-        market_data_helper = MarketDataSubscriptionBootstrapper(
-            settings.market_data_rest_base_url,
-            timeout=settings.market_data_rest_timeout,
-        )
-        resources.market_data_helper = market_data_helper
-        helper_created = True
-
-    ticker_prefix = (
-        settings.market_data_channel_prefix
-        if settings.market_data_channel_prefix is not None
-        else settings.redis_channel_prefix or ""
-    )
-    ticker_channel_base = settings.market_data_ticker_channel or "market.ticker"
-    ticker_channel = f"{ticker_prefix or ''}{ticker_channel_base}" if ticker_channel_base else None
-
-    throttles: dict[str, float] = {}
-    if settings.market_data_ticker_throttle_seconds is not None:
-        throttles["ticker"] = settings.market_data_ticker_throttle_seconds
-
-    account_service.configure_market_data_helper(
-        market_data_helper,
-        owner_id=settings.market_data_owner_id,
-        throttles=throttles or None,
-        channels={"ticker": ticker_channel} if ticker_channel else None,
-    )
+    market_data_config_resolver: ServiceConfigResolver | None = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal market_data_helper, helper_created, market_data_config_resolver
         logger = None
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
@@ -358,8 +332,113 @@ def create_app(
             app.state.database_engine = database_engine
 
         app.state.account_service = account_service
+
+        discovery = None
+        if (
+            settings.service_discovery_enabled
+            and resources.redis_manager is not None
+        ):
+            try:
+                discovery = RedisServiceDiscovery(
+                    resources.redis_manager,
+                    registry_key=(
+                        settings.service_discovery_registry_key
+                        or settings.service_registry_key
+                    ),
+                )
+            except ServiceDiscoveryError:
+                LOGGER.exception(
+                    "Account service failed to initialize service discovery"
+                )
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Unexpected error initializing service discovery for account service"
+                )
+
+        market_data_channels = {
+            key: value
+            for key, value in {"ticker": settings.market_data_ticker_channel}.items()
+            if value
+        }
+
+        market_data_config_resolver = ServiceConfigResolver(
+            settings.market_data_service_name,
+            discovery=discovery,
+            metadata_keys=(
+                "market_data_base_url",
+                "rest_base_url",
+                "api_url",
+                "url",
+            ),
+            explicit_base_url=settings.market_data_rest_base_url,
+            explicit_channel_prefix=settings.market_data_channel_prefix,
+            explicit_channels=market_data_channels,
+        )
+
+        try:
+            market_data_config = await market_data_config_resolver.resolve(force=True)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception(
+                "Failed to resolve market data configuration; falling back to defaults"
+            )
+            market_data_config = market_data_config_resolver.current
+
+        resolved_base_url = (
+            market_data_config.base_url or settings.market_data_rest_base_url
+        )
+        resolved_channel_prefix = (
+            market_data_config.redis.channel_prefix
+            if market_data_config.redis.channel_prefix is not None
+            else settings.market_data_channel_prefix
+        )
+        resolved_ticker_channel = (
+            market_data_config.redis.channels.get("ticker")
+            or settings.market_data_ticker_channel
+            or "market.ticker"
+        )
+
+        if resolved_channel_prefix:
+            if resolved_ticker_channel.startswith(resolved_channel_prefix):
+                ticker_channel_name = resolved_ticker_channel
+            else:
+                ticker_channel_name = f"{resolved_channel_prefix}{resolved_ticker_channel}"
+        else:
+            ticker_channel_name = resolved_ticker_channel
+
+        endpoint = market_data_config_resolver.endpoint
+
+        if (
+            market_data_helper is None
+            and resolved_base_url
+            and settings.market_data_owner_id
+        ):
+            market_data_helper = MarketDataSubscriptionBootstrapper(
+                resolved_base_url,
+                timeout=settings.market_data_rest_timeout,
+                base_url_resolver=endpoint.resolve if endpoint is not None else None,
+            )
+            resources.market_data_helper = market_data_helper
+            helper_created = True
+        elif market_data_helper is not None and endpoint is not None:
+            with suppress(Exception):  # pragma: no cover - defensive logging
+                market_data_helper.set_base_url_resolver(endpoint.resolve)
+
+        throttles: dict[str, float] = {}
+        if settings.market_data_ticker_throttle_seconds is not None:
+            throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+
+        account_service.configure_market_data_helper(
+            market_data_helper,
+            owner_id=settings.market_data_owner_id,
+            throttles=throttles or None,
+            channels={"ticker": ticker_channel_name} if ticker_channel_name else None,
+        )
+
         if market_data_helper is not None:
             app.state.market_data_helper = market_data_helper
+        app.state.market_data_config_resolver = market_data_config_resolver
+        if endpoint is not None:
+            app.state.market_data_endpoint = endpoint
 
         await account_service.startup()
 
@@ -392,7 +471,8 @@ def create_app(
                     LOGGER.exception("Failed to unregister account service from Redis")
             await account_service.shutdown()
             if helper_created and market_data_helper is not None:
-                await market_data_helper.aclose()
+                with suppress(Exception):  # pragma: no cover - defensive cleanup
+                    await market_data_helper.aclose()
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if database_engine is not None:
