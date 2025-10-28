@@ -121,11 +121,22 @@ class CachedDatasetSplit(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class DatasetDefaults(BaseModel):
+    """Dataset preparation defaults sourced from application settings."""
+
+    cache_path: str = Field(alias="cachePath")
+    default_symbol: str = Field(alias="defaultSymbol")
+    default_interval: str = Field(alias="defaultInterval")
+    sequence_length: int = Field(alias="sequenceLength")
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class DatasetSplitListResponse(BaseModel):
     """Response payload returned when listing prepared dataset splits."""
 
     splits: Sequence[CachedDatasetSplit] = Field(default_factory=tuple)
     synthetic_enabled: bool = Field(alias="syntheticEnabled", default=False)
+    defaults: DatasetDefaults | None = None
     model_config = ConfigDict(populate_by_name=True)
 
 
@@ -786,6 +797,7 @@ async def list_dataset_splits(
         raise _handle_error(exc) from exc
 
     manager = _get_dataset_manager(request)
+    app_settings = _get_app_settings(request)
     cache_path = Path(manager.cache_path)
     splits: list[CachedDatasetSplit] = []
     if cache_path.exists():
@@ -794,6 +806,8 @@ async def list_dataset_splits(
                 continue
             metadata = _load_split_metadata(path)
             if metadata:
+                metadata = dict(metadata)
+                metadata.setdefault("interval", manager.default_interval)
                 try:
                     entry = CachedDatasetSplit.model_validate(metadata)
                 except ValueError:
@@ -827,7 +841,14 @@ async def list_dataset_splits(
             )
 
     return DatasetSplitListResponse(
-        splits=tuple(splits), synthetic_enabled=synthetic_enabled
+        splits=tuple(splits),
+        synthetic_enabled=synthetic_enabled,
+        defaults=DatasetDefaults(
+            cache_path=app_settings.data.cache_path,
+            default_symbol=app_settings.data.default_symbol,
+            default_interval=app_settings.data.default_interval,
+            sequence_length=app_settings.data.sequence_length,
+        ),
     )
 
 

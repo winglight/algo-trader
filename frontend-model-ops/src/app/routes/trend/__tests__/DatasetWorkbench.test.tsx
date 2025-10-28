@@ -22,23 +22,40 @@ describe('DatasetWorkbench', () => {
 
   test('generates dataset splits from local cache without upload form', async () => {
     mockGet
-      .mockResolvedValueOnce({ splits: [], syntheticEnabled: false })
+      .mockResolvedValueOnce({
+        splits: [],
+        syntheticEnabled: false,
+        defaults: {
+          cachePath: 'data/cache/trend',
+          defaultSymbol: 'ETH-USD',
+          defaultInterval: '30m',
+          sequenceLength: 512
+        }
+      })
       .mockResolvedValue({
         splits: [
           {
             id: 'train',
             symbol: 'BTC-USDT',
+            interval: '1h',
             lookbackWindow: '3 bars',
             createdAt: new Date().toISOString(),
             rows: 3,
             featureCount: 12
           }
         ],
-        syntheticEnabled: false
+        syntheticEnabled: false,
+        defaults: {
+          cachePath: 'data/cache/trend',
+          defaultSymbol: 'ETH-USD',
+          defaultInterval: '30m',
+          sequenceLength: 512
+        }
       });
     mockPost.mockResolvedValue({
       id: 'train',
       symbol: 'BTC-USDT',
+      interval: '1h',
       lookbackWindow: '3 bars',
       createdAt: new Date().toISOString(),
       rows: 3,
@@ -48,6 +65,11 @@ describe('DatasetWorkbench', () => {
     render(<DatasetWorkbench />);
 
     await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect((screen.getByLabelText(/Symbol/i) as HTMLInputElement).value).toBe('ETH-USD')
+    );
+    expect((screen.getByLabelText(/Interval/i) as HTMLInputElement).value).toBe('30m');
+    expect((screen.getByLabelText(/Lookback \(rows\)/i) as HTMLInputElement).value).toBe('512');
     expect(screen.getByText(/No cached splits yet/i)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Candle file/i)).not.toBeInTheDocument();
 
@@ -71,6 +93,6 @@ describe('DatasetWorkbench', () => {
     });
 
     await waitFor(() => expect(mockGet.mock.calls.length).toBeGreaterThanOrEqual(2));
-    expect(await screen.findByText(/BTC-USDT/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText(/BTC-USDT/)).not.toHaveLength(0));
   });
 });
