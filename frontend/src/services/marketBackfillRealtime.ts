@@ -58,6 +58,12 @@ const parseProgressEnvelope = (raw: string): MarketBackfillProgressEvent | null 
     return null;
   }
 
+  // 仅处理服务端广播的事件消息，忽略订阅确认、欢迎、心跳等非事件类型
+  const messageType = typeof envelope.type === 'string' ? envelope.type.toLowerCase() : '';
+  if (messageType && messageType !== 'event') {
+    return null;
+  }
+
   const payload =
     toRecord(envelope.payload) ??
     toRecord(envelope.data) ??
@@ -79,16 +85,35 @@ const parseProgressEnvelope = (raw: string): MarketBackfillProgressEvent | null 
     const fallbackProgress = normaliseBackfillProgressMetadata(payload);
     if (fallbackProgress) {
       const jobId = typeof payload.job_id === 'string' ? payload.job_id : typeof payload.id === 'string' ? payload.id : null;
-      if (jobId) {
+      // 若负载中没有 jobId，尝试从事件主题解析 `${DEFAULT_TOPIC_PREFIX}.${jobId}` 形式的后缀
+      const resolveJobIdFromTopic = (topic: unknown): string | null => {
+        const t = typeof topic === 'string' ? topic.trim() : '';
+        if (!t) return null;
+        const prefix = `${DEFAULT_TOPIC_PREFIX}.`;
+        if (t.startsWith(prefix)) {
+          const suffix = t.slice(prefix.length);
+          return suffix || null;
+        }
+        return null;
+      };
+      const topicCandidate =
+        (typeof envelope.event === 'string' ? envelope.event : '') ||
+        (typeof envelope.channel === 'string' ? envelope.channel : '') ||
+        (typeof envelope.topic === 'string' ? envelope.topic : '');
+      const topicJobId = jobId || resolveJobIdFromTopic(topicCandidate);
+      if (topicJobId) {
         return {
-          jobId,
+          jobId: topicJobId,
           executed: false,
           progress: fallbackProgress,
           raw: jobRecord ?? payload
         };
       }
     }
-    console.warn('[MarketBackfillRealtime] 进度消息缺少有效的任务信息', error);
+    // 仅在事件类型消息无法解析时记录警告，避免对 ack/pong 等噪声消息报警
+    if (messageType === 'event') {
+      console.warn('[MarketBackfillRealtime] 进度消息缺少有效的任务信息', error);
+    }
     return null;
   }
 };
@@ -102,16 +127,15 @@ export const subscribeMarketBackfillProgress = (
 ): WebSocketSubscription => {
   const topic = options.topic ?? `${DEFAULT_TOPIC_PREFIX}.${options.jobId}`;
   const path = options.path ?? '/ws/events';
-  let subscription: WebSocketSubscription;
   let subscribed = false;
   let disposed = false;
 
-  const sendSubscribe = () => {
+  const sendSubscribe = (handle: WebSocketSubscription) => {
     if (!topic || subscribed) {
       return;
     }
     const payload = { action: 'subscribe', topics: [topic] };
-    const sent = subscription.send(payload);
+    const sent = handle.send(payload);
     if (!sent) {
       console.warn('[MarketBackfillRealtime] 发送订阅请求失败', payload);
       return;
@@ -119,25 +143,25 @@ export const subscribeMarketBackfillProgress = (
     subscribed = true;
   };
 
-  const sendUnsubscribe = () => {
+  const sendUnsubscribe = (handle: WebSocketSubscription) => {
     if (!topic || !subscribed) {
       return;
     }
     const payload = { action: 'unsubscribe', topics: [topic] };
-    const sent = subscription.send(payload);
+    const sent = handle.send(payload);
     if (!sent) {
       console.warn('[MarketBackfillRealtime] 发送取消订阅请求失败', payload);
     }
     subscribed = false;
   };
 
-  subscription = marketBackfillRealtimeDependencies.subscribeWebSocket({
+  const subscription = marketBackfillRealtimeDependencies.subscribeWebSocket({
     name: 'market-data-backfill',
     path,
     tokenProvider: options.tokenProvider,
     onOpen: () => {
       subscribed = false;
-      sendSubscribe();
+      sendSubscribe(subscription);
     },
     onMessage: (data) => {
       const event = parseProgressEnvelope(data);
@@ -169,7 +193,7 @@ export const subscribeMarketBackfillProgress = (
         return;
       }
       disposed = true;
-      sendUnsubscribe();
+      sendUnsubscribe(subscription);
       subscription.dispose();
     }
   };
