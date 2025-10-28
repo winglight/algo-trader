@@ -20,9 +20,11 @@ else:  # pragma: no cover - fallback when executed as part of the src package
     from src.queue_manager.queue import TaskQueue
 
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
+    from .websocket import WebSocketHub
     from src.market_data.storage import HistoricalDataProvider as HistoricalDataProviderType
 else:  # pragma: no cover - avoid importing heavy dependency eagerly
     HistoricalDataProviderType = Any
+    WebSocketHub = Any  # type: ignore[assignment]
 
 try:  # pragma: no cover - optional dependency at runtime
     from market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider
@@ -334,17 +336,24 @@ class BackfillManager:
         queue: TaskQueue | None = None,
         *,
         catalog: MarketDataCatalog | None = None,
+        websocket_hub: WebSocketHub | None = None,
     ) -> None:
         self._queue: TaskQueue | None = queue
         self._catalog: MarketDataCatalog | None = catalog
         self._jobs: dict[str, BackfillJob] = {}
         self._lock = asyncio.Lock()
+        self._websocket_hub: WebSocketHub | None = websocket_hub
 
     @property
     def has_queue(self) -> bool:
         """Return ``True`` when a task queue is configured."""
 
         return self._queue is not None
+
+    def set_websocket_hub(self, hub: WebSocketHub | None) -> None:
+        """Attach ``hub`` for broadcasting job lifecycle events."""
+
+        self._websocket_hub = hub
 
     async def enqueue_backfill(
         self,
@@ -373,6 +382,11 @@ class BackfillManager:
 
         async with self._lock:
             self._jobs[job.id] = job
+
+        await self._publish_backfill_event(
+            job,
+            progress={"status": "pending", "message": "Backfill job enqueued"},
+        )
 
         if self._queue is not None:
             payload = {
@@ -548,6 +562,10 @@ class BackfillManager:
         async with self._lock:
             job.logs.append(message)
             job.updated_at = datetime.now(timezone.utc)
+        await self._publish_backfill_event(
+            job,
+            progress={"status": "info", "message": message},
+        )
         return job
 
     async def _update_job(
@@ -559,6 +577,7 @@ class BackfillManager:
         error: str | None | object = _SENTINEL,
         metadata: dict[str, Any] | None = None,
     ) -> None:
+        progress: Mapping[str, Any] | None = None
         async with self._lock:
             if status is not None:
                 job.status = status
@@ -569,6 +588,49 @@ class BackfillManager:
             if metadata:
                 job.metadata.update(metadata)
             job.updated_at = datetime.now(timezone.utc)
+            if status is not None:
+                progress = self._progress_for_status(job)
+
+        await self._publish_backfill_event(job, progress=progress)
+
+    def _progress_for_status(self, job: BackfillJob) -> Mapping[str, Any]:
+        if job.status == "running":
+            return {"status": "running", "message": "Backfill job is running"}
+        if job.status == "completed":
+            return {"status": "completed", "message": "Backfill job completed"}
+        if job.status == "failed":
+            error = job.error or "Backfill job failed"
+            return {"status": "failed", "message": f"Backfill job failed: {error}"}
+        return {
+            "status": job.status,
+            "message": f"Backfill job status updated to {job.status}",
+        }
+
+    async def _publish_backfill_event(
+        self,
+        job: BackfillJob,
+        *,
+        progress: Mapping[str, Any] | None = None,
+    ) -> None:
+        hub = self._websocket_hub
+        if hub is None:
+            return
+        from .websocket import MARKET_DATA_BACKFILL_TOPIC_PREFIX
+
+        job_payload = job.to_dict()
+        job_payload["executed"] = job.status == "completed"
+        if job.status == "failed" and job.error:
+            job_payload["error"] = job.error
+        if progress is not None:
+            job_payload["progress"] = dict(progress)
+        event_payload = {
+            "job": job_payload,
+            "progress": dict(progress) if progress is not None else None,
+        }
+        await hub.broadcast(
+            f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job.id}",
+            event_payload,
+        )
 
 
 def _ensure_utc(value: datetime) -> datetime:

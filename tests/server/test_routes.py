@@ -14,6 +14,7 @@ from urllib.request import Request
 
 import httpx
 import pytest
+from unittest.mock import AsyncMock
 
 pytest.importorskip("fastapi")
 pytest.importorskip("anyio")
@@ -57,6 +58,7 @@ from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
 from server.services import RestartResult
+from server.websocket import MARKET_DATA_BACKFILL_TOPIC_PREFIX, WebSocketHub
 from src.server.routes.orders import _normalise_submission_payload
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
@@ -173,8 +175,9 @@ class _StubBackfillManager(BackfillManager):
         queue: TaskQueue | None,
         catalog: MarketDataCatalog,
         storage: _StubHistoricalStorage,
+        websocket_hub: WebSocketHub | None = None,
     ) -> None:
-        super().__init__(queue, catalog=catalog)
+        super().__init__(queue, catalog=catalog, websocket_hub=websocket_hub)
         self._storage = storage
 
     async def run_backfill_job_with_service(
@@ -192,7 +195,7 @@ class _StubBackfillManager(BackfillManager):
 
 
 @pytest.fixture()
-def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
+def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue, WebSocketHub]]:
     market_root = tmp_path / "market-data"
     (market_root / "bars" / "AAPL" / "2024" / "01" / "01").mkdir(parents=True)
     (market_root / "bars" / "AAPL" / "2024" / "01" / "01" / "AAPL_20240101_20240102.parquet").write_text(
@@ -206,7 +209,9 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     queue = TaskQueue(QueueSettings(name="backfill"))
     catalog = MarketDataCatalog(base_path=market_root)
     storage = _StubHistoricalStorage(market_root)
-    manager = _StubBackfillManager(queue, catalog, storage)
+    hub = WebSocketHub()
+    hub.broadcast = AsyncMock()
+    manager = _StubBackfillManager(queue, catalog, storage, websocket_hub=hub)
 
     settings = AppSettings(
         market_data_path=str(market_root),
@@ -218,10 +223,11 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
         backfill_manager=manager,
         market_data_client=_StubMarketDataClient(),
         backfill_worker=_StubBackfillWorker(),
+        websocket_hub=hub,
     )
     application = create_app(settings=settings, resources=resources)
     with TestClient(application) as client:
-        yield client, queue
+        yield client, queue, hub
 
 
 @pytest.fixture()
@@ -3184,8 +3190,10 @@ def test_service_monitoring_and_restart_flow() -> None:
         assert restart_all_payload["results"][0]["succeeded"] is True
 
 
-def test_market_data_catalog_listing(data_app: Tuple[TestClient, TaskQueue]) -> None:
-    client, _ = data_app
+def test_market_data_catalog_listing(
+    data_app: Tuple[TestClient, TaskQueue, WebSocketHub]
+) -> None:
+    client, _, _ = data_app
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -3212,8 +3220,10 @@ def test_market_data_catalog_listing(data_app: Tuple[TestClient, TaskQueue]) -> 
     assert refresh.json()["total"] == 3
 
 
-def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
-    client, queue = data_app
+def test_backfill_job_lifecycle(
+    data_app: Tuple[TestClient, TaskQueue, WebSocketHub]
+) -> None:
+    client, queue, _ = data_app
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -3252,9 +3262,9 @@ def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
 
 
 def test_backfill_history_enqueues_when_queue_present(
-    data_app: Tuple[TestClient, TaskQueue]
+    data_app: Tuple[TestClient, TaskQueue, WebSocketHub]
 ) -> None:
-    client, queue = data_app
+    client, queue, hub = data_app
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -3276,17 +3286,25 @@ def test_backfill_history_enqueues_when_queue_present(
     now = datetime.now(timezone.utc)
     assert abs((end - now).total_seconds()) < 10
     assert queue.size() >= 1
+    assert hub.broadcast.await_count >= 1
+    topic, payload = hub.broadcast.await_args_list[0].args[:2]
+    assert topic == f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job['id']}"
+    assert payload["job"]["executed"] is False
+    assert payload["progress"]["status"] == "pending"
 
 
 def test_backfill_history_executes_immediately_without_queue(tmp_path) -> None:
     market_root = tmp_path / "market-data"
     catalog = MarketDataCatalog(base_path=market_root)
     storage = _StubHistoricalStorage(market_root)
-    manager = _StubBackfillManager(None, catalog, storage)
+    hub = WebSocketHub()
+    hub.broadcast = AsyncMock()
+    manager = _StubBackfillManager(None, catalog, storage, websocket_hub=hub)
     resources = AppResources(
         market_data_catalog=catalog,
         backfill_manager=manager,
         market_data_client=_StubMarketDataClient(),
+        websocket_hub=hub,
     )
     settings = AppSettings(market_data_path=str(market_root))
     application = create_app(settings=settings, resources=resources)
@@ -3312,8 +3330,54 @@ def test_backfill_history_executes_immediately_without_queue(tmp_path) -> None:
     assert timedelta(days=3649) <= (end - start) <= timedelta(days=3651)
     now = datetime.now(timezone.utc)
     assert abs((end - now).total_seconds()) < 10
+    topics = [call.args[0] for call in hub.broadcast.await_args_list]
+    assert f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job['id']}" in topics
+    completed_event = next(
+        event_payload
+        for _, event_payload in (call.args[:2] for call in hub.broadcast.await_args_list)
+        if event_payload["job"]["status"] == "completed"
+    )
+    assert completed_event["job"]["executed"] is True
+    assert completed_event["progress"]["status"] == "completed"
 
 
+def test_run_backfill_job_with_service_emits_progress(tmp_path) -> None:
+    market_root = tmp_path / "market-data"
+    catalog = MarketDataCatalog(base_path=market_root)
+    storage = _StubHistoricalStorage(market_root)
+    hub = WebSocketHub()
+    hub.broadcast = AsyncMock()
+    manager = _StubBackfillManager(None, catalog, storage, websocket_hub=hub)
+    client = _StubMarketDataClient()
+
+    async def _execute() -> None:
+        job = await manager.enqueue_backfill(
+            "ES",
+            "bar_1m",
+            HISTORICAL_START,
+            HISTORICAL_END,
+            metadata={"source": "test"},
+        )
+        results["job"] = job
+        await manager.run_backfill_job_with_service(job.id, client=client)
+
+    results: dict[str, BackfillJob] = {}
+    anyio.run(_execute, backend="asyncio")
+    job = results["job"]
+
+    topics = [call.args[0] for call in hub.broadcast.await_args_list]
+    assert f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job.id}" in topics
+    progress_statuses = [
+        call.args[1]["progress"]["status"]
+        for call in hub.broadcast.await_args_list
+        if call.args[1]["progress"] is not None and "status" in call.args[1]["progress"]
+    ]
+    assert "pending" in progress_statuses
+    assert "running" in progress_statuses
+    assert "completed" in progress_statuses
+    final_payload = hub.broadcast.await_args_list[-1].args[1]
+    assert final_payload["job"]["status"] == "completed"
+    assert final_payload["job"]["executed"] is True
 def test_account_proxy_routes() -> None:
     summary_payload = {
         "account": "DU123",
