@@ -97,7 +97,7 @@ APP_CORS_ALLOW_ORIGINS=http://localhost:3000,http://frontend:3000
 
 每个服务都有独立的配置文件，位于 `config/` 目录：
 
-- `config/account.env` - 账户服务配置
+- `config/account_service.env` - 账户服务配置
 - `config/orders_service.env` - 订单服务配置  
 - `config/market_data_service.env` - 市场数据服务配置
 - `config/risk_service.env` - 风险管理服务配置
@@ -145,7 +145,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.account
-    env_file: config/account.env
+    env_file: config/account_service.env
     ports:
       - "8100:8100"
     depends_on:
@@ -274,10 +274,10 @@ open http://localhost:3000
 - **配置文件**: `.env`
 
 ### Account Service (账户服务)
-- **端口**: 8100  
+- **端口**: 8100
 - **功能**: 账户管理，资金管理，持仓管理
 - **依赖**: MariaDB, Redis, IB Gateway
-- **配置文件**: `config/account.env`
+- **配置文件**: `config/account_service.env`
 
 ### Orders Service (订单服务)
 - **端口**: 8101
