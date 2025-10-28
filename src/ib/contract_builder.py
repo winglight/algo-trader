@@ -54,6 +54,8 @@ INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
 
 INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(INDEX_FUTURE_SYMBOLS, key=len, reverse=True))
 
+VIX_FUTURE_ROOTS: frozenset[str] = frozenset({"VX", "VIX"})
+
 FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "GLOBEX": ("GLOBEX", "CME"),
     "CME": ("CME", "GLOBEX"),
@@ -468,6 +470,10 @@ def _infer_security_type(symbol: str, sec_type: str | None, metadata: Mapping[st
         return "FUT"
 
     if len(symbol_key) >= 3 and symbol_key in INDEX_FUTURE_SYMBOLS:
+        return "FUT"
+
+    root = _resolve_future_root(symbol, metadata)
+    if root and root in VIX_FUTURE_ROOTS:
         return "FUT"
 
     local_symbol = _extract_local_symbol(metadata)
