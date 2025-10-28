@@ -243,7 +243,7 @@ class IBContractFactory:
                 if default_future_exchange:
                     fallback_candidates.add(default_future_exchange)
                 if builder_exchange in fallback_candidates:
-                    builder_exchange = "CFE"
+                    builder_exchange = "CBOE"
                     if requested_exchange == "SMART" and not primary_exchange:
                         primary_exchange = "SMART"
 
