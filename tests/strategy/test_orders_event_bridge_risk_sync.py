@@ -143,3 +143,59 @@ async def test_orders_event_bridge_risk_sync_with_string_strategy_identifier() -
     await executor.handle_orders(strategy, [order])
 
     assert not client.submissions, "risk manager should block orders beyond max_position"
+
+
+@pytest.mark.asyncio
+async def test_scanner_child_fill_updates_parent_and_child_positions() -> None:
+    risk_manager = StrategyRiskManager()
+    parent_id = 500
+    child_id = 501
+    risk_manager.register_strategy(StrategyRiskConfig(strategy_id=parent_id, max_position=1))
+    risk_manager.inherit_strategy(child_id, parent_id)
+
+    bridge = OrdersEventBridge(
+        _StubPubSub(),
+        _StubPerformanceService(),
+        status_channel="orders:status",
+        fill_channel="orders:fills",
+        risk_manager=risk_manager,
+    )
+
+    await bridge._handle_status(
+        {
+            "id": "order-scan-1",
+            "strategy_id": child_id,
+            "strategy_name": "scanner-child",
+            "metrics_owner_id": parent_id,
+            "symbol": "TSLA",
+            "side": "BUY",
+        }
+    )
+
+    await bridge._handle_fill(
+        {
+            "id": "order-scan-1",
+            "fill_delta": 1,
+            "fill_price": 210.5,
+            "status": "filled",
+        }
+    )
+
+    parent_state = risk_manager.current_state(parent_id)
+    child_state = risk_manager.current_state(child_id)
+    assert parent_state is not None
+    assert child_state is not None
+    assert parent_state["net_position"] == pytest.approx(1.0)
+    assert child_state["net_position"] == pytest.approx(1.0)
+    assert bridge._positions.get("id:500") == pytest.approx(1.0)
+    assert bridge._positions.get("id:501") == pytest.approx(1.0)
+
+    client = _RecordingClient()
+    executor = StrategyOrderExecutor(client, risk_manager=risk_manager)
+    strategy = _StrategyStub(identifier=child_id, name="scanner-child")
+    strategy.metrics_owner_id = parent_id
+
+    order = {"symbol": "TSLA", "side": "BUY", "quantity": 1}
+    await executor.handle_orders(strategy, [order])
+
+    assert not client.submissions, "child strategy orders should be blocked once max_position reached"
