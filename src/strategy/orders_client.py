@@ -299,6 +299,9 @@ class AsyncOrdersClient:
 
 RiskEvaluator = Callable[[str, OrderSubmissionRequest], Awaitable[RiskDecision]]
 PositionProvider = Callable[..., float | Awaitable[float]]
+SnapshotPositionLookup = Callable[
+    [StrategyIdentifier | str | None, str], float | None
+]
 StrategyMetadataProvider = Callable[[BaseStrategy], Mapping[str, Any]]
 
 
@@ -313,6 +316,7 @@ class StrategyOrderExecutor:
         risk_evaluator: RiskEvaluator | None = None,
         metadata_provider: StrategyMetadataProvider | None = None,
         position_provider: PositionProvider | None = None,
+        position_snapshot_lookup: SnapshotPositionLookup | None = None,
         strategy_hierarchy: StrategyHierarchy | None = None,
     ) -> None:
         self._client = client
@@ -320,6 +324,7 @@ class StrategyOrderExecutor:
         self._risk_evaluator = risk_evaluator
         self._metadata_provider = metadata_provider or (lambda strategy: {})
         self._position_provider = position_provider
+        self._snapshot_position_lookup = position_snapshot_lookup
         self._hierarchy = strategy_hierarchy
         self._logger = LOGGER.getChild("StrategyOrderExecutor")
 
@@ -480,6 +485,7 @@ class StrategyOrderExecutor:
 
         floating_loss: float | None = None
         loss_duration: float | None = None
+        position_source: str | None = None
 
         if risk_manager is not None:
             state = risk_manager.current_state(strategy_key)
@@ -508,8 +514,39 @@ class StrategyOrderExecutor:
                             0.0,
                         )
 
+        snapshot_lookup = self._snapshot_position_lookup
+        if snapshot_lookup is not None:
+            lookup_candidates: list[tuple[StrategyIdentifier | str | None, str]] = [
+                (strategy_key, submission.symbol)
+            ]
+            if strategy_name is not None and strategy_name != strategy_key:
+                lookup_candidates.append((strategy_name, submission.symbol))
+            lookup_candidates.append((None, submission.symbol))
+            for candidate_key, candidate_symbol in lookup_candidates:
+                try:
+                    snapshot_value = snapshot_lookup(candidate_key, candidate_symbol)
+                except Exception:  # pragma: no cover - defensive logging only
+                    LOGGER.exception(
+                        "Snapshot position lookup failed for %s on %s",
+                        strategy_name or strategy_key,
+                        candidate_symbol,
+                    )
+                    continue
+                if snapshot_value is not None:
+                    try:
+                        current_position = float(snapshot_value)
+                    except (TypeError, ValueError):  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Snapshot position lookup returned non-numeric value for %s on %s",
+                            strategy_name or strategy_key,
+                            candidate_symbol,
+                        )
+                        continue
+                    position_source = "account_snapshot"
+                    break
+
         provider = self._position_provider
-        if provider is not None:
+        if provider is not None and position_source != "account_snapshot":
             async def _resolve_position(*call_args: Any) -> float:
                 result = provider(*call_args)
                 if inspect.isawaitable(result):
@@ -518,6 +555,7 @@ class StrategyOrderExecutor:
 
             try:
                 current_position = await _resolve_position(strategy_key, submission.symbol)
+                position_source = "position_provider"
             except TypeError:
                 fallback_args = []
                 if strategy_name is not None and strategy_name != strategy_key:
@@ -526,6 +564,7 @@ class StrategyOrderExecutor:
                 for args in fallback_args:
                     try:
                         current_position = await _resolve_position(*args)
+                        position_source = "position_provider"
                         break
                     except Exception:  # pragma: no cover - defensive logging only
                         LOGGER.exception(
@@ -534,11 +573,15 @@ class StrategyOrderExecutor:
                             submission.symbol,
                         )
             except Exception:  # pragma: no cover - defensive logging only
-                LOGGER.exception(
-                    "Position provider failed for %s on %s",
-                    strategy_name or strategy_key,
-                    submission.symbol,
-                )
+                        LOGGER.exception(
+                            "Position provider failed for %s on %s",
+                            strategy_name or strategy_key,
+                            submission.symbol,
+                        )
+
+        if position_source is None and state is not None:
+            if state.get("net_position") is not None:
+                position_source = "risk_state"
 
         if risk_manager is not None:
             request = StrategyOrderRequest(
@@ -550,6 +593,7 @@ class StrategyOrderExecutor:
                 unrealized_pnl=unrealized,
                 floating_loss=floating_loss,
                 loss_duration=loss_duration,
+                position_source=position_source,
             )
             decision: StrategyRiskDecision = risk_manager.assess_order(
                 strategy_key, request
@@ -590,6 +634,7 @@ class StrategyOrderExecutor:
                 order,
                 current_position,
                 risk_checks,
+                position_source,
             )
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to emit structured risk evaluation event for %s", strategy.name)
@@ -644,6 +689,7 @@ class StrategyOrderExecutor:
         order: Mapping[str, Any],
         current_position: float,
         risk_checks: Mapping[str, Any] | None,
+        position_source: str | None = None,
     ) -> None:
         """Emit a structured log entry for risk evaluation outcomes.
 
@@ -661,20 +707,24 @@ class StrategyOrderExecutor:
         summary = self._build_risk_summary(risk_checks_payload)
         message = f"Risk evaluation summary ({status}) - {summary}"
         # Use the strategy logger so the event field is captured by LogReader
+        payload = {
+            "strategy_id": normalized_strategy_id,
+            "strategy_name": strategy.name,
+            "risk_action": "risk_evaluate",
+            "risk_status": status,
+            "reason": reason,
+            "position": current_position,
+            "order": dict(order),
+            "risk_checks": risk_checks_payload or None,
+        }
+        if position_source is not None:
+            payload["position_source"] = position_source
+
         strategy.logger.info(
             message,
             extra={
                 "event": "strategy.risk.evaluated",
-                "payload": {
-                    "strategy_id": normalized_strategy_id,
-                    "strategy_name": strategy.name,
-                    "risk_action": "risk_evaluate",
-                    "risk_status": status,
-                    "reason": reason,
-                    "position": current_position,
-                    "order": dict(order),
-                    "risk_checks": risk_checks_payload or None,
-                },
+                "payload": payload,
             },
         )
 
