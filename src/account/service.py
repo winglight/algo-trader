@@ -556,7 +556,7 @@ class AccountDataService:
             await self._publish(account, positions)
 
     async def shutdown(self) -> None:
-        await self._sync_market_data_subscriptions(set())
+        await self._sync_market_data_subscriptions({})
         await self._stop_price_listeners()
         await self._stop_publisher()
         client = self._ib_client
@@ -834,7 +834,9 @@ class AccountDataService:
             return False
         return True
 
-    async def _sync_market_data_subscriptions(self, symbols: set[str]) -> None:
+    async def _sync_market_data_subscriptions(
+        self, snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]]
+    ) -> None:
         if self._market_data_subscriptions:
             self._market_data_subscriptions = {
                 key.upper(): value
@@ -842,11 +844,14 @@ class AccountDataService:
                 if isinstance(key, str) and key.strip()
             }
 
-        normalized_symbols = {
-            symbol.upper(): symbol
-            for symbol in symbols
-            if isinstance(symbol, str) and symbol.strip()
-        }
+        normalized_symbols: dict[str, str] = {}
+        for symbol, snapshots in snapshot_map.items():
+            if not isinstance(symbol, str):
+                continue
+            trimmed = symbol.strip()
+            if not trimmed:
+                continue
+            normalized_symbols[trimmed.upper()] = trimmed
 
         helper = self._market_data_helper
         owner = self._market_data_owner_id
@@ -867,6 +872,23 @@ class AccountDataService:
         stream_keys: tuple[str, ...] = ("ticker",)
 
         for key in sorted(new_symbols):
+            source_symbol = normalized_symbols.get(key, key)
+            positions = snapshot_map.get(source_symbol, tuple())
+            metadata: dict[str, Any] = {
+                "source": "account-service",
+                "symbol": key,
+            }
+            primary: PositionSnapshot | None = positions[0] if positions else None
+            if primary is not None:
+                if primary.sec_type:
+                    metadata.setdefault("sec_type", primary.sec_type)
+                if primary.exchange:
+                    metadata.setdefault("exchange", primary.exchange)
+                if primary.currency:
+                    metadata.setdefault("currency", primary.currency)
+                if primary.contract_id is not None:
+                    metadata.setdefault("contract_id", primary.contract_id)
+                    metadata.setdefault("con_id", primary.contract_id)
             try:
                 result = await helper.ensure_subscription(
                     owner,
@@ -875,10 +897,7 @@ class AccountDataService:
                     throttles,
                     streams=stream_keys,
                     channels=channels,
-                    metadata={
-                        "source": "account-service",
-                        "symbol": key,
-                    },
+                    metadata=metadata,
                 )
             except Exception:
                 LOGGER.exception(
@@ -947,7 +966,7 @@ class AccountDataService:
                         self._loss_tracker.pop(key, None)
             else:
                 self._loss_tracker.clear()
-        await self._sync_market_data_subscriptions(symbol_keys)
+        await self._sync_market_data_subscriptions(snapshot_map)
         if self._pubsub is None:
             return
         await self._ensure_price_listeners(symbol_keys)

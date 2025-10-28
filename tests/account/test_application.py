@@ -480,6 +480,20 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
     assert len(helper.ensure_calls) == 2
     ensured_symbols = {call["symbol"] for call in helper.ensure_calls}
     assert ensured_symbols == {"ES", "AAPL"}
+    es_call = next(call for call in helper.ensure_calls if call["symbol"] == "ES")
+    aapl_call = next(call for call in helper.ensure_calls if call["symbol"] == "AAPL")
+    assert es_call["metadata"]["symbol"] == "ES"
+    assert es_call["metadata"]["sec_type"] == "FUT"
+    assert es_call["metadata"]["exchange"] == "CME"
+    assert es_call["metadata"]["currency"] == "USD"
+    assert es_call["metadata"]["contract_id"] == 1
+    assert es_call["metadata"]["con_id"] == 1
+    assert aapl_call["metadata"]["symbol"] == "AAPL"
+    assert aapl_call["metadata"]["sec_type"] == "STK"
+    assert aapl_call["metadata"]["exchange"] == "NASDAQ"
+    assert aapl_call["metadata"]["currency"] == "USD"
+    assert aapl_call["metadata"]["contract_id"] == 2
+    assert aapl_call["metadata"]["con_id"] == 2
 
     await service.refresh()
     assert len(helper.ensure_calls) == 2  # no duplicate ensures
