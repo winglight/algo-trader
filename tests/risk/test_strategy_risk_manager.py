@@ -372,3 +372,35 @@ def test_triggers_loss_stop_once_until_flat() -> None:
 
     asyncio.run(_run())
 
+
+def test_assess_order_triggers_loss_stop_without_execution() -> None:
+    async def _run() -> None:
+        manager = StrategyRiskManager()
+        handler = StubStopHandler()
+        manager.set_stop_handler(handler)
+        manager.register_strategy(
+            StrategyRiskConfig(strategy_id=1110, max_unrealized_loss=50.0)
+        )
+
+        decision = manager.assess_order(
+            1110,
+            _build_request(
+                current_position=1.0,
+                unrealized_pnl=-60.0,
+                floating_loss=-60.0,
+            ),
+        )
+
+        assert not decision.permitted
+
+        await asyncio.sleep(0)
+
+        assert handler.calls == [(1110, "ES", "loss_breach")]
+
+        state = manager._state.get(1110)
+        assert state is not None
+        assert state.loss_stop_requested is True
+        assert state.loss_breach_started_at is not None
+
+    asyncio.run(_run())
+
