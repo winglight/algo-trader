@@ -78,6 +78,17 @@ def _default_content() -> str:
         "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT": account_settings.service_registry_heartbeat,
         "ACCOUNT_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": account_settings.service_registry_registration_attempts,
         "ACCOUNT_AUTO_CONFIGURE_IB": 1,
+        "ACCOUNT_MARKET_DATA_SERVICE_NAME": account_settings.market_data_service_name or "",
+        "ACCOUNT_MARKET_DATA_BASE_URL": account_settings.market_data_rest_base_url or "",
+        "ACCOUNT_MARKET_DATA_TIMEOUT": account_settings.market_data_rest_timeout,
+        "ACCOUNT_MARKET_DATA_OWNER_ID": account_settings.market_data_owner_id or "",
+        "ACCOUNT_MARKET_DATA_CHANNEL_PREFIX": account_settings.market_data_channel_prefix or "",
+        "ACCOUNT_MARKET_DATA_TICKER_CHANNEL": account_settings.market_data_ticker_channel or "",
+        "ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS": (
+            ""
+            if account_settings.market_data_ticker_throttle_seconds is None
+            else account_settings.market_data_ticker_throttle_seconds
+        ),
     }
 
     for key, value in computed_values.items():

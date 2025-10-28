@@ -15,6 +15,7 @@ except Exception:  # pragma: no cover - executed when redis is unavailable
 
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..queue_manager.queue import QueueMessage, TaskQueue
 from ..queue_manager.worker import QueueWorker
 from ..redis_client.manager import RedisClientManager
@@ -354,11 +355,22 @@ class AccountDataService:
         self._price_listener_tasks: dict[str, asyncio.Task[None]] = {}
         self._price_listener_disabled = False
         self._last_refresh_warning: str | None = None
+        self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
+        self._market_data_owner_id: str | None = None
+        self._market_data_throttles: dict[str, float] = {}
+        self._market_data_channels: dict[str, str] = {}
+        self._market_data_subscriptions: dict[str, str | None] = {}
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
         self._positions_channel = f"{prefix}{settings.redis_positions_channel}"
-        self._ticker_channel_prefix = f"{prefix}market.ticker"
+        ticker_prefix = (
+            settings.market_data_channel_prefix
+            if settings.market_data_channel_prefix is not None
+            else prefix
+        )
+        ticker_channel = settings.market_data_ticker_channel or "market.ticker"
+        self._ticker_channel_prefix = f"{ticker_prefix or ''}{ticker_channel}"
         self._price_normalizer = PriceNormalizer(
             rules=settings.price_normalization_rules
         )
@@ -372,6 +384,44 @@ class AccountDataService:
         if self._scheduler is not None:
             return self._scheduler.is_running
         return self._publisher_task is not None and not self._publisher_task.done()
+
+    def configure_market_data_helper(
+        self,
+        helper: MarketDataSubscriptionBootstrapper | None,
+        *,
+        owner_id: str | None = None,
+        throttles: Mapping[str, float | None] | None = None,
+        channels: Mapping[str, str] | None = None,
+    ) -> None:
+        """Configure the bootstrapper used to ensure market data streams."""
+
+        self._market_data_helper = helper
+        self._market_data_owner_id = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else None
+
+        throttle_map: dict[str, float] = {}
+        if throttles:
+            for key, value in throttles.items():
+                if value is None:
+                    continue
+                try:
+                    throttle_map[str(key)] = float(value)
+                except (TypeError, ValueError):
+                    continue
+        self._market_data_throttles = throttle_map
+
+        channel_map: dict[str, str] = {}
+        if channels:
+            for key, value in channels.items():
+                if not key or value is None:
+                    continue
+                text = str(value).strip()
+                if not text:
+                    continue
+                channel_map[str(key)] = text
+        self._market_data_channels = channel_map
+
+        if helper is None or self._market_data_owner_id is None:
+            self._market_data_subscriptions.clear()
 
     @staticmethod
     def _normalise_symbol(symbol: str | None) -> str | None:
@@ -503,6 +553,7 @@ class AccountDataService:
             await self._publish(account, positions)
 
     async def shutdown(self) -> None:
+        await self._sync_market_data_subscriptions(set())
         await self._stop_price_listeners()
         await self._stop_publisher()
         client = self._ib_client
@@ -780,6 +831,94 @@ class AccountDataService:
             return False
         return True
 
+    async def _sync_market_data_subscriptions(self, symbols: set[str]) -> None:
+        if self._market_data_subscriptions:
+            self._market_data_subscriptions = {
+                key.upper(): value
+                for key, value in self._market_data_subscriptions.items()
+                if isinstance(key, str) and key.strip()
+            }
+
+        normalized_symbols = {
+            symbol.upper(): symbol
+            for symbol in symbols
+            if isinstance(symbol, str) and symbol.strip()
+        }
+
+        helper = self._market_data_helper
+        owner = self._market_data_owner_id
+        if helper is None or not owner:
+            self._market_data_subscriptions = {
+                key: self._market_data_subscriptions.get(key)
+                for key in normalized_symbols.keys()
+            }
+            return
+
+        current = set(self._market_data_subscriptions.keys())
+        desired = set(normalized_symbols.keys())
+        new_symbols = desired - current
+        removed_symbols = current - desired
+
+        throttles = dict(self._market_data_throttles)
+        channels = self._market_data_channels or None
+        stream_keys: tuple[str, ...] = ("ticker",)
+
+        for key in sorted(new_symbols):
+            try:
+                result = await helper.ensure_subscription(
+                    owner,
+                    key,
+                    None,
+                    throttles,
+                    streams=stream_keys,
+                    channels=channels,
+                    metadata={
+                        "source": "account-service",
+                        "symbol": key,
+                    },
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to ensure market data subscription for %s", key
+                )
+                continue
+
+            if not result.success:
+                LOGGER.warning(
+                    "Market data subscription rejected for %s: %s",
+                    key,
+                    result.error,
+                )
+                continue
+
+            if "ticker" not in (result.enabled_streams or frozenset()):
+                LOGGER.debug(
+                    "Market data subscription for %s did not enable ticker stream; enabled=%s",
+                    key,
+                    sorted(result.enabled_streams),
+                )
+            subscription_id = getattr(result, "subscription_id", None)
+            self._market_data_subscriptions[key] = (
+                subscription_id.strip() if isinstance(subscription_id, str) else None
+            )
+
+        for key in sorted(removed_symbols):
+            try:
+                await helper.release_subscription(
+                    owner,
+                    key,
+                    None,
+                    streams=frozenset(),
+                    throttles=throttles,
+                    channels=channels,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to release market data subscription for %s", key
+                )
+            finally:
+                self._market_data_subscriptions.pop(key, None)
+
     async def _sync_price_state(
         self, positions: Sequence[PositionSnapshot]
     ) -> None:
@@ -796,6 +935,7 @@ class AccountDataService:
         snapshot_map = {
             symbol: tuple(entries) for symbol, entries in symbol_map.items()
         }
+        symbol_keys = set(snapshot_map.keys())
         async with self._price_state_lock:
             self._positions_by_symbol = snapshot_map
             if active_keys:
@@ -804,9 +944,10 @@ class AccountDataService:
                         self._loss_tracker.pop(key, None)
             else:
                 self._loss_tracker.clear()
+        await self._sync_market_data_subscriptions(symbol_keys)
         if self._pubsub is None:
             return
-        await self._ensure_price_listeners(set(snapshot_map.keys()))
+        await self._ensure_price_listeners(symbol_keys)
 
     async def _ensure_price_listeners(self, symbols: set[str]) -> None:
         if self._pubsub is None or self._price_listener_disabled:
