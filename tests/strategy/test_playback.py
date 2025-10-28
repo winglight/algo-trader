@@ -14,6 +14,7 @@ from src.strategy.metrics import (
 from src.strategy.performance_repository import StrategyPerformanceRepository
 
 from tests.strategy.test_metrics import _insert_order  # reuse helper
+from tests.orders.schema import orders_schema_sql
 
 class _StubPubSub:
     async def listen(self, channel: str):
@@ -35,32 +36,7 @@ def test_strategy_playback_generates_orders_and_metrics():
 
     async def setup_database():
         async with engine.begin() as session:
-            await session.execute(
-                """
-                CREATE TABLE orders (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    symbol TEXT NOT NULL,
-                    action TEXT,
-                    side TEXT,
-                    quantity REAL,
-                    status TEXT NOT NULL,
-                    created_at TEXT,
-                    updated_at TEXT,
-                    executed_at TEXT,
-                    fill_price REAL,
-                    filled_quantity REAL,
-                    remaining_quantity REAL,
-                    order_source TEXT,
-                    strategy TEXT,
-                    strategy_name TEXT,
-                    commission REAL,
-                    pnl REAL,
-                    realized_pnl REAL,
-                    unrealized_pnl REAL,
-                    is_deleted INTEGER DEFAULT 0
-                )
-                """
-            )
+            await session.execute(orders_schema_sql())
 
     asyncio.run(setup_database())
 
