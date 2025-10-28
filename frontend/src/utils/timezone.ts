@@ -60,8 +60,36 @@ const sanitizeFractionalSeconds = (value: string): string => {
   return value.replace(/(\.\d{3})\d+(?=(?:Z|z|[+-]\d{2}:?\d{2})?$)/, '$1');
 };
 
+const sanitizeCommonTimestampInput = (value: string): string => {
+  let sanitized = value;
+
+  sanitized = sanitized
+    .replace(/[\u00a0\u2007\u202f\u3000\ufeff]/gu, ' ')
+    .replace(/[\/\u2215\u2044\uff0f]/gu, '-')
+    .replace(/[\uff1a\u2236\ufe55\uff1b]/gu, ':')
+    .replace(/[年月]/gu, '-')
+    .replace(/[日号]/gu, '')
+    .replace(/[时時]/gu, ':')
+    .replace(/分/gu, ':')
+    .replace(/秒/gu, '')
+    .replace(/[，、\uff0c\uff64]/gu, ',');
+
+  sanitized = sanitized
+    .replace(/\s*([+-]\d{2}:?\d{2})$/u, '$1')
+    .replace(/\s*(Z)$/iu, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return sanitized;
+};
+
 const buildCandidates = (value: string): string[] => {
-  const base = ensureTimePortion(value.replace(/\s+/g, ' ').trim().replace(' ', 'T'));
+  const normalizedInput = sanitizeCommonTimestampInput(value);
+  if (!normalizedInput) {
+    return [];
+  }
+
+  const base = ensureTimePortion(normalizedInput);
   if (!base) {
     return [];
   }
