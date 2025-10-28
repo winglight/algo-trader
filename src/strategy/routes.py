@@ -2474,7 +2474,9 @@ def _build_context_payload(context: Mapping[str, Any]) -> dict[str, Any] | None:
 def _normalise_risk_entry(
     entry: "LogEntry", identifiers: set[Any]
 ) -> tuple[datetime | None, int, StrategyRiskLogEntry] | None:
-    context = entry.context or {}
+    original_context = entry.context or {}
+    context = dict(original_context)
+    override_level = context.pop("risk_log_level", None)
     raw_event = context.get("event")
     event = raw_event if isinstance(raw_event, str) else str(raw_event) if raw_event else None
     if not _is_risk_event(event):
@@ -2488,7 +2490,13 @@ def _normalise_risk_entry(
     payload_mapping = context.get("payload") if isinstance(context.get("payload"), Mapping) else None
     action = _derive_action(event, payload_mapping)
     status = _derive_status(event, payload_mapping)
-    level = entry.level.upper() if entry.level else None
+    if isinstance(override_level, str):
+        trimmed = override_level.strip()
+        level = trimmed.upper() if trimmed else None
+    else:
+        level = None
+    if level is None:
+        level = entry.level.upper() if entry.level else None
     timestamp_dt, timestamp_text = _normalise_timestamp(entry.timestamp)
     context_payload = _build_context_payload(context)
 

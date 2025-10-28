@@ -720,11 +720,13 @@ class StrategyOrderExecutor:
         if position_source is not None:
             payload["position_source"] = position_source
 
-        strategy.logger.info(
+        risk_log_level = "INFO" if permitted else "WARN"
+        strategy.logger.warning(
             message,
             extra={
                 "event": "strategy.risk.evaluated",
                 "payload": payload,
+                "risk_log_level": risk_log_level,
             },
         )
 
