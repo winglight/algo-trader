@@ -8,6 +8,8 @@ from typing import Literal, Tuple
 
 from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
 
+from .contract_builder import ContractParams, IBContractFactory
+
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     {
         "ES",
@@ -22,20 +24,11 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
 )
 
 
-def _normalise_future_exchange(symbol: str, exchange: str) -> str:
-    """Standardise the exchange for well-known equity index futures."""
-
-    normalised = exchange.upper()
-    upper_symbol = symbol.upper()
-    if (
-        any(upper_symbol == root or upper_symbol.startswith(root) for root in _INDEX_FUTURE_SYMBOLS)
-        and normalised in {"", "GLOBEX", "SMART"}
-    ):
-        return "CME"
-    return normalised
-
 OrderSide = Literal["BUY", "SELL"]
 OrderType = Literal["MKT", "LMT"]
+
+
+_CONTRACT_FACTORY = IBContractFactory()
 
 
 @dataclass(slots=True)
@@ -58,17 +51,19 @@ class StockOrderRequest:
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
 
-        exchange = (self.exchange or "SMART").strip().upper() or "SMART"
-        currency = (self.currency or "USD").strip().upper() or "USD"
-        kwargs: dict[str, str] = {}
-        if self.primary_exchange:
-            kwargs["primaryExchange"] = self.primary_exchange.strip().upper()
-        if self.local_symbol:
-            kwargs["localSymbol"] = self.local_symbol.upper()
-        if self.trading_class:
-            kwargs["tradingClass"] = self.trading_class.upper()
-
-        contract = Stock(self.symbol.upper(), exchange=exchange, currency=currency, **kwargs)
+        exchange = (self.exchange or "SMART").strip() or "SMART"
+        currency = (self.currency or "USD").strip() or "USD"
+        params = ContractParams(
+            symbol=self.symbol,
+            sec_type="STK",
+            exchange=exchange,
+            currency=currency,
+            primary_exchange=self.primary_exchange,
+            local_symbol=self.local_symbol,
+            trading_class=self.trading_class,
+        )
+        result = _CONTRACT_FACTORY.build(params)
+        contract = result.contract
         order = _build_order(
             side=self.side,
             quantity=self.quantity,
@@ -102,29 +97,27 @@ class FutureOrderRequest:
     def build(self) -> Tuple[Future, Order]:
         """Create the :class:`Future` contract and :class:`Order`."""
 
-        symbol = self.symbol.upper()
-        exchange = _normalise_future_exchange(symbol, self.exchange)
-        currency = self.currency.upper()
+        symbol = self.symbol
+        exchange = (self.exchange or "CME").strip() or "CME"
+        currency = (self.currency or "USD").strip() or "USD"
         explicit_last_trade_date = str(self.last_trade_date or "").strip()
         inferred_last_trade_date = ""
         if not explicit_last_trade_date:
-            inferred_last_trade_date = _nearest_future_expiry(symbol)
+            inferred_last_trade_date = _nearest_future_expiry(symbol.upper())
 
-        kwargs: dict[str, str] = {
-            "lastTradeDateOrContractMonth": (explicit_last_trade_date or inferred_last_trade_date),
-            "exchange": exchange,
-            "currency": currency,
-        }
-        if self.local_symbol:
-            kwargs["localSymbol"] = self.local_symbol.upper()
-        if self.multiplier:
-            kwargs["multiplier"] = str(self.multiplier)
-        if self.trading_class:
-            kwargs["tradingClass"] = self.trading_class.upper()
-        if self.primary_exchange:
-            kwargs["primaryExchange"] = self.primary_exchange.upper()
-
-        contract = Future(symbol=symbol, **kwargs)
+        params = ContractParams(
+            symbol=symbol,
+            sec_type="FUT",
+            exchange=exchange,
+            currency=currency,
+            primary_exchange=self.primary_exchange,
+            local_symbol=self.local_symbol,
+            trading_class=self.trading_class,
+            multiplier=self.multiplier,
+            last_trade_date_or_contract_month=(explicit_last_trade_date or inferred_last_trade_date),
+        )
+        result = _CONTRACT_FACTORY.build(params)
+        contract = result.contract
         order = _build_order(
             side=self.side,
             quantity=self.quantity,
