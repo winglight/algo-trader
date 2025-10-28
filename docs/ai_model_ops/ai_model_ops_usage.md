@@ -1,72 +1,80 @@
 # AI Model Ops Usage Guide
 
-The Model Ops workbench is exposed through the authenticated web application. The flow below focuses on the `/model-ops` route powered by the React components in [`frontend/src/pages/ModelOpsWorkbench`](../../frontend/src/pages/ModelOpsWorkbench) and the FastAPI surface defined in [`src/ai_model_ops/api.py`](../../src/ai_model_ops/api.py).
+The Trend monitoring workspace lives under the `/trend` route in the dedicated Model Ops frontend package. The router mounts the Trend layout and its nested pages for datasets, jobs, experiments, models, and observability panels, so navigating to `/trend/...` surfaces the full toolchain for the trend probability pipeline.【F:frontend-model-ops/src/app/App.tsx†L1-L34】【F:frontend-model-ops/src/app/components/TrendNav.tsx†L11-L37】
 
 ## Prerequisites
 
-- **Configuration:** Review [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml). The default dataset focuses on the Micro E-mini Nasdaq futures contract (`MNQ`) with an hourly interval (`1h`). Update these settings if you need to target a different market.
-- **Authentication:** Requests issued from the workbench include the signed-in user's bearer token (`Authorization: Bearer …`) as implemented in [`ModelOpsWorkbenchPage`](../../frontend/src/pages/ModelOpsWorkbench/index.tsx). Ensure the FastAPI backend is running with the same identity provider configuration used by the rest of the app so the token is accepted.
-- **Services:** Start the AI Model Ops API and websocket bridge:
+- **Configuration:** Review `config/ai_model_ops.yml` for queue names, dataset defaults, and registry settings before launching services. Update the symbol, interval, and cache path to align with the market you want to analyse.【F:config/ai_model_ops.yml†L1-L28】
+- **Authentication:** All HTTP calls from the React client include the signed-in bearer token through the shared API client, so run the FastAPI gateway with the same identity provider configuration used by the rest of the app.【F:frontend-model-ops/src/app/routes/trend/DatasetWorkbench.tsx†L67-L110】【F:src/server/routes/ai_model_ops.py†L451-L516】
+- **Services:** Start the model-ops API (`src/ai_model_ops/main.py`) and the FastAPI proxy (`src/server/main.py`) so the frontend can hit `/ai-model-ops/...` endpoints. Use the existing project helpers to run the Vite dev server if you need the React UI locally:
   ```bash
   poetry run uvicorn src.ai_model_ops.main:app --port 8106
-  poetry run uvicorn src.server.main:app --reload  # exposes /model-ops proxy + websocket hub
+  poetry run uvicorn src.server.main:app --reload
+  scripts/frontend_model_ops.sh dev
   ```
-  When running locally you can point the frontend dev server at these ports (`VITE_API_BASE_URL=http://localhost:8000`).
+  The helper script installs dependencies and forwards commands into `frontend-model-ops/` so the dev server picks up the same routes the production bundle exposes.【F:scripts/frontend_model_ops.sh†L6-L86】
 
 ## Launching workers
 
-The UI submits jobs to the scheduler queues defined in [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py). Launch at least one worker per queue before creating tasks:
+Jobs created from the UI enqueue work onto the queues defined in the scheduler section of `ai_model_ops.yml` (defaults: `ai_model_ops.train` and `ai_model_ops.optimize`). Start at least one worker per queue before launching experiments so submitted jobs have consumers:
 
 ```bash
 python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2
 python scripts/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1
 ```
 
-Workers stream structured progress through [`StructuredEventPublisher`](../../src/ai_model_ops/runtime/event_publisher.py). In local development the publisher defaults to the in-memory backend, while production deployments should point it at Redis using the same channel names (`ai_model_ops.progress` / `ai_model_ops.result`).
+The worker CLI falls back to the queue list declared in the scheduler settings when `--queues` is omitted, so you can omit the arguments once your configuration matches the defaults.【F:scripts/ai_model_ops_worker.py†L1-L35】【F:config/ai_model_ops.yml†L21-L28】 Structured progress emitted by workers is published onto the `ai_model_ops.progress` and `ai_model_ops.result` channels defined in the shared settings, which the API replays to the UI.【F:src/ai_model_ops/dependencies.py†L91-L105】
 
-## Using the Model Ops workbench
+## Navigating the Trend workspace
 
-1. **Open `/model-ops`.** After signing in, navigate to the Model Ops workbench. The page mounts `JobCreator` and `JobMonitor` panels with real-time subscriptions to model ops events via [`subscribeToModelOpsEvents`](../../frontend/src/services/aiModelOps.ts).
+The Trend navigation groups the workflow into six panels:
 
-2. **Create a training job.** The Job Creator form mirrors the payload accepted by the API. Defaults include:
-   - Symbol input prefilled with `MNQ` (override to your target instrument as needed).
-   - Timeframe options (`1d`, `4h`, `1h`, `15m`) mapped to the scheduler's `timeframe` field.
-   - Start/end timestamps seeded with the last 30 days.
-   - Feature checkboxes covering `price_trend`, `volume_spike`, `volatility`, and `kalman_signal`.
-   - Optional resource template and news model selectors when fusion is enabled.
+1. **Overview** – Recent jobs and registry snapshots.
+2. **Datasets** – The dataset workbench for caching and profiling splits.
+3. **Job Wizard** – Training/optimisation job submission.
+4. **Experiments** – Stage-level experiment telemetry.
+5. **Models** – Version comparison and activation.
+6. **Observability** – Metrics stream and exported artefacts.【F:frontend-model-ops/src/app/components/TrendNav.tsx†L11-L37】
 
-   Submitting the form triggers `createTrainingJob` with the current token, then fetches the initial job status for display.【F:frontend/src/pages/ModelOpsWorkbench/JobCreator.tsx†L40-L132】【F:frontend/src/pages/ModelOpsWorkbench/index.tsx†L23-L129】
+The sections below map how these panels collaborate with the API stack from dataset caching through activation, with guidance on preparing datasets, comparing experiments, and promoting models.
 
-3. **Monitor execution.** The Job Monitor lists active and historical jobs, showing stage-level progress, emitted metrics, and registered model versions. It consumes the websocket feed provided by the backend and will automatically select the most recent job if no explicit selection exists.【F:frontend/src/pages/ModelOpsWorkbench/JobMonitor.tsx†L1-L173】【F:frontend/src/pages/ModelOpsWorkbench/index.tsx†L130-L219】
+## End-to-end workflow
 
-4. **Activate a model.** Once a result event arrives, the monitor enables inline activation by calling the FastAPI proxy. The button triggers `activateModelVersion` with the same bearer token and updates the version table after completion.【F:frontend/src/pages/ModelOpsWorkbench/index.tsx†L219-L239】
+### 1. Dataset caching & preparation
 
-## Observability and manual inspection
+The **Datasets** panel lists cached splits, preview statistics, and generation controls. It pulls cached metadata and synthetic toggles from `/ai-model-ops/datasets/splits`, calls `/datasets/splits/{id}/features` for previews, toggles synthetic gap filling via `/datasets/synthetic`, and can request a new split from cached parquet data with a POST to `/datasets/splits`.【F:frontend-model-ops/src/app/routes/trend/DatasetWorkbench.tsx†L52-L200】
 
-- **Progress channels:** Subscribe to `ai_model_ops.progress` and `ai_model_ops.result` via Redis or inspect the in-memory history exposed by `StructuredEventPublisher.events` for lightweight debugging.【F:src/ai_model_ops/runtime/event_publisher.py†L24-L94】
-- **Job timelines:** The `/ai-model-ops/jobs/{job_id}/events` endpoint paginates structured progress/result events captured by the event store. Combine it with websocket subscriptions to hydrate UI timelines or backfill historical context when reconnecting.【F:src/server/routes/ai_model_ops.py†L155-L238】【F:src/server/ai_model_ops_store/event_store.py†L1-L103】
-- **Artifacts and checkpoints:** Workers persist artifacts under `artifacts/<job_id>` through [`CheckpointManager`](../../src/ai_model_ops/runtime/checkpoint.py). Remove the directory to reset state between runs.
-- **Dataset management:** Use `/ai-model-ops/datasets/{job_id}` to enumerate materialised splits, `/ai-model-ops/datasets/{job_id}/{split}` to download/delete, and `/ai-model-ops/datasets/{job_id}/materialize` to promote cached splits under a job's artifact directory without shell access.【F:src/server/routes/ai_model_ops.py†L238-L389】 Cached splits remain accessible via `/ai-model-ops/datasets/cache`.
-- **News model catalog:** The News fusion dropdown is backed by [`NewsModelCatalog`](../../src/ai_model_ops/news_integration.py) and populated through the `/ai-model-ops/news-models` endpoint.
-- **Fusion providers:** External embedding or LLM-based fusion providers can be registered via `/ai-model-ops/fusion-providers/register`, listed under `/ai-model-ops/fusion-providers`, and activated with `/ai-model-ops/fusion-providers/{provider_id}/activate`. Activation webhooks (`/ai-model-ops/news-models/activation-webhook`) keep Model Ops and News services in sync when external services change the active provider or model version.【F:src/server/routes/ai_model_ops.py†L389-L457】【F:src/ai_model_ops/api.py†L320-L415】
+The FastAPI proxy builds the response by inspecting the dataset cache on disk, surfaces defaults from the shared settings, and streams feature statistics compiled from cached rows.【F:src/server/routes/ai_model_ops.py†L780-L904】 When you request a new split the proxy fetches candles from the local historical provider, normalises timestamps, runs feature extraction via `DatasetManager.prepare_split`, writes metadata alongside the cached JSON, and returns the split summary back to the client.【F:src/server/routes/ai_model_ops.py†L1021-L1104】【F:src/ai/trend_probability/data/dataset_manager.py†L70-L180】 The standalone AI Model Ops API mirrors these endpoints when running without the proxy, keeping dataset state in-memory for tests and demos.【F:src/ai_model_ops/api.py†L584-L669】
 
-## Optional API usage
+**Preparation guidance:**
+- Keep the cache directory (`data.cache.path`) populated with recent parquet bars so the generator can honour your lookback without hitting upstream services.【F:config/ai_model_ops.yml†L8-L12】【F:src/server/routes/ai_model_ops.py†L1034-L1070】
+- Use synthetic gap filling sparingly: the toggle calls through to the model-ops service, which can stitch artificial rows but may mask data quality issues. The workbench exposes the toggle state so you can audit whether synthetic augmentation is active before submitting jobs.【F:frontend-model-ops/src/app/routes/trend/DatasetWorkbench.tsx†L133-L177】【F:src/server/routes/ai_model_ops.py†L760-L799】
+- Inspect the feature statistics table to spot skew or missing ratios before training. The proxy computes these metrics for every numeric feature so you can adjust the lookback or interval if anomalies appear.【F:src/server/routes/ai_model_ops.py†L400-L447】
 
-The REST endpoints remain available for scripting or automation. Refer to [`src/server/routes/ai_model_ops.py`](../../src/server/routes/ai_model_ops.py) for the proxied routes. Remember to include a valid bearer token; unauthenticated requests return HTTP 401 as enforced by the server integration layer.【F:frontend/src/services/aiModelOps.ts†L83-L147】【F:src/server/routes/ai_model_ops.py†L1-L118】
+### 2. Job submission
 
-## End-to-end pipeline overview
+The **Job Wizard** honours the cached dataset list, fusion defaults, synthetic augmentation limits, and resource templates exposed by the API. It loads dataset IDs from the same `/datasets/splits` endpoint, fetches defaults from `/fusion/defaults`, and retrieves resource templates from `/resources/templates`. Submitting the form POSTs either `/train_jobs` or `/optimize_jobs` with the selected dataset, resource template, and synthetic controls.【F:frontend-model-ops/src/app/routes/trend/JobCreationWizard.tsx†L74-L240】
 
-The following stages highlight how components collaborate from data ingestion to activation:
+On the server side the FastAPI proxy validates the payload then delegates to the external Model Ops service client, which queues the request and surfaces any service errors back to the UI.【F:src/server/routes/ai_model_ops.py†L451-L516】 The core API resolves fusion settings, backfills market data if configured, enqueues the job with the scheduler, and publishes an acceptance event on the result channel so the UI can refresh immediately.【F:src/ai_model_ops/api.py†L335-L376】 Optimisation sweeps follow the same path with their own endpoint, ensuring payloads always pass through the scheduler abstraction.【F:src/ai_model_ops/api.py†L379-L411】
 
-1. **Data acquisition:** [`HistoricalDataResolver`](../../src/ai_model_ops/data_sources.py) requests historical bars from the market data service during job submission. Successful calls hydrate `train_records`/`validation_records` so [`Trainer._data_stage`](../../src/ai/trend_probability/training/trainer.py) can immediately feed [`DatasetManager`](../../src/ai/trend_probability/data/dataset_manager.py). When the resolver cannot reach the upstream cache it records the failure in `data_fetch` and the trainer falls back to synthetic rows to keep the pipeline running.
-2. **Job submission:** The web client calls the FastAPI proxy, which forwards payloads to the Model Ops service client managed by [`AiModelOpsSettings`](../../src/ai_model_ops/dependencies.py) and [`ModelOpsServiceClient`](../../src/server/routes/ai_model_ops.py). Jobs are enqueued on the configured Redis queues and mirrored in the in-memory scheduler for local runs.【F:src/server/routes/ai_model_ops.py†L1-L118】
-3. **Worker execution:** Celery workers execute `run_training_job` and related tasks, publishing structured progress via `StructuredEventPublisher`. The FastAPI server consumes these events and forwards them to websocket subscribers through [`WebSocketHub`](../../src/server/websocket.py), which powers the Job Monitor timeline.【F:src/server/websocket.py†L1-L120】【F:src/ai_model_ops/runtime/event_publisher.py†L24-L94】
-4. **Activation & news fusion:** Completed jobs register models through [`InMemoryModelRegistry`](../../src/ai_model_ops/dependencies.py), while news sentiment integrations rely on [`NewsActivationBridge`](../../src/ai_model_ops/news_integration.py) to sync active news models. Activations emitted on `news_service.model.activated` inform downstream consumers that the newly trained model and fused signals are ready for live trading.
+### 3. Experiment monitoring & comparison
 
-Cross-references:
+The **Experiments** dashboard polls `/experiments/progress` and keeps an EventSource open on `/experiments/events` to stream stage updates. The UI merges real-time events with periodic snapshots to highlight status, metrics, and timestamps for every stage in the job lifecycle.【F:frontend-model-ops/src/app/routes/trend/ExperimentDashboard.tsx†L46-L176】 The API constructs these snapshots by replaying structured progress from the publisher channels and stitching them to the scheduler's in-flight jobs, exposing both the aggregated view and the SSE stream consumed by the browser.【F:src/ai_model_ops/api.py†L475-L526】 For deeper debugging you can query the proxy's `/ai-model-ops/jobs/{job_id}/events` endpoint to paginate raw events from the persistent store.【F:src/server/routes/ai_model_ops.py†L155-L389】
 
-- Training orchestration: [`src/ai_model_ops/runtime/training_runner.py`](../../src/ai_model_ops/runtime/training_runner.py)
-- Hyper-parameter sweeps: [`src/ai_model_ops/pipelines/hyperparam_pipeline.py`](../../src/ai_model_ops/pipelines/hyperparam_pipeline.py)
-- Websocket relay and Redis bridge: [`src/server/websocket.py`](../../src/server/websocket.py)
-- News fusion schemas and defaults: [`src/ai_model_ops/schemas.py`](../../src/ai_model_ops/schemas.py)
+For model-versus-model analysis, switch to the **Models** tab. The component lists models from `/models`, loads version histories per selection, renders evaluation metrics, and lets you activate a candidate directly from the table.【F:frontend-model-ops/src/app/routes/trend/ModelComparison.tsx†L41-L198】 Those requests traverse the proxy's version listing routes and the core API's registry adapter, so the table always reflects registry metadata rather than hard-coded fixtures.【F:src/server/routes/ai_model_ops.py†L915-L1210】【F:src/ai_model_ops/api.py†L430-L473】
 
+### 4. Deployment & activation
+
+Activating a version triggers `POST /models/{model}/{version}/activate`, which the proxy forwards to the model-ops service. The API records the activation in the registry, emits a result-channel event noting the reason, and lets downstream systems subscribe to the activation broadcast.【F:src/server/routes/ai_model_ops.py†L1189-L1210】【F:src/ai_model_ops/api.py†L431-L457】 Use this after reviewing evaluation metrics or once an optimisation sweep surfaces a champion configuration. For environments that integrate additional fusion providers, the adjacent proxy routes expose registration and activation endpoints so you can coordinate external embeddings with the same activation flow.【F:src/server/routes/ai_model_ops.py†L1125-L1186】
+
+## Optional API access
+
+All UI calls travel through the FastAPI proxy mounted at `/ai-model-ops`, so any automation or integration tests can reuse the same endpoints. Key routes to script against include:
+
+- `GET /ai-model-ops/datasets/splits` – list cached splits with defaults and synthetic toggle.
+- `POST /ai-model-ops/datasets/splits` – generate a new split from cached market data.
+- `POST /ai-model-ops/train_jobs` / `POST /ai-model-ops/optimize_jobs` – enqueue jobs via the service client.
+- `GET /ai-model-ops/experiments/progress` and `GET /ai-model-ops/experiments/events` – monitor job lifecycles.
+- `POST /ai-model-ops/models/{model}/{version}/activate` – promote a version into production.【F:src/server/routes/ai_model_ops.py†L451-L1210】
+
+Remember to authenticate each request; unauthenticated calls receive HTTP 401 from the server middleware just as the UI would.
