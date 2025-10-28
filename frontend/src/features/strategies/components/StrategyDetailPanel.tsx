@@ -783,6 +783,20 @@ const RISK_CHECK_STATUS_CLASS: Record<StrategyRiskLogCheckStatus, string> = {
   unknown: styles.riskCheckStatusUnknown
 };
 
+const getRiskLogSummaryToneClass = (status: string | null | undefined): string => {
+  if (typeof status !== 'string') {
+    return styles.riskLogSummaryNeutral;
+  }
+  const normalized = status.trim().toLowerCase();
+  if (normalized === 'permitted') {
+    return styles.riskLogSummaryPermitted;
+  }
+  if (normalized === 'blocked') {
+    return styles.riskLogSummaryBlocked;
+  }
+  return styles.riskLogSummaryNeutral;
+};
+
 interface RiskLogListProps {
   logs: RiskLogView[];
   status: RequestStatus;
@@ -821,6 +835,7 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
             const logKey = `risk-log-${index}`;
             const levelClass =
               RUNTIME_LOG_LEVEL_CLASS[log.level] ?? styles.runtimeLogLevelInfo;
+            const summaryToneClass = getRiskLogSummaryToneClass(log.status);
             return (
               <li className={styles.runtimeLogItem} key={logKey}>
                 <div className={styles.runtimeLogHeader}>
@@ -837,7 +852,7 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
                     <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
                   ) : null}
                 </div>
-                <div className={styles.runtimeLogMessage}>
+                <div className={clsx(styles.runtimeLogMessage, summaryToneClass)}>
                   {log.summary ?? log.message ?? '—'}
                 </div>
                 {log.summary && log.message && log.summary !== log.message ? (
