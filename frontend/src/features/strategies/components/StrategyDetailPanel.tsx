@@ -37,6 +37,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
 import { startMarketSubscription, type MarketSubscriptionStartPayload } from '@services/marketApi';
+import { formatWithTimezone, normalizeTimestampToUtc } from '@utils/timezone';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import KlineSummarySection from './kline/KlineSummarySection';
@@ -1095,15 +1096,36 @@ const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) {
     return '—';
   }
-  try {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return value;
-    }
-    return date.toLocaleString('zh-CN', { hour12: false });
-  } catch (error) {
-    return value;
+
+  const normalized = normalizeTimestampToUtc(value) ?? value;
+  const formatted = formatWithTimezone(
+    normalized,
+    {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    },
+    'zh-CN'
+  );
+
+  if (formatted) {
+    return formatted.replace(/\u202f/g, ' ');
   }
+
+  try {
+    const date = new Date(normalized);
+    if (!Number.isNaN(date.getTime())) {
+      return date.toLocaleString('zh-CN', { hour12: false });
+    }
+  } catch (error) {
+    // Ignore parsing fallback errors and return the original value below.
+  }
+
+  return value;
 };
 
 const optionValueToString = (value: string | number | boolean): string => {
