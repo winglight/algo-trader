@@ -92,3 +92,33 @@ async def test_safe_send_serializes_datetime() -> None:
             "payload": {"updated_at": "2025-01-02T03:04:05+00:00"},
         }
     ]
+
+
+@pytest.mark.anyio
+async def test_route_message_allows_dynamic_backfill_topic() -> None:
+    hub = WebSocketHub(allowed_topics=["market_data.backfill", "risk.alert"])
+    websocket = DummyWebSocket()
+
+    await hub.register_client("client-1", websocket)
+
+    subscribe_response = await hub.route_message(
+        "client-1",
+        {"action": "subscribe", "topics": ["market_data.backfill.job-123", "risk.alert"]},
+    )
+
+    assert subscribe_response == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["market_data.backfill.job-123", "risk.alert"],
+    }
+
+    subscriptions = await hub.list_subscriptions("client-1")
+    assert subscriptions == ["market_data.backfill.job-123", "risk.alert"]
+
+    error_response = await hub.route_message(
+        "client-1",
+        {"action": "subscribe", "topics": ["market_data.backfill.job-456", "invalid.topic"]},
+    )
+
+    assert error_response["type"] == "error"
+    assert "Invalid topics" in error_response["message"]
