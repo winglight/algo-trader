@@ -2,7 +2,7 @@ import React from 'react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { JSDOM } from 'jsdom';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import StrategyDetailPanel from './StrategyDetailPanel';
 import strategiesReducer, {
@@ -116,6 +116,39 @@ const assert = (condition: unknown, message: string): void => {
         { label: 'OHLC', value: 'OHLC' },
         { label: 'EMA', value: 'EMA' }
       ]
+    },
+    {
+      name: 'cooldown_seconds',
+      label: 'Signal Cooldown (s)',
+      type: 'float',
+      value: 15,
+      min: 0,
+      max: 900,
+      step: 15,
+      defaultValue: 15,
+      description: 'Seconds to wait before accepting another order.'
+    },
+    {
+      name: 'max_loss_streak',
+      label: 'Breaker (Max Loss Streak)',
+      type: 'int',
+      value: 3,
+      min: 1,
+      max: 10,
+      step: 1,
+      defaultValue: 3,
+      description: 'Consecutive losses allowed before tripping the breaker.'
+    },
+    {
+      name: 'signal_frequency_seconds',
+      label: 'Execution Frequency (s)',
+      type: 'float',
+      value: 120,
+      min: 0,
+      max: 1800,
+      step: 60,
+      defaultValue: 120,
+      description: 'Minimum wall-clock spacing between queued orders.'
     }
   ];
 
@@ -130,7 +163,10 @@ const assert = (condition: unknown, message: string): void => {
     parameters: {
       bar_interval: '5m',
       lookback_window: '30d',
-      aggregation: 'VWAP'
+      aggregation: 'VWAP',
+      cooldown_seconds: 15,
+      max_loss_streak: 3,
+      signal_frequency_seconds: 120
     },
     parameterDefinitions
   };
@@ -238,6 +274,47 @@ const assert = (condition: unknown, message: string): void => {
     await user.keyboard('{Enter}');
     assert(updateCalls.length === 3, 'aggregation save should dispatch update');
     assert(updateCalls[2]?.parameters['aggregation'] === 'OHLC', 'aggregation update should target aggregation');
+
+    const cooldownRow = screen.getByText('Signal Cooldown (s)').closest('tr');
+    assert(cooldownRow, 'cooldown row should render');
+    const cooldownCells = within(cooldownRow as HTMLTableRowElement).getAllByRole('cell');
+    const cooldownValueCell = cooldownCells[1] as HTMLElement;
+    await user.dblClick(cooldownValueCell);
+    const cooldownInput = within(cooldownValueCell).getByRole('spinbutton');
+    await user.clear(cooldownInput);
+    await user.type(cooldownInput, '45.5');
+    await user.keyboard('{Enter}');
+    assert(updateCalls.length === 4, 'cooldown save should dispatch update');
+    assert(
+      updateCalls[3]?.parameters['cooldown_seconds'] === 45.5,
+      'cooldown update should target cooldown_seconds'
+    );
+
+    const lossStreakRow = screen.getByText('Breaker (Max Loss Streak)').closest('tr');
+    assert(lossStreakRow, 'loss streak row should render');
+    const lossStreakCells = within(lossStreakRow as HTMLTableRowElement).getAllByRole('cell');
+    const lossStreakValueCell = lossStreakCells[1] as HTMLElement;
+    await user.dblClick(lossStreakValueCell);
+    const lossStreakInput = within(lossStreakValueCell).getByRole('spinbutton');
+    await user.clear(lossStreakInput);
+    await user.type(lossStreakInput, '5');
+    await user.keyboard('{Enter}');
+    assert(updateCalls.length === 5, 'loss streak save should dispatch update');
+    assert(
+      updateCalls[4]?.parameters['max_loss_streak'] === 5,
+      'loss streak update should target max_loss_streak'
+    );
+
+    const frequencyRow = screen.getByText('Execution Frequency (s)').closest('tr');
+    assert(frequencyRow, 'frequency row should render');
+    const frequencyCells = within(frequencyRow as HTMLTableRowElement).getAllByRole('cell');
+    const frequencyValueCell = frequencyCells[1] as HTMLElement;
+    await user.dblClick(frequencyValueCell);
+    const frequencyInput = within(frequencyValueCell).getByRole('spinbutton');
+    await user.clear(frequencyInput);
+    await user.type(frequencyInput, '600');
+    await user.keyboard('{Escape}');
+    assert(updateCalls.length === 5, 'escape should cancel frequency update');
   } finally {
     cleanup();
     container.remove();
