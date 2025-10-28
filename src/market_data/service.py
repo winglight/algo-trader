@@ -15,23 +15,16 @@ from time import monotonic
 import re
 from typing import Any, Iterable, Mapping
 
-from ib_async import (
-    Bond,
-    CFD,
-    Commodity,
-    Contract,
-    Crypto,
-    Forex,
-    Future,
-    FuturesOption,
-    Index,
-    Option,
-    Stock,
-)
+from ib_async import Contract
 
 from ..ib.client import IBAsyncClient
 from ..ib.exceptions import IBMarketDataError
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
+from ..ib.contract_builder import (
+    ContractDefaults,
+    ContractParams,
+    IBContractFactory,
+)
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
@@ -813,12 +806,24 @@ class MarketDataService:
         persistence: ParquetPersistenceWorker | None = None,
         historical_provider: HistoricalDataProvider | None = None,
         contract_resolver: Callable[[MarketDataSubscription], Awaitable[Any] | Any] | None = None,
+        contract_factory: IBContractFactory | None = None,
     ) -> None:
         self.settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
         self._persistence = persistence
         self._contract_resolver = contract_resolver or self._default_contract_factory
+        defaults = ContractDefaults(
+            stock_exchange=settings.default_stock_exchange,
+            stock_currency=settings.default_stock_currency,
+            future_exchange=settings.default_future_exchange,
+            future_currency=settings.default_future_currency,
+            index_exchange=settings.default_index_exchange,
+            index_currency=settings.default_index_currency,
+            forex_exchange=settings.default_forex_exchange,
+            forex_currency=settings.default_forex_currency,
+        )
+        self._contract_factory = contract_factory or IBContractFactory(defaults)
         self._historical_provider = historical_provider
         self._ib_client: Any | None = None
         self._ib_lock = asyncio.Lock()
@@ -2143,269 +2148,21 @@ class MarketDataService:
         metadata_input = config.metadata or {}
         metadata = metadata_input if isinstance(metadata_input, Mapping) else {}
 
-        symbol = (config.symbol or "").upper()
-        inferred_sec_type = _infer_security_type(symbol, config.sec_type, metadata)
-        config.sec_type = inferred_sec_type
-
-        def metadata_value(*keys: str) -> Any | None:
-            for key in keys:
-                if key in metadata and metadata[key] is not None:
-                    return metadata[key]
-            return None
-
-        sec_type = inferred_sec_type
-
-        con_id_raw = metadata_value("con_id", "conId")
-        if isinstance(con_id_raw, str):
-            con_id_raw = con_id_raw.strip() or None
-        con_id_value: int | str | None = None
-        if con_id_raw is not None:
-            try:
-                con_id_value = int(con_id_raw) if isinstance(con_id_raw, int) else int(str(con_id_raw))
-            except (TypeError, ValueError):
-                con_id_value = str(con_id_raw)
-
-        exchange_value = (
-            config.exchange
-            or metadata_value("exchange")
-            or self._default_exchange_for(sec_type)
+        params = ContractParams(
+            symbol=config.symbol,
+            sec_type=config.sec_type,
+            exchange=config.exchange,
+            currency=config.currency,
+            local_symbol=config.local_symbol,
+            metadata=metadata,
         )
-        exchange = _string_upper(exchange_value) or ""
 
-        currency_value = (
-            config.currency
-            or metadata_value("currency")
-            or self._default_currency_for(sec_type)
-        )
-        currency = _string_upper(currency_value) or ""
-
-        local_symbol = config.local_symbol or metadata_value("local_symbol", "localSymbol")
-        if isinstance(local_symbol, str):
-            local_symbol = local_symbol.upper()
-        else:
-            local_symbol = None
-
-        if sec_type == "FUT" and local_symbol:
-            simplified_local = re.sub(r"\s+", "", local_symbol)
-            simplified_symbol = re.sub(r"\s+", "", symbol)
-            if simplified_local == simplified_symbol or not any(char.isdigit() for char in simplified_local):
-                local_symbol = None
-
-        primary_exchange = metadata_value("primary_exchange", "primaryExchange")
-        primary_exchange = primary_exchange.upper() if isinstance(primary_exchange, str) else None
-
-        trading_class = metadata_value("trading_class", "tradingClass")
-        trading_class = trading_class.upper() if isinstance(trading_class, str) else None
-
-        multiplier = metadata_value("multiplier")
-        multiplier = str(multiplier) if multiplier is not None else None
-
-        expiry = metadata_value(
-            "lastTradeDateOrContractMonth",
-            "expiry",
-            "last_trade_date",
-            "lastTradeDate",
-            "contract_month",
-            "contractMonth",
-        )
-        expiry = str(expiry) if expiry is not None else ""
-
-        if sec_type == "FUT" and not expiry:
-            expiry = _infer_future_expiry(
-                symbol,
-                metadata,
-                local_symbol=local_symbol,
-            )
-
-        strike_value = metadata_value("strike")
-        try:
-            strike = float(strike_value) if strike_value is not None else 0.0
-        except (TypeError, ValueError):
-            strike = 0.0
-
-        right = metadata_value("right")
-        right = right.upper() if isinstance(right, str) else ""
-
-        include_expired_value = metadata_value("include_expired", "includeExpired")
-        if isinstance(include_expired_value, str):
-            lowered = include_expired_value.strip().lower()
-            include_expired = lowered in {"1", "true", "yes", "y"}
-        else:
-            include_expired = bool(include_expired_value) if include_expired_value is not None else None
-
-        sec_id_type = metadata_value("sec_id_type", "secIdType")
-        sec_id = metadata_value("sec_id", "secId")
-
-        builder_exchange = exchange
-        default_future_exchange: str | None = None
-        if sec_type == "FUT":
-            default_future_exchange = self._default_exchange_for("FUT")
-            if isinstance(default_future_exchange, str):
-                default_future_exchange = default_future_exchange.upper()
-        if (
-            sec_type == "FUT"
-            and exchange == "SMART"
-            and default_future_exchange
-        ):
-            builder_exchange = default_future_exchange.upper()
-            if (
-                primary_exchange is None
-                and builder_exchange.upper() == exchange
-            ):
-                primary_exchange = exchange
-        if sec_type == "FUT":
-            normalised_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
-            if primary_exchange is None or normalised_exchange == builder_exchange:
-                builder_exchange = normalised_exchange
-
-        config.exchange = builder_exchange or None
-        config.currency = currency or None
-        config.local_symbol = local_symbol or None
-
-        if con_id_value is not None:
-            contract = Contract()
-            contract.conId = con_id_value
-            if symbol:
-                contract.symbol = symbol
-            if sec_type:
-                contract.secType = sec_type
-            if builder_exchange:
-                contract.exchange = builder_exchange
-            if currency:
-                contract.currency = currency
-            if local_symbol:
-                contract.localSymbol = local_symbol
-            if primary_exchange:
-                contract.primaryExchange = primary_exchange
-            if expiry:
-                contract.lastTradeDateOrContractMonth = expiry
-            if multiplier:
-                contract.multiplier = multiplier
-            if trading_class:
-                contract.tradingClass = trading_class
-            if include_expired is not None:
-                contract.includeExpired = include_expired  # type: ignore[attr-defined]
-            if sec_id_type:
-                contract.secIdType = sec_id_type  # type: ignore[attr-defined]
-            if sec_id:
-                contract.secId = sec_id  # type: ignore[attr-defined]
-            return contract
-
-        builder_kwargs: dict[str, Any] = {}
-        if currency:
-            builder_kwargs["currency"] = currency
-        if primary_exchange:
-            builder_kwargs["primaryExchange"] = primary_exchange
-        if local_symbol:
-            builder_kwargs["localSymbol"] = local_symbol
-        if trading_class:
-            builder_kwargs["tradingClass"] = trading_class
-        if multiplier:
-            builder_kwargs["multiplier"] = multiplier
-        if include_expired is not None:
-            builder_kwargs["includeExpired"] = include_expired
-
-        if sec_type == "STK":
-            return Stock(symbol, exchange=builder_exchange, **builder_kwargs)
-
-        if sec_type in {"CASH", "FX"}:
-            return Forex(symbol, exchange=builder_exchange or "IDEALPRO", **builder_kwargs)
-
-        if sec_type == "FUT":
-            return Future(
-                symbol=symbol,
-                lastTradeDateOrContractMonth=expiry,
-                exchange=builder_exchange,
-                **builder_kwargs,
-            )
-
-        if sec_type in {"OPT", "IOPT"}:
-            return Option(
-                symbol=symbol,
-                lastTradeDateOrContractMonth=expiry,
-                strike=strike,
-                right=right,
-                exchange=builder_exchange,
-                **builder_kwargs,
-            )
-
-        if sec_type in {"FOP", "FUTOPT"}:
-            return FuturesOption(
-                symbol=symbol,
-                lastTradeDateOrContractMonth=expiry,
-                strike=strike,
-                right=right,
-                exchange=builder_exchange,
-                **builder_kwargs,
-            )
-
-        if sec_type == "CFD":
-            return CFD(symbol, exchange=builder_exchange, **builder_kwargs)
-
-        if sec_type in {"IND", "INDEX"}:
-            return Index(symbol, exchange=builder_exchange, **builder_kwargs)
-
-        if sec_type == "CMDTY":
-            return Commodity(symbol, exchange=builder_exchange, **builder_kwargs)
-
-        if sec_type == "BOND" and sec_id_type and sec_id:
-            bond_kwargs = dict(builder_kwargs)
-            if builder_exchange:
-                bond_kwargs.setdefault("exchange", builder_exchange)
-            return Bond(secIdType=sec_id_type, secId=sec_id, **bond_kwargs)
-
-        if sec_type == "CRYPTO":
-            return Crypto(symbol, exchange=builder_exchange, **builder_kwargs)
-
-        # Fall back to a generic contract when the security type is not recognised.
-        contract = Contract()
-        contract.symbol = symbol
-        contract.secType = sec_type
-        if builder_exchange:
-            contract.exchange = builder_exchange
-        if currency:
-            contract.currency = currency
-        if local_symbol:
-            contract.localSymbol = local_symbol
-        if primary_exchange:
-            contract.primaryExchange = primary_exchange
-        if expiry:
-            contract.lastTradeDateOrContractMonth = expiry
-        if multiplier:
-            contract.multiplier = multiplier
-        if trading_class:
-            contract.tradingClass = trading_class
-        if include_expired is not None:
-            contract.includeExpired = include_expired  # type: ignore[attr-defined]
-        if sec_id_type:
-            contract.secIdType = sec_id_type  # type: ignore[attr-defined]
-        if sec_id:
-            contract.secId = sec_id  # type: ignore[attr-defined]
-        return contract
-
-    def _default_exchange_for(self, sec_type: str) -> str | None:
-        sec_type_upper = sec_type.upper()
-        if sec_type_upper == "STK":
-            return self.settings.default_stock_exchange
-        if sec_type_upper == "FUT":
-            return self.settings.default_future_exchange or self.settings.default_stock_exchange
-        if sec_type_upper in {"IND", "INDEX"}:
-            return self.settings.default_index_exchange or self.settings.default_stock_exchange
-        if sec_type_upper in {"CASH", "FX"}:
-            return self.settings.default_forex_exchange
-        return self.settings.default_stock_exchange
-
-    def _default_currency_for(self, sec_type: str) -> str | None:
-        sec_type_upper = sec_type.upper()
-        if sec_type_upper == "STK":
-            return self.settings.default_stock_currency
-        if sec_type_upper == "FUT":
-            return self.settings.default_future_currency or self.settings.default_stock_currency
-        if sec_type_upper in {"IND", "INDEX"}:
-            return self.settings.default_index_currency or self.settings.default_stock_currency
-        if sec_type_upper in {"CASH", "FX"}:
-            return self.settings.default_forex_currency
-        return self.settings.default_stock_currency
+        result = self._contract_factory.build(params)
+        config.sec_type = result.sec_type
+        config.exchange = result.exchange
+        config.currency = result.currency
+        config.local_symbol = result.local_symbol
+        return result.contract
 
     def _normalization_context(
         self,
