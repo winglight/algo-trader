@@ -1,0 +1,83 @@
+import { fetchStrategyRiskLogs } from './strategyApi.js';
+
+const assert = (condition: unknown, message: string): void => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+void (async () => {
+  const originalFetch = globalThis.fetch;
+
+  const payload = {
+    strategy_id: 'alpha',
+    page: 1,
+    page_size: 50,
+    total: 1,
+    has_next: false,
+    generated_at: '2024-06-12T12:00:30Z',
+    entries: [
+      {
+        timestamp: '2024-06-12T12:00:00Z',
+        level: 'info',
+        action: 'risk_evaluation',
+        context: {
+          risk_checks: {
+            summary: 'Daily risk review',
+            evaluations: [
+              {
+                id: 'bool-pass',
+                label: 'Boolean pass',
+                passed: true,
+                current_value: 1,
+                threshold: 2
+              },
+              {
+                id: 'bool-fail',
+                label: 'Boolean fail',
+                passed: false,
+                current_value: 12,
+                threshold: 10,
+                reason: 'Exposure limit breached'
+              },
+              {
+                id: 'legacy-warning',
+                label: 'Legacy warning',
+                status: 'warning',
+                current_value: 19,
+                threshold: 15,
+                reason: 'Volatility elevated'
+              }
+            ]
+          }
+        }
+      }
+    ]
+  };
+
+  const mockFetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(payload)
+  }) as Response;
+
+  globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+  try {
+    const result = await fetchStrategyRiskLogs('test-token', { strategyId: 'alpha' });
+    const [entry] = result.entries;
+    assert(entry, 'Risk log mapping should yield at least one entry');
+    const checks = entry.checks ?? [];
+    const statusMap = new Map(checks.map((check) => [check.id, check.status]));
+    assert(statusMap.get('bool-pass') === 'pass', 'Boolean pass flag should map to pass status');
+    assert(statusMap.get('bool-fail') === 'fail', 'Boolean fail flag should map to fail status');
+    assert(
+      statusMap.get('legacy-warning') === 'warning',
+      'Legacy textual status should continue to map correctly'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  console.log('strategyApi risk log mapping tests passed');
+})();

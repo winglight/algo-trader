@@ -1820,9 +1820,43 @@ const parseRiskCheckItem = (value: unknown, index: number): StrategyRiskLogCheck
   const label =
     toStringOrNull(record.label ?? record.title ?? record.name ?? record.check ?? record.id) ??
     `检查 ${index + 1}`;
-  const status = toRiskCheckStatus(
-    record.status ?? record.result ?? record.outcome ?? record.state ?? record.level
-  );
+  const statusFromPassed = (() => {
+    if (!('passed' in record)) {
+      return null;
+    }
+    const passed = record.passed as unknown;
+    if (typeof passed === 'boolean') {
+      return passed ? 'pass' : 'fail';
+    }
+    if (typeof passed === 'number') {
+      if (!Number.isFinite(passed)) {
+        return null;
+      }
+      if (passed > 0) {
+        return 'pass';
+      }
+      if (passed === 0) {
+        return 'fail';
+      }
+      return 'fail';
+    }
+    const normalized = toStringOrNull(passed)?.trim().toLowerCase();
+    if (!normalized) {
+      return null;
+    }
+    if (['true', '1', 'yes', 'y'].includes(normalized)) {
+      return 'pass';
+    }
+    if (['false', '0', 'no', 'n'].includes(normalized)) {
+      return 'fail';
+    }
+    const normalizedStatus = toRiskCheckStatus(normalized);
+    return normalizedStatus === 'unknown' ? null : normalizedStatus;
+  })();
+
+  const status =
+    statusFromPassed ??
+    toRiskCheckStatus(record.status ?? record.result ?? record.outcome ?? record.state ?? record.level);
   const reason =
     toStringOrNull(
       record.reason ?? record.message ?? record.detail ?? record.description ?? record.summary
