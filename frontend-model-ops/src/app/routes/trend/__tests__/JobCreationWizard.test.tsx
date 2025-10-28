@@ -1,0 +1,172 @@
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+
+import JobCreationWizard from '../JobCreationWizard';
+import authReducer from '../../../../store/slices/authSlice';
+import jobsReducer from '../../../../store/slices/jobsSlice';
+import registryReducer, { setRegistry } from '../../../../store/slices/registrySlice';
+import eventsReducer from '../../../../store/slices/eventsSlice';
+
+const mockGet = vi.fn();
+const mockPost = vi.fn();
+
+vi.mock('@services/api/client', () => ({
+  modelOpsClient: {
+    get: (...args: unknown[]) => mockGet(...args),
+    post: (...args: unknown[]) => mockPost(...args)
+  }
+}));
+
+function createStore() {
+  return configureStore({
+    reducer: {
+      auth: authReducer,
+      jobs: jobsReducer,
+      registry: registryReducer,
+      events: eventsReducer
+    }
+  });
+}
+
+describe('JobCreationWizard', () => {
+  beforeEach(() => {
+    mockGet.mockReset();
+    mockPost.mockReset();
+    localStorage.clear();
+  });
+
+  test('loads cached dataset splits and seeds the display name', async () => {
+    const latestSplit = {
+      id: 'btc-usdt-1h-train-256-999',
+      symbol: 'BTC-USDT',
+      interval: '1h',
+      lookbackWindow: '256 rows',
+      createdAt: new Date('2024-05-10T10:00:00Z').toISOString(),
+      rows: 256,
+      featureCount: 32
+    };
+    const olderSplit = {
+      id: 'eth-usd-30m-train-128-111',
+      symbol: 'ETH-USD',
+      interval: '30m',
+      lookbackWindow: '128 rows',
+      createdAt: new Date('2024-04-01T10:00:00Z').toISOString(),
+      rows: 128,
+      featureCount: 20
+    };
+
+    mockGet.mockImplementation((path: string) => {
+      if (path === 'fusion/defaults') {
+        return Promise.resolve({
+          defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
+          synthetic: { maxRows: 512, noiseLevel: 0.05 }
+        });
+      }
+      if (path === 'resources/templates') {
+        return Promise.resolve({
+          templates: [
+            {
+              id: 'standard',
+              name: 'Standard compute',
+              description: 'Balanced CPU/memory allocation',
+              resources: { cpu: 4, memoryGb: 16, gpu: 0 }
+            }
+          ]
+        });
+      }
+      if (path === 'datasets/splits') {
+        return Promise.resolve({ splits: [olderSplit, latestSplit] });
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    mockPost.mockResolvedValue({});
+
+    const store = createStore();
+    store.dispatch(
+      setRegistry([
+        { id: 'trend', name: 'trend_probability', version: 'v1', owner: 'quant', status: 'active' }
+      ])
+    );
+
+    render(
+      <Provider store={store}>
+        <JobCreationWizard />
+      </Provider>
+    );
+
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('datasets/splits'));
+
+    const datasetSelect = await screen.findByLabelText(/Dataset ID/i);
+    expect(datasetSelect).toHaveValue(latestSplit.id);
+    expect(datasetSelect).toHaveTextContent('BTC-USDT');
+
+    const displayNameInput = screen.getByLabelText(/Display name/i) as HTMLInputElement;
+    expect(displayNameInput.value).toBe('Trend Probability • BTC-USDT (1h)');
+  });
+
+  test('preserves custom display name when dataset selection changes', async () => {
+    const latestSplit = {
+      id: 'btc-usdt-1h-train-256-999',
+      symbol: 'BTC-USDT',
+      interval: '1h',
+      lookbackWindow: '256 rows',
+      createdAt: new Date('2024-05-10T10:00:00Z').toISOString(),
+      rows: 256,
+      featureCount: 32
+    };
+    const olderSplit = {
+      id: 'eth-usd-30m-train-128-111',
+      symbol: 'ETH-USD',
+      interval: '30m',
+      lookbackWindow: '128 rows',
+      createdAt: new Date('2024-04-01T10:00:00Z').toISOString(),
+      rows: 128,
+      featureCount: 20
+    };
+
+    mockGet.mockImplementation((path: string) => {
+      if (path === 'fusion/defaults') {
+        return Promise.resolve({
+          defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
+          synthetic: { maxRows: 512, noiseLevel: 0.05 }
+        });
+      }
+      if (path === 'resources/templates') {
+        return Promise.resolve({ templates: [] });
+      }
+      if (path === 'datasets/splits') {
+        return Promise.resolve({ splits: [olderSplit, latestSplit] });
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    mockPost.mockResolvedValue({});
+
+    const store = createStore();
+    store.dispatch(
+      setRegistry([
+        { id: 'trend', name: 'trend_probability', version: 'v1', owner: 'quant', status: 'active' }
+      ])
+    );
+
+    render(
+      <Provider store={store}>
+        <JobCreationWizard />
+      </Provider>
+    );
+
+    const datasetSelect = await screen.findByLabelText(/Dataset ID/i);
+    const displayNameInput = screen.getByLabelText(/Display name/i) as HTMLInputElement;
+
+    const user = userEvent.setup();
+    await user.clear(displayNameInput);
+    await user.type(displayNameInput, 'Custom job name');
+    expect(displayNameInput.value).toBe('Custom job name');
+
+    await user.selectOptions(datasetSelect, olderSplit.id);
+    expect(datasetSelect).toHaveValue(olderSplit.id);
+    expect(displayNameInput.value).toBe('Custom job name');
+  });
+});
