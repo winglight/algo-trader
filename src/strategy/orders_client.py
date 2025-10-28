@@ -121,6 +121,8 @@ class AsyncOrdersClient:
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        max_retries: int = 1,
+        retry_backoff: float = 0.1,
     ) -> None:
         self._base_url = self._normalize_base_url(base_url) or ""
         self._timeout = timeout
@@ -129,6 +131,8 @@ class AsyncOrdersClient:
         self._client: httpx.AsyncClient | None = None
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
+        self._max_retries = max(0, int(max_retries))
+        self._retry_backoff = retry_backoff if retry_backoff > 0 else 0.0
 
     def set_base_url_resolver(
         self, resolver: Callable[[], Awaitable[str | None]] | None
@@ -180,12 +184,25 @@ class AsyncOrdersClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        await self._maybe_refresh_base_url()
-        client = await self._ensure_client()
-        try:
-            response = await client.request(method, path, params=params, json=json)
-        except httpx.RequestError as exc:  # pragma: no cover - network failure path
-            raise OrdersClientUnavailable("Orders service request failed") from exc
+        attempt = 0
+        params_payload = dict(params or {})
+        json_payload = dict(json or {}) if json is not None else None
+        while True:
+            await self._maybe_refresh_base_url()
+            client = await self._ensure_client()
+            try:
+                response = await client.request(method, path, params=params, json=json)
+            except httpx.RequestError as exc:  # pragma: no cover - network failure path
+                self._log_request_failure(exc, method, path, params_payload, json_payload, attempt)
+                if attempt >= self._max_retries:
+                    raise OrdersClientUnavailable("Orders service request failed") from exc
+                attempt += 1
+                await self.aclose()
+                await self._maybe_refresh_base_url()
+                if self._retry_backoff:
+                    await asyncio.sleep(self._retry_backoff * attempt)
+                continue
+            break
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
@@ -212,6 +229,33 @@ class AsyncOrdersClient:
             return response.text or None
         detail = payload.get("detail") if isinstance(payload, Mapping) else None
         return detail or payload
+
+    def _log_request_failure(
+        self,
+        exc: httpx.RequestError,
+        method: str,
+        path: str,
+        params: Mapping[str, Any],
+        json_payload: Mapping[str, Any] | None,
+        attempt: int,
+    ) -> None:
+        extra = {
+            "orders_client.base_url": self._base_url,
+            "orders_client.method": method,
+            "orders_client.path": path,
+            "orders_client.params": dict(params),
+            "orders_client.headers": dict(self._headers),
+            "orders_client.attempt": attempt + 1,
+            "orders_client.max_attempts": self._max_retries + 1,
+        }
+        if json_payload is not None:
+            extra["orders_client.json"] = dict(json_payload)
+        LOGGER.warning(
+            "Orders service request failed (%s)",
+            exc.__class__.__name__,
+            exc_info=exc,
+            extra=extra,
+        )
 
     @staticmethod
     def _normalize_base_url(base_url: str | None) -> str | None:
