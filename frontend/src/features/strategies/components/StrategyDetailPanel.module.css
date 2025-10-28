@@ -965,6 +965,18 @@
   line-height: 1.4;
 }
 
+.riskLogSummaryNeutral {
+  color: var(--color-text-secondary);
+}
+
+.riskLogSummaryPermitted {
+  color: #4ade80;
+}
+
+.riskLogSummaryBlocked {
+  color: #f87171;
+}
+
 .runtimeLogDetails {
   display: grid;
   grid-template-columns: auto 1fr;
