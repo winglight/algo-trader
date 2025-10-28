@@ -553,7 +553,21 @@ export class MarketRealtimeClient {
     fallbackSymbol?: string | null,
   ): MarketTickerSnapshot {
     const hintSymbol = fallbackSymbol ?? null;
-    const resolvedSymbol = ticker.symbol ?? hintSymbol ?? this.symbolProvider() ?? '';
+    const subscriptionSymbol = this.symbolProvider();
+    const targetSymbol = hintSymbol ?? subscriptionSymbol ?? null;
+    const observedSymbol = ticker.symbol ?? undefined;
+    let resolvedSymbol = observedSymbol ?? targetSymbol ?? subscriptionSymbol ?? '';
+    if (targetSymbol) {
+      const targetRoot = extractRootSymbol(targetSymbol);
+      const snapshotRoot = extractRootSymbol(resolvedSymbol);
+      if (targetRoot && snapshotRoot && targetRoot === snapshotRoot && resolvedSymbol !== targetSymbol) {
+        this.log('normalized ticker snapshot symbol to match selection', {
+          original: resolvedSymbol,
+          normalized: targetSymbol
+        });
+        resolvedSymbol = targetSymbol;
+      }
+    }
     const metadata = this.resolveSymbolMetadata(resolvedSymbol);
     const tickSize = metadata?.tickSize ?? undefined;
 
@@ -1340,22 +1354,50 @@ export class MarketRealtimeClient {
     const normalizedSelectedSymbol = expectedSymbol ? expectedSymbol.toLowerCase() : null;
     const normalizedTopicSymbol = topicSymbol ? topicSymbol.toLowerCase() : null;
     const normalizedPayloadSymbol = payloadSymbol ? payloadSymbol.toLowerCase() : null;
+    const selectedRoot = (() => {
+      const root = extractRootSymbol(expectedSymbol);
+      return root ? root.toLowerCase() : null;
+    })();
+    const topicRoot = (() => {
+      const root = extractRootSymbol(topicSymbol ?? null);
+      return root ? root.toLowerCase() : null;
+    })();
+    const payloadRoot = (() => {
+      const root = extractRootSymbol(payloadSymbol ?? null);
+      return root ? root.toLowerCase() : null;
+    })();
 
     const hasSymbolMismatch = (() => {
+      const matchesExpected = (normalizedSymbol: string | null, root: string | null) => {
+        if (!normalizedSelectedSymbol) {
+          return true;
+        }
+        if (normalizedSymbol === normalizedSelectedSymbol) {
+          return true;
+        }
+        if (selectedRoot && root && root === selectedRoot) {
+          return true;
+        }
+        return false;
+      };
+
       if (
         normalizedTopicSymbol &&
         normalizedPayloadSymbol &&
         normalizedTopicSymbol !== normalizedPayloadSymbol
       ) {
+        if (topicRoot && payloadRoot && topicRoot === payloadRoot) {
+          return false;
+        }
+        if (selectedRoot && topicRoot === selectedRoot && payloadRoot === selectedRoot) {
+          return false;
+        }
         return true;
       }
-      if (!normalizedSelectedSymbol) {
-        return false;
-      }
-      if (normalizedTopicSymbol && normalizedTopicSymbol !== normalizedSelectedSymbol) {
+      if (!matchesExpected(normalizedTopicSymbol, topicRoot)) {
         return true;
       }
-      if (normalizedPayloadSymbol && normalizedPayloadSymbol !== normalizedSelectedSymbol) {
+      if (!matchesExpected(normalizedPayloadSymbol, payloadRoot)) {
         return true;
       }
       return false;
