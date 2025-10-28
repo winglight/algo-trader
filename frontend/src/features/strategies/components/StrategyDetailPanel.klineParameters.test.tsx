@@ -19,7 +19,7 @@ import type {
   StrategyRuntimeDetail
 } from '@features/dashboard/types';
 
-const assert = (condition: unknown, message: string): asserts condition => {
+const assert = (condition: unknown, message: string): void => {
   if (!condition) {
     throw new Error(message);
   }

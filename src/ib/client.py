@@ -9,7 +9,7 @@ import math
 import sys
 import threading
 import time
-from collections import deque
+from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -113,6 +113,14 @@ class IBAsyncClient:
         self._order_status_listener: Callable[..., None] | None = None
         self._exec_details_listener: Callable[..., None] | None = None
         self._commission_report_listener: Callable[..., None] | None = None
+        self._pnl_listener: Callable[[Any], None] | None = None
+        self._pnl_subscription_lock = asyncio.Lock()
+        self._pnl_subscriptions: dict[tuple[str, str], tuple[str, str | None]] = {}
+        self._pnl_snapshots: dict[tuple[str, str], dict[str, float | None]] = {}
+        self._pnl_waiters: defaultdict[
+            tuple[str, str],
+            list[asyncio.Future[dict[str, float | None] | None]],
+        ] = defaultdict(list)
 
     @property
     def is_connected(self) -> bool:
@@ -276,6 +284,7 @@ class IBAsyncClient:
                 self._connected.clear()
 
         if ib is not None:
+            await self._reset_pnl_state(ib)
             self._remove_order_listeners(ib)
             await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
             LOGGER.debug(
@@ -284,6 +293,7 @@ class IBAsyncClient:
                 self._settings.port,
                 self._client_id,
             )
+            self._loop = None
         await self._shutdown_sync_executor()
 
     async def reconnect(self) -> None:
@@ -349,6 +359,116 @@ class IBAsyncClient:
 
         return await self._run_with_ib_async(fetch)
 
+    @staticmethod
+    def _normalize_pnl_key(account: str, model_code: str | None) -> tuple[str, str]:
+        return (account.strip(), (model_code or "").strip())
+
+    def _publish_pnl_snapshot(
+        self,
+        key: tuple[str, str],
+        snapshot: dict[str, float | None],
+    ) -> None:
+        self._pnl_snapshots[key] = snapshot
+        waiters = self._pnl_waiters.pop(key, None)
+        if waiters:
+            for future in waiters:
+                if not future.done():
+                    future.set_result(snapshot)
+
+    def _install_pnl_listener(self, ib: IB) -> bool:
+        if self._pnl_listener is not None:
+            return True
+
+        pnl_event = getattr(ib, "pnlEvent", None)
+        if pnl_event is None:
+            LOGGER.debug("IB client does not provide pnlEvent; cannot stream account PnL")
+            return False
+
+        def _on_pnl_event(pnl_obj: Any) -> None:
+            account_value = (getattr(pnl_obj, "account", "") or "").strip()
+            model_value = (getattr(pnl_obj, "modelCode", "") or "").strip()
+            key = (account_value, model_value)
+            snapshot = {
+                "RealizedPnL": _optional_float(getattr(pnl_obj, "realizedPnL", None)),
+                "UnrealizedPnL": _optional_float(getattr(pnl_obj, "unrealizedPnL", None)),
+            }
+            loop = self._loop
+            if loop is not None and loop.is_running():
+                loop.call_soon_threadsafe(self._publish_pnl_snapshot, key, snapshot)
+            else:
+                self._publish_pnl_snapshot(key, snapshot)
+
+        try:
+            pnl_event += _on_pnl_event  # type: ignore[operator]
+        except Exception:
+            LOGGER.exception("Failed to register pnlEvent handler")
+            return False
+
+        self._pnl_listener = _on_pnl_event
+        return True
+
+    async def _ensure_pnl_subscription(
+        self,
+        ib: IB,
+        account: str,
+        model_code: str | None,
+    ) -> bool:
+        normalized_account, normalized_model = self._normalize_pnl_key(account, model_code)
+        key = (normalized_account, normalized_model)
+
+        async with self._pnl_subscription_lock:
+            if key in self._pnl_subscriptions:
+                return True
+
+            if not self._install_pnl_listener(ib):
+                return False
+
+            method = getattr(ib, "reqPnL", None)
+            if not callable(method):
+                LOGGER.debug("IB client does not provide reqPnL; skipping live PnL")
+                return False
+
+            try:
+                if model_code is not None:
+                    method(normalized_account, model_code.strip())
+                else:
+                    method(normalized_account)
+            except Exception:  # pragma: no cover - capability/runtime issues
+                LOGGER.exception("Failed to subscribe to PnL updates via reqPnL")
+                return False
+
+            stored_model = model_code.strip() if isinstance(model_code, str) else None
+            self._pnl_subscriptions[key] = (normalized_account, stored_model)
+            return True
+
+    async def _reset_pnl_state(self, ib: IB) -> None:
+        async with self._pnl_subscription_lock:
+            if self._pnl_listener is not None:
+                pnl_event = getattr(ib, "pnlEvent", None)
+                if pnl_event is not None:
+                    with suppress(Exception):
+                        pnl_event -= self._pnl_listener  # type: ignore[operator]
+                self._pnl_listener = None
+
+            cancel = getattr(ib, "cancelPnL", None)
+            if callable(cancel):
+                for (account_key, model_key), (account_value, model_value) in list(self._pnl_subscriptions.items()):
+                    variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+                    if model_value is not None:
+                        variants.append(((account_value, model_value), {}))
+                    variants.append(((account_value,), {}))
+                    with suppress(Exception):
+                        _call_with_variants(cancel, variants)
+
+            for futures in self._pnl_waiters.values():
+                for future in futures:
+                    if not future.done():
+                        future.set_result(None)
+
+            self._pnl_subscriptions.clear()
+            self._pnl_snapshots.clear()
+            self._pnl_waiters = defaultdict(list)
+
     async def get_account_pnl(
         self,
         account: str | None = None,
@@ -356,19 +476,16 @@ class IBAsyncClient:
         model_code: str | None = None,
         timeout: float = 5.0,
     ) -> dict[str, float | None] | None:
-        """Retrieve a single PnL snapshot using ``reqPnL``.
+        """Retrieve the latest account-level PnL snapshot using ``reqPnL``.
 
-        Some IB gateway versions do not expose the ``reqPnL`` endpoint. When the
-        capability is missing or a snapshot cannot be obtained, ``None`` is
-        returned so callers can fall back to cached values.
+        A persistent subscription is maintained per account/model combination so
+        repeat calls return immediately with the most recent snapshot once the
+        gateway has delivered at least one update. When the capability is not
+        available or no update is received within ``timeout`` seconds, ``None``
+        is returned to allow callers to rely on cached values.
         """
 
         async def fetch(ib: IB) -> dict[str, float | None] | None:
-            method = getattr(ib, "reqPnL", None)
-            if not callable(method):
-                LOGGER.debug("IB client does not provide reqPnL; skipping live PnL")
-                return None
-
             target = account
             if not target:
                 accounts = ib.managedAccounts()
@@ -378,83 +495,31 @@ class IBAsyncClient:
                 LOGGER.debug("Unable to determine account for reqPnL snapshot")
                 return None
 
-            cancel_account: str | None = None
-            cancel_model = ""
-
-            try:
-                if model_code is not None:
-                    subscription = method(target, model_code)
-                    cancel_account = target
-                    cancel_model = model_code
-                else:
-                    subscription = method(target)
-                    cancel_account = target
-            except Exception:  # pragma: no cover - capability/runtime issues
-                LOGGER.exception("Failed to subscribe to PnL updates via reqPnL")
+            subscribed = await self._ensure_pnl_subscription(ib, target, model_code)
+            if not subscribed:
                 return None
 
+            key = self._normalize_pnl_key(target, model_code)
+            snapshot = self._pnl_snapshots.get(key)
+            if snapshot is not None:
+                return snapshot
+
             loop = asyncio.get_running_loop()
-            future: asyncio.Future[dict[str, float | None]] = loop.create_future()
-
-            def _resolve(pnl_obj: Any) -> None:
-                if future.done():
-                    return
-                realized = _optional_float(getattr(pnl_obj, "realizedPnL", None))
-                unrealized = _optional_float(getattr(pnl_obj, "unrealizedPnL", None))
-                future.set_result(
-                    {
-                        "RealizedPnL": realized,
-                        "UnrealizedPnL": unrealized,
-                    }
-                )
-
-            pnl_event = getattr(ib, "pnlEvent", None)
-            remove_callback: Callable[[], Any] | None = None
-            if pnl_event is not None:
-                expected_account = cancel_account or ""
-                expected_model = model_code or ""
-
-                def _listener(pnl_obj: Any) -> None:
-                    if future.done():
-                        return
-                    account_value = getattr(pnl_obj, "account", None) or ""
-                    if account_value != expected_account:
-                        return
-                    model_value = getattr(pnl_obj, "modelCode", None) or ""
-                    if model_code is not None and model_value != expected_model:
-                        return
-                    _resolve(pnl_obj)
-
-                try:
-                    pnl_event += _listener  # type: ignore[operator]
-
-                    def _remove() -> None:
-                        try:
-                            pnl_event -= _listener  # type: ignore[operator]
-                        except Exception:  # pragma: no cover - cleanup failure
-                            LOGGER.debug("Failed to remove PnL update handler", exc_info=True)
-
-                    remove_callback = _remove
-                except Exception:  # pragma: no cover - event subscription failure
-                    LOGGER.exception("Failed to register pnlEvent handler")
-                    remove_callback = None
+            future: asyncio.Future[dict[str, float | None] | None] = loop.create_future()
+            self._pnl_waiters[key].append(future)
 
             try:
-                return await asyncio.wait_for(future, timeout=timeout)
+                result = await asyncio.wait_for(future, timeout=timeout)
+                return result
             except asyncio.TimeoutError:
                 LOGGER.warning("Timed out waiting for PnL snapshot from reqPnL")
                 return None
-            except Exception:  # pragma: no cover - unexpected runtime failure
-                LOGGER.exception("Failed to retrieve PnL snapshot via reqPnL")
-                return None
             finally:
-                if remove_callback is not None:
-                    with suppress(Exception):  # pragma: no cover - cleanup
-                        remove_callback()
-                cancel = getattr(ib, "cancelPnL", None)
-                if callable(cancel) and cancel_account:
-                    with suppress(Exception):  # pragma: no cover - cleanup
-                        cancel(cancel_account, cancel_model)
+                waiters = self._pnl_waiters.get(key)
+                if waiters and future in waiters:
+                    waiters.remove(future)
+                    if not waiters:
+                        self._pnl_waiters.pop(key, None)
 
         return await self._run_with_ib_async(fetch)
 
