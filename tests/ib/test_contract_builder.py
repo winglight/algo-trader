@@ -53,17 +53,23 @@ def test_infer_future_expiry_respects_vix_offset() -> None:
     assert expiry == "20240619"
 
 
-def test_ib_contract_factory_builds_vix_future_with_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FixedDate(date):
-        @classmethod
-        def today(cls) -> "FixedDate":
-            return cls(2024, 3, 10)
-
-    monkeypatch.setattr("src.ib.contract_builder.date", FixedDate)
-
+def test_vix_future_defaults_to_cfe_exchange() -> None:
     factory = IBContractFactory()
-    result = factory.build(ContractParams(symbol="VX"))
+    params = ContractParams(symbol="VX", sec_type="FUT")
 
-    assert isinstance(result.contract, Future)
-    assert result.contract.lastTradeDateOrContractMonth == "20240320"
-    assert result.sec_type == "FUT"
+    result = factory.build(params)
+
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
+    assert getattr(result.contract, "primaryExchange", None) in (None, "")
+
+
+def test_vix_future_smart_exchange_sets_primary_hint() -> None:
+    factory = IBContractFactory()
+    params = ContractParams(symbol="VX", sec_type="FUT", exchange="SMART")
+
+    result = factory.build(params)
+
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
+    assert getattr(result.contract, "primaryExchange", None) == "SMART"
