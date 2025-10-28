@@ -12,6 +12,7 @@ import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRiskLogEntry,
+  StrategyRiskLogCheck,
   StrategyRuntimeDetail,
   StrategyRuntimeSnapshotData,
   StrategyRunnerStatus,
@@ -1695,6 +1696,245 @@ const mapRiskSettingsRecord = (
   };
 };
 
+const toRiskCheckStatus = (value: unknown): StrategyRiskLogCheck['status'] => {
+  const normalized = toStringOrNull(value)?.trim().toLowerCase();
+  switch (normalized) {
+    case 'pass':
+    case 'passed':
+    case 'ok':
+    case 'okay':
+    case 'success':
+    case 'satisfied':
+    case 'within_limit':
+    case 'within':
+    case 'in_range':
+      return 'pass';
+    case 'fail':
+    case 'failed':
+    case 'breach':
+    case 'breached':
+    case 'error':
+    case 'violation':
+    case 'out_of_range':
+    case 'critical':
+    case 'fatal':
+      return 'fail';
+    case 'warn':
+    case 'warning':
+    case 'alert':
+    case 'caution':
+    case 'degraded':
+      return 'warning';
+    case 'info':
+    case 'informational':
+    case 'pending':
+    case 'skipped':
+      return 'info';
+    case 'unknown':
+    case 'n/a':
+      return 'unknown';
+    default:
+      return 'unknown';
+  }
+};
+
+const formatRiskCheckValue = (value: unknown): string | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    return value.toLocaleString(undefined, { maximumFractionDigits: 6 });
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) {
+      return null;
+    }
+    const tokens = value
+      .map((entry) => formatRiskCheckValue(entry) ?? '')
+      .filter((entry) => Boolean(entry));
+    return tokens.length ? tokens.join(', ') : null;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return (
+      formatRiskCheckValue(record.formatted) ??
+      formatRiskCheckValue(record.display) ??
+      formatRiskCheckValue(record.label) ??
+      formatRiskCheckValue(record.text) ??
+      formatRiskCheckValue(record.value_text) ??
+      formatRiskCheckValue(record.value) ??
+      (() => {
+        try {
+          return JSON.stringify(value);
+        } catch (error) {
+          console.warn('无法序列化风险检查值：', value, error);
+          return String(value);
+        }
+      })()
+    );
+  }
+  try {
+    return JSON.stringify(value);
+  } catch (error) {
+    console.warn('无法序列化风险检查原始值：', value, error);
+    return String(value);
+  }
+};
+
+const parseRiskCheckItem = (value: unknown, index: number): StrategyRiskLogCheck | null => {
+  const record = toRecordOrNull(value);
+  if (!record) {
+    const label = toStringOrNull(value);
+    if (!label) {
+      return null;
+    }
+    return {
+      id: `risk-check-${index}`,
+      label,
+      status: 'info',
+      reason: null,
+      currentValue: null,
+      threshold: null
+    };
+  }
+
+  const id =
+    toStringOrNull(
+      record.id ??
+        record.identifier ??
+        record.key ??
+        record.name ??
+        record.check ??
+        record.type
+    ) ?? `risk-check-${index}`;
+  const label =
+    toStringOrNull(record.label ?? record.title ?? record.name ?? record.check ?? record.id) ??
+    `检查 ${index + 1}`;
+  const status = toRiskCheckStatus(
+    record.status ?? record.result ?? record.outcome ?? record.state ?? record.level
+  );
+  const reason =
+    toStringOrNull(
+      record.reason ?? record.message ?? record.detail ?? record.description ?? record.summary
+    ) ?? null;
+  const currentValue =
+    formatRiskCheckValue(
+      record.current_value ??
+        record.currentValue ??
+        record.current ??
+        record.value ??
+        record.actual ??
+        record.observed ??
+        record.measured
+    ) ?? null;
+  const threshold =
+    formatRiskCheckValue(
+      record.threshold ??
+        record.limit ??
+        record.maximum ??
+        record.minimum ??
+        record.expected ??
+        record.target ??
+        record.cap ??
+        record.floor
+    ) ?? null;
+
+  return {
+    id,
+    label,
+    status,
+    reason,
+    currentValue,
+    threshold
+  };
+};
+
+const normalizeRiskChecks = (value: unknown): { summary: string | null; checks: StrategyRiskLogCheck[] } | null => {
+  const record = toRecordOrNull(value);
+  let summary: string | null = null;
+  let sources: unknown[] = [];
+
+  if (record) {
+    summary =
+      toStringOrNull(
+        record.summary ?? record.message ?? record.detail ?? record.description ?? record.headline
+      ) ?? null;
+
+    const candidateKeys = ['evaluations', 'checks', 'items', 'entries', 'results'];
+    for (const key of candidateKeys) {
+      const candidate = record[key];
+      if (Array.isArray(candidate)) {
+        sources = candidate;
+        break;
+      }
+      if (!sources.length && candidate && typeof candidate === 'object') {
+        const values = Object.values(candidate as Record<string, unknown>);
+        if (values.length) {
+          sources = values;
+          break;
+        }
+      }
+    }
+
+    if (!summary) {
+      summary = toStringOrNull(record.overview ?? record.summary_message ?? record.text) ?? null;
+    }
+  } else if (Array.isArray(value)) {
+    sources = value;
+  } else if (typeof value === 'string') {
+    summary = value;
+  }
+
+  if (!sources.length && !summary) {
+    return null;
+  }
+
+  const checks = sources
+    .map((entry, index) => parseRiskCheckItem(entry, index))
+    .filter((entry): entry is StrategyRiskLogCheck => Boolean(entry));
+
+  return {
+    summary,
+    checks
+  };
+};
+
+const sanitizeRiskContext = (
+  context: Record<string, unknown> | null,
+  summary: string | null,
+  message: string | null,
+  removeRiskChecks: boolean
+): Record<string, unknown> | null => {
+  if (!context) {
+    return null;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(context)) {
+    if (removeRiskChecks && (key === 'risk_checks' || key === 'riskChecks')) {
+      continue;
+    }
+    if (
+      typeof value === 'string' &&
+      (value === summary || value === message) &&
+      (key === 'summary' || key === 'message' || key === 'detail' || key === 'description')
+    ) {
+      continue;
+    }
+    sanitized[key] = value;
+  }
+  return Object.keys(sanitized).length ? sanitized : null;
+};
+
 const mapStrategyRiskLogEntry = (
   payload?: StrategyRiskLogEntryPayload | null
 ): StrategyRiskLogEntry | null => {
@@ -1710,13 +1950,48 @@ const mapStrategyRiskLogEntry = (
   const message = toStringOrNull(payload.message);
   const context = toRecordOrNull(payload.context);
 
+  let summary: string | null = null;
+  let checks: StrategyRiskLogCheck[] | null = null;
+  let parsedRiskChecks: { summary: string | null; checks: StrategyRiskLogCheck[] } | null = null;
+
+  if (context) {
+    const contextRecord = context as Record<string, unknown>;
+    const riskChecksPayload = contextRecord.risk_checks ?? contextRecord.riskChecks;
+    parsedRiskChecks = normalizeRiskChecks(riskChecksPayload);
+    if (parsedRiskChecks) {
+      if (parsedRiskChecks.summary) {
+        summary = parsedRiskChecks.summary;
+      }
+      if (parsedRiskChecks.checks.length) {
+        checks = parsedRiskChecks.checks;
+      }
+    }
+    if (!summary) {
+      summary =
+        toStringOrNull(
+          contextRecord.summary ??
+            contextRecord.detail ??
+            contextRecord.description ??
+            contextRecord.message
+        ) ?? null;
+    }
+  }
+
+  if (!summary) {
+    summary = message ?? null;
+  }
+
+  const sanitizedContext = sanitizeRiskContext(context, summary, message ?? null, Boolean(parsedRiskChecks));
+
   return {
     timestamp: normalizedTimestamp ?? new Date(0).toISOString(),
     level,
     action,
     status,
     message,
-    context
+    summary,
+    checks,
+    context: sanitizedContext
   };
 };
 

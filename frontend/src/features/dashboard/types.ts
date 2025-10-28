@@ -466,12 +466,25 @@ export interface StrategyRiskSettings {
   updatedAt?: string | null;
 }
 
+export type StrategyRiskLogCheckStatus = 'pass' | 'fail' | 'warning' | 'info' | 'unknown';
+
+export interface StrategyRiskLogCheck {
+  id: string;
+  label: string;
+  status: StrategyRiskLogCheckStatus;
+  reason?: string | null;
+  currentValue?: string | null;
+  threshold?: string | null;
+}
+
 export interface StrategyRiskLogEntry {
   timestamp: string;
   level: string;
   action: string;
   status?: string | null;
   message?: string | null;
+  summary?: string | null;
+  checks?: StrategyRiskLogCheck[] | null;
   context?: Record<string, unknown> | null;
 }
 

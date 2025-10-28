@@ -11,6 +11,7 @@ import type {
   StrategyParameterConfig,
   StrategyRiskSettings,
   StrategyRiskLogEntry,
+  StrategyRiskLogCheckStatus,
   StrategyRuntimeDetail,
   StrategyPerformancePoint,
   StrategyDistributionPoint,
@@ -733,6 +734,174 @@ const RUNTIME_LOG_LEVEL_CLASS: Record<RuntimeLogTone, string> = {
   neutral: styles.runtimeLogLevelInfo
 };
 
+interface RiskLogDetailEntry {
+  key: string;
+  value: string;
+}
+
+interface RiskLogCheckView {
+  id: string;
+  label: string;
+  status: StrategyRiskLogCheckStatus;
+  reason: string | null;
+  currentValue: string | null;
+  threshold: string | null;
+}
+
+type RiskLogView = {
+  timestamp: string | null;
+  level: RuntimeLogTone;
+  status: string | null;
+  action: string | null;
+  summary: string | null;
+  message: string | null;
+  checks: RiskLogCheckView[];
+  details: RiskLogDetailEntry[];
+};
+
+const RISK_CHECK_STATUS_LABEL: Record<StrategyRiskLogCheckStatus, string> = {
+  pass: '通过',
+  fail: '失败',
+  warning: '警告',
+  info: '信息',
+  unknown: '未知'
+};
+
+const RISK_CHECK_STATUS_ICON: Record<StrategyRiskLogCheckStatus, string> = {
+  pass: '✓',
+  fail: '✕',
+  warning: '⚠',
+  info: 'ℹ',
+  unknown: '？'
+};
+
+const RISK_CHECK_STATUS_CLASS: Record<StrategyRiskLogCheckStatus, string> = {
+  pass: styles.riskCheckStatusPass,
+  fail: styles.riskCheckStatusFail,
+  warning: styles.riskCheckStatusWarning,
+  info: styles.riskCheckStatusInfo,
+  unknown: styles.riskCheckStatusUnknown
+};
+
+interface RiskLogListProps {
+  logs: RiskLogView[];
+  status: RequestStatus;
+  error?: string;
+  onRefresh: () => void;
+  disabled?: boolean;
+}
+
+const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListProps) => {
+  return (
+    <div className={styles.riskLogsPanel}>
+      <div className={styles.riskLogsHeader}>
+        <h4>Risk Logs</h4>
+        <div className={styles.riskLogsControls}>
+          <button
+            type="button"
+            className={clsx(styles.formButton, styles.formButtonSecondary)}
+            onClick={onRefresh}
+            disabled={status === 'loading' || disabled}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+      {status === 'loading' ? (
+        <div className={styles.statusMessage}>风险日志加载中...</div>
+      ) : null}
+      {error ? (
+        <div className={clsx(styles.statusMessage, styles.statusError)}>
+          加载风险日志失败：{error}
+        </div>
+      ) : null}
+      {logs.length ? (
+        <ul className={styles.runtimeLogList}>
+          {logs.map((log, index) => {
+            const logKey = `risk-log-${index}`;
+            const levelClass =
+              RUNTIME_LOG_LEVEL_CLASS[log.level] ?? styles.runtimeLogLevelInfo;
+            return (
+              <li className={styles.runtimeLogItem} key={logKey}>
+                <div className={styles.runtimeLogHeader}>
+                  <span className={clsx(styles.runtimeLogLevel, levelClass)}>
+                    {log.level}
+                  </span>
+                  {log.action ? (
+                    <span className={styles.runtimeLogAction}>{log.action}</span>
+                  ) : null}
+                  {log.status ? (
+                    <span className={styles.runtimeLogStatus}>{log.status}</span>
+                  ) : null}
+                  {log.timestamp ? (
+                    <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
+                  ) : null}
+                </div>
+                <div className={styles.runtimeLogMessage}>
+                  {log.summary ?? log.message ?? '—'}
+                </div>
+                {log.summary && log.message && log.summary !== log.message ? (
+                  <div className={styles.riskLogSecondaryMessage}>{log.message}</div>
+                ) : null}
+                {log.checks.length ? (
+                  <ul className={styles.riskCheckList}>
+                    {log.checks.map((check) => {
+                      const statusClass =
+                        RISK_CHECK_STATUS_CLASS[check.status] ?? styles.riskCheckStatusUnknown;
+                      const statusIcon =
+                        RISK_CHECK_STATUS_ICON[check.status] ?? RISK_CHECK_STATUS_ICON.unknown;
+                      const statusLabel = RISK_CHECK_STATUS_LABEL[check.status];
+                      return (
+                        <li key={`${logKey}-${check.id}`} className={styles.riskCheckItem}>
+                          <div className={styles.riskCheckHeader}>
+                            <span className={clsx(styles.riskCheckStatus, statusClass)}>
+                              <span className={styles.riskCheckStatusIcon} aria-hidden="true">
+                                {statusIcon}
+                              </span>
+                              {statusLabel}
+                            </span>
+                            <span className={styles.riskCheckLabel}>{check.label}</span>
+                          </div>
+                          <p className={styles.riskCheckReason}>{check.reason ?? '暂无说明'}</p>
+                          <dl className={styles.riskCheckMetrics}>
+                            <div className={styles.riskCheckMetric}>
+                              <dt className={styles.riskCheckMetricLabel}>当前值</dt>
+                              <dd className={styles.riskCheckMetricValue}>{check.currentValue ?? '—'}</dd>
+                            </div>
+                            <div className={styles.riskCheckMetric}>
+                              <dt className={styles.riskCheckMetricLabel}>阈值</dt>
+                              <dd className={styles.riskCheckMetricValue}>{check.threshold ?? '—'}</dd>
+                            </div>
+                          </dl>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+                {log.details.length ? (
+                  <dl className={styles.runtimeLogDetails}>
+                    {log.details.map((detail, detailIndex) => (
+                      <div
+                        key={`${logKey}-detail-${detailIndex}`}
+                        className={styles.runtimeLogDetail}
+                      >
+                        <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                        <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className={styles.formHint}>暂无风险日志</div>
+      )}
+    </div>
+  );
+};
+
 const BROKEN_SUBSCRIPTION_CAUSE_CODES = new Set([
   'subscription_lost',
   'subscription_dropped',
@@ -1364,93 +1533,7 @@ function StrategyDetailPanel({
     strategy?.id ? state.strategies.riskSaveError[strategy.id] : undefined
   );
 
-  type RiskLogView = {
-    timestamp: string | null;
-    level: RuntimeLogTone;
-    status: string | null;
-    action: string | null;
-    message: string;
-    details: { key: string; value: string }[];
-  };
-
-  const RiskLogList: React.FC<{
-    logs: RiskLogView[];
-    status: RequestStatus;
-    error?: string;
-    onRefresh: () => void;
-    disabled?: boolean;
-  }> = ({ logs, status, error, onRefresh, disabled }) => {
-    return (
-      <div className={styles.riskLogsPanel}>
-        <div className={styles.riskLogsHeader}>
-          <h4>Risk Logs</h4>
-          <div className={styles.riskLogsControls}>
-            <button
-              type="button"
-              className={clsx(styles.formButton, styles.formButtonSecondary)}
-              onClick={onRefresh}
-              disabled={status === 'loading' || disabled}
-            >
-              Refresh
-            </button>
-          </div>
-        </div>
-        {status === 'loading' ? (
-          <div className={styles.statusMessage}>风险日志加载中...</div>
-        ) : null}
-        {error ? (
-          <div className={clsx(styles.statusMessage, styles.statusError)}>
-            加载风险日志失败：{error}
-          </div>
-        ) : null}
-        {logs.length ? (
-          <ul className={styles.runtimeLogList}>
-            {logs.map((log, index) => {
-              const logKey = `risk-log-${index}`;
-              const levelClass =
-                RUNTIME_LOG_LEVEL_CLASS[log.level] ?? styles.runtimeLogLevelInfo;
-              return (
-                <li className={styles.runtimeLogItem} key={logKey}>
-                  <div className={styles.runtimeLogHeader}>
-                    <span className={clsx(styles.runtimeLogLevel, levelClass)}>
-                      {log.level}
-                    </span>
-                    {log.action ? (
-                      <span className={styles.runtimeLogAction}>{log.action}</span>
-                    ) : null}
-                    {log.status ? (
-                      <span className={styles.runtimeLogStatus}>{log.status}</span>
-                    ) : null}
-                    {log.timestamp ? (
-                      <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
-                    ) : null}
-                  </div>
-                  <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
-                  {log.details.length ? (
-                    <dl className={styles.runtimeLogDetails}>
-                      {log.details.map((detail, detailIndex) => (
-                        <div
-                          key={`${logKey}-detail-${detailIndex}`}
-                          className={styles.runtimeLogDetail}
-                        >
-                          <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                          <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <div className={styles.formHint}>暂无风险日志</div>
-        )}
-      </div>
-    );
-  };
-
-  const memoizedRiskLogs = useMemo(
+  const memoizedRiskLogs: RiskLogView[] = useMemo(
     () =>
       (riskLogs ?? []).map((entry) => {
         const details = entry.context
@@ -1468,12 +1551,24 @@ function StrategyDetailPanel({
                   : String(value)
             }))
           : [];
+        const checks = Array.isArray(entry.checks)
+          ? entry.checks.map((check, index) => ({
+              id: check.id || `risk-check-${index}`,
+              label: check.label || `检查 ${index + 1}`,
+              status: (check.status ?? 'unknown') as StrategyRiskLogCheckStatus,
+              reason: check.reason ?? null,
+              currentValue: check.currentValue ?? null,
+              threshold: check.threshold ?? null
+            }))
+          : [];
         return {
-          timestamp: formatTimestamp(entry.timestamp) ?? entry.timestamp,
+          timestamp: formatTimestamp(entry.timestamp),
           level: entry.level as RuntimeLogTone,
           status: entry.status ?? null,
           action: entry.action ?? null,
-          message: entry.message ?? '',
+          summary: entry.summary ?? null,
+          message: entry.message ?? null,
+          checks,
           details
         };
       }),
@@ -4489,5 +4584,8 @@ function StrategyDetailPanel({
     </div>
   );
 }
+
+export type { RiskLogView };
+export { RiskLogList };
 
 export default StrategyDetailPanel;
