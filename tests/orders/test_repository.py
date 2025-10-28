@@ -17,6 +17,8 @@ from src.orders import (
     OrderType,
 )
 
+from tests.orders.schema import orders_schema_sql
+
 
 async def _setup_repository():
     settings = DatabaseSettings(dsn="sqlite+memory://")
@@ -24,44 +26,7 @@ async def _setup_repository():
     session_factory = create_session_factory(engine)
 
     async with engine.begin() as session:
-        await session.execute(
-            """
-            CREATE TABLE orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ib_order_id TEXT,
-                client_order_id TEXT,
-                symbol TEXT NOT NULL,
-                action TEXT,
-                side TEXT,
-                quantity REAL,
-                order_type TEXT,
-                price REAL,
-                limit_price REAL,
-                stop_price REAL,
-                status TEXT NOT NULL,
-                created_at TEXT DEFAULT (datetime('now')),
-                updated_at TEXT DEFAULT (datetime('now')),
-                executed_at TEXT,
-                fill_price REAL,
-                filled_quantity REAL,
-                remaining_quantity REAL,
-                order_source TEXT,
-                strategy TEXT,
-                strategy_name TEXT,
-                rule_id TEXT,
-                parent_order_id TEXT,
-                exchange TEXT,
-                sec_type TEXT,
-                notes TEXT,
-                commission REAL,
-                pnl REAL,
-                realized_pnl REAL,
-                unrealized_pnl REAL,
-                rejection_reason TEXT,
-                is_deleted INTEGER DEFAULT 0
-            )
-            """
-        )
+        await session.execute(orders_schema_sql())
 
     repository = OrderRepository(session_factory)
     return engine, repository
@@ -71,7 +36,9 @@ def test_create_and_fetch_order():
     async def scenario():
         engine, repository = await _setup_repository()
 
+        order_timestamp = datetime(2024, 5, 1, 9, 30, 0)
         record = OrderRecord(
+            command_id="cmd-001",
             symbol="AAPL",
             side=OrderSide.BUY,
             quantity=10,
@@ -80,7 +47,10 @@ def test_create_and_fetch_order():
             status=OrderStatus.SUBMITTED,
             order_source=OrderSource.MANUAL,
             strategy=None,
+            order_timestamp=order_timestamp,
             raw_payload={"notes": "initial order"},
+            invoker="orders_api",
+            invoker_type="user",
         )
 
         created = await repository.create(record)
@@ -88,12 +58,16 @@ def test_create_and_fetch_order():
         assert created.symbol == "AAPL"
         assert created.side is OrderSide.BUY
         assert created.limit_price == 175.5
-        assert created.raw_payload is None
+        assert created.command_id == "cmd-001"
+        assert created.order_timestamp == order_timestamp
+        assert created.raw_payload == {"notes": "initial order"}
 
         fetched = await repository.get_by_id(created.id)
         assert fetched is not None
         assert fetched.id == created.id
         assert fetched.status is OrderStatus.SUBMITTED
+        assert fetched.command_id == "cmd-001"
+        assert fetched.order_timestamp == order_timestamp
 
         await engine.dispose()
 
@@ -169,7 +143,7 @@ def test_update_and_soft_delete():
         assert updated is not None
         assert updated.status is OrderStatus.FILLED
         assert updated.executed_at is not None
-        assert updated.avg_fill_price is None
+        assert updated.avg_fill_price == pytest.approx(4200.25)
         assert updated.realized_pnl == pytest.approx(1.5)
         assert updated.unrealized_pnl == pytest.approx(-0.5)
         assert updated.pnl == pytest.approx(1.0)

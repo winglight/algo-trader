@@ -22,6 +22,8 @@ from src.orders import (
 )
 from src.orders.repository import OrderRepository
 
+from tests.orders.schema import orders_schema_sql
+
 pytestmark = pytest.mark.anyio("asyncio")
 
 
@@ -138,46 +140,7 @@ async def _create_repository() -> tuple[object, OrderRepository]:
     session_factory = create_session_factory(engine)
 
     async with engine.begin() as session:
-        await session.execute(
-            """
-            CREATE TABLE orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ib_order_id TEXT,
-                client_order_id TEXT,
-                symbol TEXT NOT NULL,
-                action TEXT,
-                side TEXT,
-                quantity REAL,
-                order_type TEXT,
-                price REAL,
-                limit_price REAL,
-                stop_price REAL,
-                status TEXT NOT NULL,
-                created_at TEXT DEFAULT (datetime('now')),
-                updated_at TEXT DEFAULT (datetime('now')),
-                executed_at TEXT,
-                fill_price REAL,
-                avg_fill_price REAL,
-                filled_quantity REAL,
-                remaining_quantity REAL,
-                order_source TEXT,
-                strategy TEXT,
-                strategy_name TEXT,
-                rule_id TEXT,
-                parent_order_id TEXT,
-                exchange TEXT,
-                sec_type TEXT,
-                notes TEXT,
-                account TEXT,
-                commission REAL,
-                pnl REAL,
-                realized_pnl REAL,
-                unrealized_pnl REAL,
-                rejection_reason TEXT,
-                is_deleted INTEGER DEFAULT 0
-            )
-            """
-        )
+        await session.execute(orders_schema_sql())
 
     repository = OrderRepository(session_factory)
     return engine, repository
@@ -277,10 +240,14 @@ async def test_submit_stock_order_persists_record_and_publishes_event(
     assert record.sec_type == "STK"
     assert record.exchange == settings.default_stock_exchange
     assert record.order_source is OrderSource.MANUAL
+    assert record.command_id is not None
+    assert record.order_timestamp is not None
 
     stored = await repository.get_by_id(record.id)
     assert stored is not None
     assert stored.status is OrderStatus.SUBMITTED
+    assert stored.command_id == record.command_id
+    assert stored.order_timestamp == record.order_timestamp
 
     expected_status_channel = (
         f"{settings.redis_channel_prefix}{settings.redis_status_channel}"
