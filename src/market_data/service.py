@@ -324,12 +324,26 @@ def _build_contract_qualification_candidates(contract: Contract) -> list[Contrac
         return candidates
 
     exchange = _string_upper(getattr(contract, "exchange", None))
-    fallbacks = _FUTURE_EXCHANGE_FALLBACKS.get(exchange or "", ())
-    if not fallbacks:
-        root = _index_future_root(_string_upper(getattr(contract, "symbol", None)) or "")
-        default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root or "", "")
-        if default_exchange and default_exchange != exchange:
+    fallbacks: tuple[str, ...] | list[str] = _FUTURE_EXCHANGE_FALLBACKS.get(exchange or "", ())
+
+    root = _index_future_root(_string_upper(getattr(contract, "symbol", None)) or "")
+    default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root or "", "")
+
+    if exchange == "SMART" and default_exchange:
+        # Preserve the default CME/CBOT routing for SMART-routed index futures while still
+        # allowing the explicit CFE fallback that is required for VIX contracts. SMART
+        # VIX futures will not have a default exchange mapping and therefore keep only
+        # the CFE fallback.
+        if not fallbacks:
             fallbacks = (default_exchange,)
+        else:
+            if isinstance(fallbacks, tuple):
+                fallbacks = list(fallbacks)
+            if default_exchange not in fallbacks:
+                fallbacks.append(default_exchange)
+
+    if not fallbacks and default_exchange and default_exchange != exchange:
+        fallbacks = (default_exchange,)
 
     for alt_exchange in fallbacks:
         alt_exchange_upper = _string_upper(alt_exchange)
