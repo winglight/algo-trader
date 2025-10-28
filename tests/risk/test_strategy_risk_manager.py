@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-
-import pytest
+from datetime import datetime, timedelta, timezone
 
 from src.orders.models import OrderSide
 from src.risk.strategy_manager import (
@@ -78,7 +77,11 @@ def test_enforces_daily_loss_limit() -> None:
     )
 
     assert not decision.permitted
-    assert any(violation.code == "max_daily_loss" for violation in decision.violations)
+    violation = next(
+        violation for violation in decision.violations if violation.code == "max_daily_loss"
+    )
+    assert "unrealized -50.00" in violation.message
+    assert "loss_timer_remaining 0.00s" in violation.message
 
 
 def test_allows_position_reduction_after_loss_breach() -> None:
@@ -123,35 +126,112 @@ def test_blocks_additional_exposure_after_loss_breach() -> None:
     assert any(violation.code == "max_daily_loss" for violation in decision.violations)
 
 
-def test_schedules_stop_when_position_open() -> None:
+def test_allows_additional_exposure_before_timeout_elapsed() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id=606, max_daily_loss=60.0, stop_timeout=5.0)
+    )
+
+    state = manager._state.get(606)
+    assert state is not None
+    state.loss_breach_started_at = datetime.now(timezone.utc)
+
+    decision = manager.assess_order(
+        606,
+        _build_request(
+            current_position=-3.0,
+            side=OrderSide.SELL,
+            quantity=2.0,
+            realized_pnl=-35.0,
+            unrealized_pnl=-35.0,
+        ),
+    )
+
+    assert decision.permitted
+
+
+def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id=707, max_daily_loss=60.0, stop_timeout=1.0)
+    )
+
+    state = manager._state.get(707)
+    assert state is not None
+    state.loss_breach_started_at = datetime.now(timezone.utc) - timedelta(seconds=2.0)
+
+    decision = manager.assess_order(
+        707,
+        _build_request(
+            current_position=-3.0,
+            side=OrderSide.SELL,
+            quantity=2.0,
+            realized_pnl=-35.0,
+            unrealized_pnl=-35.0,
+        ),
+    )
+
+    assert not decision.permitted
+    violation = next(
+        violation for violation in decision.violations if violation.code == "max_daily_loss"
+    )
+    assert "loss_timer_remaining 0.00s" in violation.message
+
+
+def test_triggers_loss_stop_after_timeout() -> None:
     async def _run() -> None:
         manager = StrategyRiskManager()
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id=606, stop_timeout=0.05, allow_add_ons=True)
+            StrategyRiskConfig(strategy_id=808, max_daily_loss=50.0, stop_timeout=0.05)
         )
 
-        await manager.record_execution(606, symbol="ES", net_position=1.0)
-        await asyncio.sleep(0.08)
+        await manager.record_execution(
+            808,
+            symbol="ES",
+            net_position=1.0,
+            realized_pnl=-30.0,
+            unrealized_pnl=-30.0,
+        )
 
-        assert handler.calls == [(606, "ES", "scheduled_stop_timeout")]
+        await asyncio.sleep(0.02)
+        assert handler.calls == []
+
+        await asyncio.sleep(0.05)
+        assert handler.calls == [(808, "ES", "loss_breach")]
 
     asyncio.run(_run())
 
 
-def test_cancel_scheduled_stop_when_flat() -> None:
+def test_cancels_loss_stop_when_recovered() -> None:
     async def _run() -> None:
         manager = StrategyRiskManager()
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id=505, stop_timeout=0.05)
+            StrategyRiskConfig(strategy_id=909, max_daily_loss=40.0, stop_timeout=0.05)
         )
 
-        await manager.record_execution(505, symbol="ES", net_position=1.0)
-        await manager.record_execution(505, symbol="ES", net_position=0.0)
-        await asyncio.sleep(0.08)
+        await manager.record_execution(
+            909,
+            symbol="ES",
+            net_position=1.5,
+            realized_pnl=-25.0,
+            unrealized_pnl=-20.0,
+        )
+
+        await asyncio.sleep(0.02)
+
+        await manager.record_execution(
+            909,
+            symbol="ES",
+            net_position=1.5,
+            realized_pnl=-10.0,
+            unrealized_pnl=-5.0,
+        )
+
+        await asyncio.sleep(0.06)
 
         assert handler.calls == []
 
