@@ -55,13 +55,15 @@ INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
 INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(INDEX_FUTURE_SYMBOLS, key=len, reverse=True))
 
 FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
-    "GLOBEX": ("GLOBEX", "CME"),
-    "CME": ("CME", "GLOBEX"),
+    "GLOBEX": ("GLOBEX", "CME", "CFE"),
+    "CME": ("CME", "GLOBEX", "CFE"),
     "ECBOT": ("ECBOT", "CBOT"),
     "CBOT": ("CBOT", "ECBOT"),
     "NYBOT": ("NYBOT", "CME", "ICEUS", "ICE"),
     "ICEUS": ("ICEUS", "CME", "NYBOT"),
     "ICE": ("ICE", "CME", "NYBOT"),
+    "SMART": ("SMART", "CFE"),
+    "CFE": ("CFE",),
 }
 
 FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
@@ -216,6 +218,7 @@ class IBContractFactory:
         sec_id_type = params.sec_id_type or metadata.get("sec_id_type") or metadata.get("secIdType")
         sec_id = params.sec_id or metadata.get("sec_id") or metadata.get("secId")
 
+        requested_exchange = exchange
         builder_exchange = exchange or self._default_exchange_for(sec_type)
         if isinstance(builder_exchange, str):
             builder_exchange = builder_exchange.upper()
@@ -231,6 +234,16 @@ class IBContractFactory:
                 if primary_exchange is None or primary_exchange == "":
                     primary_exchange = "SMART"
             builder_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
+
+            future_root = _resolve_future_root(symbol, metadata) or ""
+            if future_root == "VX":
+                fallback_candidates = {"", "SMART"}
+                if default_future_exchange:
+                    fallback_candidates.add(default_future_exchange)
+                if builder_exchange in fallback_candidates:
+                    builder_exchange = "CFE"
+                    if requested_exchange == "SMART" and not primary_exchange:
+                        primary_exchange = "SMART"
 
         builder_currency = currency or self._default_currency_for(sec_type) or ""
         if builder_currency:
