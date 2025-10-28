@@ -1616,9 +1616,16 @@ class StrategyServiceResources:
     async def start_position_subscriber(self) -> None:
         """Start the position subscriber if available."""
         if self.position_subscriber is not None and self._settings is not None:
-            positions_channel = getattr(self._settings, 'redis_positions_channel', 'positions')
-            await self.position_subscriber.start(positions_channel)
-            LOGGER.info("Position subscriber started on channel: %s", positions_channel)
+            settings = self._settings
+            channel_name = (
+                getattr(settings, "account_positions_channel", None)
+                or getattr(settings, "redis_positions_channel", None)
+                or "account.positions"
+            )
+            prefix = getattr(settings, "account_channel_prefix", None) or ""
+            channel = f"{prefix}{channel_name}"
+            await self.position_subscriber.start(channel)
+            LOGGER.info("Position subscriber started on channel: %s", channel)
 
     async def stop_position_subscriber(self) -> None:
         """Stop the position subscriber if running."""
