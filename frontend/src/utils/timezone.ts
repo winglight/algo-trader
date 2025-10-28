@@ -53,6 +53,13 @@ const ensureTimePortion = (value: string): string => {
   return `${value}T00:00:00`;
 };
 
+const sanitizeFractionalSeconds = (value: string): string => {
+  if (!value.includes('.')) {
+    return value;
+  }
+  return value.replace(/(\.\d{3})\d+(?=(?:Z|z|[+-]\d{2}:?\d{2})?$)/, '$1');
+};
+
 const buildCandidates = (value: string): string[] => {
   const base = ensureTimePortion(value.replace(/\s+/g, ' ').trim().replace(' ', 'T'));
   if (!base) {
@@ -80,7 +87,7 @@ export const normalizeTimestampToUtc = (value: string | null | undefined): strin
   }
   const candidates = buildCandidates(trimmed);
   for (const candidate of candidates) {
-    const parsed = Date.parse(candidate);
+    const parsed = Date.parse(sanitizeFractionalSeconds(candidate));
     if (!Number.isNaN(parsed)) {
       return new Date(parsed).toISOString();
     }
