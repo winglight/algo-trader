@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { PanelCard, Heading, Text } from '@ui-kit';
 import clsx from 'clsx';
 import { modelOpsClient } from '../../../services/api/client';
+import { useAppSelector } from '../../../store/hooks';
 import styles from './JobCreationWizard.module.css';
 
 type JobType = 'train' | 'optimize';
@@ -39,12 +40,43 @@ interface DefaultsResponse {
   synthetic: SyntheticControls;
 }
 
+interface CachedDatasetSplit {
+  id: string;
+  symbol: string;
+  interval: string;
+  lookbackWindow: string;
+  createdAt: string;
+  rows: number;
+  featureCount: number;
+}
+
+interface CachedDatasetSplitResponse {
+  splits: CachedDatasetSplit[];
+}
+
 const FAVORITES_KEY = 'modelOps.favoriteResourceTemplates';
 
+function humanizeModelName(name: string) {
+  if (!name) {
+    return 'Trend model';
+  }
+  return name
+    .split(/[_\-\s]+/)
+    .filter(Boolean)
+    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
+    .join(' ');
+}
+
+function formatDatasetLabel(split: CachedDatasetSplit) {
+  return `${split.symbol} • ${split.interval} • ${split.lookbackWindow}`;
+}
+
 function JobCreationWizard() {
+  const registryEntries = useAppSelector((state) => state.registry.entries);
   const [jobType, setJobType] = useState<JobType>('train');
   const [name, setName] = useState('');
   const [datasetId, setDatasetId] = useState('');
+  const [datasetSplits, setDatasetSplits] = useState<CachedDatasetSplit[]>([]);
   const [templates, setTemplates] = useState<ResourceTemplate[]>([]);
   const [defaults, setDefaults] = useState<FusionDefaults | null>(null);
   const [syntheticControls, setSyntheticControls] = useState<SyntheticControls | null>(null);
@@ -55,6 +87,7 @@ function JobCreationWizard() {
   const [favoriteTemplateIds, setFavoriteTemplateIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
+  const [isNameTouched, setIsNameTouched] = useState(false);
 
   useEffect(() => {
     const stored = localStorage.getItem(FAVORITES_KEY);
@@ -66,6 +99,48 @@ function JobCreationWizard() {
       }
     }
   }, []);
+
+  useEffect(() => {
+    async function loadDatasetSplits() {
+      try {
+        const response = await modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits');
+        const fetchedSplits = [...(response.splits ?? [])].sort((a, b) => {
+          const aTime = new Date(a.createdAt).getTime();
+          const bTime = new Date(b.createdAt).getTime();
+          if (Number.isNaN(aTime) && Number.isNaN(bTime)) {
+            return 0;
+          }
+          if (Number.isNaN(aTime)) {
+            return 1;
+          }
+          if (Number.isNaN(bTime)) {
+            return -1;
+          }
+          return bTime - aTime;
+        });
+        setDatasetSplits(fetchedSplits);
+      } catch (error) {
+        console.warn('Unable to load cached dataset splits for job wizard', error);
+        setDatasetSplits([]);
+      }
+    }
+
+    void loadDatasetSplits();
+  }, []);
+
+  useEffect(() => {
+    if (datasetSplits.length === 0) {
+      setDatasetId((current) => (current ? '' : current));
+      return;
+    }
+
+    setDatasetId((current) => {
+      if (current && datasetSplits.some((split) => split.id === current)) {
+        return current;
+      }
+      return datasetSplits[0].id;
+    });
+  }, [datasetSplits]);
 
   useEffect(() => {
     async function loadDefaults() {
@@ -96,10 +171,37 @@ function JobCreationWizard() {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoriteTemplateIds));
   }, [favoriteTemplateIds]);
 
+  const selectedDatasetSplit = useMemo(
+    () => datasetSplits.find((split) => split.id === datasetId) ?? null,
+    [datasetSplits, datasetId]
+  );
+
+  const recommendedName = useMemo(() => {
+    const registryName = registryEntries[0]?.name ?? 'trend_probability';
+    const humanised = humanizeModelName(registryName);
+    if (selectedDatasetSplit) {
+      return `${humanised} • ${selectedDatasetSplit.symbol} (${selectedDatasetSplit.interval})`;
+    }
+    return `${humanised} job`;
+  }, [registryEntries, selectedDatasetSplit]);
+
+  useEffect(() => {
+    if (!isNameTouched) {
+      setName(recommendedName);
+    }
+  }, [isNameTouched, recommendedName]);
+
   const selectedTemplate = useMemo(
     () => templates.find((template) => template.id === selectedTemplateId) ?? null,
     [templates, selectedTemplateId]
   );
+
+  function handleNameChange(event: React.ChangeEvent<HTMLInputElement>) {
+    if (!isNameTouched) {
+      setIsNameTouched(true);
+    }
+    setName(event.target.value);
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -129,8 +231,8 @@ function JobCreationWizard() {
       };
       await modelOpsClient.post(endpoint, payload);
       setSubmitMessage('Job submitted successfully. Track its progress from the experiments dashboard.');
+      setIsNameTouched(false);
       setName('');
-      setDatasetId('');
     } catch (error) {
       console.error('Failed to create job', error);
       setSubmitMessage('Job launch failed. Check the API logs for additional context.');
@@ -165,17 +267,29 @@ function JobCreationWizard() {
         <form className={styles.form} onSubmit={handleSubmit}>
           <label className={styles.label}>
             Display name
-            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Alpha Fusion" required />
+            <input value={name} onChange={handleNameChange} placeholder="Alpha Fusion" required />
           </label>
           <label className={styles.label}>
             Dataset ID
-            <input
+            <select
               value={datasetId}
               onChange={(event) => setDatasetId(event.target.value)}
-              placeholder="cache:btc-usdt-1h"
               required
-            />
+              disabled={datasetSplits.length === 0}
+            >
+              <option value="" disabled>
+                {datasetSplits.length ? 'Select a cached dataset split' : 'No cached dataset splits available'}
+              </option>
+              {datasetSplits.map((split) => (
+                <option key={split.id} value={split.id}>
+                  {formatDatasetLabel(split)}
+                </option>
+              ))}
+            </select>
           </label>
+          {datasetSplits.length === 0 && (
+            <Text tone="muted">Generate a dataset split in the dataset workbench to launch a job.</Text>
+          )}
           {defaults && (
             <div className={styles.defaultsGrid}>
               <div>
