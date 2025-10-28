@@ -452,7 +452,17 @@ class ProtectiveStopHandler:
             rule_id="protective_stop",
             notes=f"auto_stop:{reason}",
         )
-        self._apply_contract_metadata(strategy_id, symbol, submission)
+        metadata = self._contract_metadata(strategy_id, symbol)
+        strategy_name = (
+            _metadata_value(metadata, "strategy_name", "strategyName")
+            if metadata
+            else None
+        )
+        if strategy_name:
+            submission.strategy_name = strategy_name
+        self._apply_contract_metadata(
+            strategy_id, symbol, submission, metadata=metadata
+        )
 
         self._logger.warning(
             "Triggering protective stop for %s on %s (side=%s, qty=%.4f, reason=%s)",
@@ -537,9 +547,15 @@ class ProtectiveStopHandler:
         return metadata
 
     def _apply_contract_metadata(
-        self, strategy_id: StrategyIdentifier, symbol: str, submission: OrderSubmissionRequest
+        self,
+        strategy_id: StrategyIdentifier,
+        symbol: str,
+        submission: OrderSubmissionRequest,
+        *,
+        metadata: Mapping[str, str] | None = None,
     ) -> None:
-        metadata = self._contract_metadata(strategy_id, symbol)
+        if metadata is None:
+            metadata = self._contract_metadata(strategy_id, symbol)
         if not metadata:
             return
 
@@ -574,6 +590,10 @@ class ProtectiveStopHandler:
         )
         if expiry:
             submission.last_trade_date = expiry
+
+        strategy_name = _metadata_value(metadata, "strategy_name", "strategyName")
+        if strategy_name:
+            submission.strategy_name = strategy_name
 
 
 class StrategyMarketDataCoordinator:
@@ -963,6 +983,16 @@ class StrategyMarketDataCoordinator:
 
     def metrics_snapshot(self) -> Mapping[str, int]:
         return dict(self._metrics.snapshot())
+
+
+@dataclass(slots=True)
+class _CachedPositionEntry:
+    position: float = 0.0
+    unrealized_pnl: float | None = None
+    loss_duration: float = 0.0
+    loss_started_at: datetime | None = None
+
+
 @dataclass(slots=True)
 class StrategyServiceResources:
     """Collection of components required by the strategy service."""
@@ -1017,9 +1047,75 @@ class StrategyServiceResources:
     _market_data_handlers_attached: bool = field(
         default=False, init=False, repr=False
     )
-    _position_cache: dict[str, float] = field(
+    _position_cache: dict[str, "_CachedPositionEntry"] = field(
         default_factory=dict, init=False, repr=False
     )
+    _strategy_configs_by_id: dict[StrategyIdentifier, StrategyConfigModel] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _risk_symbol_index: dict[StrategyIdentifier, str] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _strategies_by_symbol: dict[str, set[StrategyIdentifier]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def _index_strategy_config(self, config: StrategyConfigModel | None) -> None:
+        if config is None:
+            return
+        identifier = normalize_strategy_identifier(config.id)
+        if identifier is not None:
+            self._strategy_configs_by_id[identifier] = config
+
+    def _resolve_strategy_symbol(
+        self, config: StrategyConfigModel | None
+    ) -> str | None:
+        if config is None:
+            return None
+        candidates: list[str] = []
+        if config.primary_symbol:
+            candidates.append(str(config.primary_symbol))
+        params = dict(config.parameters or {})
+        for key in ("symbol", "primary_symbol", "ticker"):
+            value = params.get(key)
+            if value is None:
+                continue
+            candidates.append(str(value))
+            break
+        for candidate in candidates:
+            normalised = _normalise_symbol(candidate)
+            if normalised:
+                return normalised
+        return None
+
+    def _refresh_risk_symbol_index(self) -> None:
+        manager = self.risk_manager
+        if manager is None:
+            self._risk_symbol_index.clear()
+            self._strategies_by_symbol.clear()
+            return
+        try:
+            configs = getattr(manager, "_configs", {})
+        except Exception:  # pragma: no cover - defensive attribute access
+            configs = {}
+        symbol_index: dict[StrategyIdentifier, str] = {}
+        reverse: dict[str, set[StrategyIdentifier]] = {}
+        for strategy_id in configs.keys():
+            config = self._strategy_configs_by_id.get(strategy_id)
+            symbol = self._resolve_strategy_symbol(config)
+            if not symbol:
+                continue
+            symbol_index[strategy_id] = symbol
+            reverse.setdefault(symbol, set()).add(strategy_id)
+        self._risk_symbol_index = symbol_index
+        self._strategies_by_symbol = reverse
+
+    def _strategies_for_symbol(self, symbol: str | None) -> set[StrategyIdentifier]:
+        normalised = _normalise_symbol(symbol) if symbol is not None else None
+        if not normalised:
+            return set()
+        strategies = self._strategies_by_symbol.get(normalised)
+        return set(strategies) if strategies else set()
 
     def _create_position_provider(self) -> Callable[..., float | Awaitable[float]] | None:
         """Create a position provider capable of returning cached or remote positions."""
@@ -1028,6 +1124,30 @@ class StrategyServiceResources:
 
         cache = self._position_cache
         client = self.account_client
+
+        def _update_entry(
+            key: str,
+            *,
+            position: float,
+            unrealized: float | None,
+            loss_duration: float | None,
+            loss_started_at: datetime | None,
+        ) -> _CachedPositionEntry:
+            entry = cache.get(key)
+            if entry is None:
+                entry = _CachedPositionEntry()
+            entry.position = position
+            entry.unrealized_pnl = unrealized
+            entry.loss_duration = max(float(loss_duration or 0.0), 0.0)
+            entry.loss_started_at = loss_started_at
+            cache[key] = entry
+            return entry
+
+        def _coerce_float(value: Any) -> float | None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
 
         def _normalize_symbol_key(symbol_raw: Any) -> str | None:
             if symbol_raw is None:
@@ -1052,6 +1172,7 @@ class StrategyServiceResources:
 
         async def _fetch_and_cache(strategy_key: str | None, symbol_key: str) -> float:
             value = 0.0
+            seen_symbols: set[str] = set()
             try:
                 response = await client.fetch_positions()
             except Exception as exc:  # pragma: no cover - network/cache failure path
@@ -1075,15 +1196,64 @@ class StrategyServiceResources:
                     if normalized_symbol is None:
                         continue
                     try:
-                        numeric_position = float(position_value) if position_value is not None else 0.0
+                        numeric_position = (
+                            float(position_value) if position_value is not None else 0.0
+                        )
                     except (TypeError, ValueError):
                         continue
-                    cache[normalized_symbol] = numeric_position
-                if symbol_key not in cache:
-                    cache[symbol_key] = 0.0
-            value = cache.get(symbol_key, 0.0)
+                    unrealized = getattr(entry, "unrealized_pnl", None)
+                    if unrealized is None and payload is not None:
+                        unrealized = _coerce_float(payload.get("unrealized_pnl"))
+                    loss_duration = getattr(entry, "loss_duration", None)
+                    if loss_duration is None and payload is not None:
+                        loss_duration = _coerce_float(payload.get("loss_duration"))
+                    raw_started = getattr(entry, "loss_started_at", None)
+                    if raw_started is None and payload is not None:
+                        candidate = (
+                            payload.get("loss_started_at")
+                            or payload.get("last_negative_at")
+                        )
+                        raw_started = _parse_timestamp(candidate)
+                    elif raw_started is not None and not isinstance(raw_started, datetime):
+                        raw_started = _parse_timestamp(raw_started)
+                    entry_obj = _update_entry(
+                        normalized_symbol,
+                        position=numeric_position,
+                        unrealized=unrealized
+                        if unrealized is None
+                        else float(unrealized),
+                        loss_duration=loss_duration,
+                        loss_started_at=raw_started,
+                    )
+                    seen_symbols.add(normalized_symbol)
+                    for cache_key in list(cache.keys()):
+                        if cache_key.endswith(f":{normalized_symbol}"):
+                            cache[cache_key] = entry_obj
+                if symbol_key not in seen_symbols:
+                    entry_obj = _update_entry(
+                        symbol_key,
+                        position=0.0,
+                        unrealized=None,
+                        loss_duration=0.0,
+                        loss_started_at=None,
+                    )
+                else:
+                    entry_obj = cache.get(symbol_key)
+                    if entry_obj is None:
+                        entry_obj = _CachedPositionEntry()
+                        cache[symbol_key] = entry_obj
+                value = entry_obj.position
+            entry_ref = cache.get(symbol_key)
+            if entry_ref is None:
+                entry_ref = _update_entry(
+                    symbol_key,
+                    position=value,
+                    unrealized=None,
+                    loss_duration=0.0,
+                    loss_started_at=None,
+                )
             for key in _lookup_keys(strategy_key, symbol_key):
-                cache[key] = value
+                cache[key] = entry_ref
             return value
 
         def get_position(*args: Any) -> float | Awaitable[float]:
@@ -1109,12 +1279,12 @@ class StrategyServiceResources:
 
             lookup_keys = _lookup_keys(strategy_key, symbol_key)
             for key in lookup_keys:
-                if key in cache:
-                    cached_value = cache[key]
+                entry = cache.get(key)
+                if entry is not None:
                     for alias in lookup_keys:
                         if alias not in cache:
-                            cache[alias] = cached_value
-                    return cached_value
+                            cache[alias] = entry
+                    return cache[key].position if key in cache else entry.position
 
             return _fetch_and_cache(strategy_key, symbol_key)
 
@@ -1126,16 +1296,18 @@ class StrategyServiceResources:
             return None
         
         class PositionSubscriber:
-            def __init__(self, pubsub: PubSubChannel, position_cache: dict[str, float]):
-                self.pubsub = pubsub
-                self.position_cache = position_cache
+            def __init__(self, resources: "StrategyServiceResources"):
+                self._resources = resources
+                self.pubsub = resources.pubsub_channel
+                self.position_cache = resources._position_cache
+                self._risk_manager = resources.risk_manager
                 self._listener_task: asyncio.Task[None] | None = None
-                
+
             async def start(self, channel: str) -> None:
                 """Start listening to position updates."""
                 if self._listener_task is not None:
                     return
-                
+
                 self._listener_task = asyncio.create_task(
                     self._listen_to_positions(channel)
                 )
@@ -1152,38 +1324,84 @@ class StrategyServiceResources:
                     
             async def _listen_to_positions(self, channel: str) -> None:
                 """Listen to position updates and update cache."""
+
+                def _coerce_float(value: Any) -> float | None:
+                    try:
+                        return float(value)
+                    except (TypeError, ValueError):
+                        return None
+
                 try:
                     listener = await self.pubsub.listen(channel)
                     async for payload in listener:
                         if not isinstance(payload, Mapping):
                             continue
-                        
+
                         positions = payload.get("positions", [])
                         if not isinstance(positions, list):
                             continue
-                            
+
                         # Update position cache
                         for position in positions:
                             if not isinstance(position, Mapping):
                                 continue
                             symbol = position.get("symbol")
-                            pos_value = position.get("position")
-                            if symbol and pos_value is not None:
-                                try:
-                                    pos_float = float(pos_value)
-                                    # Update all cache entries for this symbol
-                                    for cache_key in list(self.position_cache.keys()):
-                                        if cache_key.endswith(f":{symbol}"):
-                                            self.position_cache[cache_key] = pos_float
-                                except (ValueError, TypeError):
-                                    continue
-                                    
+                            normalized_symbol = _normalise_symbol(symbol)
+                            if normalized_symbol is None:
+                                continue
+                            pos_value = _coerce_float(position.get("position"))
+                            if pos_value is None:
+                                continue
+                            entry = self.position_cache.get(normalized_symbol)
+                            if entry is None or not isinstance(entry, _CachedPositionEntry):
+                                entry = _CachedPositionEntry()
+                            entry.position = pos_value
+                            unrealized = _coerce_float(position.get("unrealized_pnl"))
+                            entry.unrealized_pnl = (
+                                float(unrealized) if unrealized is not None else None
+                            )
+                            loss_duration = _coerce_float(position.get("loss_duration"))
+                            entry.loss_duration = max(
+                                float(loss_duration or 0.0),
+                                0.0,
+                            )
+                            loss_started_raw = position.get("loss_started_at") or position.get(
+                                "last_negative_at"
+                            )
+                            entry.loss_started_at = _parse_timestamp(loss_started_raw)
+                            self.position_cache[normalized_symbol] = entry
+                            for cache_key in list(self.position_cache.keys()):
+                                if cache_key.endswith(f":{normalized_symbol}"):
+                                    self.position_cache[cache_key] = entry
+
+                            strategies = self._resources._strategies_for_symbol(
+                                normalized_symbol
+                            )
+                            for strategy_id in strategies:
+                                alias_key = f"{strategy_id}:{normalized_symbol}"
+                                self.position_cache[alias_key] = entry
+                            if self._risk_manager is not None and strategies:
+                                for strategy_id in strategies:
+                                    try:
+                                        await self._risk_manager.record_execution(
+                                            strategy_id,
+                                            symbol=normalized_symbol,
+                                            net_position=entry.position,
+                                            unrealized_pnl=entry.unrealized_pnl,
+                                            loss_duration=entry.loss_duration,
+                                        )
+                                    except Exception:
+                                        LOGGER.exception(
+                                            "Failed to update risk manager for strategy %s",
+                                            strategy_id,
+                                        )
+
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     LOGGER.warning("Position subscriber error: %s", exc)
-        
-        return PositionSubscriber(self.pubsub_channel, self._position_cache)
+
+        return PositionSubscriber(self)
 
     async def start_position_subscriber(self) -> None:
         """Start the position subscriber if available."""
@@ -1963,6 +2181,7 @@ class StrategyServiceResources:
             except StrategyRegistrationError:
                 continue
             self._strategy_configs[strategy.name] = config
+            self._index_strategy_config(config)
             self._record_strategy_identity(strategy.name, config.id)
             loaded.append(strategy.name)
         await self.refresh_risk_settings()
@@ -1978,6 +2197,7 @@ class StrategyServiceResources:
                 continue
             configs.append(_record_to_risk_config(record))
         self.risk_manager.configure_strategies(configs)
+        self._refresh_risk_symbol_index()
 
     def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
         return self._strategy_configs.get(strategy_id)
@@ -1996,6 +2216,8 @@ class StrategyServiceResources:
 
         if config is not None:
             self._strategy_configs[slug] = config
+            self._index_strategy_config(config)
+            self._refresh_risk_symbol_index()
         self._record_strategy_identity(slug, db_identifier)
 
     def _record_strategy_identity(
@@ -2019,6 +2241,9 @@ class StrategyServiceResources:
         metadata: dict[str, str] = {}
         config = self.get_strategy_config(strategy_id)
         if config is not None:
+            display_name = config.description or config.title
+            if display_name:
+                metadata["strategy_name"] = str(display_name)
             if config.strategy_origin:
                 metadata["strategy_origin"] = config.strategy_origin
             if config.data_source:
@@ -2294,6 +2519,8 @@ class StrategyServiceResources:
             if record is not None:
                 config = record.to_config()
                 self._strategy_configs[strategy.name] = config
+                self._index_strategy_config(config)
+                self._refresh_risk_symbol_index()
                 self._record_strategy_identity(strategy.name, config.id)
         identifier = getattr(strategy, "identifier", None)
         if identifier is None and config is not None and config.id is not None:
