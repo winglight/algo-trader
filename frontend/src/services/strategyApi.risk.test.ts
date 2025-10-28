@@ -95,6 +95,14 @@ void (async () => {
             }
           }
         }
+      },
+      {
+        timestamp: '2024-06-12T14:00:00Z',
+        level: 'error',
+        action: 'risk_evaluation',
+        status: 'fail',
+        message: 'Risk evaluation summary (FAIL) - Position limit triggered  ',
+        context: {}
       }
     ]
   };
@@ -149,6 +157,20 @@ void (async () => {
     assert(
       sanitizedPayloadContext === null,
       'Sanitized payload context should collapse when only blob fields remain'
+    );
+
+    const prefixedSummaryEntry = result.entries.find((entry) =>
+      entry.message?.includes('Position limit triggered')
+    );
+    assert(prefixedSummaryEntry, 'Prefixed summary entry should be present');
+    assert(
+      prefixedSummaryEntry?.summary === 'Position limit triggered',
+      'Risk evaluation summaries should strip prefixed status indicators'
+    );
+    assert(
+      prefixedSummaryEntry?.message ===
+        'Risk evaluation summary (FAIL) - Position limit triggered',
+      'Original risk evaluation message should retain its prefix'
     );
   } finally {
     globalThis.fetch = originalFetch;
