@@ -10,6 +10,7 @@ from src.orders.models import OrderSide
 from src.risk.strategy_manager import (
     StrategyOrderRequest,
     StrategyRiskConfig,
+    StrategyRiskEvaluationResult,
     StrategyRiskDecision,
     StrategyRiskManager,
 )
@@ -39,6 +40,12 @@ def _build_request(**kwargs) -> StrategyOrderRequest:
     return StrategyOrderRequest(**defaults)  # type: ignore[arg-type]
 
 
+def _get_evaluation(
+    decision: StrategyRiskDecision, code: str
+) -> StrategyRiskEvaluationResult:
+    return next(result for result in decision.evaluations if result.code == code)
+
+
 def test_rejects_orders_exceeding_position_limit() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(StrategyRiskConfig(strategy_id=101, max_position=2.0))
@@ -51,6 +58,10 @@ def test_rejects_orders_exceeding_position_limit() -> None:
     assert isinstance(decision, StrategyRiskDecision)
     assert not decision.permitted
     assert any(violation.code == "max_position" for violation in decision.violations)
+    evaluation = _get_evaluation(decision, "max_position")
+    assert not evaluation.passed
+    assert evaluation.current_value == pytest.approx(3.0)
+    assert evaluation.threshold == pytest.approx(2.0)
 
 
 def test_blocks_add_on_orders_when_disabled() -> None:
@@ -66,6 +77,10 @@ def test_blocks_add_on_orders_when_disabled() -> None:
 
     assert not decision.permitted
     assert any(violation.code == "add_on_blocked" for violation in decision.violations)
+    evaluation = _get_evaluation(decision, "add_on_guard")
+    assert not evaluation.passed
+    assert evaluation.details is not None
+    assert evaluation.details.get("allow_add_ons") is False
 
 
 def test_enforces_daily_loss_limit() -> None:
@@ -85,6 +100,10 @@ def test_enforces_daily_loss_limit() -> None:
     )
     assert "unrealized -50.00" in violation.message
     assert "loss_timer_remaining 0.00s" in violation.message
+    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert not evaluation.passed
+    assert evaluation.current_value == pytest.approx(-110.0)
+    assert evaluation.threshold == pytest.approx(-100.0)
 
 
 def test_allows_position_reduction_after_loss_breach() -> None:
@@ -106,6 +125,9 @@ def test_allows_position_reduction_after_loss_breach() -> None:
 
     assert decision.permitted
     assert all(violation.code != "max_daily_loss" for violation in decision.violations)
+    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert evaluation.passed
+    assert "does not increase exposure" in evaluation.message
 
 
 def test_blocks_additional_exposure_after_loss_breach() -> None:
@@ -127,6 +149,10 @@ def test_blocks_additional_exposure_after_loss_breach() -> None:
 
     assert not decision.permitted
     assert any(violation.code == "max_daily_loss" for violation in decision.violations)
+    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert not evaluation.passed
+    assert evaluation.details is not None
+    assert evaluation.details.get("block_new_exposure") is True
 
 
 def test_allows_additional_exposure_before_timeout_elapsed() -> None:
@@ -151,6 +177,11 @@ def test_allows_additional_exposure_before_timeout_elapsed() -> None:
     )
 
     assert decision.permitted
+    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert evaluation.passed
+    assert "grace period" in evaluation.message
+    assert evaluation.details is not None
+    assert evaluation.details.get("block_new_exposure") is False
 
 
 def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
@@ -179,6 +210,10 @@ def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
         violation for violation in decision.violations if violation.code == "max_daily_loss"
     )
     assert "loss_timer_remaining 0.00s" in violation.message
+    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert not evaluation.passed
+    assert evaluation.details is not None
+    assert evaluation.details.get("loss_timer_remaining") == pytest.approx(0.0, rel=1e-6)
 
 
 def test_record_execution_uses_loss_duration_for_timeout(caplog: pytest.LogCaptureFixture) -> None:

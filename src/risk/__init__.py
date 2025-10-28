@@ -29,6 +29,7 @@ from .repository import RiskRuleRepository
 from .strategy_manager import (
     StrategyOrderRequest,
     StrategyRiskConfig,
+    StrategyRiskEvaluationResult,
     StrategyRiskDecision,
     StrategyRiskManager,
     StrategyViolation,
@@ -53,6 +54,7 @@ __all__ = [
     "RiskRuleRepository",
     "StrategyOrderRequest",
     "StrategyRiskConfig",
+    "StrategyRiskEvaluationResult",
     "StrategyRiskDecision",
     "StrategyRiskManager",
     "StrategyViolation",
