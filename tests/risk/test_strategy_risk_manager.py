@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from src.orders.models import OrderSide
 from src.risk.strategy_manager import (
@@ -176,6 +179,46 @@ def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
         violation for violation in decision.violations if violation.code == "max_daily_loss"
     )
     assert "loss_timer_remaining 0.00s" in violation.message
+
+
+def test_record_execution_uses_loss_duration_for_timeout(caplog: pytest.LogCaptureFixture) -> None:
+    async def _run() -> None:
+        manager = StrategyRiskManager()
+        manager.register_strategy(
+            StrategyRiskConfig(strategy_id=818, max_daily_loss=50.0, stop_timeout=1.5)
+        )
+        caplog.set_level(logging.WARNING, logger="src.risk.strategy_manager")
+
+        await manager.record_execution(
+            818,
+            symbol="ES",
+            net_position=1.0,
+            realized_pnl=-10.0,
+            unrealized_pnl=-45.0,
+            loss_duration=2.0,
+        )
+
+        decision = manager.assess_order(
+            818,
+            _build_request(
+                current_position=1.0,
+                side=OrderSide.BUY,
+                quantity=1.0,
+                realized_pnl=-10.0,
+                unrealized_pnl=-45.0,
+            ),
+        )
+
+        assert not decision.permitted
+        warnings = [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.WARNING
+            and "loss breach persisted" in record.getMessage()
+        ]
+        assert warnings
+
+    asyncio.run(_run())
 
 
 def test_triggers_loss_stop_after_timeout() -> None:
