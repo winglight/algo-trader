@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping
@@ -140,6 +141,8 @@ class OrderExecutionService:
         self._flush_event = asyncio.Event()
         self._flush_task: asyncio.Task[None] | None = None
         self._last_trade_event: dict[int, datetime] = {}
+        self._fill_marker_cache: dict[int, OrderedDict[str, None]] = {}
+        self._fill_marker_capacity = 32
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -160,6 +163,73 @@ class OrderExecutionService:
             return existing_text
 
         return f"{existing_text} | {addition_text}"
+
+    def _register_fill_marker(self, order_id: int, marker: str) -> bool:
+        """Record a fill marker and indicate whether it represents a new fill."""
+
+        cache = self._fill_marker_cache.setdefault(order_id, OrderedDict())
+        if marker in cache:
+            cache.move_to_end(marker)
+            return False
+        cache[marker] = None
+        while len(cache) > self._fill_marker_capacity:
+            cache.popitem(last=False)
+        return True
+
+    def _clear_fill_markers(self, order_id: int) -> None:
+        """Discard cached fill markers for an order once it reaches a terminal state."""
+
+        self._fill_marker_cache.pop(order_id, None)
+
+    @staticmethod
+    def _extract_fill_marker(message: Mapping[str, Any] | None) -> str | None:
+        """Derive a stable identifier for a fill event to prevent double counting."""
+
+        if not isinstance(message, Mapping):
+            return None
+
+        fill_section = message.get("fill")
+        if not isinstance(fill_section, Mapping):
+            return None
+
+        def _stringify(value: Any) -> str | None:
+            if value in (None, ""):
+                return None
+            text = str(value).strip()
+            return text or None
+
+        commission_report = fill_section.get("commissionReport")
+        if isinstance(commission_report, Mapping):
+            exec_id = _stringify(commission_report.get("execId"))
+            if exec_id:
+                return f"commission:{exec_id}"
+
+        execution = fill_section.get("execution")
+        if isinstance(execution, Mapping):
+            exec_id = _stringify(execution.get("execId"))
+            if exec_id:
+                return f"execution:{exec_id}"
+
+            perm_id = _stringify(execution.get("permId"))
+            if perm_id:
+                return f"perm:{perm_id}"
+
+            order_id = _stringify(execution.get("orderId"))
+            cumulative = _stringify(execution.get("cumQty"))
+            if order_id and cumulative:
+                avg_price = _stringify(execution.get("avgPrice"))
+                marker = f"order:{order_id}|cum:{cumulative}"
+                if avg_price:
+                    marker += f"|avg:{avg_price}"
+                return marker
+
+        commission_exec = None
+        if isinstance(commission_report, Mapping):
+            commission_exec = _stringify(commission_report.get("permId"))
+        if commission_exec:
+            return f"commissionPerm:{commission_exec}"
+
+        return None
 
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
         if isinstance(side, OrderSide):
@@ -783,6 +853,15 @@ class OrderExecutionService:
         if fill_delta > 0:
             await self._maybe_publish_fill(updated, event_time, fill_delta, None)
 
+        if updated.status in {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+            OrderStatus.INACTIVE,
+        }:
+            self._clear_fill_markers(order.id)
+
         identifiers = [
             self._normalise_identifier(updated.ib_order_id),
             self._normalise_identifier(updated.client_order_id),
@@ -903,6 +982,14 @@ class OrderExecutionService:
         if updated is not None:
             status_changed = updated.status != order.status
             await self._maybe_publish_status(updated, event_time, status_changed, None)
+            if updated.id is not None and updated.status in {
+                OrderStatus.REJECTED,
+                OrderStatus.CANCELLED,
+                OrderStatus.API_CANCELLED,
+                OrderStatus.FILLED,
+                OrderStatus.INACTIVE,
+            }:
+                self._clear_fill_markers(updated.id)
 
     async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
         record = None
@@ -1196,6 +1283,15 @@ class OrderExecutionService:
                     latest_update,
                 )
 
+            if updated.status in {
+                OrderStatus.FILLED,
+                OrderStatus.CANCELLED,
+                OrderStatus.API_CANCELLED,
+                OrderStatus.REJECTED,
+                OrderStatus.INACTIVE,
+            }:
+                self._clear_fill_markers(order_id)
+
     async def _apply_trade_update(
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
@@ -1293,6 +1389,12 @@ class OrderExecutionService:
         if update.last_fill_quantity is not None:
             fill_level_update = True
 
+        accumulate_metrics = fill_level_update
+        if fill_level_update and order_pk is not None:
+            marker = self._extract_fill_marker(message_mapping)
+            if marker:
+                accumulate_metrics = self._register_fill_marker(order_pk, marker)
+
         tolerance = 1e-9
         pnl_details_present = _has_pnl_details(update.message)
         applied_realized = False
@@ -1323,7 +1425,7 @@ class OrderExecutionService:
                 ):
                     allow_update = False
                 if allow_update:
-                    if fill_level_update:
+                    if accumulate_metrics:
                         base = existing_realized if existing_realized is not None else 0.0
                         updates["realized_pnl"] = base + realised_float
                     else:
@@ -1355,7 +1457,7 @@ class OrderExecutionService:
                 ):
                     allow_update = False
                 if allow_update:
-                    if fill_level_update:
+                    if accumulate_metrics:
                         base = (
                             existing_unrealized if existing_unrealized is not None else 0.0
                         )
@@ -1405,10 +1507,10 @@ class OrderExecutionService:
                         not details_present
                         and existing_magnitude is not None
                         and existing_magnitude > incoming_magnitude + tolerance
-                    ):
-                        allow_update = False
+                ):
+                    allow_update = False
                 if allow_update:
-                    if fill_level_update and commission_float is not None:
+                    if accumulate_metrics and commission_float is not None:
                         base = existing_commission if existing_commission is not None else 0.0
                         updates["commission"] = base + commission_float
                     else:
@@ -1570,6 +1672,7 @@ class OrderExecutionService:
         if updated is None:
             raise OrderNotFoundError(f"failed to update order {order.id} after cancellation")
         await self._maybe_publish_status(updated, event_time, True, None)
+        self._clear_fill_markers(order.id)
         return updated
 
     async def _ensure_ib_client(self) -> IBAsyncClient:
