@@ -17,6 +17,7 @@ from ..risk.engine import RiskDecision
 from ..risk.strategy_manager import (
     StrategyOrderRequest,
     StrategyRiskDecision,
+    StrategyRiskEvaluationResult,
     StrategyRiskManager,
 )
 from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
@@ -474,6 +475,8 @@ class StrategyOrderExecutor:
         unrealized: float | None = None
         strategy_key = _strategy_identifier(strategy)
         strategy_name = getattr(strategy, "name", None)
+        strategy_risk_metadata: dict[str, Any] | None = None
+        risk_engine_metadata: dict[str, Any] | None = None
 
         if risk_manager is not None:
             state = risk_manager.current_state(strategy_key)
@@ -531,6 +534,7 @@ class StrategyOrderExecutor:
             )
             permitted = decision.permitted
             reason = decision.reason
+            strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
 
         evaluator = self._risk_evaluator
         if permitted and evaluator is not None:
@@ -541,6 +545,7 @@ class StrategyOrderExecutor:
             else:
                 permitted = getattr(decision, "permitted", bool(decision))
                 reason = getattr(decision, "reason", reason)
+                risk_engine_metadata = self._serialize_risk_engine_decision(decision)
 
         self.logger.info(
             "Risk evaluation result for %s: permitted=%s reason=%s position=%s",
@@ -550,6 +555,11 @@ class StrategyOrderExecutor:
             current_position,
         )
         # Emit a structured risk evaluation event for UI risk logs
+        risk_checks: dict[str, Any] = {}
+        if strategy_risk_metadata is not None:
+            risk_checks["strategy_risk_manager"] = strategy_risk_metadata
+        if risk_engine_metadata is not None:
+            risk_checks["risk_engine"] = risk_engine_metadata
         try:
             self._log_risk_evaluation(
                 strategy,
@@ -557,6 +567,7 @@ class StrategyOrderExecutor:
                 reason,
                 order,
                 current_position,
+                risk_checks,
             )
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to emit structured risk evaluation event for %s", strategy.name)
@@ -610,19 +621,26 @@ class StrategyOrderExecutor:
         reason: str | None,
         order: Mapping[str, Any],
         current_position: float,
+        risk_checks: Mapping[str, Any] | None,
     ) -> None:
         """Emit a structured log entry for risk evaluation outcomes.
 
-        This ensures the risk logs API can surface both blocked and permitted decisions.
+        This ensures the risk logs API can surface both blocked and permitted decisions while
+        exposing a detailed breakdown of the checks applied locally and by downstream engines.
         """
         identifier = _strategy_identifier(strategy)
         normalized_strategy_id = (
             normalize_strategy_identifier(identifier) or str(identifier)
         )
         status = "permitted" if permitted else "blocked"
+        risk_checks_payload = {
+            key: value for key, value in (risk_checks or {}).items() if value is not None
+        }
+        summary = self._build_risk_summary(risk_checks_payload)
+        message = f"Risk evaluation summary ({status}) - {summary}"
         # Use the strategy logger so the event field is captured by LogReader
         strategy.logger.info(
-            "Risk evaluation result",
+            message,
             extra={
                 "event": "strategy.risk.evaluated",
                 "payload": {
@@ -633,9 +651,167 @@ class StrategyOrderExecutor:
                     "reason": reason,
                     "position": current_position,
                     "order": dict(order),
+                    "risk_checks": risk_checks_payload or None,
                 },
             },
         )
+
+    @staticmethod
+    def _serialize_strategy_risk_decision(
+        decision: StrategyRiskDecision,
+    ) -> dict[str, Any]:
+        evaluations = [
+            AsyncOrdersClient._serialize_evaluation_result(result)
+            for result in decision.evaluations
+        ]
+        metadata: dict[str, Any] = {
+            "permitted": decision.permitted,
+            "reason": decision.reason,
+            "evaluations": evaluations,
+        }
+        if decision.config_snapshot is not None:
+            metadata["config"] = dict(decision.config_snapshot)
+        if decision.violations:
+            metadata["violations"] = [
+                {"code": violation.code, "message": violation.message}
+                for violation in decision.violations
+            ]
+        return metadata
+
+    @staticmethod
+    def _serialize_evaluation_result(
+        result: StrategyRiskEvaluationResult,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "code": result.code,
+            "passed": result.passed,
+            "message": result.message,
+            "current_value": result.current_value,
+            "threshold": result.threshold,
+        }
+        if result.details is not None:
+            payload["details"] = {str(key): value for key, value in result.details.items()}
+        return payload
+
+    def _serialize_risk_engine_decision(self, decision: Any) -> dict[str, Any] | None:
+        events = getattr(decision, "events", None)
+        permitted_attr = getattr(decision, "permitted", None)
+        reason = getattr(decision, "reason", None)
+        if events is None and permitted_attr is None and reason is None:
+            return None
+
+        metadata: dict[str, Any] = {
+            "evaluations": [],
+        }
+        if permitted_attr is not None:
+            metadata["permitted"] = bool(permitted_attr)
+        if reason is not None:
+            metadata["reason"] = str(reason)
+        if events:
+            metadata["evaluations"] = [
+                self._serialize_risk_engine_event(event) for event in events
+            ]
+        return metadata
+
+    @staticmethod
+    def _serialize_risk_engine_event(event: Any) -> dict[str, Any]:
+        actions_payload: list[dict[str, Any]] = []
+        for action in getattr(event, "actions", ()) or ():
+            action_type = getattr(action, "action", None)
+            if hasattr(action_type, "value"):
+                action_value = action_type.value
+            else:
+                action_value = action_type
+            side = getattr(action, "side", None)
+            if hasattr(side, "value"):
+                side_value: Any = side.value
+            else:
+                side_value = side
+            action_payload = {
+                "action": action_value,
+                "symbol": getattr(action, "symbol", None),
+                "side": side_value,
+                "quantity": getattr(action, "quantity", None),
+                "description": getattr(action, "description", None),
+            }
+            actions_payload.append(
+                {key: value for key, value in action_payload.items() if value is not None}
+            )
+
+        metrics = getattr(event, "metrics", None)
+        metrics_payload: dict[str, Any] | None
+        if isinstance(metrics, Mapping):
+            metrics_payload = {str(key): value for key, value in metrics.items()}
+        else:
+            metrics_payload = None
+
+        timestamp = getattr(event, "created_at", None)
+        timestamp_iso: str | None = None
+        if isinstance(timestamp, datetime):
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            timestamp_iso = timestamp.astimezone(timezone.utc).isoformat()
+
+        details = {
+            "rule_id": getattr(event, "rule_id", None),
+            "symbol": getattr(event, "symbol", None),
+            "level": getattr(getattr(event, "level", None), "value", None),
+            "timestamp": timestamp_iso,
+            "metrics": metrics_payload,
+            "actions": actions_payload or None,
+        }
+        details = {key: value for key, value in details.items() if value is not None}
+
+        return {
+            "code": getattr(event, "rule_id", "risk_engine_event"),
+            "passed": False,
+            "message": getattr(event, "message", ""),
+            "current_value": None,
+            "threshold": None,
+            "details": details or None,
+        }
+
+    @staticmethod
+    def _build_risk_summary(risk_checks: Mapping[str, Any]) -> str:
+        summary_parts: list[str] = []
+        for source, metadata in risk_checks.items():
+            if not isinstance(metadata, Mapping):
+                continue
+            evaluations = metadata.get("evaluations")
+            if not isinstance(evaluations, Sequence) or not evaluations:
+                continue
+            formatted_checks: list[str] = []
+            for evaluation in evaluations:
+                if not isinstance(evaluation, Mapping):
+                    continue
+                icon = "✅" if evaluation.get("passed") else "❌"
+                code = evaluation.get("code", "check")
+                current_value = evaluation.get("current_value")
+                threshold = evaluation.get("threshold")
+                value_parts: list[str] = []
+                if current_value is not None:
+                    value_parts.append(
+                        f"current={AsyncOrdersClient._format_summary_value(current_value)}"
+                    )
+                if threshold is not None:
+                    value_parts.append(
+                        f"limit={AsyncOrdersClient._format_summary_value(threshold)}"
+                    )
+                values = f" ({', '.join(value_parts)})" if value_parts else ""
+                formatted_checks.append(f"{icon} {code}{values}")
+            if formatted_checks:
+                summary_parts.append(f"{source}: {'; '.join(formatted_checks)}")
+        if summary_parts:
+            return " | ".join(summary_parts)
+        return "No detailed risk checks"
+
+    @staticmethod
+    def _format_summary_value(value: Any) -> str:
+        if isinstance(value, float):
+            return f"{value:.4f}"
+        if isinstance(value, (int, bool)):
+            return str(value)
+        return str(value)
 
     def _build_submission(
         self, strategy: BaseStrategy, order: Mapping[str, Any]
