@@ -4,7 +4,11 @@ from datetime import date
 
 import pytest
 
+from ib_async import Future
+
 from src.ib.contract_builder import (
+    ContractParams,
+    IBContractFactory,
     _infer_future_expiry,
     _nearest_vix_expiry,
     _vix_monthly_settlement,
@@ -47,3 +51,19 @@ def test_infer_future_expiry_respects_vix_offset() -> None:
     metadata: dict[str, object] = {"expiry_offset": 2}
     expiry = _infer_future_expiry("VX", metadata, today=date(2024, 3, 21))
     assert expiry == "20240619"
+
+
+def test_ib_contract_factory_builds_vix_future_with_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FixedDate(date):
+        @classmethod
+        def today(cls) -> "FixedDate":
+            return cls(2024, 3, 10)
+
+    monkeypatch.setattr("src.ib.contract_builder.date", FixedDate)
+
+    factory = IBContractFactory()
+    result = factory.build(ContractParams(symbol="VX"))
+
+    assert isinstance(result.contract, Future)
+    assert result.contract.lastTradeDateOrContractMonth == "20240320"
+    assert result.sec_type == "FUT"
