@@ -1637,7 +1637,7 @@ const dependenciesFactory = () => {
     {
       timestamp: '2024-06-12T12:00:00Z',
       level: 'warning',
-      status: 'breach',
+      status: 'blocked',
       action: 'position_limit',
       summary: '持仓风险警报',
       message: 'Position limit breached',
@@ -1656,7 +1656,7 @@ const dependenciesFactory = () => {
     {
       timestamp: '2024-06-12T11:58:00Z',
       level: 'info',
-      status: 'ok',
+      status: 'permitted',
       action: 'daily_check',
       summary: '所有风险检查通过',
       message: 'All checks passed',
@@ -1713,6 +1713,18 @@ const dependenciesFactory = () => {
   assert(
     markup.includes('Legacy log entry without checks'),
     'Risk log list should fall back to the raw message when summary data is unavailable'
+  );
+  assert(
+    /riskLogSummaryBlocked[^>]*>持仓风险警报/.test(markup),
+    'Blocked risk evaluations should render with the blocked tone class'
+  );
+  assert(
+    /riskLogSummaryPermitted[^>]*>所有风险检查通过/.test(markup),
+    'Permitted risk evaluations should render with the permitted tone class'
+  );
+  assert(
+    /riskLogSummaryNeutral[^>]*>Legacy log entry without checks/.test(markup),
+    'Risk evaluations without a status should fall back to the neutral tone class'
   );
   console.log('Strategy risk log list rendering test passed');
 })();
