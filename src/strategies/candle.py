@@ -273,7 +273,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._cooldown_until = 0.0
         self._last_signal_monotonic = 0.0
         self._last_signal_wall = None
-        self.set_parameter_definitions({})
+        existing = self.get_parameter_definitions()
+        base_keys = set(self._candle_parameter_definitions().keys())
+        retained = {
+            key: metadata
+            for key, metadata in existing.items()
+            if key not in base_keys
+        }
+        self.set_parameter_definitions(retained)
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
