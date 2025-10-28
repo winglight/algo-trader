@@ -4,6 +4,7 @@ import NewsLayout from './layouts/NewsLayout';
 import TrendOverview from './routes/trend/TrendOverview';
 import DatasetWorkbench from './routes/trend/DatasetWorkbench';
 import JobCreationWizard from './routes/trend/JobCreationWizard';
+import TemplateManager from './routes/trend/TemplateManager';
 import ExperimentDashboard from './routes/trend/ExperimentDashboard';
 import ModelComparison from './routes/trend/ModelComparison';
 import ObservabilityCenter from './routes/trend/ObservabilityCenter';
@@ -18,6 +19,7 @@ function App() {
           <Route index element={<TrendOverview />} />
           <Route path="datasets" element={<DatasetWorkbench />} />
           <Route path="jobs/new" element={<JobCreationWizard />} />
+          <Route path="templates" element={<TemplateManager />} />
           <Route path="experiments" element={<ExperimentDashboard />} />
           <Route path="models" element={<ModelComparison />} />
           <Route path="observability" element={<ObservabilityCenter />} />
