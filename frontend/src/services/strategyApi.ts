@@ -1840,11 +1840,19 @@ const parseRiskCheckItem = (
         record.key ??
         record.name ??
         record.check ??
-        record.type
+        record.type ??
+        record.code
     ) ?? `risk-check-${index}`;
   const formattedSource = formatRiskCheckSourceLabel(source ?? null);
   const rawLabel =
-    toStringOrNull(record.label ?? record.title ?? record.name ?? record.check ?? record.id) ??
+    toStringOrNull(
+      record.label ??
+        record.title ??
+        record.name ??
+        record.check ??
+        record.id ??
+        record.code
+    ) ??
     `检查 ${index + 1}`;
   const label = formattedSource ? `${formattedSource}: ${rawLabel}` : rawLabel;
   const statusFromPassed = (() => {
