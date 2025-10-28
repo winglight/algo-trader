@@ -213,6 +213,8 @@ def test_toggle_synthetic_dataset_updates_flag(
     assert listing.status_code == 200
     listing_payload = listing.json()
     assert listing_payload["syntheticEnabled"] is True
+    assert listing_payload["defaults"]["defaultSymbol"]
+    assert listing_payload["defaults"]["defaultInterval"]
     assert stub.synthetic_status_calls == 1
 
 
@@ -274,6 +276,7 @@ def test_generate_dataset_split_from_local_cache(
     assert split_payload["rows"] == 3
     assert split_payload["featureCount"] > 0
     assert split_payload["lookbackWindow"] == "3 bars"
+    assert split_payload["interval"] == "1h"
 
     listing = client.get("/ai-model-ops/datasets/splits")
     assert listing.status_code == 200
@@ -283,6 +286,8 @@ def test_generate_dataset_split_from_local_cache(
     listed_split = listing_payload["splits"][0]
     assert listed_split["symbol"] == "BTC-USDT"
     assert listed_split["rows"] == 3
+    assert listed_split["interval"] == manager.default_interval
+    assert listing_payload["defaults"]["sequenceLength"] > 0
     assert stub.synthetic_status_calls >= 1
 
     feature_response = client.get(
