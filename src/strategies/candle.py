@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import time
 import threading
 from threading import Event, RLock
 from typing import Any, Awaitable, Callable, ClassVar, Deque, Mapping, MutableMapping, Sequence
@@ -110,6 +111,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     ticker_channel: str = "market.ticker"
     redis_channel_prefix: str | None = None
     data_layer_channel: str = "market.bar"
+    cooldown_seconds: float = 15.0
+    max_loss_streak: int = 3
+    signal_frequency_seconds: float = 120.0
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
     _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
@@ -170,6 +174,45 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _unified_bucket: MutableMapping[str, Any] | None = field(
         default=None, init=False, repr=False
     )
+    _cooldown_until: float = field(default=0.0, init=False, repr=False)
+    _cooldown_notice_until: float = field(default=0.0, init=False, repr=False)
+    _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
+    _last_signal_wall: float = field(default=0.0, init=False, repr=False)
+    loss_streak: int = field(default=0, init=False)
+    breaker_tripped: bool = field(default=False, init=False)
+
+    COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, Any]] = {
+        "cooldown_seconds": 15.0,
+        "max_loss_streak": 3,
+        "signal_frequency_seconds": 120.0,
+    }
+
+    COMMON_PARAMETER_DEFINITIONS: ClassVar[Mapping[str, Mapping[str, Any]]] = {
+        "cooldown_seconds": {
+            "type": "float",
+            "default": 15.0,
+            "min": 0.0,
+            "max": 900.0,
+            "label": "Signal Cooldown (s)",
+            "description": "Seconds to wait after signalling before evaluating again.",
+        },
+        "max_loss_streak": {
+            "type": "int",
+            "default": 3,
+            "min": 1,
+            "max": 10,
+            "label": "Breaker (Max Loss Streak)",
+            "description": "Number of consecutive losing trades allowed before pausing signals.",
+        },
+        "signal_frequency_seconds": {
+            "type": "float",
+            "default": 120.0,
+            "min": 0.0,
+            "max": 1800.0,
+            "label": "Execution Frequency (s)",
+            "description": "Minimum spacing in seconds between emitted signals.",
+        },
+    }
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -183,6 +226,42 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._candles = deque(maxlen=max(1, int(self.history_limit)))
         self._use_unified_data = is_unified_mode(get_data_layer_mode())
         self._sync_required_market_streams()
+        defaults = self.COMMON_PARAMETER_DEFAULTS
+        cooldown = _coerce_float(self.cooldown_seconds, defaults["cooldown_seconds"])
+        self.cooldown_seconds = max(0.0, cooldown)
+        streak = _coerce_float(self.max_loss_streak, defaults["max_loss_streak"])
+        self.max_loss_streak = max(1, int(streak))
+        frequency = _coerce_float(
+            self.signal_frequency_seconds, defaults["signal_frequency_seconds"]
+        )
+        self.signal_frequency_seconds = max(0.0, frequency)
+        self.loss_streak = 0
+        self.breaker_tripped = False
+        self._cooldown_until = 0.0
+        self._cooldown_notice_until = 0.0
+        self._last_signal_monotonic = 0.0
+        self._last_signal_wall = 0.0
+        self.set_parameter_definitions({})
+
+    # ------------------------------------------------------------------
+    def set_parameter_definitions(
+        self, definitions: Mapping[str, Mapping[str, Any]]
+    ) -> None:
+        merged: dict[str, Mapping[str, Any]] = {
+            key: dict(value) for key, value in self.COMMON_PARAMETER_DEFINITIONS.items()
+        }
+        for name, metadata in (definitions or {}).items():
+            if not isinstance(metadata, Mapping):
+                continue
+            base = dict(metadata)
+            existing = merged.get(name)
+            if existing:
+                combined = dict(existing)
+                combined.update(base)
+                merged[name] = combined
+            else:
+                merged[name] = base
+        super().set_parameter_definitions(merged)
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -243,6 +322,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._reset_runtime_counters()
         self._history_backfill_failed = False
         self._reset_unified_bucket()
+        self._cooldown_until = 0.0
+        self._cooldown_notice_until = 0.0
+        self._last_signal_monotonic = 0.0
+        self._last_signal_wall = 0.0
+        self.loss_streak = 0
+        self.breaker_tripped = False
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -1042,6 +1127,65 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def queue_order(self, order: Mapping[str, Any]) -> bool:
+        now_monotonic = time.monotonic()
+        now_wall = time.time()
+        if self.cooldown_seconds > 0.0 and now_monotonic < self._cooldown_until:
+            remaining = max(0.0, self._cooldown_until - now_monotonic)
+            if self._cooldown_notice_until != self._cooldown_until:
+                self.logger.info(
+                    "Order suppressed during cooldown for strategy %s (remaining=%.2fs)",
+                    self.name,
+                    remaining,
+                )
+                self._telemetry_status(
+                    "Order suppressed during cooldown",
+                    tone="warning",
+                    details={
+                        "cooldown_seconds": self.cooldown_seconds,
+                        "remaining_seconds": remaining,
+                    },
+                )
+                self._cooldown_notice_until = self._cooldown_until
+            return False
+        else:
+            self._cooldown_notice_until = 0.0
+        if self.breaker_tripped:
+            self.logger.warning(
+                "Order blocked by loss breaker for strategy %s (loss_streak=%d, threshold=%d)",
+                self.name,
+                self.loss_streak,
+                self.max_loss_streak,
+            )
+            self._telemetry_status(
+                "Order blocked by loss breaker",
+                level="WARN",
+                tone="warning",
+                details={
+                    "loss_streak": self.loss_streak,
+                    "max_loss_streak": self.max_loss_streak,
+                },
+            )
+            return False
+        if (
+            self.signal_frequency_seconds > 0.0
+            and now_wall - self._last_signal_wall < self.signal_frequency_seconds
+        ):
+            elapsed = max(0.0, now_wall - self._last_signal_wall)
+            remaining = max(0.0, self.signal_frequency_seconds - elapsed)
+            self.logger.info(
+                "Order suppressed by frequency guard for strategy %s (remaining=%.2fs)",
+                self.name,
+                remaining,
+            )
+            self._telemetry_status(
+                "Order suppressed by frequency guard",
+                tone="warning",
+                details={
+                    "signal_frequency_seconds": self.signal_frequency_seconds,
+                    "remaining_seconds": remaining,
+                },
+            )
+            return False
         normalised = self._normalise_order_payload(order)
         if normalised is None:
             return False
@@ -1063,7 +1207,57 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._PHASE_DISPATCH,
             queued_orders=pending_count,
         )
+        self._last_signal_monotonic = now_monotonic
+        self._last_signal_wall = now_wall
+        if self.cooldown_seconds > 0.0:
+            self._cooldown_until = now_monotonic + self.cooldown_seconds
+        else:
+            self._cooldown_until = now_monotonic
+        self._cooldown_notice_until = 0.0
         return True
+
+    # ------------------------------------------------------------------
+    def record_trade_result(self, pnl: float) -> None:
+        if pnl < 0:
+            self.loss_streak += 1
+            self.logger.debug(
+                "Recorded losing trade for strategy %s (loss_streak=%d)",
+                self.name,
+                self.loss_streak,
+            )
+            if self.loss_streak >= max(1, self.max_loss_streak):
+                if not self.breaker_tripped:
+                    self.breaker_tripped = True
+                    self.logger.warning(
+                        "Loss breaker tripped for strategy %s after %d losses",
+                        self.name,
+                        self.loss_streak,
+                    )
+                    self._telemetry_status(
+                        "Loss breaker tripped",
+                        level="WARN",
+                        tone="warning",
+                        details={
+                            "loss_streak": self.loss_streak,
+                            "max_loss_streak": self.max_loss_streak,
+                        },
+                    )
+        else:
+            prior_streak = self.loss_streak
+            breaker_active = self.breaker_tripped
+            self.loss_streak = 0
+            self.breaker_tripped = False
+            if prior_streak > 0 or breaker_active:
+                self.logger.info(
+                    "Loss breaker reset for strategy %s after pnl=%.2f",
+                    self.name,
+                    pnl,
+                )
+                self._telemetry_status(
+                    "Loss breaker reset",
+                    tone="neutral",
+                    details={"loss_streak": self.loss_streak},
+                )
 
     # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
@@ -1550,6 +1744,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to update telemetry metrics")
+
+    def _telemetry_status(
+        self,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._telemetry_log(
+            message,
+            level=level,
+            tone=tone,
+            details=details,
+            deduplicate=True,
+        )
 
     def _telemetry_log(
         self,
