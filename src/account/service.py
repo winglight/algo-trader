@@ -149,6 +149,9 @@ class PositionSnapshot:
     avg_cost: float
     price_scale: float
     price_scale_source: str
+    local_symbol: str | None = None
+    primary_exchange: str | None = None
+    trading_class: str | None = None
     market_price: float | None = None
     mark_price: float | None = None
     unrealized_pnl: float | None = None
@@ -174,6 +177,9 @@ class PositionSnapshot:
             avg_cost=float(normalized_cost),
             price_scale=float(ctx.scale),
             price_scale_source=str(ctx.source),
+            local_symbol=item.local_symbol,
+            primary_exchange=item.primary_exchange,
+            trading_class=item.trading_class,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -188,6 +194,12 @@ class PositionSnapshot:
             "avg_cost": self.avg_cost,
             "price_scale": self.price_scale,
             "price_scale_source": self.price_scale_source,
+            "local_symbol": self.local_symbol,
+            "localSymbol": self.local_symbol,
+            "primary_exchange": self.primary_exchange,
+            "primaryExchange": self.primary_exchange,
+            "trading_class": self.trading_class,
+            "tradingClass": self.trading_class,
             "market_price": self.market_price,
             "marketPrice": self.market_price,
             "mark_price": self.mark_price,
@@ -884,11 +896,21 @@ class AccountDataService:
                     metadata.setdefault("sec_type", primary.sec_type)
                 if primary.exchange:
                     metadata.setdefault("exchange", primary.exchange)
+                elif primary.sec_type and primary.sec_type.upper() == "FUT":
+                    metadata.setdefault("exchange", "CME")
                 if primary.currency:
                     metadata.setdefault("currency", primary.currency)
+                elif primary.sec_type and primary.sec_type.upper() in {"FUT", "IND"}:
+                    metadata.setdefault("currency", "USD")
                 if primary.contract_id is not None:
                     metadata.setdefault("contract_id", primary.contract_id)
                     metadata.setdefault("con_id", primary.contract_id)
+                if primary.local_symbol:
+                    metadata.setdefault("local_symbol", primary.local_symbol)
+                if primary.primary_exchange:
+                    metadata.setdefault("primary_exchange", primary.primary_exchange)
+                if primary.trading_class:
+                    metadata.setdefault("trading_class", primary.trading_class)
             try:
                 result = await helper.ensure_subscription(
                     owner,

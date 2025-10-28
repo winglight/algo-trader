@@ -371,6 +371,9 @@ def _build_positions(account: str) -> list[PositionItem]:
             currency="USD",
             position=2.0,
             avg_cost=4200.5,
+            local_symbol="ESZ4",
+            primary_exchange="GLOBEX",
+            trading_class="ES",
         ),
         PositionItem(
             account=account,
@@ -381,6 +384,9 @@ def _build_positions(account: str) -> list[PositionItem]:
             currency="USD",
             position=10.0,
             avg_cost=180.0,
+            local_symbol="AAPL",
+            primary_exchange="NASDAQ",
+            trading_class="NMS",
         ),
     ]
 
@@ -488,12 +494,18 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
     assert es_call["metadata"]["currency"] == "USD"
     assert es_call["metadata"]["contract_id"] == 1
     assert es_call["metadata"]["con_id"] == 1
+    assert es_call["metadata"]["local_symbol"] == "ESZ4"
+    assert es_call["metadata"]["primary_exchange"] == "GLOBEX"
+    assert es_call["metadata"]["trading_class"] == "ES"
     assert aapl_call["metadata"]["symbol"] == "AAPL"
     assert aapl_call["metadata"]["sec_type"] == "STK"
     assert aapl_call["metadata"]["exchange"] == "NASDAQ"
     assert aapl_call["metadata"]["currency"] == "USD"
     assert aapl_call["metadata"]["contract_id"] == 2
     assert aapl_call["metadata"]["con_id"] == 2
+    assert aapl_call["metadata"]["local_symbol"] == "AAPL"
+    assert aapl_call["metadata"]["primary_exchange"] == "NASDAQ"
+    assert aapl_call["metadata"]["trading_class"] == "NMS"
 
     await service.refresh()
     assert len(helper.ensure_calls) == 2  # no duplicate ensures
