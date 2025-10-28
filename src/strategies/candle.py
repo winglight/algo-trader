@@ -201,6 +201,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             "default": 15.0,
             "min": 0.0,
             "max": 900.0,
+            "label": "Signal Cooldown (s)",
+            "step": 15.0,
             "description": "Seconds to wait before accepting another order.",
         },
         "max_loss_streak": {
@@ -208,6 +210,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             "default": 3,
             "min": 1,
             "max": 10,
+            "label": "Breaker (Max Loss Streak)",
+            "step": 1,
             "description": "Consecutive losses allowed before tripping the breaker.",
         },
         "signal_frequency_seconds": {
@@ -215,6 +219,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             "default": 120.0,
             "min": 0.0,
             "max": 1800.0,
+            "label": "Execution Frequency (s)",
+            "step": 60.0,
             "description": "Minimum wall-clock spacing between queued orders.",
         },
     }
