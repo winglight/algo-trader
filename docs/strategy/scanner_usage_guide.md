@@ -28,7 +28,7 @@
    from src.strategy.scanner.models import ScannerScheduleConfig, ScannerSubscriptionSpec
    from src.strategy.scanner.strategy import ScannerStrategy
 
-   @dataclass(slots=True)
+   @dataclass(slots=True, kw_only=True)
    class MomentumScannerStrategy(ScannerStrategy):
        strategy_type: str = "momentum_scanner"
        name: str = "US Momentum Scanner"
