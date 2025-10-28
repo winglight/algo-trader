@@ -96,6 +96,22 @@ export class ApiClient {
       body: isFormData ? (body as FormData) : JSON.stringify(body)
     });
   }
+
+  put<T>(path: string, body: unknown, options?: RequestOptions) {
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+    return this.request<T>(path, {
+      ...options,
+      method: 'PUT',
+      body: isFormData ? (body as FormData) : JSON.stringify(body)
+    });
+  }
+
+  delete<T>(path: string, options?: RequestOptions) {
+    return this.request<T>(path, {
+      ...options,
+      method: 'DELETE'
+    });
+  }
 }
 
 function inferModelOpsBaseUrl() {

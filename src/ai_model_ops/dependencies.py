@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import json
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 from typing import Any, Dict, Iterable, Mapping, MutableMapping, Optional
 from uuid import uuid4
 
@@ -97,11 +100,203 @@ class AiModelOpsSettings:
     artifact_base_path: str = "artifacts"
     default_resource_template: str = "standard-gpu"
     default_hyperparam_algorithm: str = "bayesian"
+    resource_templates_path: str = "data/ai_model_ops/resource_templates.json"
     data: DataSettings = DataSettings()
     registry: RegistrySettings = RegistrySettings()
     news_integration: NewsIntegrationSettings = NewsIntegrationSettings()
     integration: IntegrationSettings = IntegrationSettings()
     service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
+
+
+class TemplateAlreadyExistsError(Exception):
+    """Raised when attempting to create a template with an existing identifier."""
+
+
+class TemplateNotFoundError(Exception):
+    """Raised when a requested template cannot be located."""
+
+
+class ProtectedTemplateError(Exception):
+    """Raised when attempting to mutate a template protected by configuration."""
+
+
+class ResourceTemplateRepository:
+    """Repository persisting resource template metadata to disk."""
+
+    def __init__(
+        self,
+        storage_path: Path,
+        *,
+        default_template: str,
+        seed_templates: Iterable[schemas.ResourceTemplate],
+    ) -> None:
+        self._path = storage_path
+        self._default_template = default_template
+        self._seed_templates = tuple(seed_templates)
+        self._lock = RLock()
+        self._templates: OrderedDict[str, schemas.ResourceTemplate] = OrderedDict()
+        self._load()
+
+    def list_templates(self) -> list[schemas.ResourceTemplate]:
+        """Return templates ordered with the configured default first."""
+
+        with self._lock:
+            return list(self._templates.values())
+
+    def get(self, template_id: str) -> Optional[schemas.ResourceTemplate]:
+        with self._lock:
+            template = self._templates.get(template_id)
+            if template is None:
+                return None
+            return template
+
+    def create(self, payload: schemas.ResourceTemplateCreate) -> schemas.ResourceTemplate:
+        """Create and persist a new resource template."""
+
+        template = schemas.ResourceTemplate.model_validate(payload.model_dump())
+        with self._lock:
+            if template.id in self._templates:
+                raise TemplateAlreadyExistsError(template.id)
+            self._templates[template.id] = template
+            self._ensure_default_first_locked()
+            self._persist_locked()
+            return template
+
+    def update(
+        self, template_id: str, payload: schemas.ResourceTemplateUpdate
+    ) -> schemas.ResourceTemplate:
+        """Update and persist the template ``template_id``."""
+
+        update_data = payload.model_dump(exclude_unset=True, exclude_none=True)
+        with self._lock:
+            try:
+                existing = self._templates[template_id]
+            except KeyError as exc:  # pragma: no cover - defensive safeguard
+                raise TemplateNotFoundError(template_id) from exc
+
+            resources_payload = update_data.pop("resources", None)
+            updated_fields: Dict[str, Any] = dict(update_data)
+            if resources_payload is not None:
+                merged_resources = existing.resources.model_dump()
+                merged_resources.update(resources_payload)
+                updated_fields["resources"] = schemas.TemplateResources.model_validate(
+                    merged_resources
+                )
+
+            updated = existing.model_copy(update=updated_fields)
+            self._templates[template_id] = updated
+            self._ensure_default_first_locked()
+            self._persist_locked()
+            return updated
+
+    def delete(self, template_id: str) -> None:
+        """Delete ``template_id`` from the repository."""
+
+        with self._lock:
+            if template_id == self._default_template:
+                raise ProtectedTemplateError(template_id)
+            try:
+                del self._templates[template_id]
+            except KeyError as exc:
+                raise TemplateNotFoundError(template_id) from exc
+            self._persist_locked()
+
+    def reset(self) -> None:
+        """Restore repository contents to the configured seed templates."""
+
+        with self._lock:
+            self._templates = OrderedDict(
+                (template.id, template) for template in self._seed_templates
+            )
+            self._ensure_default_first_locked()
+            self._persist_locked()
+
+    def _load(self) -> None:
+        with self._lock:
+            self._templates = OrderedDict()
+            data: list[Mapping[str, Any]] = []
+            if self._path.exists():
+                try:
+                    with self._path.open("r", encoding="utf-8") as fh:
+                        parsed = json.load(fh) or []
+                except (OSError, json.JSONDecodeError):
+                    parsed = []
+                if isinstance(parsed, list):
+                    data = [entry for entry in parsed if isinstance(entry, Mapping)]
+            if data:
+                for entry in data:
+                    try:
+                        template = schemas.ResourceTemplate.model_validate(entry)
+                    except Exception:  # pragma: no cover - guarded by validation
+                        continue
+                    self._templates[template.id] = template
+            if not self._templates:
+                self._templates = OrderedDict(
+                    (template.id, template) for template in self._seed_templates
+                )
+                self._ensure_default_first_locked()
+                self._persist_locked()
+            else:
+                if self._default_template not in self._templates:
+                    for template in self._seed_templates:
+                        if template.id == self._default_template:
+                            self._templates[template.id] = template
+                            break
+                self._ensure_default_first_locked()
+                self._persist_locked()
+
+    def _persist_locked(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = [
+            template.model_dump(by_alias=True) for template in self._templates.values()
+        ]
+        with self._path.open("w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+
+    def _ensure_default_first_locked(self) -> None:
+        if self._default_template not in self._templates:
+            return
+        default_entry = self._templates.pop(self._default_template)
+        reordered = OrderedDict([(self._default_template, default_entry)])
+        for key, value in self._templates.items():
+            reordered[key] = value
+        self._templates = reordered
+
+
+def _resolve_templates_path(path: str) -> Path:
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return candidate
+    root = Path(__file__).resolve().parents[2]
+    return (root / candidate).resolve()
+
+
+def _default_resource_template_seeds(
+    default_template: str,
+) -> list[schemas.ResourceTemplate]:
+    templates = [
+        schemas.ResourceTemplate(
+            id="standard-gpu",
+            name="Standard GPU",
+            description="Single GPU worker with balanced CPU and memory resources.",
+            resources=schemas.TemplateResources(cpu=8, memory_gb=32, gpu=1),
+        ),
+        schemas.ResourceTemplate(
+            id="high-memory",
+            name="High memory",
+            description="CPU optimised template suited for feature engineering stages.",
+            resources=schemas.TemplateResources(cpu=12, memory_gb=64, gpu=None),
+        ),
+        schemas.ResourceTemplate(
+            id="accelerated",
+            name="Accelerated",
+            description="Dual GPU configuration for large batch inference experiments.",
+            resources=schemas.TemplateResources(cpu=16, memory_gb=128, gpu=2),
+        ),
+    ]
+    templates.sort(key=lambda entry: entry.id != default_template)
+    return templates
 
 
 class InMemoryModelRegistry:
@@ -294,6 +489,7 @@ class _Container:
     event_publisher: StructuredEventPublisher
     news_catalog: NewsModelCatalog
     news_bridge: NewsActivationBridge
+    resource_templates: ResourceTemplateRepository
 
 
 def _load_settings_from_file(path: Path) -> Mapping[str, Any]:
@@ -473,6 +669,11 @@ def _build_settings() -> AiModelOpsSettings:
     env_registry_container = _env("AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER")
     env_registry_host_container = _env("AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST")
 
+    env_templates_path = _env("AI_MODEL_OPS_RESOURCE_TEMPLATES_PATH")
+    file_templates_path = file_data.get("resource_templates_path")
+    if not isinstance(file_templates_path, str):
+        file_templates_path = None
+
     service_registry = ServiceRegistrySettings(
         enabled=_coerce_bool(env_registry_enabled, _coerce_bool(file_registry_enabled, True)),
         name=(env_registry_name or file_registry_name or service_registry_defaults.name),
@@ -499,6 +700,12 @@ def _build_settings() -> AiModelOpsSettings:
         docker_host=(env_registry_host_container or file_registry_host_container or None) or None,
     )
 
+    resource_templates_path = (
+        env_templates_path
+        or file_templates_path
+        or "data/ai_model_ops/resource_templates.json"
+    )
+
     settings_data = {
         "namespace": file_data.get("namespace", "ai_model_ops"),
         "progress_channel": file_data.get("progress_channel", "ai_model_ops.progress"),
@@ -506,6 +713,7 @@ def _build_settings() -> AiModelOpsSettings:
         "artifact_base_path": file_data.get("artifact_base_path", "artifacts"),
         "default_resource_template": file_data.get("default_resource_template", "standard-gpu"),
         "default_hyperparam_algorithm": file_data.get("default_hyperparam_algorithm", "bayesian"),
+        "resource_templates_path": resource_templates_path,
         "data": DataSettings(
             cache_path=data_config.get("cache_path", "data/cache/trend"),
             default_symbol=data_config.get("default_symbol", "BTC-USDT"),
@@ -544,6 +752,12 @@ def _get_container() -> _Container:
     registry = InMemoryModelRegistry()
     news_catalog = NewsModelCatalog()
     news_bridge = NewsActivationBridge(news_catalog, settings.news_integration.activation_channel)
+    templates_path = _resolve_templates_path(settings.resource_templates_path)
+    template_repository = ResourceTemplateRepository(
+        templates_path,
+        default_template=settings.default_resource_template,
+        seed_templates=_default_resource_template_seeds(settings.default_resource_template),
+    )
     return _Container(
         settings=settings,
         scheduler=scheduler,
@@ -551,6 +765,7 @@ def _get_container() -> _Container:
         event_publisher=event_publisher,
         news_catalog=news_catalog,
         news_bridge=news_bridge,
+        resource_templates=template_repository,
     )
 
 
@@ -578,9 +793,14 @@ def get_news_activation_bridge() -> NewsActivationBridge:
     return _get_container().news_bridge
 
 
+def get_resource_template_repository() -> ResourceTemplateRepository:
+    return _get_container().resource_templates
+
+
 SettingsDependency = Depends(get_settings)
 SchedulerDependency = Depends(get_scheduler)
 EventPublisherDependency = Depends(get_event_publisher)
 ModelRegistryDependency = Depends(get_model_registry)
 NewsCatalogDependency = Depends(get_news_model_catalog)
 NewsActivationBridgeDependency = Depends(get_news_activation_bridge)
+ResourceTemplateRepositoryDependency = Depends(get_resource_template_repository)

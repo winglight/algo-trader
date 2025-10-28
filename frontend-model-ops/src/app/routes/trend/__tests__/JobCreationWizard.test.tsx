@@ -1,22 +1,28 @@
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
 
 import JobCreationWizard from '../JobCreationWizard';
 import authReducer from '../../../../store/slices/authSlice';
 import jobsReducer from '../../../../store/slices/jobsSlice';
 import registryReducer, { setRegistry } from '../../../../store/slices/registrySlice';
 import eventsReducer from '../../../../store/slices/eventsSlice';
+import { RESOURCE_TEMPLATES_UPDATED_EVENT } from '../templateEvents';
 
 const mockGet = vi.fn();
 const mockPost = vi.fn();
+const mockPut = vi.fn();
+const mockDelete = vi.fn();
 
 vi.mock('@services/api/client', () => ({
   modelOpsClient: {
     get: (...args: unknown[]) => mockGet(...args),
-    post: (...args: unknown[]) => mockPost(...args)
+    post: (...args: unknown[]) => mockPost(...args),
+    put: (...args: unknown[]) => mockPut(...args),
+    delete: (...args: unknown[]) => mockDelete(...args)
   }
 }));
 
@@ -35,6 +41,8 @@ describe('JobCreationWizard', () => {
   beforeEach(() => {
     mockGet.mockReset();
     mockPost.mockReset();
+    mockPut.mockReset();
+    mockDelete.mockReset();
     localStorage.clear();
   });
 
@@ -92,9 +100,11 @@ describe('JobCreationWizard', () => {
     );
 
     render(
-      <Provider store={store}>
-        <JobCreationWizard />
-      </Provider>
+      <MemoryRouter>
+        <Provider store={store}>
+          <JobCreationWizard />
+        </Provider>
+      </MemoryRouter>
     );
 
     await waitFor(() => expect(mockGet).toHaveBeenCalledWith('datasets/splits'));
@@ -104,7 +114,9 @@ describe('JobCreationWizard', () => {
     expect(datasetSelect).toHaveTextContent('BTC-USDT');
 
     const displayNameInput = screen.getByLabelText(/Display name/i) as HTMLInputElement;
-    expect(displayNameInput.value).toBe('Trend Probability • BTC-USDT (1h)');
+    await waitFor(() => {
+      expect(displayNameInput.value).toBe('Trend Probability • BTC-USDT (1h)');
+    });
   });
 
   test('preserves custom display name when dataset selection changes', async () => {
@@ -152,9 +164,11 @@ describe('JobCreationWizard', () => {
     );
 
     render(
-      <Provider store={store}>
-        <JobCreationWizard />
-      </Provider>
+      <MemoryRouter>
+        <Provider store={store}>
+          <JobCreationWizard />
+        </Provider>
+      </MemoryRouter>
     );
 
     const datasetSelect = await screen.findByLabelText(/Dataset ID/i);
@@ -168,5 +182,69 @@ describe('JobCreationWizard', () => {
     await user.selectOptions(datasetSelect, olderSplit.id);
     expect(datasetSelect).toHaveValue(olderSplit.id);
     expect(displayNameInput.value).toBe('Custom job name');
+  });
+
+  test('refreshes templates when an update event is dispatched', async () => {
+    const templatesByCall = [
+      [
+        {
+          id: 'standard',
+          name: 'Standard compute',
+          description: 'Balanced CPU/memory allocation',
+          resources: { cpu: 4, memoryGb: 16, gpu: 0 }
+        }
+      ],
+      [
+        {
+          id: 'accelerated',
+          name: 'Accelerated GPU',
+          description: 'Dual GPU nodes',
+          resources: { cpu: 12, memoryGb: 64, gpu: 2 }
+        }
+      ]
+    ];
+    let templateIndex = 0;
+
+    mockGet.mockImplementation((path: string) => {
+      if (path === 'fusion/defaults') {
+        return Promise.resolve({
+          defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
+          synthetic: { maxRows: 512, noiseLevel: 0.05 }
+        });
+      }
+      if (path === 'resources/templates') {
+        const response = templatesByCall[Math.min(templateIndex, templatesByCall.length - 1)];
+        templateIndex += 1;
+        return Promise.resolve({ templates: response });
+      }
+      if (path === 'datasets/splits') {
+        return Promise.resolve({ splits: [] });
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    mockPost.mockResolvedValue({});
+
+    const store = createStore();
+    render(
+      <MemoryRouter>
+        <Provider store={store}>
+          <JobCreationWizard />
+        </Provider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('resources/templates'));
+    expect(await screen.findByText('Standard compute')).toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(new Event(RESOURCE_TEMPLATES_UPDATED_EVENT));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const calls = mockGet.mock.calls.filter(([path]) => path === 'resources/templates');
+      expect(calls.length).toBeGreaterThanOrEqual(2);
+    });
+    await waitFor(() => expect(screen.getAllByText('Accelerated GPU').length).toBeGreaterThan(0));
   });
 });

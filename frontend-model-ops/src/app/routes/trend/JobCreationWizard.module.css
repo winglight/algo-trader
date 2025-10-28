@@ -91,6 +91,34 @@
   color: var(--neutral-600, #4f5d6d);
 }
 
+.templateSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.manageTemplatesLink {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--accent-600, #1f6fe5);
+}
+
+.manageTemplatesLink:hover,
+.manageTemplatesLink:focus-visible {
+  text-decoration: underline;
+}
+
+.inlineLink {
+  color: var(--accent-600, #1f6fe5);
+}
+
+.inlineLink:hover,
+.inlineLink:focus-visible {
+  text-decoration: underline;
+}
+
 .templateList {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

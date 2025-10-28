@@ -12,6 +12,7 @@ const links: TrendNavLink[] = [
   { to: '/trend', label: 'Overview', description: 'Snapshot of jobs and registry' },
   { to: '/trend/datasets', label: 'Datasets', description: 'Manage cached splits and features' },
   { to: '/trend/jobs/new', label: 'Job Wizard', description: 'Create training or optimisation jobs' },
+  { to: '/trend/templates', label: 'Templates', description: 'Manage compute resource profiles' },
   { to: '/trend/experiments', label: 'Experiments', description: 'Monitor live experiment stages' },
   { to: '/trend/models', label: 'Models', description: 'Compare and activate versions' },
   { to: '/trend/observability', label: 'Observability', description: 'Metrics and artefacts' }
