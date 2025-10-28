@@ -568,6 +568,13 @@ class BackfillManager:
         )
         return job
 
+    async def fail_job(self, job_id: str, message: str) -> BackfillJob:
+        """Mark ``job_id`` as failed with ``message`` and log the reason."""
+
+        job = await self.append_log(job_id, message)
+        await self._update_job(job, status="failed", error=message)
+        return job
+
     async def _update_job(
         self,
         job: BackfillJob,
