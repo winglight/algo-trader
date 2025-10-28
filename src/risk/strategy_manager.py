@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import logging
-from typing import Mapping, Protocol, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
 
@@ -15,6 +15,7 @@ from ..orders.models import OrderSide
 __all__ = [
     "StrategyRiskConfig",
     "StrategyOrderRequest",
+    "StrategyRiskEvaluationResult",
     "StrategyRiskDecision",
     "StrategyViolation",
     "StrategyRiskManager",
@@ -63,11 +64,25 @@ class StrategyViolation:
 
 
 @dataclass(slots=True)
+class StrategyRiskEvaluationResult:
+    """Structured details describing a single risk check."""
+
+    code: str
+    passed: bool
+    message: str
+    current_value: float | None = None
+    threshold: float | None = None
+    details: Mapping[str, Any] | None = None
+
+
+@dataclass(slots=True)
 class StrategyRiskDecision:
     """Outcome of evaluating a strategy order request."""
 
     permitted: bool
     violations: Sequence[StrategyViolation] = field(default_factory=tuple)
+    evaluations: Sequence[StrategyRiskEvaluationResult] = field(default_factory=tuple)
+    config_snapshot: Mapping[str, Any] | None = None
 
     @property
     def reason(self) -> str | None:
@@ -173,23 +188,49 @@ class StrategyRiskManager:
         if config is None:
             return StrategyRiskDecision(permitted=True)
 
+        config_snapshot: Mapping[str, Any] = {
+            "strategy_id": config.strategy_id,
+            "max_position": config.max_position,
+            "max_trade_quantity": config.max_trade_quantity,
+            "max_daily_loss": config.max_daily_loss,
+            "allow_add_ons": config.allow_add_ons,
+            "stop_timeout": config.stop_timeout,
+            "stop_reason": config.stop_reason,
+        }
+
         violations: list[StrategyViolation] = []
+        evaluations: list[StrategyRiskEvaluationResult] = []
         state = self._state.get(key)
+        tolerance = 1e-9
 
         quantity = max(float(request.quantity), 0.0)
         if quantity <= 0.0:
-            return StrategyRiskDecision(permitted=True)
+            return StrategyRiskDecision(
+                permitted=True,
+                evaluations=tuple(evaluations),
+                config_snapshot=config_snapshot,
+            )
 
-        if config.max_trade_quantity is not None and quantity > config.max_trade_quantity + 1e-9:
-            violations.append(
-                StrategyViolation(
+        if config.max_trade_quantity is not None:
+            limit = float(config.max_trade_quantity)
+            passed = quantity <= limit + tolerance
+            message = (
+                f"Order quantity {quantity:.4f} within max trade quantity {limit:.4f}"
+                if passed
+                else f"Order quantity {quantity:.4f} exceeds trade limit {limit:.4f}"
+            )
+            evaluations.append(
+                StrategyRiskEvaluationResult(
                     code="max_trade_quantity",
-                    message=(
-                        f"Order quantity {quantity:.4f} exceeds trade limit "
-                        f"{config.max_trade_quantity:.4f}"
-                    ),
+                    passed=passed,
+                    message=message,
+                    current_value=quantity,
+                    threshold=limit,
+                    details={"quantity": quantity, "limit": limit},
                 )
             )
+            if not passed:
+                violations.append(StrategyViolation(code="max_trade_quantity", message=message))
 
         projected = request.current_position
         if request.side is OrderSide.BUY:
@@ -197,40 +238,84 @@ class StrategyRiskManager:
         else:
             projected -= quantity
 
-        if (
-            config.max_position is not None
-            and abs(projected) > config.max_position + 1e-9
-        ):
-            violations.append(
-                StrategyViolation(
+        if config.max_position is not None:
+            limit = float(config.max_position)
+            projected_abs = abs(projected)
+            passed = projected_abs <= limit + tolerance
+            message = (
+                f"Projected position {projected:.4f} within limit {limit:.4f}"
+                if passed
+                else f"Projected position {projected:.4f} exceeds limit {limit:.4f}"
+            )
+            evaluations.append(
+                StrategyRiskEvaluationResult(
                     code="max_position",
-                    message=(
-                        f"Projected position {projected:.4f} exceeds limit "
-                        f"{config.max_position:.4f}"
-                    ),
+                    passed=passed,
+                    message=message,
+                    current_value=projected_abs,
+                    threshold=limit,
+                    details={
+                        "projected_position": projected,
+                        "current_position": request.current_position,
+                    },
                 )
             )
+            if not passed:
+                violations.append(StrategyViolation(code="max_position", message=message))
 
-        if not config.allow_add_ons and request.current_position != 0.0:
-            same_direction = (request.current_position > 0 and request.side is OrderSide.BUY) or (
-                request.current_position < 0 and request.side is OrderSide.SELL
-            )
-            if same_direction and abs(projected) > abs(request.current_position) + 1e-9:
+        current_position = float(request.current_position)
+        same_direction = False
+        if current_position > 0 and request.side is OrderSide.BUY:
+            same_direction = True
+        elif current_position < 0 and request.side is OrderSide.SELL:
+            same_direction = True
+        projected_abs = abs(projected)
+        current_abs = abs(current_position)
+        add_on_guard_active = not config.allow_add_ons
+        add_on_passed = True
+        add_on_message: str
+        if add_on_guard_active and current_position != 0.0 and same_direction:
+            if projected_abs > current_abs + tolerance:
+                add_on_passed = False
+                add_on_message = "Add-on orders are disabled while position is open"
                 violations.append(
-                    StrategyViolation(
-                        code="add_on_blocked",
-                        message="Add-on orders are disabled while position is open",
-                    )
+                    StrategyViolation(code="add_on_blocked", message=add_on_message)
                 )
+            else:
+                add_on_message = (
+                    "Add-on guard active; order does not increase existing exposure"
+                )
+        elif add_on_guard_active:
+            add_on_message = "Add-on guard active but no existing position"
+        else:
+            add_on_message = "Add-on guard disabled; additional exposure permitted"
+        evaluations.append(
+            StrategyRiskEvaluationResult(
+                code="add_on_guard",
+                passed=add_on_passed,
+                message=add_on_message,
+                current_value=projected_abs if add_on_guard_active else None,
+                threshold=current_abs if add_on_guard_active else None,
+                details={
+                    "allow_add_ons": config.allow_add_ons,
+                    "current_position": current_position,
+                    "projected_position": projected,
+                    "same_direction": same_direction,
+                },
+            )
+        )
 
         max_loss = config.max_daily_loss
         if max_loss is not None:
             realized = request.realized_pnl or 0.0
             unrealized = request.unrealized_pnl or 0.0
             total_pnl = realized + unrealized
-            if total_pnl <= -abs(max_loss) - 1e-9:
+            limit = -abs(max_loss)
+            breach = total_pnl <= limit - tolerance
+            remaining = 0.0
+            block_new_exposure = False
+            if breach:
                 block_new_exposure = True
-                remaining = 0.0
                 if config.stop_timeout is not None and config.stop_timeout > 0:
                     started_at = state.loss_breach_started_at if state else None
                     if started_at is None:
@@ -242,23 +327,60 @@ class StrategyRiskManager:
                         remaining = max(config.stop_timeout - elapsed, 0.0)
                         if remaining > 0.0:
                             block_new_exposure = False
+                else:
+                    remaining = 0.0
 
-                current_abs = abs(request.current_position)
-                projected_abs = abs(projected)
-                if block_new_exposure and projected_abs > current_abs + 1e-9:
+            daily_loss_passed = True
+            if breach:
+                if block_new_exposure and projected_abs > current_abs + tolerance:
+                    daily_loss_passed = False
                     message = (
                         f"Total PnL {total_pnl:.2f} breaches daily loss limit "
                         f"-{abs(max_loss):.2f} (unrealized {unrealized:.2f}, "
                         f"loss_timer_remaining {remaining:.2f}s)"
                     )
                     violations.append(
-                        StrategyViolation(
-                            code="max_daily_loss",
-                            message=message,
-                        )
+                        StrategyViolation(code="max_daily_loss", message=message)
                     )
+                elif block_new_exposure:
+                    message = (
+                        "Daily loss breach active; order does not increase exposure"
+                    )
+                else:
+                    message = (
+                        f"Daily loss breach within grace period ({remaining:.2f}s remaining)"
+                    )
+            else:
+                message = (
+                    f"Total PnL {total_pnl:.2f} within daily loss limit {limit:.2f}"
+                )
+
+            evaluations.append(
+                StrategyRiskEvaluationResult(
+                    code="max_daily_loss",
+                    passed=daily_loss_passed,
+                    message=message,
+                    current_value=total_pnl,
+                    threshold=limit,
+                    details={
+                        "realized_pnl": realized,
+                        "unrealized_pnl": unrealized,
+                        "loss_timer_remaining": remaining if breach else None,
+                        "block_new_exposure": block_new_exposure,
+                        "breached": breach,
+                        "current_position_abs": current_abs,
+                        "projected_position_abs": projected_abs,
+                    },
+                )
+            )
+
         permitted = not violations
-        return StrategyRiskDecision(permitted=permitted, violations=tuple(violations))
+        return StrategyRiskDecision(
+            permitted=permitted,
+            violations=tuple(violations),
+            evaluations=tuple(evaluations),
+            config_snapshot=config_snapshot,
+        )
 
     async def record_execution(
         self,
