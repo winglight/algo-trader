@@ -150,6 +150,9 @@ class PositionSnapshot:
     price_scale_source: str
     market_price: float | None = None
     mark_price: float | None = None
+    unrealized_pnl: float | None = None
+    loss_started_at: datetime | None = None
+    loss_duration: float = 0.0
 
     @classmethod
     def from_ib(
@@ -188,6 +191,11 @@ class PositionSnapshot:
             "marketPrice": self.market_price,
             "mark_price": self.mark_price,
             "markPrice": self.mark_price,
+            "unrealized_pnl": self.unrealized_pnl,
+            "loss_started_at": self.loss_started_at.isoformat()
+            if self.loss_started_at
+            else None,
+            "loss_duration": self.loss_duration,
         }
 
 
@@ -221,6 +229,13 @@ class _AccountCache:
     ) -> tuple[AccountSnapshot | None, tuple[PositionSnapshot, ...]]:
         async with self._lock:
             return self._account, self._positions
+
+
+@dataclass(slots=True)
+class _PositionLossState:
+    """Track the duration of continuous unrealized losses for a position."""
+
+    negative_since: datetime | None = None
 
 
 class _SubscriptionScheduler:
@@ -331,6 +346,9 @@ class AccountDataService:
         self._latest_pnl: dict[str, float] = {}
         self._latest_prices: dict[str, float] = {}
         self._positions_by_symbol: dict[str, tuple[PositionSnapshot, ...]] = {}
+        self._loss_tracker: dict[
+            tuple[str, int | None, str | None, str | None], _PositionLossState
+        ] = {}
         self._price_state_lock = asyncio.Lock()
         self._price_listener_lock = asyncio.Lock()
         self._price_listener_tasks: dict[str, asyncio.Task[None]] = {}
@@ -361,6 +379,78 @@ class AccountDataService:
             return None
         text = str(symbol).strip()
         return text or None
+
+    def _position_loss_key(
+        self, snapshot: PositionSnapshot
+    ) -> tuple[str, int | None, str | None, str | None] | None:
+        symbol_key = self._normalise_symbol(snapshot.symbol)
+        if snapshot.contract_id is None and symbol_key is None:
+            return None
+        return (
+            snapshot.account,
+            snapshot.contract_id,
+            symbol_key,
+            snapshot.sec_type,
+        )
+
+    def _update_position_metrics(
+        self, snapshot: PositionSnapshot, *, timestamp: datetime | None = None
+    ) -> None:
+        key = self._position_loss_key(snapshot)
+        state = self._loss_tracker.get(key) if key is not None else None
+        now = timestamp or _now()
+        position = float(snapshot.position)
+        price = (
+            snapshot.mark_price
+            if snapshot.mark_price is not None
+            else snapshot.market_price
+        )
+
+        if abs(position) < 1e-9:
+            snapshot.unrealized_pnl = 0.0
+            snapshot.loss_duration = 0.0
+            snapshot.loss_started_at = None
+            if state is not None:
+                state.negative_since = None
+            return
+
+        if price is None:
+            snapshot.unrealized_pnl = None
+            negative_since = state.negative_since if state is not None else None
+            snapshot.loss_started_at = negative_since
+            if negative_since is not None:
+                snapshot.loss_duration = max(
+                    (now - negative_since).total_seconds(),
+                    0.0,
+                )
+            else:
+                snapshot.loss_duration = 0.0
+            return
+
+        pnl = (price - snapshot.avg_cost) * position
+        snapshot.unrealized_pnl = pnl
+        if key is not None:
+            state = self._loss_tracker.setdefault(
+                key, state or _PositionLossState()
+            )
+
+        if pnl < 0:
+            if state is not None and state.negative_since is None:
+                state.negative_since = now
+            negative_since = state.negative_since if state is not None else now
+            snapshot.loss_started_at = negative_since
+            if negative_since is not None:
+                snapshot.loss_duration = max(
+                    (now - negative_since).total_seconds(),
+                    0.0,
+                )
+            else:
+                snapshot.loss_duration = 0.0
+        else:
+            snapshot.loss_started_at = None
+            snapshot.loss_duration = 0.0
+            if state is not None:
+                state.negative_since = None
 
     def _update_refresh_warning(self, warning: str | None) -> None:
         self._last_refresh_warning = warning
@@ -536,15 +626,16 @@ class AccountDataService:
             )
             for item in positions
         ]
+        update_timestamp = _now()
         async with self._price_state_lock:
             for snapshot in position_list:
                 symbol_key = self._normalise_symbol(snapshot.symbol)
-                if symbol_key is None:
-                    continue
-                price = self._latest_prices.get(symbol_key)
-                if price is not None:
-                    snapshot.market_price = price
-                    snapshot.mark_price = price
+                if symbol_key is not None:
+                    price = self._latest_prices.get(symbol_key)
+                    if price is not None:
+                        snapshot.market_price = price
+                        snapshot.mark_price = price
+                self._update_position_metrics(snapshot, timestamp=update_timestamp)
         position_snapshots = tuple(position_list)
         await self._cache.update(account_snapshot, position_snapshots)
         await self._sync_price_state(position_snapshots)
@@ -693,16 +784,26 @@ class AccountDataService:
         self, positions: Sequence[PositionSnapshot]
     ) -> None:
         symbol_map: dict[str, list[PositionSnapshot]] = {}
+        active_keys: set[tuple[str, int | None, str | None, str | None]] = set()
         for snapshot in positions:
             symbol_key = self._normalise_symbol(snapshot.symbol)
             if symbol_key is None:
                 continue
             symbol_map.setdefault(symbol_key, []).append(snapshot)
+            key = self._position_loss_key(snapshot)
+            if key is not None:
+                active_keys.add(key)
         snapshot_map = {
             symbol: tuple(entries) for symbol, entries in symbol_map.items()
         }
         async with self._price_state_lock:
             self._positions_by_symbol = snapshot_map
+            if active_keys:
+                for key in list(self._loss_tracker.keys()):
+                    if key not in active_keys:
+                        self._loss_tracker.pop(key, None)
+            else:
+                self._loss_tracker.clear()
         if self._pubsub is None:
             return
         await self._ensure_price_listeners(set(snapshot_map.keys()))
@@ -818,6 +919,7 @@ class AccountDataService:
             for snapshot in snapshots:
                 snapshot.market_price = price
                 snapshot.mark_price = price
+                self._update_position_metrics(snapshot)
 
     def _extract_tick_price(
         self,
