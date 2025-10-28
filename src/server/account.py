@@ -74,6 +74,18 @@ class AccountPosition(BaseModel):
         None,
         description="Latest normalised mark price for the position",
     )
+    unrealized_pnl: float | None = Field(
+        None,
+        description="Latest computed unrealized PnL for the position",
+    )
+    loss_started_at: datetime | None = Field(
+        None,
+        description="Timestamp when unrealized PnL most recently turned negative",
+    )
+    loss_duration: float | None = Field(
+        None,
+        description="Continuous duration in seconds that unrealized PnL has been negative",
+    )
 
 
 class AccountPositionsResponse(BaseModel):
