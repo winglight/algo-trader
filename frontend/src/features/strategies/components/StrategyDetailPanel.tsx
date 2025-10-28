@@ -2007,7 +2007,7 @@ function StrategyDetailPanel({
     setSelectedPeriod('day');
     setActiveTab('summary');
     setCandlesInterval('5m');
-    pendingOrdersPageRef.current = null;
+    pendingOrdersPageRef.current = 1;
     setOrdersPage(1);
     setLoadedRisk(false);
     setLoadedSections({});
@@ -2019,7 +2019,7 @@ function StrategyDetailPanel({
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
-    pendingOrdersPageRef.current = null;
+    pendingOrdersPageRef.current = 1;
     setOrdersPage(1);
   }, [selectedPeriod]);
 
@@ -2130,6 +2130,17 @@ function StrategyDetailPanel({
     }
     if (performancePage === ordersPage && !ordersSectionError) {
       return;
+    }
+    if (
+      performancePage != null &&
+      performancePage !== ordersPage &&
+      !ordersSectionError &&
+      pendingOrdersPageRef.current === null
+    ) {
+      return;
+    }
+    if (pendingOrdersPageRef.current !== ordersPage) {
+      pendingOrdersPageRef.current = ordersPage;
     }
     void requestPerformanceSection('orders', { page: ordersPage, pageSize: ORDERS_PAGE_SIZE });
   }, [
