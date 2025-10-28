@@ -1021,38 +1021,103 @@ class StrategyServiceResources:
         default_factory=dict, init=False, repr=False
     )
 
-    def _create_position_provider(self) -> Callable[[str, str], float] | None:
-        """Create a position provider function that can fetch positions for strategies."""
+    def _create_position_provider(self) -> Callable[..., float | Awaitable[float]] | None:
+        """Create a position provider capable of returning cached or remote positions."""
         if self.account_client is None:
             return None
-        
-        async def get_position(strategy_key: str, symbol: str) -> float:
-            """Get current position for a strategy and symbol."""
+
+        cache = self._position_cache
+        client = self.account_client
+
+        def _normalize_symbol_key(symbol_raw: Any) -> str | None:
+            if symbol_raw is None:
+                return None
+            if isinstance(symbol_raw, str):
+                normalized = _normalise_symbol(symbol_raw)
+                if normalized is not None:
+                    return normalized
+                text = symbol_raw.strip()
+                return text or None
+            text = str(symbol_raw).strip()
+            if not text:
+                return None
+            normalized = _normalise_symbol(text)
+            return normalized or text
+
+        def _lookup_keys(strategy_key: str | None, symbol_key: str) -> list[str]:
+            keys = [symbol_key]
+            if strategy_key:
+                keys.insert(0, f"{strategy_key}:{symbol_key}")
+            return keys
+
+        async def _fetch_and_cache(strategy_key: str | None, symbol_key: str) -> float:
+            value = 0.0
             try:
-                # Try to get from cache first
-                cache_key = f"{strategy_key}:{symbol}"
-                if cache_key in self._position_cache:
-                    return self._position_cache[cache_key]
-                
-                # Fetch from account service
-                positions_data = await self.account_client.fetch_positions()
-                if positions_data and "positions" in positions_data:
-                    for position in positions_data["positions"]:
-                        if position.get("symbol") == symbol:
-                            pos_value = float(position.get("position", 0))
-                            self._position_cache[cache_key] = pos_value
-                            return pos_value
-                
-                # Default to 0 if not found
-                self._position_cache[cache_key] = 0.0
-                return 0.0
-            except Exception as exc:
+                response = await client.fetch_positions()
+            except Exception as exc:  # pragma: no cover - network/cache failure path
                 LOGGER.warning(
-                    "Failed to fetch position for %s:%s: %s", 
-                    strategy_key, symbol, exc
+                    "Failed to fetch position snapshot for %s:%s: %s",
+                    strategy_key,
+                    symbol_key,
+                    exc,
                 )
-                return 0.0
-        
+            else:
+                for entry in response.positions:
+                    symbol_value = getattr(entry, "symbol", None)
+                    position_value = getattr(entry, "position", None)
+                    payload: Mapping[str, Any] | None = None
+                    if symbol_value is None or position_value is None:
+                        payload = entry.model_dump()
+                        symbol_value = symbol_value or payload.get("symbol")
+                        if position_value is None:
+                            position_value = payload.get("position")
+                    normalized_symbol = _normalize_symbol_key(symbol_value)
+                    if normalized_symbol is None:
+                        continue
+                    try:
+                        numeric_position = float(position_value) if position_value is not None else 0.0
+                    except (TypeError, ValueError):
+                        continue
+                    cache[normalized_symbol] = numeric_position
+                if symbol_key not in cache:
+                    cache[symbol_key] = 0.0
+            value = cache.get(symbol_key, 0.0)
+            for key in _lookup_keys(strategy_key, symbol_key):
+                cache[key] = value
+            return value
+
+        def get_position(*args: Any) -> float | Awaitable[float]:
+            if not args:
+                raise TypeError("symbol argument is required")
+            if len(args) == 1:
+                strategy_key_raw: Any | None = None
+                symbol_raw = args[0]
+            elif len(args) == 2:
+                strategy_key_raw, symbol_raw = args
+            else:
+                raise TypeError(
+                    "position provider accepts either (symbol,) or (strategy_key, symbol)"
+                )
+
+            symbol_key = _normalize_symbol_key(symbol_raw)
+            if symbol_key is None:
+                raise TypeError("symbol must be a non-empty string")
+
+            strategy_key = None
+            if strategy_key_raw not in (None, ""):
+                strategy_key = str(strategy_key_raw).strip() or None
+
+            lookup_keys = _lookup_keys(strategy_key, symbol_key)
+            for key in lookup_keys:
+                if key in cache:
+                    cached_value = cache[key]
+                    for alias in lookup_keys:
+                        if alias not in cache:
+                            cache[alias] = cached_value
+                    return cached_value
+
+            return _fetch_and_cache(strategy_key, symbol_key)
+
         return get_position
 
     def _create_position_subscriber(self) -> Any | None:

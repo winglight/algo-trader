@@ -22,7 +22,15 @@ from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
 LOGGER = logging.getLogger(__name__)
 
-__all__ = ["WebSocketHub", "forward_redis_events"]
+MARKET_DATA_BACKFILL_TOPIC_PREFIX = "market_data.backfill"
+
+_DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
+
+__all__ = [
+    "WebSocketHub",
+    "forward_redis_events",
+    "MARKET_DATA_BACKFILL_TOPIC_PREFIX",
+]
 
 
 class WebSocketHub:
@@ -33,18 +41,26 @@ class WebSocketHub:
         self._metadata: MutableMapping[str, dict[str, Any]] = {}
         self._subscriptions: MutableMapping[str, set[str]] = defaultdict(set)
         self._lock = asyncio.Lock()
-        allowed_exact, allowed_bases = self._normalize_allowed_topics(allowed_topics)
+        allowed_exact, allowed_bases, allowed_prefixes = self._normalize_allowed_topics(
+            allowed_topics
+        )
         self._allowed_topics = allowed_exact
         self._allowed_topic_bases = allowed_bases
+        self._allowed_topic_prefixes = allowed_prefixes
 
     @staticmethod
     def _normalize_allowed_topics(
         topics: Iterable[str] | None,
-    ) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    ) -> tuple[
+        frozenset[str] | None,
+        frozenset[str] | None,
+        frozenset[str] | None,
+    ]:
         if topics is None:
-            return None, None
+            return None, None, None
         normalized: set[str] = set()
         base_topics: set[str] = set()
+        dynamic_prefixes: set[str] = set()
         for topic in topics:
             if not isinstance(topic, str):
                 continue
@@ -59,14 +75,21 @@ class WebSocketHub:
                 and parsed.base in MARKET_SYMBOL_TOPICS
             ):
                 base_topics.add(parsed.base)
-        return frozenset(normalized), (frozenset(base_topics) if base_topics else None)
+            if _is_dynamic_topic_prefix(candidate):
+                dynamic_prefixes.add(candidate)
+        return (
+            frozenset(normalized),
+            frozenset(base_topics) if base_topics else None,
+            frozenset(dynamic_prefixes) if dynamic_prefixes else None,
+        )
 
     def set_allowed_topics(self, topics: Iterable[str] | None) -> None:
         """Update the collection of topics clients are allowed to subscribe to."""
 
-        allowed_exact, allowed_bases = self._normalize_allowed_topics(topics)
+        allowed_exact, allowed_bases, allowed_prefixes = self._normalize_allowed_topics(topics)
         self._allowed_topics = allowed_exact
         self._allowed_topic_bases = allowed_bases
+        self._allowed_topic_prefixes = allowed_prefixes
 
     def _filter_topics(self, topics: Any) -> tuple[list[str], list[str]]:
         normalized = _normalize_topics(topics)
@@ -74,6 +97,7 @@ class WebSocketHub:
             return [], []
         allowed = self._allowed_topics
         allowed_bases = self._allowed_topic_bases
+        allowed_prefixes = self._allowed_topic_prefixes
         if allowed is None:
             return normalized, []
         valid: list[str] = []
@@ -87,6 +111,9 @@ class WebSocketHub:
                 if parsed is not None and parsed.base in allowed_bases:
                     valid.append(topic)
                     continue
+            if allowed_prefixes and _matches_dynamic_prefix(topic, allowed_prefixes):
+                valid.append(topic)
+                continue
             rejected.append(topic)
         return valid, rejected
 
@@ -316,6 +343,20 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [_json_safe(item) for item in value]
     return str(value)
+
+
+def _is_dynamic_topic_prefix(candidate: str) -> bool:
+    for base in _DYNAMIC_TOPIC_BASE_PREFIXES:
+        if candidate == base or candidate.endswith(f".{base}"):
+            return True
+    return False
+
+
+def _matches_dynamic_prefix(topic: str, prefixes: Iterable[str]) -> bool:
+    for prefix in prefixes:
+        if topic == prefix or topic.startswith(f"{prefix}."):
+            return True
+    return False
 
 
 def _normalize_topics(topics: Any) -> list[str]:
