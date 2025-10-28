@@ -6,6 +6,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
+import inspect
 import logging
 from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence
 
@@ -252,7 +253,7 @@ class AsyncOrdersClient:
 
 
 RiskEvaluator = Callable[[str, OrderSubmissionRequest], Awaitable[RiskDecision]]
-PositionProvider = Callable[..., float]
+PositionProvider = Callable[..., float | Awaitable[float]]
 StrategyMetadataProvider = Callable[[BaseStrategy], Mapping[str, Any]]
 
 
@@ -442,8 +443,14 @@ class StrategyOrderExecutor:
 
         provider = self._position_provider
         if provider is not None:
+            async def _resolve_position(*call_args: Any) -> float:
+                result = provider(*call_args)
+                if inspect.isawaitable(result):
+                    result = await result
+                return float(result)
+
             try:
-                current_position = float(provider(strategy_key, submission.symbol))
+                current_position = await _resolve_position(strategy_key, submission.symbol)
             except TypeError:
                 fallback_args = []
                 if strategy_name is not None and strategy_name != strategy_key:
@@ -451,7 +458,7 @@ class StrategyOrderExecutor:
                 fallback_args.append((submission.symbol,))
                 for args in fallback_args:
                     try:
-                        current_position = float(provider(*args))  # type: ignore[arg-type]
+                        current_position = await _resolve_position(*args)
                         break
                     except Exception:  # pragma: no cover - defensive logging only
                         LOGGER.exception(
