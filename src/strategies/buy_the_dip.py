@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 from .candle import CandleSubscriptionStrategy
@@ -58,8 +57,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     cvd_z_entry: float = 0.5
     stop_loss_ticks: float = 10.0
     take_profit_ticks: float = 16.0
-
-    _last_signal_time: float = field(default=0.0, init=False, repr=False)
     _last_order_payload: Optional[Dict[str, Any]] = field(
         default=None, init=False, repr=False
     )
@@ -110,6 +107,21 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "max": 1800.0,
                 "label": "Signal Cooldown (s)",
                 "step": 5.0,
+            },
+            "signal_frequency_seconds": {
+                "type": "float",
+                "default": getattr(self, "signal_frequency_seconds", 0.0),
+                "min": 0.0,
+                "max": 3600.0,
+                "label": "Execution Frequency (s)",
+                "step": 5.0,
+            },
+            "max_loss_streak": {
+                "type": "int",
+                "default": getattr(self, "max_loss_streak", 3),
+                "min": 1,
+                "max": 10,
+                "label": "Breaker Loss Streak",
             },
             "rsi_period": {
                 "type": "int",
@@ -236,9 +248,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         cvd_series = self._compute_cvd(opens, closes, volumes)
         z_cvd = self._rolling_zscore(cvd_series, self.cvd_window)
         ma_gap = (closes[-1] - fast) / fast
-        now = self._now()
-        if self.cooldown_seconds > 0 and (now - self._last_signal_time) < self.cooldown_seconds:
-            return
         conditions = [
             ma_gap <= -self.dip_threshold,
             rsi_value <= self.rsi_oversold,
@@ -329,7 +338,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
 
-        self._last_signal_time = self._now()
         self._last_order_payload = order_payload
         log_extra = {
             "event": "strategy.order.signal",
@@ -453,7 +461,3 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if std_dev == 0:
             return 0.0
         return (series[-1] - mean) / std_dev
-
-    # ------------------------------------------------------------------
-    def _now(self) -> float:
-        return time.time()
