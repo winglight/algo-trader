@@ -4,6 +4,8 @@ from datetime import date
 
 import pytest
 
+from ib_async import Future
+
 from src.ib.contract_builder import (
     ContractParams,
     IBContractFactory,
