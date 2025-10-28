@@ -2155,12 +2155,15 @@ class MarketDataService:
 
         sec_type = inferred_sec_type
 
-        con_id = metadata_value("con_id", "conId")
-        if con_id:
+        con_id_raw = metadata_value("con_id", "conId")
+        if isinstance(con_id_raw, str):
+            con_id_raw = con_id_raw.strip() or None
+        con_id_value: int | str | None = None
+        if con_id_raw is not None:
             try:
-                return Contract(conId=int(con_id))
+                con_id_value = int(con_id_raw) if isinstance(con_id_raw, int) else int(str(con_id_raw))
             except (TypeError, ValueError):
-                return Contract(conId=con_id)
+                con_id_value = str(con_id_raw)
 
         exchange_value = (
             config.exchange
@@ -2258,6 +2261,35 @@ class MarketDataService:
         config.exchange = builder_exchange or None
         config.currency = currency or None
         config.local_symbol = local_symbol or None
+
+        if con_id_value is not None:
+            contract = Contract()
+            contract.conId = con_id_value
+            if symbol:
+                contract.symbol = symbol
+            if sec_type:
+                contract.secType = sec_type
+            if builder_exchange:
+                contract.exchange = builder_exchange
+            if currency:
+                contract.currency = currency
+            if local_symbol:
+                contract.localSymbol = local_symbol
+            if primary_exchange:
+                contract.primaryExchange = primary_exchange
+            if expiry:
+                contract.lastTradeDateOrContractMonth = expiry
+            if multiplier:
+                contract.multiplier = multiplier
+            if trading_class:
+                contract.tradingClass = trading_class
+            if include_expired is not None:
+                contract.includeExpired = include_expired  # type: ignore[attr-defined]
+            if sec_id_type:
+                contract.secIdType = sec_id_type  # type: ignore[attr-defined]
+            if sec_id:
+                contract.secId = sec_id  # type: ignore[attr-defined]
+            return contract
 
         builder_kwargs: dict[str, Any] = {}
         if currency:
