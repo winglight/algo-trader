@@ -59,6 +59,30 @@ assert(
   'normalizeTimestampToUtc should trim fractional seconds beyond milliseconds'
 );
 
+const normalizedFromSlashedDate = normalizeTimestampToUtc('2025/09/20 06:32:06');
+assert(
+  normalizedFromSlashedDate === '2025-09-20T06:32:06.000Z',
+  'normalizeTimestampToUtc should sanitize common slash-delimited inputs'
+);
+
+if (!normalizedFromSlashedDate) {
+  throw new Error('Expected slash-delimited timestamp to normalize to UTC');
+}
+
+const DISPLAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  ...OPTIONS,
+  second: '2-digit'
+};
+
+const localDisplayExpected = buildFormatter(DISPLAY_OPTIONS, LOCALE).format(
+  new Date(normalizedFromSlashedDate)
+);
+const localDisplayActual = formatWithTimezone(normalizedFromSlashedDate, DISPLAY_OPTIONS, LOCALE);
+assert(
+  localDisplayActual === localDisplayExpected,
+  'formatWithTimezone should render sanitized timestamps in the local timezone'
+);
+
 const originalDateTimeFormat = Intl.DateTimeFormat;
 try {
   Intl.DateTimeFormat = (() => {
