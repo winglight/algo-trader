@@ -64,6 +64,8 @@ class StubModelOpsClient:
         registry_payload: Any,
         *,
         synthetic_enabled: bool = False,
+        fusion_defaults_payload: Any | None = None,
+        resource_templates_payload: Any | None = None,
     ) -> None:
         self.jobs_payload = jobs_payload
         self.registry_payload = registry_payload
@@ -72,6 +74,14 @@ class StubModelOpsClient:
         self.synthetic_enabled = synthetic_enabled
         self.toggle_calls: list[bool] = []
         self.synthetic_status_calls = 0
+        self.fusion_defaults_payload = (
+            fusion_defaults_payload if fusion_defaults_payload is not None else {}
+        )
+        self.fusion_defaults_calls = 0
+        self.resource_templates_payload = (
+            resource_templates_payload if resource_templates_payload is not None else {}
+        )
+        self.resource_templates_calls = 0
 
     async def list_jobs(self) -> Any:
         self.jobs_calls += 1
@@ -89,6 +99,14 @@ class StubModelOpsClient:
         self.synthetic_enabled = bool(enabled)
         self.toggle_calls.append(self.synthetic_enabled)
         return self.synthetic_enabled
+
+    async def get_fusion_defaults(self) -> Any:
+        self.fusion_defaults_calls += 1
+        return self.fusion_defaults_payload
+
+    async def list_resource_templates(self) -> Any:
+        self.resource_templates_calls += 1
+        return self.resource_templates_payload
 
     async def aclose(self) -> None:  # pragma: no cover - simple stub cleanup
         return None
@@ -130,6 +148,69 @@ def test_get_registry_proxy(
     assert compat_response.status_code == 200
     assert compat_response.json() == registry_payload
     assert stub.registry_calls == 2
+
+
+def test_get_fusion_defaults_proxy(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    payload = {
+        "defaults": {
+            "horizon": "24h",
+            "lookback": "7d",
+            "fusionStrategy": "late",
+            "window": "1h",
+        },
+        "synthetic": {"maxRows": 1000, "noiseLevel": 0.1, "seasonalResample": None},
+    }
+    stub = StubModelOpsClient(
+        jobs_payload={},
+        registry_payload={},
+        fusion_defaults_payload=payload,
+    )
+    client.app.state.ai_model_ops_client = stub
+
+    response = client.get("/ai-model-ops/fusion/defaults")
+    assert response.status_code == 200
+    assert response.json() == payload
+    assert stub.fusion_defaults_calls == 1
+
+    compat_response = client.get("/api/ai-model-ops/fusion/defaults")
+    assert compat_response.status_code == 200
+    assert compat_response.json() == payload
+    assert stub.fusion_defaults_calls == 2
+
+
+def test_list_resource_templates_proxy(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    payload = {
+        "templates": [
+            {
+                "id": "small",
+                "name": "Small",
+                "description": "Test",
+                "resources": {"cpu": 2, "memoryGb": 8, "gpu": 0},
+            }
+        ]
+    }
+    stub = StubModelOpsClient(
+        jobs_payload={},
+        registry_payload={},
+        resource_templates_payload=payload,
+    )
+    client.app.state.ai_model_ops_client = stub
+
+    response = client.get("/ai-model-ops/resources/templates")
+    assert response.status_code == 200
+    assert response.json() == payload
+    assert stub.resource_templates_calls == 1
+
+    compat_response = client.get("/api/ai-model-ops/resources/templates")
+    assert compat_response.status_code == 200
+    assert compat_response.json() == payload
+    assert stub.resource_templates_calls == 2
 
 
 def test_job_event_history_pagination(

@@ -24,6 +24,8 @@ from ..ai_model_ops import (
     ModelOpsServiceUnavailable,
     ModelVersionListResponse,
     ModelRegistryResponse,
+    FusionDefaultsResponse,
+    ResourceTemplateListResponse,
     FusionProviderRegistrationRequest,
     FusionProviderRegistrationResponse,
     FusionProviderListResponse,
@@ -594,6 +596,62 @@ async def get_registry_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
     return await get_registry(request, user)
+
+
+@router.get(
+    "/fusion/defaults",
+    response_model=FusionDefaultsResponse,
+    summary="Fetch fusion defaults",
+)
+async def get_fusion_defaults(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> FusionDefaultsResponse:
+    client = _get_client(request)
+    try:
+        return await client.get_fusion_defaults()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get("/fusion/defaults", include_in_schema=False)
+async def get_fusion_defaults_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> FusionDefaultsResponse:
+    return await get_fusion_defaults(request, user)
+
+
+@router.get(
+    "/resources/templates",
+    response_model=ResourceTemplateListResponse,
+    summary="List available resource templates",
+)
+async def list_resource_templates(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ResourceTemplateListResponse:
+    client = _get_client(request)
+    try:
+        return await client.list_resource_templates()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get("/resources/templates", include_in_schema=False)
+async def list_resource_templates_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ResourceTemplateListResponse:
+    return await list_resource_templates(request, user)
 
 
 @router.get(
