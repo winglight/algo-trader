@@ -397,13 +397,11 @@ def create_app(
             or "market.ticker"
         )
 
-        if resolved_channel_prefix:
-            if resolved_ticker_channel.startswith(resolved_channel_prefix):
-                ticker_channel_name = resolved_ticker_channel
-            else:
-                ticker_channel_name = f"{resolved_channel_prefix}{resolved_ticker_channel}"
-        else:
-            ticker_channel_name = resolved_ticker_channel
+        channel_prefix_value = (resolved_channel_prefix or "").strip()
+        ticker_channel_base = resolved_ticker_channel
+        if channel_prefix_value and resolved_ticker_channel.startswith(channel_prefix_value):
+            remainder = resolved_ticker_channel[len(channel_prefix_value) :]
+            ticker_channel_base = remainder or resolved_ticker_channel
 
         endpoint = market_data_config_resolver.endpoint
 
@@ -431,7 +429,8 @@ def create_app(
             market_data_helper,
             owner_id=settings.market_data_owner_id,
             throttles=throttles or None,
-            channels={"ticker": ticker_channel_name} if ticker_channel_name else None,
+            channels={"ticker": ticker_channel_base} if ticker_channel_base else None,
+            channel_prefix=channel_prefix_value or None,
         )
 
         if market_data_helper is not None:

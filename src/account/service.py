@@ -404,6 +404,7 @@ class AccountDataService:
         owner_id: str | None = None,
         throttles: Mapping[str, float | None] | None = None,
         channels: Mapping[str, str] | None = None,
+        channel_prefix: str | None = None,
     ) -> None:
         """Configure the bootstrapper used to ensure market data streams."""
 
@@ -433,7 +434,18 @@ class AccountDataService:
         self._market_data_channels = channel_map
         ticker_channel = channel_map.get("ticker")
         if ticker_channel:
-            self._ticker_channel_prefix = ticker_channel
+            prefix = (
+                channel_prefix.strip()
+                if isinstance(channel_prefix, str)
+                else None
+            )
+            if prefix:
+                if ticker_channel.startswith(prefix):
+                    self._ticker_channel_prefix = ticker_channel
+                else:
+                    self._ticker_channel_prefix = f"{prefix}{ticker_channel}"
+            else:
+                self._ticker_channel_prefix = ticker_channel
 
         if helper is None or self._market_data_owner_id is None:
             self._market_data_subscriptions.clear()
