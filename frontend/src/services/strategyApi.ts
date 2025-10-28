@@ -2203,6 +2203,25 @@ const sanitizeRiskContext = (
   }, {});
 };
 
+const stripRiskEvaluationSummaryPrefix = (value: string | null): string | null => {
+  if (!value) {
+    return value;
+  }
+
+  const trimmedStart = value.trimStart();
+  if (!trimmedStart.startsWith('Risk evaluation summary (')) {
+    return value;
+  }
+
+  const match = trimmedStart.match(/^Risk evaluation summary \([^)]*\)\s*-\s*(.*)$/);
+  if (!match) {
+    return trimmedStart.trim();
+  }
+
+  const cleaned = match[1]?.trim() ?? '';
+  return cleaned;
+};
+
 const mapStrategyRiskLogEntry = (
   payload?: StrategyRiskLogEntryPayload | null
 ): StrategyRiskLogEntry | null => {
@@ -2259,6 +2278,8 @@ const mapStrategyRiskLogEntry = (
   if (!summary) {
     summary = message ?? null;
   }
+
+  summary = stripRiskEvaluationSummaryPrefix(summary);
 
   const sanitizeOptions: {
     removeRootRiskChecks?: boolean;
