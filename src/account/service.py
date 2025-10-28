@@ -505,10 +505,12 @@ class AccountDataService:
                 snapshot.loss_duration = 0.0
             return
 
-        multiplier = resolve_index_future_point_value(snapshot.symbol)
-        if multiplier is None:
-            scale = float(snapshot.price_scale)
-            multiplier = (1.0 / scale) if scale > 0 else 1.0
+        multiplier = 1.0
+        if snapshot.sec_type and snapshot.sec_type.upper() in {"FUT", "FOP"}:
+            multiplier = resolve_index_future_point_value(snapshot.symbol)
+            if multiplier is None:
+                scale = float(snapshot.price_scale)
+                multiplier = (1.0 / scale) if scale > 0 else 1.0
 
         pnl = (price - snapshot.avg_cost) * position * multiplier
         snapshot.unrealized_pnl = pnl
