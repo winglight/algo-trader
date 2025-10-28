@@ -27,6 +27,12 @@ __all__ = [
     "FusionProviderRegistrationResponse",
     "FusionProviderSummary",
     "FusionProviderListResponse",
+    "FusionDefaultsSummary",
+    "SyntheticControlSettings",
+    "FusionDefaultsResponse",
+    "TemplateResources",
+    "ResourceTemplate",
+    "ResourceTemplateListResponse",
     "NewsActivationWebhookPayload",
     "AiModelOpsOverviewResponse",
     "ModelOpsServiceClient",
@@ -290,6 +296,69 @@ class FusionProviderListResponse(BaseModel):
     active_provider_id: str | None = Field(default=None, alias="active_provider_id")
 
 
+class FusionDefaultsSummary(BaseModel):
+    """Summary describing fusion defaults surfaced to the UI."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    horizon: str
+    lookback: str
+    fusion_strategy: str = Field(alias="fusionStrategy", serialization_alias="fusionStrategy")
+    window: str
+
+
+class SyntheticControlSettings(BaseModel):
+    """Synthetic dataset controls returned alongside fusion defaults."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    max_rows: int = Field(alias="maxRows", serialization_alias="maxRows")
+    noise_level: float = Field(alias="noiseLevel", serialization_alias="noiseLevel")
+    seasonal_resample: str | None = Field(
+        default=None,
+        alias="seasonalResample",
+        serialization_alias="seasonalResample",
+    )
+
+
+class FusionDefaultsResponse(BaseModel):
+    """Response payload describing fusion defaults and synthetic controls."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    defaults: FusionDefaultsSummary
+    synthetic: SyntheticControlSettings
+
+
+class TemplateResources(BaseModel):
+    """Resource allocation summary used by resource templates."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    cpu: int
+    memory_gb: int = Field(alias="memoryGb", serialization_alias="memoryGb")
+    gpu: int | None = None
+
+
+class ResourceTemplate(BaseModel):
+    """Descriptor representing a resource template entry."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    id: str
+    name: str
+    description: str | None = None
+    resources: TemplateResources
+
+
+class ResourceTemplateListResponse(BaseModel):
+    """Response payload returned when listing resource templates."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    templates: Sequence[ResourceTemplate] = Field(default_factory=tuple)
+
+
 class NewsActivationWebhookPayload(BaseModel):
     """Webhook payload used when syncing activations from external services."""
 
@@ -529,6 +598,16 @@ class ModelOpsServiceClient:
             "GET", "/ai-model-ops/fusion-providers"
         )
         return FusionProviderListResponse.model_validate(response)
+
+    async def get_fusion_defaults(self) -> FusionDefaultsResponse:
+        response = await self._request("GET", "/ai-model-ops/fusion/defaults")
+        return FusionDefaultsResponse.model_validate(response)
+
+    async def list_resource_templates(self) -> ResourceTemplateListResponse:
+        response = await self._request(
+            "GET", "/ai-model-ops/resources/templates"
+        )
+        return ResourceTemplateListResponse.model_validate(response)
 
     async def activate_fusion_provider(self, provider_id: str) -> None:
         await self._request(
