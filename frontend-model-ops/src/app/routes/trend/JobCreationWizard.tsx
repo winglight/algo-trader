@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { PanelCard, Heading, Text } from '@ui-kit';
 import clsx from 'clsx';
+import { Link } from 'react-router-dom';
 import { modelOpsClient } from '../../../services/api/client';
 import { useAppSelector } from '../../../store/hooks';
 import styles from './JobCreationWizard.module.css';
+import { RESOURCE_TEMPLATES_UPDATED_EVENT } from './templateEvents';
 
 type JobType = 'train' | 'optimize';
 
@@ -78,6 +80,7 @@ function JobCreationWizard() {
   const [datasetId, setDatasetId] = useState('');
   const [datasetSplits, setDatasetSplits] = useState<CachedDatasetSplit[]>([]);
   const [templates, setTemplates] = useState<ResourceTemplate[]>([]);
+  const [templateRefreshKey, setTemplateRefreshKey] = useState(0);
   const [defaults, setDefaults] = useState<FusionDefaults | null>(null);
   const [syntheticControls, setSyntheticControls] = useState<SyntheticControls | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
@@ -145,13 +148,9 @@ function JobCreationWizard() {
   useEffect(() => {
     async function loadDefaults() {
       try {
-        const [defaultsResponse, templateResponse] = await Promise.all([
-          modelOpsClient.get<DefaultsResponse>('fusion/defaults'),
-          modelOpsClient.get<TemplateResponse>('resources/templates')
-        ]);
+        const defaultsResponse = await modelOpsClient.get<DefaultsResponse>('fusion/defaults');
         setDefaults(defaultsResponse.defaults);
         setSyntheticControls(defaultsResponse.synthetic);
-        setTemplates(templateResponse.templates ?? []);
         if (defaultsResponse.synthetic) {
           setSyntheticRowLimit(defaultsResponse.synthetic.maxRows);
           setSyntheticNoise(defaultsResponse.synthetic.noiseLevel);
@@ -162,6 +161,31 @@ function JobCreationWizard() {
     }
 
     void loadDefaults();
+  }, []);
+
+  useEffect(() => {
+    async function loadTemplatesList() {
+      try {
+        const response = await modelOpsClient.get<TemplateResponse>('resources/templates');
+        setTemplates(response.templates ?? []);
+      } catch (error) {
+        console.warn('Unable to load resource templates', error);
+        setTemplates([]);
+      }
+    }
+
+    void loadTemplatesList();
+  }, [templateRefreshKey]);
+
+  useEffect(() => {
+    function handleTemplateUpdate() {
+      setTemplateRefreshKey((current) => current + 1);
+    }
+
+    window.addEventListener(RESOURCE_TEMPLATES_UPDATED_EVENT, handleTemplateUpdate);
+    return () => {
+      window.removeEventListener(RESOURCE_TEMPLATES_UPDATED_EVENT, handleTemplateUpdate);
+    };
   }, []);
 
   useEffect(() => {
@@ -363,7 +387,12 @@ function JobCreationWizard() {
             </div>
           )}
           <div>
-            <Heading as="h3" level="subsection">Resource template</Heading>
+            <div className={styles.templateSectionHeader}>
+              <Heading as="h3" level="subsection">Resource template</Heading>
+              <Link to="/trend/templates" className={styles.manageTemplatesLink}>
+                Manage templates
+              </Link>
+            </div>
             {templates.length > 0 ? (
               <div className={styles.templateList}>
                 {templates.map((template) => {
@@ -417,7 +446,13 @@ function JobCreationWizard() {
             ) : (
               <div className={styles.emptyState}>
                 <Heading as="h4" level="subsection">No resource templates yet</Heading>
-                <Text tone="muted">Create a resource template in the template manager to launch a job.</Text>
+                <Text tone="muted">
+                  Create a resource template in the{' '}
+                  <Link to="/trend/templates" className={styles.inlineLink}>
+                    template manager
+                  </Link>{' '}
+                  to launch a job.
+                </Text>
               </div>
             )}
           </div>
