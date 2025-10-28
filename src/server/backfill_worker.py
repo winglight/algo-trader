@@ -99,6 +99,16 @@ class MarketDataBackfillWorker:
                 client=self._client,
                 storage=storage,
             )
+        except RuntimeError as exc:
+            LOGGER.exception(
+                "Backfill worker encountered a runtime error while executing job %s",
+                job_id,
+            )
+            try:
+                await self._manager.fail_job(job_id, str(exc))
+            except BackfillJobNotFound:
+                LOGGER.warning("Backfill job %s disappeared before failure handling", job_id)
+            return
         except BackfillJobNotFound:
             LOGGER.warning("Backfill job %s disappeared before execution", job_id)
         except (MarketDataServiceUnavailable, MarketDataServiceError):
