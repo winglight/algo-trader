@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from collections.abc import Mapping, Sequence
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -36,11 +38,30 @@ class JSONFormatter(logging.Formatter):
             if key in {"args", "msg"}:
                 continue
             try:
-                json.dumps(value)
-                record_dict[key] = value
-            except TypeError:
+                sanitized = self._sanitize(value)
+                json.dumps(sanitized, ensure_ascii=False, allow_nan=False)
+                record_dict[key] = sanitized
+            except (TypeError, ValueError):
                 record_dict[key] = repr(value)
-        return json.dumps(record_dict, ensure_ascii=False)
+        sanitized_record = self._sanitize(record_dict)
+        try:
+            return json.dumps(sanitized_record, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            fallback = {key: repr(value) for key, value in record_dict.items()}
+            return json.dumps(fallback, ensure_ascii=False)
+
+    def _sanitize(self, value: Any) -> Any:
+        if isinstance(value, float):
+            if math.isfinite(value):
+                return value
+            return str(value)
+        if isinstance(value, Mapping):
+            return {str(key): self._sanitize(sub_value) for key, sub_value in value.items()}
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [self._sanitize(item) for item in value]
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            return [self._sanitize(item) for item in value]
+        return value
 
 
 def _coerce_level(level: Any) -> int:
