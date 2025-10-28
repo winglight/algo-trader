@@ -96,7 +96,7 @@ def test_blocks_add_on_orders_when_disabled() -> None:
 def test_enforces_daily_loss_limit() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id=303, max_daily_loss=100.0)
+        StrategyRiskConfig(strategy_id=303, max_unrealized_loss=100.0)
     )
 
     decision = manager.assess_order(
@@ -106,22 +106,22 @@ def test_enforces_daily_loss_limit() -> None:
 
     assert not decision.permitted
     violation = next(
-        violation for violation in decision.violations if violation.code == "max_daily_loss"
+        violation for violation in decision.violations if violation.code == "max_unrealized_loss"
     )
-    assert "Floating loss -120.00" in violation.message
+    assert "Unrealized loss -120.00" in violation.message
     assert "loss_timer_remaining 0.00s" in violation.message
-    evaluation = _get_evaluation(decision, "max_daily_loss")
+    evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert not evaluation.passed
     assert evaluation.current_value == pytest.approx(-120.0)
     assert evaluation.threshold == pytest.approx(-100.0)
     assert evaluation.details is not None
-    assert evaluation.details.get("floating_loss") == pytest.approx(-120.0)
+    assert evaluation.details.get("unrealized_loss") == pytest.approx(-120.0)
 
 
 def test_allows_position_reduction_after_loss_breach() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id=404, max_daily_loss=75.0)
+        StrategyRiskConfig(strategy_id=404, max_unrealized_loss=75.0)
     )
 
     decision = manager.assess_order(
@@ -136,8 +136,8 @@ def test_allows_position_reduction_after_loss_breach() -> None:
     )
 
     assert decision.permitted
-    assert all(violation.code != "max_daily_loss" for violation in decision.violations)
-    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert all(violation.code != "max_unrealized_loss" for violation in decision.violations)
+    evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert evaluation.passed
     assert "breach active" in evaluation.message
 
@@ -145,7 +145,7 @@ def test_allows_position_reduction_after_loss_breach() -> None:
 def test_blocks_additional_exposure_after_loss_breach() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id=505, max_daily_loss=60.0)
+        StrategyRiskConfig(strategy_id=505, max_unrealized_loss=60.0)
     )
 
     decision = manager.assess_order(
@@ -160,8 +160,8 @@ def test_blocks_additional_exposure_after_loss_breach() -> None:
     )
 
     assert not decision.permitted
-    assert any(violation.code == "max_daily_loss" for violation in decision.violations)
-    evaluation = _get_evaluation(decision, "max_daily_loss")
+    assert any(violation.code == "max_unrealized_loss" for violation in decision.violations)
+    evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert not evaluation.passed
     assert evaluation.details is not None
     assert evaluation.details.get("block_new_exposure") is True
@@ -170,7 +170,7 @@ def test_blocks_additional_exposure_after_loss_breach() -> None:
 def test_allows_additional_exposure_before_timeout_elapsed() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id=606, max_daily_loss=60.0, stop_timeout=5.0)
+        StrategyRiskConfig(strategy_id=606, max_unrealized_loss=60.0, stop_timeout=5.0)
     )
 
     state = manager._state.get(606)
@@ -189,7 +189,7 @@ def test_allows_additional_exposure_before_timeout_elapsed() -> None:
     )
 
     assert decision.permitted
-    evaluation = _get_evaluation(decision, "max_daily_loss")
+    evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert evaluation.passed
     assert "grace period" in evaluation.message
     assert evaluation.details is not None
@@ -199,7 +199,7 @@ def test_allows_additional_exposure_before_timeout_elapsed() -> None:
 def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id=707, max_daily_loss=60.0, stop_timeout=1.0)
+        StrategyRiskConfig(strategy_id=707, max_unrealized_loss=60.0, stop_timeout=1.0)
     )
 
     state = manager._state.get(707)
@@ -219,10 +219,10 @@ def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
 
     assert not decision.permitted
     violation = next(
-        violation for violation in decision.violations if violation.code == "max_daily_loss"
+        violation for violation in decision.violations if violation.code == "max_unrealized_loss"
     )
     assert "loss_timer_remaining 0.00s" in violation.message
-    evaluation = _get_evaluation(decision, "max_daily_loss")
+    evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert not evaluation.passed
     assert evaluation.details is not None
     assert evaluation.details.get("loss_timer_remaining") == pytest.approx(0.0, rel=1e-6)
@@ -232,7 +232,7 @@ def test_record_execution_uses_loss_duration_for_timeout(caplog: pytest.LogCaptu
     async def _run() -> None:
         manager = StrategyRiskManager()
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id=818, max_daily_loss=50.0, stop_timeout=1.5)
+            StrategyRiskConfig(strategy_id=818, max_unrealized_loss=50.0, stop_timeout=1.5)
         )
         caplog.set_level(logging.WARNING, logger="src.risk.strategy_manager")
 
@@ -275,7 +275,7 @@ def test_triggers_loss_stop_after_timeout() -> None:
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id=808, max_daily_loss=50.0, stop_timeout=0.05)
+            StrategyRiskConfig(strategy_id=808, max_unrealized_loss=50.0, stop_timeout=0.05)
         )
 
         await manager.record_execution(
@@ -283,7 +283,7 @@ def test_triggers_loss_stop_after_timeout() -> None:
             symbol="ES",
             net_position=1.0,
             realized_pnl=-30.0,
-            unrealized_pnl=-30.0,
+            unrealized_pnl=-55.0,
         )
 
         await asyncio.sleep(0.02)
@@ -301,7 +301,7 @@ def test_cancels_loss_stop_when_recovered() -> None:
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id=909, max_daily_loss=40.0, stop_timeout=0.05)
+            StrategyRiskConfig(strategy_id=909, max_unrealized_loss=40.0, stop_timeout=0.05)
         )
 
         await manager.record_execution(
@@ -335,7 +335,7 @@ def test_triggers_loss_stop_once_until_flat() -> None:
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id=707, max_daily_loss=50.0)
+            StrategyRiskConfig(strategy_id=707, max_unrealized_loss=50.0)
         )
 
         await manager.record_execution(
@@ -343,7 +343,7 @@ def test_triggers_loss_stop_once_until_flat() -> None:
             symbol="ES",
             net_position=2.0,
             realized_pnl=-30.0,
-            unrealized_pnl=-25.0,
+            unrealized_pnl=-60.0,
         )
         assert handler.calls == [(707, "ES", "loss_breach")]
 
@@ -352,7 +352,7 @@ def test_triggers_loss_stop_once_until_flat() -> None:
             symbol="ES",
             net_position=2.0,
             realized_pnl=-35.0,
-            unrealized_pnl=-30.0,
+            unrealized_pnl=-65.0,
         )
         assert handler.calls == [(707, "ES", "loss_breach")]
 
@@ -363,7 +363,7 @@ def test_triggers_loss_stop_once_until_flat() -> None:
             symbol="ES",
             net_position=-1.5,
             realized_pnl=-40.0,
-            unrealized_pnl=-20.0,
+            unrealized_pnl=-55.0,
         )
         assert handler.calls == [
             (707, "ES", "loss_breach"),
