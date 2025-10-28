@@ -601,6 +601,7 @@ class CachedDatasetSplit(BaseModel):
 
     id: str = Field(..., description="Dataset split identifier.")
     symbol: str = Field(..., description="Symbol associated with the dataset.")
+    interval: str = Field(..., description="Interval associated with the cached dataset.")
     lookback_window: str = Field(
         ..., serialization_alias="lookbackWindow", description="Lookback window summary."
     )
@@ -624,6 +625,27 @@ class CachedDatasetSplitResponse(BaseModel):
         default=None,
         serialization_alias="syntheticEnabled",
         description="Whether synthetic augmentation is enabled by default.",
+    )
+    defaults: Optional["DatasetDefaults"] = Field(
+        default=None,
+        description="Default dataset preparation settings derived from configuration.",
+    )
+
+
+class DatasetDefaults(BaseModel):
+    """Configuration defaults exposed alongside cached dataset splits."""
+
+    cache_path: str = Field(
+        ..., serialization_alias="cachePath", description="Base path for cached datasets."
+    )
+    default_symbol: str = Field(
+        ..., serialization_alias="defaultSymbol", description="Default trading symbol."
+    )
+    default_interval: str = Field(
+        ..., serialization_alias="defaultInterval", description="Default candle interval."
+    )
+    sequence_length: int = Field(
+        ..., serialization_alias="sequenceLength", description="Default lookback length."
     )
 
 

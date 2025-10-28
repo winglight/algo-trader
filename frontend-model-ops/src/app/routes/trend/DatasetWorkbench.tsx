@@ -7,6 +7,7 @@ import styles from './DatasetWorkbench.module.css';
 interface CachedSplit {
   id: string;
   symbol: string;
+  interval: string;
   lookbackWindow: string;
   createdAt: string;
   rows: number;
@@ -25,11 +26,19 @@ interface FeatureStatistic {
 interface CachedSplitResponse {
   splits: CachedSplit[];
   syntheticEnabled?: boolean;
+  defaults?: DatasetDefaults;
 }
 
 interface FeaturePreviewResponse {
   statistics: FeatureStatistic[];
   warnings?: string[];
+}
+
+interface DatasetDefaults {
+  cachePath: string;
+  defaultSymbol: string;
+  defaultInterval: string;
+  sequenceLength: number;
 }
 
 function formatDate(input: string) {
@@ -46,9 +55,10 @@ function DatasetWorkbench() {
   const [featurePreview, setFeaturePreview] = useState<FeatureStatistic[]>([]);
   const [featureWarnings, setFeatureWarnings] = useState<string[]>([]);
   const [syntheticEnabled, setSyntheticEnabled] = useState(false);
-  const [symbolInput, setSymbolInput] = useState('BTC-USDT');
-  const [intervalInput, setIntervalInput] = useState('1h');
-  const [lookbackInput, setLookbackInput] = useState('256');
+  const [defaults, setDefaults] = useState<DatasetDefaults | null>(null);
+  const [symbolInput, setSymbolInput] = useState('');
+  const [intervalInput, setIntervalInput] = useState('');
+  const [lookbackInput, setLookbackInput] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationMessage, setGenerationMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -61,6 +71,7 @@ function DatasetWorkbench() {
       if (typeof response.syntheticEnabled === 'boolean') {
         setSyntheticEnabled(response.syntheticEnabled);
       }
+      setDefaults(response.defaults ?? null);
       if (!selectedSplit && fetchedSplits.length > 0) {
         setSelectedSplit(fetchedSplits[0].id);
       } else if (selectedSplit && !fetchedSplits.some((split) => split.id === selectedSplit)) {
@@ -106,6 +117,18 @@ function DatasetWorkbench() {
     () => splits.find((split) => split.id === selectedSplit),
     [splits, selectedSplit]
   );
+
+  useEffect(() => {
+    if (selectedSplitMeta) {
+      setSymbolInput(selectedSplitMeta.symbol);
+      setIntervalInput(selectedSplitMeta.interval);
+      setLookbackInput(String(selectedSplitMeta.rows));
+    } else if (defaults) {
+      setSymbolInput(defaults.defaultSymbol);
+      setIntervalInput(defaults.defaultInterval);
+      setLookbackInput(String(defaults.sequenceLength));
+    }
+  }, [selectedSplitMeta, defaults]);
 
   async function handleSyntheticToggle(event: React.ChangeEvent<HTMLInputElement>) {
     const next = event.target.checked;
