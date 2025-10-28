@@ -190,12 +190,16 @@ function StrategiesPage() {
     setEditorOpen(true);
   };
 
-  const handleOpenEdit = () => {
-    if (!selectedStrategy) {
+  const handleOpenEdit = (strategyId?: string) => {
+    const strategyToEdit =
+      (strategyId ? strategies.find((strategy) => strategy.id === strategyId) ?? null : null) ??
+      selectedStrategy;
+
+    if (!strategyToEdit) {
       return;
     }
     dispatch(resetStrategySave());
-    setEditingStrategy(selectedStrategy);
+    setEditingStrategy(strategyToEdit);
     setEditorOpen(true);
   };
 
