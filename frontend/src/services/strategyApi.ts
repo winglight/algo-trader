@@ -2107,6 +2107,61 @@ const findRiskChecksInPayload = (
   };
 };
 
+const SKIPPED_RISK_CONTEXT_KEYS = new Set(['event', 'payload', 'extra']);
+
+const isMeaningfulRiskContextValue = (
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet()
+): boolean => {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  if (typeof value === 'string') {
+    return value.trim().length > 0;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.some((entry) => isMeaningfulRiskContextValue(entry, seen));
+  }
+  if (value instanceof Date) {
+    return !Number.isNaN(value.getTime());
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    if (seen.has(record)) {
+      return false;
+    }
+    seen.add(record);
+    return Object.values(record).some((entry) => isMeaningfulRiskContextValue(entry, seen));
+  }
+  return true;
+};
+
+const addRiskContextEntry = (
+  entries: Array<[string, unknown]>,
+  key: string,
+  value: unknown,
+  summary: string | null,
+  message: string | null
+) => {
+  if (SKIPPED_RISK_CONTEXT_KEYS.has(key)) {
+    return;
+  }
+  if (
+    typeof value === 'string' &&
+    (value === summary || value === message) &&
+    (key === 'summary' || key === 'message' || key === 'detail' || key === 'description')
+  ) {
+    return;
+  }
+  if (!isMeaningfulRiskContextValue(value)) {
+    return;
+  }
+  entries.push([key, value]);
+};
+
 const sanitizeRiskContext = (
   context: Record<string, unknown> | null,
   summary: string | null,
@@ -2119,29 +2174,33 @@ const sanitizeRiskContext = (
   if (!context) {
     return null;
   }
-  const sanitized: Record<string, unknown> = {};
+  const entries: Array<[string, unknown]> = [];
   for (const [key, value] of Object.entries(context)) {
     if (options.removeRootRiskChecks && (key === 'risk_checks' || key === 'riskChecks')) {
       continue;
     }
-    if (
-      typeof value === 'string' &&
-      (value === summary || value === message) &&
-      (key === 'summary' || key === 'message' || key === 'detail' || key === 'description')
-    ) {
-      continue;
-    }
     if (key === 'payload' && 'payloadReplacement' in options) {
       const replacement = options.payloadReplacement;
-      if (replacement === null || replacement === undefined) {
-        continue;
+      if (replacement && typeof replacement === 'object' && !Array.isArray(replacement)) {
+        for (const [childKey, childValue] of Object.entries(
+          replacement as Record<string, unknown>
+        )) {
+          addRiskContextEntry(entries, childKey, childValue, summary, message);
+        }
       }
-      sanitized[key] = replacement as unknown;
       continue;
     }
-    sanitized[key] = value;
+    addRiskContextEntry(entries, key, value, summary, message);
   }
-  return Object.keys(sanitized).length ? sanitized : null;
+
+  if (!entries.length) {
+    return null;
+  }
+
+  return entries.reduce<Record<string, unknown>>((acc, [key, value]) => {
+    acc[key] = value;
+    return acc;
+  }, {});
 };
 
 const mapStrategyRiskLogEntry = (
