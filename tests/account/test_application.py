@@ -460,7 +460,12 @@ async def test_account_endpoint_uses_cache(tmp_path, account_settings_factory) -
 
 @pytest.mark.anyio("asyncio")
 async def test_refresh_bootstraps_market_data_subscriptions(account_settings_factory) -> None:
-    settings = account_settings_factory({"ACCOUNT_PUBLISH_ON_STARTUP": False})
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_MARKET_DATA_CHANNEL_PREFIX": "prod.",
+        }
+    )
     account_id = "DU777777"
     ib_client = DummyIBClient(
         _build_summary(account_id),
@@ -478,14 +483,22 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
         helper,
         owner_id="account-service",
         throttles={"ticker": 0.25},
-        channels={"ticker": service._ticker_channel_prefix},
+        channels={"ticker": settings.market_data_ticker_channel or ""},
+        channel_prefix=settings.market_data_channel_prefix,
     )
+
+    assert service._ticker_channel_prefix == "prod.market.ticker"
+    assert service._ticker_channel_for_symbol("ES") == "prod.market.ticker-ES"
 
     await service.refresh()
 
     assert len(helper.ensure_calls) == 2
     ensured_symbols = {call["symbol"] for call in helper.ensure_calls}
     assert ensured_symbols == {"ES", "AAPL"}
+    assert all(
+        call["channels"].get("ticker") == "market.ticker"
+        for call in helper.ensure_calls
+    )
     es_call = next(call for call in helper.ensure_calls if call["symbol"] == "ES")
     aapl_call = next(call for call in helper.ensure_calls if call["symbol"] == "AAPL")
     assert es_call["metadata"]["symbol"] == "ES"
@@ -514,6 +527,10 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
     await service.refresh()
     released_symbols = {call["symbol"] for call in helper.release_calls}
     assert released_symbols == {"ES", "AAPL"}
+    assert all(
+        call["channels"].get("ticker") == "market.ticker"
+        for call in helper.release_calls
+    )
 
     await service.shutdown()
 
