@@ -68,13 +68,15 @@ _INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
 _INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_SYMBOLS, key=len, reverse=True))
 
 _FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
-    "GLOBEX": ("GLOBEX", "CME"),
-    "CME": ("CME", "GLOBEX"),
+    "GLOBEX": ("GLOBEX", "CME", "CFE"),
+    "CME": ("CME", "GLOBEX", "CFE"),
     "ECBOT": ("ECBOT", "CBOT"),
     "CBOT": ("CBOT", "ECBOT"),
     "NYBOT": ("NYBOT", "CME", "ICEUS", "ICE"),
     "ICEUS": ("ICEUS", "CME", "NYBOT"),
     "ICE": ("ICE", "CME", "NYBOT"),
+    "SMART": ("SMART", "CFE"),
+    "CFE": ("CFE",),
 }
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
