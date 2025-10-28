@@ -42,6 +42,26 @@ class RecordingCandleStrategy(CandleSubscriptionStrategy):
         self.observed.append(dict(candle))
 
 
+class GuardedCandleStrategy(CandleSubscriptionStrategy):
+    def __post_init__(self) -> None:  # noqa: D401 - reuse parent docs
+        super().__post_init__()
+        self.cooldown_seconds = 10.0
+        self.signal_frequency_seconds = 30.0
+        self.max_loss_streak = 2
+        self._test_monotonic = 0.0
+        self._test_wall = 0.0
+
+    def _monotonic_now(self) -> float:
+        return self._test_monotonic
+
+    def _wall_clock_now(self) -> float:
+        return self._test_wall
+
+    def advance(self, *, monotonic: float = 0.0, wall: float = 0.0) -> None:
+        self._test_monotonic += monotonic
+        self._test_wall += wall
+
+
 def _phase(snapshot: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     return next(phase for phase in snapshot["phases"] if phase["name"] == name)
 
@@ -51,6 +71,49 @@ def _assert_candle_label(snapshot: Mapping[str, Any]) -> None:
     assert snapshot["summary"]["data_label_display"] == "Candle"
     assert snapshot["data_push"]["data_label"] == "Candle"
     assert snapshot["data_push"]["data_label_display"] == "Candle"
+
+
+def _parameter(names: Sequence[Mapping[str, Any]], target: str) -> Mapping[str, Any] | None:
+    for entry in names:
+        if entry.get("name") == target:
+            return entry
+    return None
+
+
+def test_queue_order_guards_and_breaker_behaviour() -> None:
+    strategy = GuardedCandleStrategy(name="guarded", symbol="ES")
+
+    order = {"side": "BUY", "quantity": 1.0}
+
+    assert strategy.queue_order(order) is True
+    assert strategy.queue_order(order) is False  # cooldown active
+
+    strategy.advance(monotonic=9.0)
+    assert strategy.queue_order(order) is False  # still cooling down
+
+    strategy.advance(monotonic=1.0)
+    assert strategy.queue_order(order) is False  # frequency guard still active
+
+    strategy.advance(wall=31.0)
+    assert strategy.queue_order(order) is True
+
+    strategy.record_trade_result(-1.0)
+    assert strategy.breaker_tripped is False
+    strategy.record_trade_result(-1.0)
+    assert strategy.breaker_tripped is True
+    assert strategy.queue_order(order) is False  # breaker blocks orders
+    strategy.record_trade_result(5.0)
+    assert strategy.breaker_tripped is False
+    strategy.advance(monotonic=10.0, wall=40.0)
+    assert strategy.queue_order(order) is True
+
+
+def test_candle_description_includes_guard_parameters() -> None:
+    strategy = GuardedCandleStrategy(name="describe-guard", symbol="ES")
+    params = strategy.describe()["parameters"]
+    assert _parameter(params, "cooldown_seconds") is not None
+    assert _parameter(params, "signal_frequency_seconds") is not None
+    assert _parameter(params, "max_loss_streak") is not None
 
 
 class FakeEventBus:
