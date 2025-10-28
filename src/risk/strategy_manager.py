@@ -310,10 +310,23 @@ class StrategyRiskManager:
                             duration_seconds = None
                     if duration_seconds is not None:
                         candidate_start = now - timedelta(seconds=duration_seconds)
-                        if (
-                            state.loss_breach_started_at is None
-                            or candidate_start < state.loss_breach_started_at
-                        ):
+                        should_update_start = False
+                        if state.loss_breach_started_at is None:
+                            should_update_start = True
+                        else:
+                            current_duration = (
+                                now - state.loss_breach_started_at
+                            ).total_seconds()
+                            # Reset the timer whenever the reported duration meaningfully
+                            # differs from the stored duration. This ensures that a shorter
+                            # duration (e.g. after losses briefly recover) restarts the
+                            # breach window instead of treating it as continuous.
+                            if (
+                                current_duration < 0
+                                or abs(current_duration - duration_seconds) > 1.0
+                            ):
+                                should_update_start = True
+                        if should_update_start:
                             state.loss_breach_started_at = candidate_start
                             state.loss_duration_logged = False
                     if state.loss_breach_started_at is None:
