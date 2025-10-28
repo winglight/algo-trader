@@ -51,6 +51,14 @@ assert(
   'normalizeTimestampToUtc should convert offsets to canonical UTC iso strings'
 );
 
+const normalizedWithFractionalSeconds = normalizeTimestampToUtc(
+  '2025-10-28T17:46:52.123456+00:00'
+);
+assert(
+  normalizedWithFractionalSeconds === '2025-10-28T17:46:52.123Z',
+  'normalizeTimestampToUtc should trim fractional seconds beyond milliseconds'
+);
+
 const originalDateTimeFormat = Intl.DateTimeFormat;
 try {
   Intl.DateTimeFormat = (() => {
