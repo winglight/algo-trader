@@ -13,9 +13,10 @@ try:  # pragma: no cover - optional redis dependency
 except Exception:  # pragma: no cover - executed when redis is unavailable
     redis_exceptions = None  # type: ignore[assignment]
 
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..common.pricing_defaults import resolve_index_future_point_value
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..queue_manager.queue import QueueMessage, TaskQueue
 from ..queue_manager.worker import QueueWorker
 from ..redis_client.manager import RedisClientManager
@@ -504,7 +505,12 @@ class AccountDataService:
                 snapshot.loss_duration = 0.0
             return
 
-        pnl = (price - snapshot.avg_cost) * position
+        multiplier = resolve_index_future_point_value(snapshot.symbol)
+        if multiplier is None:
+            scale = float(snapshot.price_scale)
+            multiplier = (1.0 / scale) if scale > 0 else 1.0
+
+        pnl = (price - snapshot.avg_cost) * position * multiplier
         snapshot.unrealized_pnl = pnl
         if key is not None:
             state = self._loss_tracker.setdefault(
