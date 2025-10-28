@@ -33,6 +33,17 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     }
 )
 
+
+def _matches_index_future(symbol: str | None) -> bool:
+    symbol_key = (symbol or "").strip().upper()
+    if not symbol_key:
+        return False
+    return any(
+        symbol_key == root or symbol_key.startswith(root)
+        for root in _INDEX_FUTURE_SYMBOLS
+    )
+
+
 __all__ = [
     "OrderExecutionError",
     "OrderNotFoundError",
@@ -186,13 +197,9 @@ class OrderExecutionService:
         normalized_sec_type = sec_type.strip().upper()
         if normalized_sec_type == "FUT":
             symbol_key = symbol.strip().upper()
-            if normalized_exchange in {"", "GLOBEX", "SMART"}:
-                for root in _INDEX_FUTURE_SYMBOLS:
-                    if not symbol_key:
-                        break
-                    if symbol_key == root or symbol_key.startswith(root):
-                        return "CME"
-                # No explicit root match found; continue with default handling
+            if normalized_exchange in {"", "GLOBEX", "SMART"} and _matches_index_future(symbol_key):
+                return "CME"
+            # No explicit root match found; continue with default handling
         return normalized_exchange or (
             self._settings.default_future_exchange
             if normalized_sec_type == "FUT"
@@ -264,7 +271,9 @@ class OrderExecutionService:
         tif = (submission.tif or self._settings.default_time_in_force).strip().upper()
         submission.tif = tif
 
-        normalized_sec_type = (submission.sec_type or "STK").strip().upper()
+        normalized_sec_type = (submission.sec_type or "").strip().upper() or "STK"
+        if normalized_sec_type != "FUT" and _matches_index_future(submission.symbol):
+            normalized_sec_type = "FUT"
         submission.sec_type = normalized_sec_type
         exchange = self._normalise_exchange(
             submission.symbol,
