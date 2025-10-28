@@ -1791,16 +1791,41 @@ const formatRiskCheckValue = (value: unknown): string | null => {
   }
 };
 
-const parseRiskCheckItem = (value: unknown, index: number): StrategyRiskLogCheck | null => {
+const formatRiskCheckSourceLabel = (value: string | null | undefined): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  return trimmed
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\b([a-z])/g, (match) => match.toUpperCase());
+};
+
+const parseRiskCheckItem = (
+  value: unknown,
+  index: number,
+  source?: string | null
+): StrategyRiskLogCheck | null => {
   const record = toRecordOrNull(value);
   if (!record) {
     const label = toStringOrNull(value);
     if (!label) {
       return null;
     }
+    const decoratedLabel = (() => {
+      const formattedSource = formatRiskCheckSourceLabel(source ?? null);
+      if (!formattedSource) {
+        return label;
+      }
+      return `${formattedSource}: ${label}`;
+    })();
     return {
       id: `risk-check-${index}`,
-      label,
+      label: decoratedLabel,
       status: 'info',
       reason: null,
       currentValue: null,
@@ -1817,9 +1842,11 @@ const parseRiskCheckItem = (value: unknown, index: number): StrategyRiskLogCheck
         record.check ??
         record.type
     ) ?? `risk-check-${index}`;
-  const label =
+  const formattedSource = formatRiskCheckSourceLabel(source ?? null);
+  const rawLabel =
     toStringOrNull(record.label ?? record.title ?? record.name ?? record.check ?? record.id) ??
     `检查 ${index + 1}`;
+  const label = formattedSource ? `${formattedSource}: ${rawLabel}` : rawLabel;
   const statusFromPassed = (() => {
     if (!('passed' in record)) {
       return null;
@@ -1893,10 +1920,48 @@ const parseRiskCheckItem = (value: unknown, index: number): StrategyRiskLogCheck
   };
 };
 
-const normalizeRiskChecks = (value: unknown): { summary: string | null; checks: StrategyRiskLogCheck[] } | null => {
+const normalizeRiskChecks = (
+  value: unknown
+): { summary: string | null; checks: StrategyRiskLogCheck[] } | null => {
   const record = toRecordOrNull(value);
+  const candidateArrayKeys = ['evaluations', 'checks', 'items', 'entries', 'results'] as const;
+  const summaryKeys = new Set([
+    'summary',
+    'message',
+    'detail',
+    'description',
+    'headline',
+    'overview',
+    'summary_message',
+    'text'
+  ]);
+  const ignoredKeys = new Set(['extra']);
   let summary: string | null = null;
-  let sources: unknown[] = [];
+  const collected: Array<{ value: unknown; source?: string | null }> = [];
+
+  const appendEntries = (entries: unknown[], source?: string | null) => {
+    for (const entry of entries) {
+      collected.push({ value: entry, source: source ?? null });
+    }
+  };
+
+  const extractEntriesFromRecord = (input: Record<string, unknown>, source?: string | null) => {
+    for (const key of candidateArrayKeys) {
+      const candidate = input[key];
+      if (Array.isArray(candidate)) {
+        appendEntries(candidate, source);
+        continue;
+      }
+      if (candidate && typeof candidate === 'object') {
+        const nestedValues = Object.values(candidate as Record<string, unknown>);
+        for (const nested of nestedValues) {
+          if (Array.isArray(nested)) {
+            appendEntries(nested, source);
+          }
+        }
+      }
+    }
+  };
 
   if (record) {
     summary =
@@ -1904,37 +1969,59 @@ const normalizeRiskChecks = (value: unknown): { summary: string | null; checks: 
         record.summary ?? record.message ?? record.detail ?? record.description ?? record.headline
       ) ?? null;
 
-    const candidateKeys = ['evaluations', 'checks', 'items', 'entries', 'results'];
-    for (const key of candidateKeys) {
-      const candidate = record[key];
-      if (Array.isArray(candidate)) {
-        sources = candidate;
-        break;
+    extractEntriesFromRecord(record);
+
+    for (const [key, raw] of Object.entries(record)) {
+      if (
+        summaryKeys.has(key) ||
+        ignoredKeys.has(key) ||
+        candidateArrayKeys.includes(key as (typeof candidateArrayKeys)[number])
+      ) {
+        continue;
       }
-      if (!sources.length && candidate && typeof candidate === 'object') {
-        const values = Object.values(candidate as Record<string, unknown>);
-        if (values.length) {
-          sources = values;
-          break;
-        }
+      if (raw == null) {
+        continue;
       }
+
+      if (Array.isArray(raw)) {
+        appendEntries(raw, key);
+        continue;
+      }
+
+      const childRecord = toRecordOrNull(raw);
+      if (!childRecord) {
+        continue;
+      }
+
+      const sourceLabel =
+        toStringOrNull(
+          childRecord.source ??
+            childRecord.name ??
+            childRecord.title ??
+            childRecord.label ??
+            childRecord.summary ??
+            childRecord.description ??
+            childRecord.message
+        ) ?? key;
+
+      extractEntriesFromRecord(childRecord, sourceLabel);
     }
 
     if (!summary) {
       summary = toStringOrNull(record.overview ?? record.summary_message ?? record.text) ?? null;
     }
   } else if (Array.isArray(value)) {
-    sources = value;
+    appendEntries(value);
   } else if (typeof value === 'string') {
     summary = value;
   }
 
-  if (!sources.length && !summary) {
+  if (!collected.length && !summary) {
     return null;
   }
 
-  const checks = sources
-    .map((entry, index) => parseRiskCheckItem(entry, index))
+  const checks = collected
+    .map(({ value: entry, source }, index) => parseRiskCheckItem(entry, index, source))
     .filter((entry): entry is StrategyRiskLogCheck => Boolean(entry));
 
   return {
@@ -1943,18 +2030,98 @@ const normalizeRiskChecks = (value: unknown): { summary: string | null; checks: 
   };
 };
 
+const findRiskChecksInPayload = (
+  value: unknown
+): { riskChecks: unknown | null; sanitized: unknown; found: boolean } => {
+  if (Array.isArray(value)) {
+    let extracted: unknown | null = null;
+    let found = false;
+    const sanitizedItems = value
+      .map((entry) => {
+        const result = findRiskChecksInPayload(entry);
+        if (result.found && !found) {
+          extracted = result.riskChecks;
+          found = true;
+        }
+        return result.sanitized;
+      })
+      .filter((entry) => entry !== undefined && entry !== null);
+
+    return {
+      riskChecks: extracted,
+      sanitized: sanitizedItems.length ? sanitizedItems : null,
+      found
+    };
+  }
+
+  const record = toRecordOrNull(value);
+  if (!record) {
+    return {
+      riskChecks: null,
+      sanitized: value,
+      found: false
+    };
+  }
+
+  const next: Record<string, unknown> = {};
+  let extracted: unknown | null = null;
+  let found = false;
+
+  if ('risk_checks' in record || 'riskChecks' in record) {
+    extracted = record.risk_checks ?? record.riskChecks;
+    found = extracted !== undefined && extracted !== null;
+  }
+
+  for (const [key, val] of Object.entries(record)) {
+    if (key === 'risk_checks' || key === 'riskChecks') {
+      continue;
+    }
+    if (key === 'extra') {
+      const extraResult = findRiskChecksInPayload(val);
+      if (extraResult.found && !found) {
+        extracted = extraResult.riskChecks;
+        found = true;
+      }
+      if (extraResult.sanitized !== undefined && extraResult.sanitized !== null) {
+        next[key] = extraResult.sanitized as unknown;
+      }
+      continue;
+    }
+    if (val !== undefined && val !== null) {
+      next[key] = val;
+    }
+  }
+
+  const sanitizedEntries = Object.entries(next);
+  const sanitized = sanitizedEntries.length
+    ? sanitizedEntries.reduce<Record<string, unknown>>((acc, [key, val]) => {
+        acc[key] = val;
+        return acc;
+      }, {})
+    : null;
+
+  return {
+    riskChecks: extracted,
+    sanitized,
+    found
+  };
+};
+
 const sanitizeRiskContext = (
   context: Record<string, unknown> | null,
   summary: string | null,
   message: string | null,
-  removeRiskChecks: boolean
+  options: {
+    removeRootRiskChecks?: boolean;
+    payloadReplacement?: unknown;
+  }
 ): Record<string, unknown> | null => {
   if (!context) {
     return null;
   }
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(context)) {
-    if (removeRiskChecks && (key === 'risk_checks' || key === 'riskChecks')) {
+    if (options.removeRootRiskChecks && (key === 'risk_checks' || key === 'riskChecks')) {
       continue;
     }
     if (
@@ -1962,6 +2129,14 @@ const sanitizeRiskContext = (
       (value === summary || value === message) &&
       (key === 'summary' || key === 'message' || key === 'detail' || key === 'description')
     ) {
+      continue;
+    }
+    if (key === 'payload' && 'payloadReplacement' in options) {
+      const replacement = options.payloadReplacement;
+      if (replacement === null || replacement === undefined) {
+        continue;
+      }
+      sanitized[key] = replacement as unknown;
       continue;
     }
     sanitized[key] = value;
@@ -1987,10 +2162,21 @@ const mapStrategyRiskLogEntry = (
   let summary: string | null = null;
   let checks: StrategyRiskLogCheck[] | null = null;
   let parsedRiskChecks: { summary: string | null; checks: StrategyRiskLogCheck[] } | null = null;
+  let removeRootRiskChecks = false;
+  let payloadReplacement: unknown = undefined;
 
   if (context) {
     const contextRecord = context as Record<string, unknown>;
-    const riskChecksPayload = contextRecord.risk_checks ?? contextRecord.riskChecks;
+    let riskChecksPayload: unknown = contextRecord.risk_checks ?? contextRecord.riskChecks;
+    if (riskChecksPayload !== undefined) {
+      removeRootRiskChecks = true;
+    } else if ('payload' in contextRecord) {
+      const payloadResult = findRiskChecksInPayload(contextRecord.payload);
+      if (payloadResult.found) {
+        riskChecksPayload = payloadResult.riskChecks;
+        payloadReplacement = payloadResult.sanitized;
+      }
+    }
     parsedRiskChecks = normalizeRiskChecks(riskChecksPayload);
     if (parsedRiskChecks) {
       if (parsedRiskChecks.summary) {
@@ -2015,7 +2201,20 @@ const mapStrategyRiskLogEntry = (
     summary = message ?? null;
   }
 
-  const sanitizedContext = sanitizeRiskContext(context, summary, message ?? null, Boolean(parsedRiskChecks));
+  const sanitizeOptions: {
+    removeRootRiskChecks?: boolean;
+    payloadReplacement?: unknown;
+  } = {};
+
+  if (removeRootRiskChecks && parsedRiskChecks) {
+    sanitizeOptions.removeRootRiskChecks = true;
+  }
+
+  if (payloadReplacement !== undefined) {
+    sanitizeOptions.payloadReplacement = payloadReplacement ?? null;
+  }
+
+  const sanitizedContext = sanitizeRiskContext(context, summary, message ?? null, sanitizeOptions);
 
   return {
     timestamp: normalizedTimestamp ?? new Date(0).toISOString(),
