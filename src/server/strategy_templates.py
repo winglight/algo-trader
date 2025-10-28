@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import types
 from typing import Any, Dict
 
 from src.strategy.base import BaseStrategy
@@ -94,8 +95,28 @@ def discover_local_strategy_templates(
 
     discovered: Dict[str, StrategyTemplatePayload] = {}
     for strategy_cls in discover_strategy_template_classes(package):
-        identifier = getattr(strategy_cls, "strategy_type", "") or ""
+        raw_identifier = getattr(strategy_cls, "strategy_type", None)
+        if isinstance(raw_identifier, types.MemberDescriptorType):
+            identifier = ""
+        elif isinstance(raw_identifier, str):
+            identifier = raw_identifier.strip()
+        elif raw_identifier is None:
+            identifier = ""
+        else:
+            try:
+                identifier = str(raw_identifier).strip()
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Unable to coerce strategy_type for %s", strategy_cls.__qualname__
+                )
+                identifier = ""
+
         if not identifier:
+            LOGGER.warning(
+                "Skipping strategy template %s due to invalid strategy_type %r",
+                strategy_cls.__qualname__,
+                raw_identifier,
+            )
             continue
         if identifier in discovered:
             continue
