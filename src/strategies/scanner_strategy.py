@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import time
-from typing import Any, Mapping
+from typing import Any, ClassVar, Mapping
 
 from src.strategy.scanner.models import (
     ScannerScheduleConfig,
@@ -74,7 +74,7 @@ def _default_child_parameters() -> dict[str, Any]:
 class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
     """Stocks scanner that forwards high-demand/low-float candidates to DOM momentum children."""
 
-    strategy_type: str = "scanner_high_demand_low_supply"
+    strategy_type: ClassVar[str] = "scanner_high_demand_low_supply"
     name: str = "高需求低供给扫描"
     description: str = (
         "筛选涨幅显著且流通盘较小的美股标的，交由 DOM 动量模板执行下单。"
@@ -97,7 +97,7 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
     run_on_start: bool = True
 
     def __post_init__(self) -> None:  # noqa: D401 - Base docstring inherited
-        super().__post_init__()
+        BaseScannerStrategy.__post_init__(self)
 
         spec = _coerce_subscription(self.scanner_spec)
         object.__setattr__(self, "scanner_spec", spec)
