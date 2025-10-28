@@ -47,6 +47,9 @@ void (async () => {
                 current_value: 19,
                 threshold: 15,
                 reason: 'Volatility elevated'
+              },
+              {
+                code: 'code-only-evaluation'
               }
             ]
           }
@@ -126,6 +129,12 @@ void (async () => {
     assert(
       statusMap.get('legacy-warning') === 'warning',
       'Legacy textual status should continue to map correctly'
+    );
+    const codeOnlyCheck = checks.find((check) => check.id === 'code-only-evaluation');
+    assert(codeOnlyCheck, 'Code-only risk evaluation should map using the code as the identifier');
+    assert(
+      codeOnlyCheck?.label === 'code-only-evaluation',
+      'Code-only risk evaluation should surface its code as the label'
     );
 
     assert(payloadEntry, 'Risk log mapping should include payload-derived entry');
