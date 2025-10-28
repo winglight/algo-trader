@@ -110,7 +110,7 @@ def load_account_example_defaults() -> dict[str, str]:
     """Return default environment values for the Account service."""
 
     root_dir = Path(__file__).resolve().parents[2]
-    example_path = root_dir / "config" / "account.env.example"
+    example_path = root_dir / "config" / "account_service.env.example"
     if example_path.exists():
         return _parse_env_file(example_path)
 
