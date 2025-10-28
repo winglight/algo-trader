@@ -365,6 +365,121 @@ async def test_fill_level_commission_reports_accumulate_totals(
     await engine.dispose()
 
 
+async def test_duplicate_fill_updates_do_not_double_count(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="duplicate-fill",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-duplicate-fill",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=4242,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+
+    assert final_order.id is not None
+    assert final_order.ib_order_id == "4242"
+
+    fill_message = {
+        "source": "commissionReportEvent",
+        "fill": {
+            "commissionReport": {
+                "execId": "EXEC-123",
+                "commission": 0.63,
+                "realizedPNL": 1.5,
+            },
+            "execution": {
+                "execId": "EXEC-123",
+                "orderId": 4242,
+                "cumQty": 1.0,
+                "avgPrice": 25976.75,
+            },
+        },
+    }
+
+    first_update = TradeUpdate(
+        ib_order_id=4242,
+        commission=0.63,
+        realized_pnl=1.5,
+        unrealized_pnl=0.0,
+        filled=1.0,
+        remaining=0.0,
+        last_fill_quantity=1.0,
+        event_time=now,
+        client_order_id="duplicate-fill",
+        message=fill_message,
+    )
+
+    after_first = await service.handle_trade_update(first_update)
+    assert after_first is not None
+    assert after_first.commission == pytest.approx(0.63)
+    assert after_first.realized_pnl == pytest.approx(1.5)
+    assert after_first.pnl == pytest.approx(1.5)
+
+    duplicate_update = TradeUpdate(
+        ib_order_id=4242,
+        commission=0.63,
+        realized_pnl=1.5,
+        unrealized_pnl=0.0,
+        filled=1.0,
+        remaining=0.0,
+        last_fill_quantity=1.0,
+        event_time=now + timedelta(milliseconds=5),
+        client_order_id="duplicate-fill",
+        message=fill_message,
+    )
+
+    after_second = await service.handle_trade_update(duplicate_update)
+    assert after_second is not None
+
+    await service._flush_order_updates()
+
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(0.63)
+    assert stored.realized_pnl == pytest.approx(1.5)
+    assert stored.pnl == pytest.approx(1.5)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_sync_with_broker_backfills_missing_commission(orders_settings_factory):
     engine, repository = await _create_repository()
     settings = orders_settings_factory()

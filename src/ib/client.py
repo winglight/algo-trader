@@ -2351,6 +2351,7 @@ def _execution_to_dict(execution: Any) -> dict[str, Any]:
     if execution is None:
         return {}
     fields = [
+        "execId",
         "orderId",
         "price",
         "shares",
