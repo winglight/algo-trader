@@ -61,6 +61,7 @@ FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "CME": ("CME", "GLOBEX", "CFE"),
     "ECBOT": ("ECBOT", "CBOT"),
     "CBOT": ("CBOT", "ECBOT"),
+    "CBOE": ("CBOE", "CFE"),
     "NYBOT": ("NYBOT", "CME", "ICEUS", "ICE"),
     "ICEUS": ("ICEUS", "CME", "NYBOT"),
     "ICE": ("ICE", "CME", "NYBOT"),
