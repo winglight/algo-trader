@@ -53,6 +53,8 @@ class StrategyOrderRequest:
     current_position: float = 0.0
     realized_pnl: float | None = None
     unrealized_pnl: float | None = None
+    floating_loss: float | None = None
+    loss_duration: float | None = None
 
 
 @dataclass(slots=True)
@@ -99,6 +101,7 @@ class _StrategyState:
     net_position: float = 0.0
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
+    loss_duration: float = 0.0
     last_update: datetime | None = None
     stop_task: asyncio.Task[None] | None = None
     loss_stop_requested: bool = False
@@ -307,52 +310,94 @@ class StrategyRiskManager:
 
         max_loss = config.max_daily_loss
         if max_loss is not None:
-            realized = request.realized_pnl or 0.0
-            unrealized = request.unrealized_pnl or 0.0
-            total_pnl = realized + unrealized
+            floating_loss: float | None = None
+            for candidate in (
+                request.floating_loss,
+                request.unrealized_pnl,
+                state.unrealized_pnl if state is not None else None,
+            ):
+                if candidate is None:
+                    continue
+                try:
+                    value = float(candidate)
+                except (TypeError, ValueError):
+                    continue
+                floating_loss = min(value, 0.0)
+                break
+            if floating_loss is None:
+                floating_loss = 0.0
+
             limit = -abs(max_loss)
-            breach = total_pnl <= limit - tolerance
-            remaining = 0.0
+            breach = floating_loss <= limit - tolerance
             block_new_exposure = False
+            loss_timer_remaining: float | None = None
+
+            loss_duration: float | None = None
+            if request.loss_duration is not None:
+                try:
+                    loss_duration = max(float(request.loss_duration), 0.0)
+                except (TypeError, ValueError):
+                    loss_duration = None
+            if loss_duration is None and state is not None:
+                if state.loss_breach_started_at is not None:
+                    now = datetime.now(timezone.utc)
+                    loss_duration = max(
+                        (now - state.loss_breach_started_at).total_seconds(), 0.0
+                    )
+                elif state.loss_duration:
+                    loss_duration = max(float(state.loss_duration), 0.0)
+
             if breach:
                 block_new_exposure = True
                 if config.stop_timeout is not None and config.stop_timeout > 0:
-                    started_at = state.loss_breach_started_at if state else None
-                    if started_at is None:
+                    if loss_duration is None:
+                        loss_timer_remaining = float(config.stop_timeout)
                         block_new_exposure = False
-                        remaining = config.stop_timeout
                     else:
-                        now = datetime.now(timezone.utc)
-                        elapsed = (now - started_at).total_seconds()
-                        remaining = max(config.stop_timeout - elapsed, 0.0)
+                        remaining = max(config.stop_timeout - loss_duration, 0.0)
+                        loss_timer_remaining = remaining
                         if remaining > 0.0:
                             block_new_exposure = False
                 else:
-                    remaining = 0.0
+                    loss_timer_remaining = 0.0
+
+            timer_fragment: str | None = None
+            if breach:
+                if loss_timer_remaining is None:
+                    timer_fragment = "loss_timer_remaining unknown"
+                else:
+                    timer_fragment = f"loss_timer_remaining {loss_timer_remaining:.2f}s"
 
             daily_loss_passed = True
             if breach:
                 if block_new_exposure and projected_abs > current_abs + tolerance:
                     daily_loss_passed = False
-                    message = (
-                        f"Total PnL {total_pnl:.2f} breaches daily loss limit "
-                        f"-{abs(max_loss):.2f} (unrealized {unrealized:.2f}, "
-                        f"loss_timer_remaining {remaining:.2f}s)"
+                    base_message = (
+                        f"Floating loss {floating_loss:.2f} breaches daily loss limit {limit:.2f}"
                     )
+                    if timer_fragment is not None:
+                        base_message = f"{base_message} ({timer_fragment})"
+                    message = base_message
                     violations.append(
                         StrategyViolation(code="max_daily_loss", message=message)
                     )
                 elif block_new_exposure:
-                    message = (
-                        "Daily loss breach active; order does not increase exposure"
+                    base_message = (
+                        f"Floating loss {floating_loss:.2f} breach active; order does not increase exposure"
                     )
+                    if timer_fragment is not None:
+                        base_message = f"{base_message} ({timer_fragment})"
+                    message = base_message
                 else:
-                    message = (
-                        f"Daily loss breach within grace period ({remaining:.2f}s remaining)"
+                    base_message = (
+                        f"Floating loss {floating_loss:.2f} within loss timer grace period"
                     )
+                    if timer_fragment is not None:
+                        base_message = f"{base_message} ({timer_fragment})"
+                    message = base_message
             else:
                 message = (
-                    f"Total PnL {total_pnl:.2f} within daily loss limit {limit:.2f}"
+                    f"Floating loss {floating_loss:.2f} within daily loss limit {limit:.2f}"
                 )
 
             evaluations.append(
@@ -360,12 +405,14 @@ class StrategyRiskManager:
                     code="max_daily_loss",
                     passed=daily_loss_passed,
                     message=message,
-                    current_value=total_pnl,
+                    current_value=floating_loss,
                     threshold=limit,
                     details={
-                        "realized_pnl": realized,
-                        "unrealized_pnl": unrealized,
-                        "loss_timer_remaining": remaining if breach else None,
+                        "realized_pnl": request.realized_pnl,
+                        "unrealized_pnl": request.unrealized_pnl,
+                        "floating_loss": floating_loss,
+                        "loss_duration": loss_duration,
+                        "loss_timer_remaining": loss_timer_remaining if breach else None,
                         "block_new_exposure": block_new_exposure,
                         "breached": breach,
                         "current_position_abs": current_abs,
@@ -411,11 +458,13 @@ class StrategyRiskManager:
                 state.unrealized_pnl = float(unrealized_pnl)
             state.last_update = datetime.now(timezone.utc)
             state.last_unrealized_pnl = state.unrealized_pnl
+            state.loss_duration = max(float(loss_duration or 0.0), 0.0)
 
             if abs(state.net_position) < 1e-9:
                 state.cancel_stop()
                 state.loss_stop_requested = False
                 state.loss_breach_started_at = None
+                state.loss_duration = 0.0
                 state.loss_duration_logged = False
                 return None
 
@@ -430,6 +479,8 @@ class StrategyRiskManager:
                             duration_seconds = max(float(loss_duration), 0.0)
                         except (TypeError, ValueError):
                             duration_seconds = None
+                    else:
+                        duration_seconds = None
                     if duration_seconds is not None:
                         candidate_start = now - timedelta(seconds=duration_seconds)
                         should_update_start = False
@@ -451,14 +502,17 @@ class StrategyRiskManager:
                         if should_update_start:
                             state.loss_breach_started_at = candidate_start
                             state.loss_duration_logged = False
+                            state.loss_duration = duration_seconds
                     if state.loss_breach_started_at is None:
                         state.loss_breach_started_at = now
                         state.loss_duration_logged = False
+                        state.loss_duration = 0.0
 
                     if config.stop_timeout is not None and config.stop_timeout > 0:
                         elapsed = (
                             now - state.loss_breach_started_at
                         ).total_seconds()
+                        state.loss_duration = max(elapsed, 0.0)
                         if (
                             not state.loss_duration_logged
                             and elapsed >= config.stop_timeout - 1e-9
@@ -502,11 +556,13 @@ class StrategyRiskManager:
                     state.cancel_stop()
                     state.loss_stop_requested = False
                     state.loss_breach_started_at = None
+                    state.loss_duration = 0.0
                     state.loss_duration_logged = False
             else:
                 state.cancel_stop()
                 state.loss_stop_requested = False
                 state.loss_breach_started_at = None
+                state.loss_duration = 0.0
                 state.loss_duration_logged = False
 
         if trigger is not None:
@@ -587,6 +643,7 @@ class StrategyRiskManager:
             "net_position": state.net_position,
             "realized_pnl": state.realized_pnl,
             "unrealized_pnl": state.unrealized_pnl,
+            "loss_duration": state.loss_duration,
             "last_update": state.last_update.isoformat() if state.last_update else None,
             "stop_pending": state.stop_task is not None and not state.stop_task.done(),
             "loss_stop_requested": state.loss_stop_requested,
