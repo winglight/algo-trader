@@ -97,6 +97,17 @@
   gap: 1rem;
 }
 
+.emptyState {
+  border: 1px dashed var(--neutral-300, #c9d2dc);
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: flex-start;
+  background-color: rgba(221, 226, 235, 0.2);
+}
+
 .templateCard {
   border: 1px solid var(--neutral-200, #dde2eb);
   border-radius: 0.75rem;

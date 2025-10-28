@@ -156,9 +156,6 @@ function JobCreationWizard() {
           setSyntheticRowLimit(defaultsResponse.synthetic.maxRows);
           setSyntheticNoise(defaultsResponse.synthetic.noiseLevel);
         }
-        if (templateResponse.templates?.length) {
-          setSelectedTemplateId(templateResponse.templates[0].id);
-        }
       } catch (error) {
         console.warn('Unable to load job wizard defaults', error);
       }
@@ -166,6 +163,20 @@ function JobCreationWizard() {
 
     void loadDefaults();
   }, []);
+
+  useEffect(() => {
+    setSelectedTemplateId((current) => {
+      if (templates.length === 0) {
+        return '';
+      }
+
+      if (current && templates.some((template) => template.id === current)) {
+        return current;
+      }
+
+      return templates[0].id;
+    });
+  }, [templates]);
 
   useEffect(() => {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoriteTemplateIds));
@@ -353,13 +364,14 @@ function JobCreationWizard() {
           )}
           <div>
             <Heading as="h3" level="subsection">Resource template</Heading>
-            <div className={styles.templateList}>
-              {templates.map((template) => {
-                const isFavourite = favoriteTemplateIds.includes(template.id);
-                const isSelected = template.id === selectedTemplateId;
-                return (
-                  <button
-                    key={template.id}
+            {templates.length > 0 ? (
+              <div className={styles.templateList}>
+                {templates.map((template) => {
+                  const isFavourite = favoriteTemplateIds.includes(template.id);
+                  const isSelected = template.id === selectedTemplateId;
+                  return (
+                    <button
+                      key={template.id}
                     type="button"
                     className={clsx(styles.templateCard, isSelected && styles.activeTemplate)}
                     onClick={() => setSelectedTemplateId(template.id)}
@@ -400,10 +412,20 @@ function JobCreationWizard() {
                     </dl>
                   </button>
                 );
-              })}
-            </div>
+                })}
+              </div>
+            ) : (
+              <div className={styles.emptyState}>
+                <Heading as="h4" level="subsection">No resource templates yet</Heading>
+                <Text tone="muted">Create a resource template in the template manager to launch a job.</Text>
+              </div>
+            )}
           </div>
-          <button type="submit" className={styles.primaryButton} disabled={submitting}>
+          <button
+            type="submit"
+            className={styles.primaryButton}
+            disabled={submitting || templates.length === 0}
+          >
             {submitting ? 'Submitting…' : jobType === 'train' ? 'Launch training job' : 'Launch optimisation sweep'}
           </button>
           {submitMessage && <Text tone="muted">{submitMessage}</Text>}
