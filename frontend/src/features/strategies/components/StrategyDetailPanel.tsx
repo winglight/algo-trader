@@ -759,6 +759,47 @@ type RiskLogView = {
   details: RiskLogDetailEntry[];
 };
 
+const SKIPPED_RISK_DETAIL_KEYS = new Set(['event', 'payload', 'extra']);
+
+const isRenderableRiskDetailValue = (value: unknown): boolean => {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  if (typeof value === 'string') {
+    return value.trim().length > 0;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0;
+  }
+  if (value instanceof Date) {
+    return !Number.isNaN(value.getTime());
+  }
+  if (typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>).length > 0;
+  }
+  return true;
+};
+
+const formatRiskDetailValue = (value: unknown): string => {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  try {
+    return JSON.stringify(value);
+  } catch (error) {
+    return String(value);
+  }
+};
+
 const RISK_CHECK_STATUS_LABEL: Record<StrategyRiskLogCheckStatus, string> = {
   pass: '通过',
   fail: '失败',
@@ -1552,19 +1593,15 @@ function StrategyDetailPanel({
     () =>
       (riskLogs ?? []).map((entry) => {
         const details = entry.context
-          ? Object.entries(entry.context).map(([key, value]) => ({
-              key,
-              value:
-                typeof value === 'string'
-                  ? value
-                  : value === null
-                  ? 'null'
-                  : Array.isArray(value)
-                  ? JSON.stringify(value)
-                  : typeof value === 'object'
-                  ? JSON.stringify(value)
-                  : String(value)
-            }))
+          ? Object.entries(entry.context)
+              .filter(
+                ([key, value]) =>
+                  !SKIPPED_RISK_DETAIL_KEYS.has(key) && isRenderableRiskDetailValue(value)
+              )
+              .map(([key, value]) => ({
+                key,
+                value: formatRiskDetailValue(value)
+              }))
           : [];
         const checks = Array.isArray(entry.checks)
           ? entry.checks.map((check, index) => ({
