@@ -23,6 +23,23 @@ const detectedTimeZone = resolveBrowserTimeZone();
 
 export const DEFAULT_MARKET_TIMEZONE = detectedTimeZone ?? null;
 
+let runtimeResolvedTimeZone: string | null | undefined;
+
+export const getBrowserResolvedTimeZone = (): string | null => {
+  if (runtimeResolvedTimeZone !== undefined) {
+    return runtimeResolvedTimeZone;
+  }
+
+  const resolved = resolveBrowserTimeZone();
+  if (resolved) {
+    runtimeResolvedTimeZone = resolved;
+    return runtimeResolvedTimeZone;
+  }
+
+  runtimeResolvedTimeZone = DEFAULT_MARKET_TIMEZONE ?? null;
+  return runtimeResolvedTimeZone;
+};
+
 const ensureTimePortion = (value: string): string => {
   if (value.includes('T')) {
     return value;
@@ -75,7 +92,7 @@ export const formatWithTimezone = (
   value: string | number | Date | null | undefined,
   options: Intl.DateTimeFormatOptions,
   locale: string | string[] = 'zh-CN',
-  preferredTimeZone: string | null = DEFAULT_MARKET_TIMEZONE ?? null
+  preferredTimeZone: string | null = null
 ): string | null => {
   if (value === null || value === undefined) {
     return null;
@@ -89,9 +106,20 @@ export const formatWithTimezone = (
   const buildFormatter = (timeZone?: string) =>
     new Intl.DateTimeFormat(locale, timeZone ? { ...options, timeZone } : options);
 
-  if (preferredTimeZone) {
+  const tried = new Set<string>();
+  const timeZonesToTry = [
+    preferredTimeZone,
+    getBrowserResolvedTimeZone(),
+    DEFAULT_MARKET_TIMEZONE
+  ].filter((tz): tz is string => typeof tz === 'string' && tz.trim().length > 0);
+
+  for (const timeZone of timeZonesToTry) {
+    if (tried.has(timeZone)) {
+      continue;
+    }
+    tried.add(timeZone);
     try {
-      return buildFormatter(preferredTimeZone).format(date);
+      return buildFormatter(timeZone).format(date);
     } catch (error) {
       if (!(error instanceof RangeError)) {
         throw error;
@@ -100,5 +128,11 @@ export const formatWithTimezone = (
   }
 
   return buildFormatter().format(date);
+};
+
+export const __timezoneTestUtils = {
+  resetRuntimeTimeZoneCache: () => {
+    runtimeResolvedTimeZone = undefined;
+  }
 };
 

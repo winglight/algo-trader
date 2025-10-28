@@ -37,7 +37,11 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
 import { startMarketSubscription, type MarketSubscriptionStartPayload } from '@services/marketApi';
-import { formatWithTimezone, normalizeTimestampToUtc } from '@utils/timezone';
+import {
+  formatWithTimezone,
+  getBrowserResolvedTimeZone,
+  normalizeTimestampToUtc
+} from '@utils/timezone';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import KlineSummarySection from './kline/KlineSummarySection';
@@ -1109,7 +1113,8 @@ const formatTimestamp = (value: string | null | undefined): string => {
       second: '2-digit',
       hour12: false
     },
-    'zh-CN'
+    'zh-CN',
+    getBrowserResolvedTimeZone()
   );
 
   if (formatted) {
