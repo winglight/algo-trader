@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from src.ib.contract_builder import (
+    _infer_future_expiry,
+    _nearest_vix_expiry,
+    _vix_monthly_settlement,
+)
+
+
+@pytest.mark.parametrize(
+    "year, month, expected",
+    [
+        (2024, 3, date(2024, 3, 20)),
+        (2024, 4, date(2024, 4, 17)),
+        (2025, 1, date(2025, 1, 22)),
+    ],
+)
+def test_vix_monthly_settlement_matches_third_friday_minus_thirty(
+    year: int, month: int, expected: date
+) -> None:
+    assert _vix_monthly_settlement(year, month) == expected
+
+
+@pytest.mark.parametrize(
+    "today, offset, expected",
+    [
+        (date(2024, 3, 10), 0, "20240320"),
+        (date(2024, 3, 21), 0, "20240417"),
+        (date(2024, 3, 21), 1, "20240522"),
+    ],
+)
+def test_nearest_vix_expiry_rolls_forward(today: date, offset: int, expected: str) -> None:
+    assert _nearest_vix_expiry(today=today, offset=offset) == expected
+
+
+def test_infer_future_expiry_handles_vix_symbol() -> None:
+    metadata: dict[str, object] = {}
+    expiry = _infer_future_expiry("VX", metadata, today=date(2024, 3, 10))
+    assert expiry == "20240320"
+
+
+def test_infer_future_expiry_respects_vix_offset() -> None:
+    metadata: dict[str, object] = {"expiry_offset": 2}
+    expiry = _infer_future_expiry("VX", metadata, today=date(2024, 3, 21))
+    assert expiry == "20240619"
