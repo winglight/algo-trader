@@ -661,7 +661,7 @@ class StrategyOrderExecutor:
         decision: StrategyRiskDecision,
     ) -> dict[str, Any]:
         evaluations = [
-            AsyncOrdersClient._serialize_evaluation_result(result)
+            StrategyOrderExecutor._serialize_evaluation_result(result)
             for result in decision.evaluations
         ]
         metadata: dict[str, Any] = {
@@ -791,11 +791,11 @@ class StrategyOrderExecutor:
                 value_parts: list[str] = []
                 if current_value is not None:
                     value_parts.append(
-                        f"current={AsyncOrdersClient._format_summary_value(current_value)}"
+                        f"current={StrategyOrderExecutor._format_summary_value(current_value)}"
                     )
                 if threshold is not None:
                     value_parts.append(
-                        f"limit={AsyncOrdersClient._format_summary_value(threshold)}"
+                        f"limit={StrategyOrderExecutor._format_summary_value(threshold)}"
                     )
                 values = f" ({', '.join(value_parts)})" if value_parts else ""
                 formatted_checks.append(f"{icon} {code}{values}")
