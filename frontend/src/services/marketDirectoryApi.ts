@@ -69,6 +69,29 @@ const requestJson = async <T>(path: string, token: string): Promise<T> => {
   }
 };
 
+const postJson = async <T>(path: string, token: string): Promise<T> => {
+  const response = await fetch(resolveRequestUrl(path), {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`
+    }
+  });
+
+  if (response.status === 401) {
+    throw new MarketDirectoryError('认证状态已失效，请重新登录', response.status);
+  }
+  if (!response.ok) {
+    throw new MarketDirectoryError('刷新行情目录失败', response.status);
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    throw new MarketDirectoryError('解析行情目录响应失败', response.status);
+  }
+};
+
 const timeframeLabels: Record<string, string> = {
   '1s': '1秒',
   '5s': '5秒',
@@ -424,8 +447,7 @@ const toTimeframeOption = (value: string): TimeframeOption => ({
   label: timeframeLabels[value] ?? value
 });
 
-export const fetchMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
-  const payload = await requestJson<MarketCatalogListResponse>('/data/market/ranges', token);
+const toMarketDirectoryResult = (payload: MarketCatalogListResponse): MarketDirectoryResult => {
   const entries = Array.isArray(payload.items) ? payload.items : [];
   const preferredSymbol = normaliseSymbolValue(payload.preferred_symbol) ?? null;
 
@@ -491,6 +513,16 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
     lastRefreshed: payload.last_refreshed ?? null,
     preferredSymbol
   };
+};
+
+export const fetchMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
+  const payload = await requestJson<MarketCatalogListResponse>('/data/market/ranges', token);
+  return toMarketDirectoryResult(payload);
+};
+
+export const refreshMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
+  const payload = await postJson<MarketCatalogListResponse>('/data/market/catalog/refresh', token);
+  return toMarketDirectoryResult(payload);
 };
 
 export const __TESTING__ = {
