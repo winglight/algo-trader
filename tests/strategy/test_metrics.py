@@ -12,6 +12,8 @@ from src.strategy.metrics import (
 from src.strategy.metrics_store.redis import RedisMetricsStore
 from src.strategy.performance_repository import StrategyPerformanceRepository
 
+from tests.orders.schema import orders_schema_sql
+
 
 class _StubRedisClient:
     def __init__(self) -> None:
@@ -52,44 +54,7 @@ async def _create_repository():
     session_factory = create_session_factory(engine)
 
     async with engine.begin() as session:
-        await session.execute(
-            """
-            CREATE TABLE orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ib_order_id TEXT,
-                client_order_id TEXT,
-                symbol TEXT NOT NULL,
-                action TEXT,
-                side TEXT,
-                quantity REAL,
-                order_type TEXT,
-                price REAL,
-                limit_price REAL,
-                stop_price REAL,
-                status TEXT NOT NULL,
-                created_at TEXT DEFAULT (datetime('now')),
-                updated_at TEXT DEFAULT (datetime('now')),
-                executed_at TEXT,
-                fill_price REAL,
-                filled_quantity REAL,
-                remaining_quantity REAL,
-                order_source TEXT,
-                strategy TEXT,
-                strategy_name TEXT,
-                rule_id TEXT,
-                parent_order_id TEXT,
-                exchange TEXT,
-                sec_type TEXT,
-                notes TEXT,
-                commission REAL,
-                pnl REAL,
-                realized_pnl REAL,
-                unrealized_pnl REAL,
-                rejection_reason TEXT,
-                is_deleted INTEGER DEFAULT 0
-            )
-            """
-        )
+        await session.execute(orders_schema_sql())
 
     repository = StrategyPerformanceRepository(session_factory)
     return engine, session_factory, repository
@@ -108,7 +73,10 @@ async def _insert_order(
     order_source: str = "strategy",
 ) -> None:
     created_at = executed_at - timedelta(minutes=1)
+    order_timestamp = created_at - timedelta(seconds=30)
+    command_id = f"cmd-{strategy_id}-{int(executed_at.timestamp())}"
     values = {
+        "command_id": command_id,
         "symbol": "ESM4",
         "action": "BUY" if quantity > 0 else "SELL",
         "side": "BUY" if quantity > 0 else "SELL",
@@ -116,6 +84,7 @@ async def _insert_order(
         "status": "Filled",
         "created_at": created_at.strftime("%Y-%m-%d %H:%M:%S"),
         "updated_at": created_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "order_timestamp": order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
         "executed_at": executed_at.strftime("%Y-%m-%d %H:%M:%S"),
         "fill_price": price,
         "filled_quantity": abs(quantity),
@@ -127,6 +96,18 @@ async def _insert_order(
         "pnl": pnl,
         "realized_pnl": pnl,
         "unrealized_pnl": 0.0,
+        "raw_payload": json.dumps(
+            {
+                "command_id": command_id,
+                "strategy": strategy_name,
+                "invoker": "strategy_engine",
+            }
+        ),
+        "invoker": "strategy_engine",
+        "invoker_type": "strategy",
+        "invoker_status": "filled",
+        "invoker_price": price,
+        "source": "strategy_service",
     }
     columns = ", ".join(values.keys())
     placeholders = ", ".join([f":{key}" for key in values])
