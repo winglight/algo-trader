@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
+import re
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import AliasChoices, BaseModel, Field, model_validator
@@ -564,13 +565,44 @@ class FusionDefaultsResponse(BaseModel):
 class TemplateResources(BaseModel):
     """Resource allocation summary for a template."""
 
-    cpu: int = Field(..., description="Number of CPU cores provisioned.")
+    cpu: int = Field(
+        ...,
+        ge=1,
+        description="Number of CPU cores provisioned.",
+    )
     memory_gb: int = Field(
-        ..., serialization_alias="memoryGb", description="Memory allocated in gigabytes."
+        ...,
+        ge=1,
+        serialization_alias="memoryGb",
+        validation_alias=AliasChoices("memoryGb", "memory_gb"),
+        description="Memory allocated in gigabytes.",
     )
     gpu: Optional[int] = Field(
         default=None,
+        ge=0,
         description="Optional GPU devices allocated to the template.",
+    )
+
+
+class TemplateResourcesUpdate(BaseModel):
+    """Partial update payload for template resource allocations."""
+
+    cpu: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Updated CPU core allocation.",
+    )
+    memory_gb: Optional[int] = Field(
+        default=None,
+        ge=1,
+        serialization_alias="memoryGb",
+        validation_alias=AliasChoices("memoryGb", "memory_gb"),
+        description="Updated memory allocation in gigabytes.",
+    )
+    gpu: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Updated GPU allocation.",
     )
 
 
@@ -585,6 +617,67 @@ class ResourceTemplate(BaseModel):
     resources: TemplateResources = Field(
         ..., description="Resource allocation associated with the template."
     )
+
+
+class ResourceTemplateCreate(BaseModel):
+    """Payload used to create a resource template."""
+
+    id: str = Field(..., description="Unique identifier for the template.")
+    name: str = Field(..., description="Display name for the template.")
+    description: Optional[str] = Field(
+        default=None, description="Optional description visible to operators."
+    )
+    resources: TemplateResources = Field(
+        ..., description="Resource allocation associated with the template."
+    )
+
+    @model_validator(mode="after")
+    def _normalise(self) -> "ResourceTemplateCreate":
+        identifier = self.id.strip()
+        if not identifier:
+            msg = "id must not be empty"
+            raise ValueError(msg)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-_]*", identifier):
+            msg = (
+                "id must contain only lowercase letters, numbers, dashes or underscores "
+                "and start with an alphanumeric character"
+            )
+            raise ValueError(msg)
+        self.id = identifier
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("name must not be empty")
+        if self.description is not None:
+            stripped = self.description.strip()
+            self.description = stripped if stripped else None
+        return self
+
+
+class ResourceTemplateUpdate(BaseModel):
+    """Payload used to update an existing resource template."""
+
+    name: Optional[str] = Field(
+        default=None, description="Updated display name for the template."
+    )
+    description: Optional[str] = Field(
+        default=None, description="Updated description for the template."
+    )
+    resources: Optional[TemplateResourcesUpdate] = Field(
+        default=None,
+        description="Updated resource allocation for the template.",
+    )
+
+    @model_validator(mode="after")
+    def _normalise(self) -> "ResourceTemplateUpdate":
+        if self.name is not None:
+            stripped = self.name.strip()
+            if not stripped:
+                raise ValueError("name must not be empty")
+            self.name = stripped
+        if self.description is not None:
+            stripped = self.description.strip()
+            self.description = stripped if stripped else None
+        return self
 
 
 class ResourceTemplateListResponse(BaseModel):

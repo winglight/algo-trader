@@ -18,8 +18,12 @@ from .dependencies import (
     ModelRegistryDependency,
     NewsActivationBridgeDependency,
     NewsCatalogDependency,
+    ProtectedTemplateError,
+    ResourceTemplateRepositoryDependency,
     SchedulerDependency,
     SettingsDependency,
+    TemplateAlreadyExistsError,
+    TemplateNotFoundError,
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
@@ -554,31 +558,77 @@ def get_fusion_defaults(settings=SettingsDependency) -> schemas.FusionDefaultsRe
     "/resources/templates",
     response_model=schemas.ResourceTemplateListResponse,
 )
-def list_resource_templates(settings=SettingsDependency) -> schemas.ResourceTemplateListResponse:
-    """Return placeholder resource templates for job configuration."""
+def list_resource_templates(
+    repository=ResourceTemplateRepositoryDependency,
+) -> schemas.ResourceTemplateListResponse:
+    """Return resource templates configured for job configuration."""
 
-    templates = [
-        schemas.ResourceTemplate(
-            id="standard-gpu",
-            name="Standard GPU",
-            description="Single GPU worker with balanced CPU and memory resources.",
-            resources=schemas.TemplateResources(cpu=8, memory_gb=32, gpu=1),
-        ),
-        schemas.ResourceTemplate(
-            id="high-memory",
-            name="High memory",
-            description="CPU optimised template suited for feature engineering stages.",
-            resources=schemas.TemplateResources(cpu=12, memory_gb=64, gpu=None),
-        ),
-        schemas.ResourceTemplate(
-            id="accelerated",
-            name="Accelerated",
-            description="Dual GPU configuration for large batch inference experiments.",
-            resources=schemas.TemplateResources(cpu=16, memory_gb=128, gpu=2),
-        ),
-    ]
-    templates.sort(key=lambda entry: entry.id != settings.default_resource_template)
+    templates = repository.list_templates()
     return schemas.ResourceTemplateListResponse(templates=templates)
+
+
+@router.post(
+    "/resources/templates",
+    status_code=status.HTTP_201_CREATED,
+    response_model=schemas.ResourceTemplate,
+)
+def create_resource_template(
+    payload: schemas.ResourceTemplateCreate,
+    response: Response,
+    repository=ResourceTemplateRepositoryDependency,
+) -> schemas.ResourceTemplate:
+    """Create a new resource template and persist it to the repository."""
+
+    try:
+        template = repository.create(payload)
+    except TemplateAlreadyExistsError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"Resource template '{exc.args[0]}' already exists"
+        ) from exc
+    response.headers["Location"] = f"/ai-model-ops/resources/templates/{template.id}"
+    return template
+
+
+@router.put(
+    "/resources/templates/{template_id}",
+    response_model=schemas.ResourceTemplate,
+)
+def update_resource_template(
+    template_id: str,
+    payload: schemas.ResourceTemplateUpdate,
+    repository=ResourceTemplateRepositoryDependency,
+) -> schemas.ResourceTemplate:
+    """Update the resource template identified by ``template_id``."""
+
+    update_payload = payload.model_dump(exclude_none=True, exclude_unset=True)
+    if not update_payload:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No changes supplied for update")
+    try:
+        return repository.update(template_id, payload)
+    except TemplateNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Resource template not found") from exc
+
+
+@router.delete(
+    "/resources/templates/{template_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_resource_template(
+    template_id: str,
+    repository=ResourceTemplateRepositoryDependency,
+) -> Response:
+    """Delete ``template_id`` from the repository."""
+
+    try:
+        repository.delete(template_id)
+    except TemplateNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Resource template not found") from exc
+    except ProtectedTemplateError as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Cannot remove the default resource template configured for the service",
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(
