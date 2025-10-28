@@ -5,18 +5,33 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi.responses import StreamingResponse
 
 from src.ai_model_ops import api, router
+from src.ai_model_ops import dependencies as dependencies_module
 from src.ai_model_ops.dependencies import (
     get_event_publisher,
     get_news_model_catalog,
     get_model_registry,
     get_scheduler,
     get_settings,
+    get_resource_template_repository,
 )
+
+
+@pytest.fixture(autouse=True)
+def configure_resource_template_store(monkeypatch, tmp_path):
+    path = tmp_path / "resource_templates.json"
+    monkeypatch.setenv("AI_MODEL_OPS_RESOURCE_TEMPLATES_PATH", str(path))
+    dependencies_module._get_container.cache_clear()
+    try:
+        yield
+    finally:
+        dependencies_module._get_container.cache_clear()
 
 
 def _create_app() -> FastAPI:
@@ -35,6 +50,10 @@ def _reset_registry() -> None:
 
 def _reset_datasets() -> None:
     api._reset_dataset_state()
+
+
+def _reset_templates() -> None:
+    get_resource_template_repository().reset()
 
 
 def test_create_training_job_accepts_request() -> None:
@@ -313,6 +332,8 @@ def test_fusion_defaults_and_templates() -> None:
     app = _create_app()
     client = TestClient(app)
 
+    _reset_templates()
+
     defaults_response = client.get("/ai-model-ops/fusion/defaults")
     assert defaults_response.status_code == 200
     defaults_payload = defaults_response.json()
@@ -323,6 +344,95 @@ def test_fusion_defaults_and_templates() -> None:
     assert templates_response.status_code == 200
     templates = templates_response.json()["templates"]
     assert any(template["id"] == "standard-gpu" for template in templates)
+
+
+def test_create_resource_template_persists_entry() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_templates()
+
+    payload = {
+        "id": "cpu-heavy",
+        "name": "CPU heavy",
+        "description": "Optimised for CPU bound operations",
+        "resources": {"cpu": 32, "memoryGb": 64}
+    }
+
+    response = client.post("/ai-model-ops/resources/templates", json=payload)
+    assert response.status_code == 201
+    assert response.headers["Location"].endswith("/resources/templates/cpu-heavy")
+
+    repository = get_resource_template_repository()
+    created = repository.get("cpu-heavy")
+    assert created is not None
+    assert created.name == "CPU heavy"
+    assert created.resources.cpu == 32
+
+
+def test_update_resource_template_modifies_store() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_templates()
+
+    default_template = get_settings().default_resource_template
+
+    response = client.put(
+        f"/ai-model-ops/resources/templates/{default_template}",
+        json={
+            "name": "Balanced GPU",
+            "resources": {"cpu": 10, "gpu": 2}
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "Balanced GPU"
+    assert body["resources"]["cpu"] == 10
+    assert body["resources"]["gpu"] == 2
+
+    repository = get_resource_template_repository()
+    updated = repository.get(default_template)
+    assert updated is not None
+    assert updated.name == "Balanced GPU"
+    assert updated.resources.cpu == 10
+    assert updated.resources.gpu == 2
+
+
+def test_delete_resource_template_removes_entry() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_templates()
+
+    creation = client.post(
+        "/ai-model-ops/resources/templates",
+        json={
+            "id": "transient",
+            "name": "Transient",
+            "resources": {"cpu": 4, "memoryGb": 16}
+        },
+    )
+    assert creation.status_code == 201
+
+    delete_response = client.delete("/ai-model-ops/resources/templates/transient")
+    assert delete_response.status_code == 204
+
+    listing = client.get("/ai-model-ops/resources/templates")
+    assert listing.status_code == 200
+    identifiers = {template["id"] for template in listing.json()["templates"]}
+    assert "transient" not in identifiers
+
+
+def test_delete_default_template_is_rejected() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_templates()
+
+    default_template = get_settings().default_resource_template
+    response = client.delete(f"/ai-model-ops/resources/templates/{default_template}")
+    assert response.status_code == 400
 
 
 def test_dataset_endpoints_manage_state() -> None:
