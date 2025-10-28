@@ -37,7 +37,7 @@ IB_GATEWAY_HOST=localhost → IB_GATEWAY_HOST=ib-gateway
 ```
 ├── .env                              # 本地环境配置 (使用 localhost)
 ├── config/
-│   ├── account.env.example          # 账户服务配置示例
+│   ├── account_service.env.example  # 账户服务配置示例
 │   ├── orders_service.env.example   # 订单服务配置示例
 │   └── ...                          # 其他服务配置示例
 └── docker/
@@ -97,7 +97,7 @@ docker-compose up --build
 ```bash
 # 进入容器查看替换后的配置
 docker exec -it <container_name> cat .env
-docker exec -it <container_name> cat config/account.env
+docker exec -it <container_name> cat config/account_service.env
 ```
 
 ### 调试替换脚本

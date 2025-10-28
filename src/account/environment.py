@@ -34,7 +34,7 @@ ROOT_ENV_FALLBACK_PATHS: tuple[Path, ...] = (
     _MODULE_ROOT / ".env.example",
 )
 
-_ACCOUNT_ENV_FILENAMES = ("account.env", "account_service.env")
+_ACCOUNT_ENV_FILENAMES = ("account_service.env", "account.env")
 _ACCOUNT_ENV_EXAMPLE_FILENAMES = tuple(f"{name}.example" for name in _ACCOUNT_ENV_FILENAMES)
 
 
