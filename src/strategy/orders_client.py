@@ -483,12 +483,27 @@ class StrategyOrderExecutor:
         strategy_risk_metadata: dict[str, Any] | None = None
         risk_engine_metadata: dict[str, Any] | None = None
 
+        metrics_owner_identifier = normalize_strategy_identifier(
+            getattr(submission, "metrics_owner_id", None)
+        )
+        if metrics_owner_identifier is None:
+            owner_candidate = order.get("metrics_owner_id")
+            if owner_candidate is None:
+                owner_candidate = _get_metadata_value(order, "metrics_owner_id")
+            metrics_owner_identifier = normalize_strategy_identifier(owner_candidate)
+
         floating_loss: float | None = None
         loss_duration: float | None = None
         position_source: str | None = None
 
         if risk_manager is not None:
             state = risk_manager.current_state(strategy_key)
+            if (
+                state is None
+                and metrics_owner_identifier is not None
+                and metrics_owner_identifier != strategy_key
+            ):
+                state = risk_manager.current_state(metrics_owner_identifier)
             if state is not None:
                 try:
                     current_position = float(state.get("net_position", 0.0) or 0.0)
@@ -519,6 +534,11 @@ class StrategyOrderExecutor:
             lookup_candidates: list[tuple[StrategyIdentifier | str | None, str]] = [
                 (strategy_key, submission.symbol)
             ]
+            if (
+                metrics_owner_identifier is not None
+                and metrics_owner_identifier not in {strategy_key, strategy_name}
+            ):
+                lookup_candidates.append((metrics_owner_identifier, submission.symbol))
             if strategy_name is not None and strategy_name != strategy_key:
                 lookup_candidates.append((strategy_name, submission.symbol))
             lookup_candidates.append((None, submission.symbol))
@@ -1289,6 +1309,7 @@ class OrdersEventBridge:
             strategy_key = normalize_strategy_identifier(info.get("strategy_id"))
         if strategy_key is None:
             strategy_key = normalize_strategy_identifier(strategy_name)
+        strategy_identifier = strategy_key
         metrics_owner_hint = normalize_strategy_identifier(info.get("metrics_owner_id"))
         context = self._resolve_owner_context(
             strategy_id=strategy_key,
@@ -1305,6 +1326,7 @@ class OrdersEventBridge:
             context_strategy = normalize_strategy_identifier(context.strategy_id)
             if context_strategy is not None:
                 strategy_key = context_strategy
+                strategy_identifier = context_strategy
             if context.symbol:
                 info["symbol"] = context.symbol
                 if not symbol:
@@ -1349,12 +1371,23 @@ class OrdersEventBridge:
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
             signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
-            position_key = _strategy_position_key(owner_identifier)
-            net = self._positions.get(position_key, 0.0) + signed
-            if abs(net) < 1e-9:
-                self._positions.pop(position_key, None)
-            else:
-                self._positions[position_key] = net
+            updated_positions: dict[StrategyIdentifier, float] = {}
+
+            def _update_position(identifier: StrategyIdentifier) -> None:
+                position_key = _strategy_position_key(identifier)
+                net_value = self._positions.get(position_key, 0.0) + signed
+                if abs(net_value) < 1e-9:
+                    self._positions.pop(position_key, None)
+                else:
+                    self._positions[position_key] = net_value
+                updated_positions[identifier] = net_value
+
+            _update_position(owner_identifier)
+            if (
+                strategy_identifier is not None
+                and strategy_identifier != owner_identifier
+            ):
+                _update_position(strategy_identifier)
             realized_pnl = _extract_pnl_metric(
                 payload,
                 (
@@ -1372,19 +1405,37 @@ class OrdersEventBridge:
                     "unrealizedPNL",
                 ),
             )
-            try:
-                await risk_manager.record_execution(
-                    owner_identifier,
-                    symbol=str(symbol),
-                    net_position=net,
-                    realized_pnl=realized_pnl,
-                    unrealized_pnl=unrealized_pnl,
-                )
-            except Exception:  # pragma: no cover - defensive logging
-                LOGGER.exception(
-                    "Failed to record execution for strategy %s",
-                    strategy_name or owner_identifier,
-                )
+            identifiers_to_record: list[StrategyIdentifier] = [owner_identifier]
+            if (
+                strategy_identifier is not None
+                and strategy_identifier != owner_identifier
+            ):
+                identifiers_to_record.append(strategy_identifier)
+            for target_identifier in identifiers_to_record:
+                net_position = updated_positions.get(target_identifier)
+                if net_position is None:
+                    continue
+                try:
+                    await risk_manager.record_execution(
+                        target_identifier,
+                        symbol=str(symbol),
+                        net_position=net_position,
+                        realized_pnl=realized_pnl,
+                        unrealized_pnl=unrealized_pnl,
+                    )
+                except Exception:  # pragma: no cover - defensive logging
+                    identifier_label = (
+                        strategy_name
+                        if (
+                            strategy_name
+                            and target_identifier == strategy_identifier
+                        )
+                        else target_identifier
+                    )
+                    LOGGER.exception(
+                        "Failed to record execution for strategy %s",
+                        identifier_label,
+                    )
 
     def _channel(self, name: str) -> str:
         if self._channel_prefix:
