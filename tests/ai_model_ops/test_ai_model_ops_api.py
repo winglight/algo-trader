@@ -336,6 +336,9 @@ def test_dataset_endpoints_manage_state() -> None:
     initial_payload = initial_response.json()
     assert isinstance(initial_payload["splits"], list)
     assert initial_payload["syntheticEnabled"] is False
+    assert initial_payload["defaults"]["defaultSymbol"]
+    assert initial_payload["defaults"]["defaultInterval"]
+    assert initial_payload["defaults"]["sequenceLength"] > 0
 
     status_response = client.get("/ai-model-ops/datasets/synthetic")
     assert status_response.status_code == 200
@@ -359,11 +362,14 @@ def test_dataset_endpoints_manage_state() -> None:
     assert create_response.status_code == 201
     created_split = create_response.json()
     assert created_split["symbol"] == "BTC-USDT"
+    assert created_split["interval"] == creation_payload["interval"]
 
     listing = client.get("/ai-model-ops/datasets/splits")
     assert listing.status_code == 200
     payload = listing.json()
     assert any(split["id"] == created_split["id"] for split in payload["splits"])
+    assert payload["defaults"]["defaultInterval"]
+    assert payload["splits"][0]["interval"]
 
     features = client.get(f"/ai-model-ops/datasets/splits/{created_split['id']}/features")
     assert features.status_code == 200
