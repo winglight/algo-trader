@@ -691,3 +691,97 @@ def test_strategy_risk_logs_parsing_and_pagination(strategy_settings_factory):
         shutil.rmtree(tmp_dir)
     except Exception:
         pass
+
+
+def test_strategy_risk_logs_include_permitted_when_warning_level(strategy_settings_factory):
+    import json
+    from pathlib import Path
+    import shutil
+    from src.app_logging.config import LoggingConfig
+
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    tmp_dir = Path(__file__).parent / "tmp_risk_logs_override"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    resources.logging_config = LoggingConfig(module_name="risk_override", log_dir=tmp_dir)
+    log_path = resources.logging_config.resolve_log_path()
+
+    with client:
+        create_payload = {
+            "strategy_type": "test_dom_1",
+            "title": "DOM Strategy",
+            "enabled": True,
+            "parameters": {"symbol": "ES"},
+            "auto_start": False,
+        }
+        created = client.post("/strategies", json=create_payload)
+        assert created.status_code == 201
+        strategy_payload = created.json()["strategy"]
+        sid = strategy_payload["id"]
+        name = strategy_payload["name"]
+
+        entries = [
+            {
+                "timestamp": "2024-01-01T12:10:00Z",
+                "level": "WARNING",
+                "logger": "src.strategy",
+                "message": "Risk evaluation summary (permitted)",
+                "event": "strategy.risk.evaluated",
+                "payload": {
+                    "strategy_id": str(sid),
+                    "strategy_name": name,
+                    "risk_action": "risk_evaluate",
+                    "risk_status": "permitted",
+                },
+                "risk_log_level": "INFO",
+            },
+            {
+                "timestamp": "2024-01-01T12:05:00Z",
+                "level": "WARNING",
+                "logger": "src.strategy",
+                "message": "Risk evaluation summary (blocked)",
+                "event": "strategy.risk.evaluated",
+                "payload": {
+                    "strategy_id": str(sid),
+                    "strategy_name": name,
+                    "risk_action": "risk_evaluate",
+                    "risk_status": "blocked",
+                },
+                "risk_log_level": "WARN",
+            },
+        ]
+
+        with log_path.open("w", encoding="utf-8") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+        response = client.get(f"/strategies/{sid}/risk-logs")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["total"] == 2
+        assert len(payload["entries"]) == 2
+
+        permitted_entry = next(
+            entry for entry in payload["entries"] if entry["status"] == "permitted"
+        )
+        blocked_entry = next(
+            entry for entry in payload["entries"] if entry["status"] == "blocked"
+        )
+
+        assert permitted_entry["level"] == "INFO"
+        assert blocked_entry["level"] == "WARN"
+        context = permitted_entry.get("context") or {}
+        assert "risk_log_level" not in context
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+    try:
+        shutil.rmtree(tmp_dir)
+    except Exception:
+        pass
