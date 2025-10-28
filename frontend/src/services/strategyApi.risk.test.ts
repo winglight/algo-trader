@@ -145,14 +145,10 @@ void (async () => {
       payloadLabels.some((label) => label.startsWith('Risk Engine:')),
       'Payload labels should include each risk source'
     );
-    const sanitizedPayload = (payloadEntry?.context?.payload ?? {}) as Record<string, unknown>;
+    const sanitizedPayloadContext = payloadEntry?.context ?? null;
     assert(
-      !('risk_checks' in sanitizedPayload),
-      'Sanitized payload context should omit raw risk_checks data'
-    );
-    assert(
-      sanitizedPayload.event === 'risk_review',
-      'Sanitized payload context should retain other metadata'
+      sanitizedPayloadContext === null,
+      'Sanitized payload context should collapse when only blob fields remain'
     );
   } finally {
     globalThis.fetch = originalFetch;
