@@ -80,6 +80,10 @@
   gap: 6px;
 }
 
+.formFieldStatic {
+  justify-content: flex-end;
+}
+
 .formFieldFull {
   grid-column: 1 / -1;
   display: flex;
@@ -99,6 +103,16 @@
   border: 1px solid rgba(148, 163, 184, 0.4);
   background: rgba(15, 23, 42, 0.02);
   color: var(--color-text-primary);
+  font-size: 0.85rem;
+}
+
+.fieldStaticValue {
+  display: inline-block;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--color-text-secondary);
   font-size: 0.85rem;
 }
 

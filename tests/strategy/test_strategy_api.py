@@ -275,7 +275,6 @@ def test_update_scanner_schedule_and_template(strategy_settings_factory):
             "child_strategy_type": "dom_momentum",
             "child_parameters": {"order_quantity": 3},
             "max_children": 7,
-            "selection_limit": 4,
         }
         template_response = client.patch(
             f"/strategies/{strategy_id}/scanner/template", json=template_patch
@@ -286,12 +285,23 @@ def test_update_scanner_schedule_and_template(strategy_settings_factory):
         assert merged_parameters["order_quantity"] == 3
         assert "symbol" in merged_parameters
         assert template_payload["max_children"] == 7
-        assert template_payload["selection_limit"] == 4
+        assert template_payload["selection_limit"] == 7
 
         runtime_parameters = getattr(runtime_strategy, "child_parameters", {})
         assert runtime_parameters["order_quantity"] == 3
         assert getattr(runtime_strategy, "max_children") == 7
-        assert getattr(runtime_strategy, "selection_limit") == 4
+        assert getattr(runtime_strategy, "selection_limit") == 7
+
+        mismatch_response = client.patch(
+            f"/strategies/{strategy_id}/scanner/template",
+            json={"max_children": 9, "selection_limit": 4},
+        )
+        assert mismatch_response.status_code == status.HTTP_200_OK
+        mismatch_payload = mismatch_response.json()
+        assert mismatch_payload["max_children"] == 9
+        assert mismatch_payload["selection_limit"] == 9
+        assert getattr(runtime_strategy, "max_children") == 9
+        assert getattr(runtime_strategy, "selection_limit") == 9
 
         invalid_template = client.patch(
             f"/strategies/{strategy_id}/scanner/template",
@@ -305,7 +315,7 @@ def test_update_scanner_schedule_and_template(strategy_settings_factory):
         assert config_payload["scanner_schedule"]["frequency"] == "weekly"
         assert set(config_payload["scanner_schedule"]["weekdays"]) == {1, 4}
         assert config_payload["child_parameters"]["order_quantity"] == 3
-        assert config_payload["selection_limit"] == 4
+        assert config_payload["selection_limit"] == 9
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())

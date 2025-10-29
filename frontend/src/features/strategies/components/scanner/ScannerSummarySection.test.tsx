@@ -407,9 +407,14 @@ await (async () => {
     const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' });
     await user.selectOptions(templateSelect, 'momentum-child');
 
-    const numberInputs = within(childCard!).getAllByRole('spinbutton');
-    fireEvent.change(numberInputs[0]!, { target: { value: '5' } });
-    fireEvent.change(numberInputs[1]!, { target: { value: '10' } });
+    const maxChildrenInput = within(childCard!).getByRole('spinbutton', { name: '最大子策略数' });
+    fireEvent.change(maxChildrenInput, { target: { value: '5' } });
+
+    const selectionDisplay = within(childCard!).getByTestId('child-selection-limit-display');
+    assert(
+      selectionDisplay.textContent?.trim() === '5',
+      'selection limit display should mirror max children input'
+    );
 
     const parameterKeyInputs = within(childCard!).getAllByPlaceholderText('参数名');
     const parameterValueInputs = within(childCard!).getAllByPlaceholderText('参数值');
@@ -437,7 +442,7 @@ await (async () => {
         JSON.stringify({
           childStrategyType: 'momentum-child',
           maxChildren: 5,
-          selectionLimit: 10,
+          selectionLimit: 5,
           parameters: { window: '8', timeframe: '1d' }
         }),
       'child payload should match expected values'
@@ -627,15 +632,15 @@ await (async () => {
     assert(childCalls === 0, 'child config save should not occur without template identifier');
 
     await user.selectOptions(templateSelect, 'momentum-child');
-    const selectionInput = within(childCard!).getByLabelText('选择阈值');
-    fireEvent.change(selectionInput, { target: { value: '0' } });
+    const maxInput = within(childCard!).getByLabelText('最大子策略数');
+    fireEvent.change(maxInput, { target: { value: '0' } });
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
-      within(childCard!).getByText('选择阈值需为正整数');
+      within(childCard!).getByText('最大子策略数需为正整数');
     });
-    assert(childCalls === 0, 'child config save should not occur when selection limit invalid');
+    assert(childCalls === 0, 'child config save should not occur when max children invalid');
 
-    fireEvent.change(selectionInput, { target: { value: '10' } });
+    fireEvent.change(maxInput, { target: { value: '10' } });
     const parameterValues = within(childCard!).getAllByPlaceholderText('参数值');
     await user.clear(parameterValues[0]!);
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
