@@ -4,17 +4,17 @@
 
 ## 步骤一：准备运行环境
 
-1. **复制环境变量模版并填写 IB 连接信息。** 在项目根目录下复制 `.env.example` 为 `.env`，并根据实际的 IB Gateway 地址与账户调整 `STRATEGY_IB_HOST`、`STRATEGY_IB_PORT`、`STRATEGY_IB_CLIENT_ID` 等字段。同时设置扫描器默认参数（最大子策略数量、扫描代码、市场范围与激活阈值），这些值会在服务启动时注入调度器和控制器。`config/strategy_service.env.example` 保留了相同字段，适合部署时传入容器或进程环境。【F:.env.example†L27-L40】
+1. **复制环境变量模版并确认共享配置。** 在项目根目录下复制 `.env.example` 为 `.env`，并按照部署要求调整 Redis、数据库与（如仍需）`IB_GATEWAY_*` 字段。Scanner 默认参数（最大子策略数量、扫描代码、市场范围与激活阈值）依旧在 `config/strategy_service.env.example` 中提供，可在部署时覆盖 `STRATEGY_SCANNER_*` 相关字段以匹配运行需求。【F:.env.example†L27-L34】【F:config/strategy_service.env.example†L1-L72】
 
-2. **确认策略服务配置项。** `StrategyServiceSettings` 定义了 `ib_gateway`、`scanner_defaults`、`scanner_children_channel`、`scanner_results_channel` 等运行所需字段，服务启动时会加载这些默认值。若需要修改默认扫描参数或事件频道，可在 `.env` 中覆盖对应环境变量，或通过 `config/strategy_service.yml` 提供自定义值。【F:src/strategy_service/config.py†L73-L134】【F:docs/strategy/scanner_design.md†L14-L32】
+2. **确认策略服务配置项。** `StrategyServiceSettings` 定义了 `scanner_defaults`、`scanner_children_channel`、`scanner_results_channel` 等运行所需字段，服务启动时会加载这些默认值。若需要修改默认扫描参数或事件频道，可在 `.env` 中覆盖对应环境变量，或通过 `config/strategy_service.yml` 提供自定义值。【F:src/strategy_service/config.py†L73-L134】【F:docs/strategy/scanner_design.md†L14-L32】
 
-3. **初始化共享依赖。** 当调用 `StrategyServiceResources.initialise()` 时，框架会根据上一步的配置实例化 `IBScannerClient`、`ScannerScheduler`、`ChildStrategyController` 与 `StrategyHierarchy`，并把它们注入到 `shared_dependencies` 中，供运行时策略与 API 访问。若缺少这些组件，Scanner 策略无法注册调度任务或同步子策略。【F:src/strategy/resources.py†L1045-L1151】【F:docs/strategy/scanner_design.md†L22-L31】
+3. **初始化共享依赖。** 当调用 `StrategyServiceResources.initialise()` 时，框架会根据上一步的配置实例化 `IBScannerClient`（若检测到共享 `IB_GATEWAY_*` 变量与市场数据协同组件）、`ScannerScheduler`、`ChildStrategyController` 与 `StrategyHierarchy`，并把它们注入到 `shared_dependencies` 中，供运行时策略与 API 访问。若缺少这些组件，Scanner 策略无法注册调度任务或同步子策略。【F:src/strategy/resources.py†L1045-L1151】【F:docs/strategy/scanner_design.md†L22-L31】
 
 4. **启动 FastAPI 服务。** 通过 `uvicorn` 工厂模式运行 `create_app`，即可加载上文配置并完成资源初始化：
    ```bash
    uvicorn src.strategy_service.application:create_app --factory --reload
    ```
-   `create_app` 会在生命周期回调中完成数据库、Redis、服务发现、调度器和扫描器客户端的启动，并将运行状态写入应用状态。请确保 Redis、数据库和 IB Gateway 均已就绪，否则初始化会提前失败。【F:src/strategy_service/application.py†L295-L420】
+   `create_app` 会在生命周期回调中完成数据库、Redis、服务发现、调度器和扫描器客户端的启动，并将运行状态写入应用状态。请确保 Redis、数据库与 Market Data 服务均已就绪（如仍依赖 IB Gateway，也需保证其在线），否则初始化会提前失败。【F:src/strategy_service/application.py†L295-L420】
 
 ## 步骤二：编写 Scanner 策略模板
 
@@ -99,7 +99,7 @@
    ```
    创建接口会实例化模板、注册到运行器并持久化配置；策略参数会调用 `apply_parameter_updates` 校验后写回实例。【F:src/strategy/routes.py†L278-L360】【F:src/strategy/routes.py†L1490-L1540】
 
-3. **更新扫描订阅。** 若需要覆盖模板中的 IB 参数，可调用 `PATCH /strategies/{id}/scanner/profile`，示例：
+3. **更新扫描订阅。** 若需要覆盖模板中的扫描参数，可调用 `PATCH /strategies/{id}/scanner/profile`，示例：
    ```bash
    curl -X PATCH "http://localhost:8104/strategies/42/scanner/profile" \
         -H "Authorization: Bearer <token>" \
@@ -135,7 +135,7 @@
 
 1. **手动启动。** 创建完成后，通过 `POST /strategies/{id}/start` 进入运行状态。`ScannerStrategy` 会在启动时把运行快照标记为 `running`，并在每次扫描后向 `StrategyPerformanceService` 推送更新，用于前端轮询或 WebSocket 推送。【F:src/strategy/scanner/strategy.py†L142-L314】
 
-2. **诊断依赖缺失。** 如果日志出现 `scanner_scheduler dependency is not configured` 或 `ib_scanner_client dependency is not configured`，表示 `StrategyServiceResources` 未成功注入依赖。请确认环境变量与 IB Gateway 状态是否正确，然后重启服务。【F:src/strategy/scanner/strategy.py†L142-L254】【F:src/strategy/resources.py†L1045-L1151】
+2. **诊断依赖缺失。** 如果日志出现 `scanner_scheduler dependency is not configured` 或 `ib_scanner_client dependency is not configured`，表示 `StrategyServiceResources` 未成功注入依赖。请确认环境变量、Market Data 服务（以及可选的 IB Gateway）状态是否正确，然后重启服务。【F:src/strategy/scanner/strategy.py†L142-L254】【F:src/strategy/resources.py†L1045-L1151】
 
 3. **运行期错误与重试。** 扫描失败或子策略同步异常会记录在运行快照的 `last_error` 字段，并保留触发原因、时间戳及成功的候选数量，便于后续分析。【F:src/strategy/scanner/strategy.py†L256-L314】
 
@@ -148,7 +148,7 @@
 
 2. **查看 Scanner Summary。** 在策略详情面板的 `summary` 标签页，若检测到 `strategyType === 'scanner'`，会渲染 `ScannerSummarySection`：
    - “Scanner 调度”区域展示执行频率、时间、时区与工作日；频率下拉提供“每小时/每天/每周/每月”四个选项，对应后端的 `hourly`/`daily`/`weekly`/`monthly`，并会根据选择自动隐藏不适用字段（偏移仅对小时/日频开放，周频显示工作日勾选，月频要求填写月度日）。时区列表使用 `UTC±HH:00` 标签映射合法 IANA 标识，偏移字段仅接受整数值；
-   - “IB 订阅参数”显示订阅配置与附加过滤条件；
+   - “扫描订阅参数”显示订阅配置与附加过滤条件；
    - “子策略模板”列出模板标识、最大子策略数与阈值；
    - “最新扫描”提供状态、触发原因、候选数量，并包含 “Run Scan” 与 “Start/Stop Streaming” 控制按钮。点击 `Run Scan` 会请求最新运行快照，Streaming 开启后会显示提示，60 秒后自动结束。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L10-L424】【F:docs/strategy/scanner_design.md†L178-L189】
 
