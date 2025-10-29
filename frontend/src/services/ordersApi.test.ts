@@ -27,7 +27,7 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
   }
 };
 
-import { mapOrderEventToChanges, mapOrderRecord } from './ordersApi.js';
+import { createOrder, mapOrderEventToChanges, mapOrderRecord } from './ordersApi.js';
 
 const record = {
   id: 42,
@@ -97,5 +97,59 @@ const cancelledEvent = mapOrderEventToChanges({ order_id: 'B2', status: 'ApiCanc
 assert(cancelledEvent, 'mapOrderEventToChanges should handle ApiCancelled status');
 assert(cancelledEvent?.changes.status === 'cancelled', 'mapOrderEventToChanges should map ApiCancelled to cancelled');
 assert(cancelledEvent?.changes.rawStatus === 'ApiCancelled', 'mapOrderEventToChanges should expose raw ApiCancelled status');
+
+const originalFetch = globalThis.fetch;
+const issuedRequests: Array<{ input: unknown; body: Record<string, unknown> }> = [];
+
+globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+  const rawBody = init?.body && typeof init.body === 'string' ? init.body : '';
+  const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+  issuedRequests.push({ input, body: parsedBody });
+  return new Response(
+    JSON.stringify({
+      order: {
+        id: 101,
+        symbol: 'ES',
+        side: 'BUY',
+        status: 'PendingSubmit',
+        quantity: 1,
+        order_type: 'LMT',
+        price: 4221.75,
+        limit_price: 4221.75,
+        filled_quantity: 0
+      }
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    }
+  );
+}) as typeof fetch;
+
+try {
+  const createdOrder = await createOrder('test-token', {
+    symbol: 'ES',
+    side: 'buy',
+    type: 'limit',
+    quantity: 1,
+    price: 4221.75
+  });
+
+  assert(issuedRequests.length === 1, 'createOrder should send a single request');
+  const [{ body: requestBody }] = issuedRequests;
+  assertDeepEqual(
+    requestBody.limit_price,
+    4221.75,
+    'createOrder should include limit_price when submitting limit orders'
+  );
+  assertDeepEqual(
+    requestBody.price,
+    4221.75,
+    'createOrder should preserve the price field for limit orders'
+  );
+  assert(createdOrder.limitPrice === 4221.75, 'createOrder should return normalized limit price');
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 console.log('ordersApi mapping helpers tests passed');
