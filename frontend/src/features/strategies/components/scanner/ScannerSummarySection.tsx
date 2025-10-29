@@ -3,7 +3,8 @@ import clsx from 'clsx';
 import type {
   ScannerRuntimeState,
   StrategyDetailSummary,
-  StrategyItem
+  StrategyItem,
+  StrategyTemplateItem
 } from '@features/dashboard/types';
 import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
 import type {
@@ -15,6 +16,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadScannerMetadata } from '@store/thunks/strategies';
 import {
   buildChildFormState,
+  buildChildParametersFromTemplate,
   buildProfileFormState,
   buildScheduleFormState,
   formatNumber,
@@ -41,6 +43,7 @@ interface ScannerSummarySectionProps {
   profileError?: string;
   childStatus: ScannerUpdateStatus;
   childError?: string;
+  templates: StrategyTemplateItem[];
   onRunScan?: () => void;
   onToggleStreaming?: (next: boolean) => void;
   onSaveSchedule: (payload: ScannerScheduleUpdatePayload) => Promise<void>;
@@ -62,6 +65,7 @@ const ScannerSummarySection = ({
   profileError,
   childStatus,
   childError,
+  templates,
   onRunScan,
   onToggleStreaming,
   onSaveSchedule,
@@ -81,7 +85,23 @@ const ScannerSummarySection = ({
 
   const scheduleInitial = useMemo(() => buildScheduleFormState(summary), [summary]);
   const profileInitial = useMemo(() => buildProfileFormState(summary), [summary]);
-  const childInitial = useMemo(() => buildChildFormState(summary), [summary]);
+  const childInitial = useMemo(() => {
+    const base = buildChildFormState(summary);
+    if (!base.childStrategyType.trim() || base.parameters.length) {
+      return base;
+    }
+    const template = templates.find(
+      (candidate) => candidate.id.trim() === base.childStrategyType.trim()
+    );
+    const templateParameters = buildChildParametersFromTemplate(template);
+    if (!templateParameters.length) {
+      return base;
+    }
+    return {
+      ...base,
+      parameters: templateParameters
+    };
+  }, [summary, templates]);
 
   const profileOptions = metadata ?? { instruments: [], locations: [], scanCodes: [] };
   const metadataLoading = metadataStatus === 'loading';
@@ -129,6 +149,7 @@ const ScannerSummarySection = ({
         status={childStatus}
         error={childError}
         onSave={onSaveChildConfig}
+        templates={templates}
       />
 
       <section className={clsx(panelStyles.sectionCard, styles.scannerCard)}>
