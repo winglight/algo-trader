@@ -52,11 +52,12 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     rsi_oversold: float = 35.0
     ma_fast_period: int = 20
     ma_slow_period: int = 50
-    dip_threshold: float = 0.004
-    cvd_window: int = 50
-    cvd_z_entry: float = 0.5
+    dip_threshold: float = 0.001
+    cvd_window: int = 20
+    cvd_z_entry: float = 0.0
     stop_loss_ticks: float = 10.0
     take_profit_ticks: float = 16.0
+    trend_tolerance: float = 0.001
     _last_order_payload: Optional[Dict[str, Any]] = field(
         default=None, init=False, repr=False
     )
@@ -74,6 +75,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.cvd_z_entry = float(self.cvd_z_entry)
         self.stop_loss_ticks = max(0.0, float(self.stop_loss_ticks))
         self.take_profit_ticks = max(0.0, float(self.take_profit_ticks))
+        self.trend_tolerance = max(0.0, float(self.trend_tolerance))
         self.summary_points = [
             "订阅统一K线数据并计算RSI、均线乖离与CVD z-score",
             "价格跌破快线、RSI超卖且CVD转正时触发买入",
@@ -157,7 +159,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "min": 0.0005,
                 "max": 0.05,
                 "label": "MA Pullback Threshold",
-                "description": "价格低于快线的最小回调比例 (0.004=0.4%)。",
+                "description": "价格低于快线的最小回调比例 (0.001=0.1%)。",
                 "step": 0.0005,
             },
             "cvd_window": {
@@ -190,6 +192,15 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "label": "Take Profit (ticks)",
                 "step": 0.25,
             },
+            "trend_tolerance": {
+                "type": "float",
+                "default": self.trend_tolerance,
+                "min": 0.0,
+                "max": 0.01,
+                "label": "Trend Tolerance",
+                "description": "允许快慢线之间的最大回撤百分比 (0.001=0.1%)。",
+                "step": 0.0005,
+            },
         }
         self.set_parameter_definitions(definitions)
 
@@ -220,6 +231,16 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ]
         minimum_history = max(self.ma_slow_period, self.cvd_window) + 5
         if len(candles) < minimum_history:
+            self.logger.debug(
+                "Buy-the-dip shortfall: insufficient candle history",
+                extra={
+                    "event": "strategy.signal.history_short",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "have": len(candles),
+                    "need": minimum_history,
+                },
+            )
             return
         processed: List[Dict[str, float]] = []
         for item in candles:
@@ -231,6 +252,16 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 continue
             processed.append({"close": close, "open": open_, "volume": volume})
         if len(processed) < minimum_history:
+            self.logger.debug(
+                "Buy-the-dip filtered: missing valid candles after coercion",
+                extra={
+                    "event": "strategy.signal.history_filtered",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "have": len(processed),
+                    "need": minimum_history,
+                },
+            )
             return
         closes = [entry["close"] for entry in processed]
         opens = [entry["open"] for entry in processed]
@@ -240,21 +271,57 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         fast = ma_fast_series[-1]
         slow = ma_slow_series[-1]
         if fast is None or slow is None or fast <= 0 or slow <= 0:
+            self.logger.debug(
+                "Buy-the-dip filtered: invalid moving averages",
+                extra={
+                    "event": "strategy.signal.metrics_unavailable",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "ma_fast": fast,
+                    "ma_slow": slow,
+                },
+            )
             return
         rsi_series = self._compute_rsi(closes, self.rsi_period)
         rsi_value = rsi_series[-1]
         if rsi_value is None or math.isnan(rsi_value):
+            self.logger.debug(
+                "Buy-the-dip filtered: RSI unavailable",
+                extra={
+                    "event": "strategy.signal.metrics_unavailable",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                },
+            )
             return
         cvd_series = self._compute_cvd(opens, closes, volumes)
         z_cvd = self._rolling_zscore(cvd_series, self.cvd_window)
         ma_gap = (closes[-1] - fast) / fast
-        conditions = [
-            ma_gap <= -self.dip_threshold,
-            rsi_value <= self.rsi_oversold,
-            z_cvd >= self.cvd_z_entry,
-            fast > slow,
-        ]
-        if not all(conditions):
+        dip_ok = ma_gap <= -self.dip_threshold
+        rsi_ok = rsi_value <= self.rsi_oversold
+        cvd_ok = z_cvd >= self.cvd_z_entry
+        trend_ok = fast >= slow * (1 - self.trend_tolerance)
+        gates = {
+            "dip_ok": bool(dip_ok),
+            "rsi_ok": bool(rsi_ok),
+            "cvd_ok": bool(cvd_ok),
+            "trend_ok": bool(trend_ok),
+        }
+        if not all(gates.values()):
+            self.logger.debug(
+                "Buy-the-dip signal filtered by gates",
+                extra={
+                    "event": "strategy.signal.filtered",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "ma_gap": float(ma_gap),
+                    "rsi": float(rsi_value),
+                    "z_cvd": float(z_cvd),
+                    "ma_fast": float(fast),
+                    "ma_slow": float(slow),
+                    **{key: bool(value) for key, value in gates.items()},
+                },
+            )
             return
         price = closes[-1]
         if price <= 0:
@@ -265,6 +332,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "ma_slow": slow,
             "rsi": rsi_value,
             "z_cvd": z_cvd,
+            "ma_gap": ma_gap,
         }
         self._trigger_entry(price, metrics, candle)
 
@@ -285,7 +353,15 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     message = "Risk breaker blocked order"
                     if reason:
                         message = f"{message}: {reason}"
-                    self.logger.warning(message)
+                    self.logger.warning(
+                        message,
+                        extra={
+                            "event": "strategy.signal.risk_blocked",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": "BUY",
+                        },
+                    )
                     return
         quantity = self._determine_quantity(price)
         if quantity <= 0:
@@ -306,6 +382,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "z_cvd": float(latest_row.get("z_cvd", 0.0) or 0.0),
             "ma_fast": float(latest_row.get("ma_fast", 0.0) or 0.0),
             "ma_slow": float(latest_row.get("ma_slow", 0.0) or 0.0),
+            "ma_gap": float(latest_row.get("ma_gap", 0.0) or 0.0),
             "interval_end_ns": candle.get("interval_end_ns"),
             "quantity": float(quantity),
         }

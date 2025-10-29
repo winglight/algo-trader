@@ -22,21 +22,22 @@ import type {
 } from '@features/dashboard/types';
 import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
-  import {
-    loadStrategyPerformance,
-    loadStrategyMetrics,
-    loadStrategyDetail,
-    loadStrategyRuntime,
-    updateStrategySummarySettings,
-    loadStrategyRiskSettings,
-    saveStrategyRiskSettings,
-    loadStrategyRiskLogs,
-    loadStrategyCandles,
-    updateStrategyParameters,
-    saveScannerSchedule,
-    saveScannerProfile,
-    saveScannerChildConfig
-  } from '@store/thunks/strategies';
+import {
+  loadStrategyPerformance,
+  loadStrategyMetrics,
+  loadStrategyDetail,
+  loadStrategyRuntime,
+  updateStrategySummarySettings,
+  loadStrategyRiskSettings,
+  saveStrategyRiskSettings,
+  loadStrategyRiskLogs,
+  loadStrategyCandles,
+  updateStrategyParameters,
+  loadStrategyTemplates,
+  saveScannerSchedule,
+  saveScannerProfile,
+  saveScannerChildConfig
+} from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
 import { startMarketSubscription, type MarketSubscriptionStartPayload } from '@services/marketApi';
@@ -1669,6 +1670,14 @@ function StrategyDetailPanel({
   const scannerChildError = useAppSelector((state) =>
     scannerStrategyId ? state.strategies.scannerChildError[scannerStrategyId] : undefined
   );
+  const templates = useAppSelector((state) => state.strategies.templates);
+  const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
+
+  useEffect(() => {
+    if (templatesStatus === 'idle') {
+      void dispatch(loadStrategyTemplates());
+    }
+  }, [dispatch, templatesStatus]);
 
   const memoizedRiskLogs: RiskLogView[] = useMemo(
     () =>
@@ -2986,7 +2995,7 @@ function StrategyDetailPanel({
   const handleSaveScannerChildConfig = useCallback(
     async (values: ScannerChildConfigUpdatePayload) => {
       if (!scannerStrategyId) {
-        throw new Error('缺少策略 ID，无法保存子策略模板');
+        throw new Error('缺少策略 ID，无法保存子策略配置');
       }
       try {
         await dispatch(
@@ -2997,7 +3006,7 @@ function StrategyDetailPanel({
         ).unwrap();
         dispatch(
           addToast({
-            message: '子策略模板已保存。',
+            message: '子策略配置已保存。',
             variant: 'success',
             preventDuplicates: true
           })
@@ -3006,7 +3015,7 @@ function StrategyDetailPanel({
         const message =
           error instanceof Error && error.message
             ? error.message
-            : '保存子策略模板失败';
+            : '保存子策略失败';
         dispatch(
           addToast({
             message,
@@ -3863,6 +3872,7 @@ function StrategyDetailPanel({
                   onSaveSchedule={handleSaveScannerSchedule}
                   onSaveProfile={handleSaveScannerProfile}
                   onSaveChildConfig={handleSaveScannerChildConfig}
+                  templates={templates}
                 />
               ) : summaryMode === 'kline' ? (
                 <KlineSummarySection

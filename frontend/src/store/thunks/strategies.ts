@@ -233,7 +233,7 @@ export const saveScannerChildConfig = createAsyncThunk<
   ScannerChildConfigUpdateParams,
   { state: RootState }
 >('strategies/saveScannerChildConfig', async (params, thunkAPI) => {
-  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新子策略模板');
+  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新子策略配置');
   const detail = await updateScannerChildConfig(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, detail };
