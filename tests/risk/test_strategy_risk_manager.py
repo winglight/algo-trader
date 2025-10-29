@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -133,7 +131,7 @@ def test_enforces_daily_loss_limit() -> None:
         violation for violation in decision.violations if violation.code == "max_unrealized_loss"
     )
     assert "Unrealized loss -120.00" in violation.message
-    assert "loss_timer_remaining 0.00s" in violation.message
+    assert "breaches unrealized loss limit" in violation.message
     evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert not evaluation.passed
     assert evaluation.current_value == pytest.approx(-120.0)
@@ -191,15 +189,11 @@ def test_blocks_additional_exposure_after_loss_breach() -> None:
     assert evaluation.details.get("block_new_exposure") is True
 
 
-def test_allows_additional_exposure_before_timeout_elapsed() -> None:
+def test_blocks_additional_exposure_even_with_timeout() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
         StrategyRiskConfig(strategy_id=606, max_unrealized_loss=60.0, stop_timeout=5.0)
     )
-
-    state = manager._state.get(606)
-    assert state is not None
-    state.loss_breach_started_at = datetime.now(timezone.utc)
 
     decision = manager.assess_order(
         606,
@@ -212,12 +206,15 @@ def test_allows_additional_exposure_before_timeout_elapsed() -> None:
         ),
     )
 
-    assert decision.permitted
+    assert not decision.permitted
+    violation = next(
+        violation for violation in decision.violations if violation.code == "max_unrealized_loss"
+    )
+    assert "breaches unrealized loss limit" in violation.message
     evaluation = _get_evaluation(decision, "max_unrealized_loss")
-    assert evaluation.passed
-    assert "grace period" in evaluation.message
+    assert not evaluation.passed
     assert evaluation.details is not None
-    assert evaluation.details.get("block_new_exposure") is False
+    assert evaluation.details.get("block_new_exposure") is True
 
 
 def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
@@ -225,10 +222,6 @@ def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
     manager.register_strategy(
         StrategyRiskConfig(strategy_id=707, max_unrealized_loss=60.0, stop_timeout=1.0)
     )
-
-    state = manager._state.get(707)
-    assert state is not None
-    state.loss_breach_started_at = datetime.now(timezone.utc) - timedelta(seconds=2.0)
 
     decision = manager.assess_order(
         707,
@@ -245,55 +238,39 @@ def test_blocks_additional_exposure_after_timeout_elapsed() -> None:
     violation = next(
         violation for violation in decision.violations if violation.code == "max_unrealized_loss"
     )
-    assert "loss_timer_remaining 0.00s" in violation.message
+    assert "breaches unrealized loss limit" in violation.message
     evaluation = _get_evaluation(decision, "max_unrealized_loss")
     assert not evaluation.passed
-    assert evaluation.details is not None
-    assert evaluation.details.get("loss_timer_remaining") == pytest.approx(0.0, rel=1e-6)
 
 
-def test_record_execution_uses_loss_duration_for_timeout(caplog: pytest.LogCaptureFixture) -> None:
-    async def _run() -> None:
-        manager = StrategyRiskManager()
-        manager.register_strategy(
-            StrategyRiskConfig(strategy_id=818, max_unrealized_loss=50.0, stop_timeout=1.5)
-        )
-        caplog.set_level(logging.WARNING, logger="src.risk.strategy_manager")
+def test_loss_duration_breach_blocks_orders() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id=818, max_unrealized_loss=None, stop_timeout=90.0)
+    )
 
-        await manager.record_execution(
-            818,
-            symbol="ES",
-            net_position=1.0,
-            realized_pnl=-10.0,
-            unrealized_pnl=-55.0,
-            loss_duration=2.0,
-        )
+    decision = manager.assess_order(
+        818,
+        _build_request(
+            current_position=1.0,
+            side=OrderSide.BUY,
+            quantity=1.0,
+            loss_duration=120.0,
+            unrealized_pnl=-10.0,
+        ),
+    )
 
-        decision = manager.assess_order(
-            818,
-            _build_request(
-                current_position=1.0,
-                side=OrderSide.BUY,
-                quantity=1.0,
-                realized_pnl=-10.0,
-                unrealized_pnl=-55.0,
-                floating_loss=-55.0,
-            ),
-        )
-
-        assert not decision.permitted
-        warnings = [
-            record
-            for record in caplog.records
-            if record.levelno >= logging.WARNING
-            and "loss breach persisted" in record.getMessage()
-        ]
-        assert warnings
-
-    asyncio.run(_run())
+    assert not decision.permitted
+    violation = next(
+        violation for violation in decision.violations if violation.code == "loss_duration"
+    )
+    assert "exceeds loss duration limit" in violation.message
+    evaluation = _get_evaluation(decision, "loss_duration")
+    assert not evaluation.passed
+    assert evaluation.threshold == pytest.approx(90.0)
 
 
-def test_triggers_loss_stop_after_timeout() -> None:
+def test_triggers_loss_stop_for_loss_threshold() -> None:
     async def _run() -> None:
         manager = StrategyRiskManager()
         handler = StubStopHandler()
@@ -310,10 +287,6 @@ def test_triggers_loss_stop_after_timeout() -> None:
             unrealized_pnl=-55.0,
         )
 
-        await asyncio.sleep(0.02)
-        assert handler.calls == []
-
-        await asyncio.sleep(0.05)
         assert handler.calls == [(808, "ES", "loss_breach")]
 
     asyncio.run(_run())
@@ -336,8 +309,6 @@ def test_cancels_loss_stop_when_recovered() -> None:
             unrealized_pnl=-20.0,
         )
 
-        await asyncio.sleep(0.02)
-
         await manager.record_execution(
             909,
             symbol="ES",
@@ -346,9 +317,34 @@ def test_cancels_loss_stop_when_recovered() -> None:
             unrealized_pnl=-5.0,
         )
 
-        await asyncio.sleep(0.06)
+        assert handler.calls == [(909, "ES", "loss_breach")]
 
-        assert handler.calls == []
+    asyncio.run(_run())
+
+
+def test_triggers_duration_stop_when_limit_exceeded() -> None:
+    async def _run() -> None:
+        manager = StrategyRiskManager()
+        handler = StubStopHandler()
+        manager.set_stop_handler(handler)
+        manager.register_strategy(
+            StrategyRiskConfig(strategy_id=910, max_unrealized_loss=None, stop_timeout=0.05)
+        )
+
+        await manager.record_execution(
+            910,
+            symbol="ES",
+            net_position=1.0,
+            realized_pnl=-5.0,
+            unrealized_pnl=-5.0,
+            loss_duration=0.1,
+        )
+
+        assert handler.calls == [(
+            910,
+            "ES",
+            "loss_duration_breach",
+        )]
 
     asyncio.run(_run())
 
