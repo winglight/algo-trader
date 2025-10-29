@@ -151,6 +151,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "structure windows, and loss streak controls."
     )
     symbol: str = ""
+    subscription_id: str | None = None
     event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[Any] | None] | None = field(
         default=None, init=False, repr=False
     )
@@ -183,6 +184,13 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "default": "ES",
             "label": "Primary Symbol",
             "description": "Ticker routed through the DOM service.",
+        },
+        "subscription_id": {
+            "type": "str",
+            "allow_null": True,
+            "default": None,
+            "label": "Subscription ID",
+            "description": "Explicit DOM subscription identifier used when filtering events.",
         },
         "cooldown_seconds": {
             "type": "float",
@@ -329,6 +337,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
 
     COMMON_DEFAULTS: ClassVar[Mapping[str, Any]] = {
         "symbol": "ES",
+        "subscription_id": None,
         "cooldown_seconds": 15.0,
         "max_loss_streak": 3,
         "signal_frequency_seconds": 60.0,
@@ -418,6 +427,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     def __post_init__(self) -> None:
         super().__post_init__()
         self.symbol = self.symbol.upper().strip()
+        if self.subscription_id is not None:
+            text = str(self.subscription_id).strip()
+            self.subscription_id = text or None
+        if not self.subscription_id and self.symbol:
+            self.subscription_id = self.symbol
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.structure_window_seconds = max(1.0, float(self.structure_window_seconds))
         self.structure_tolerance_ticks = max(0.0, float(self.structure_tolerance_ticks))
@@ -543,7 +557,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         try:
             telemetry.start_session(
                 self._telemetry_strategy_id(),
-                subscription_id=self.symbol or None,
+                subscription_id=self.subscription_id or self.symbol or None,
                 symbol=self.symbol or None,
             )
         except Exception:  # pragma: no cover - defensive
@@ -564,7 +578,12 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         telemetry = self._telemetry()
         if telemetry is None:
             return
-        subscription_id = snapshot.metadata.get("subscription_id") or self.symbol or None
+        subscription_id = (
+            snapshot.metadata.get("subscription_id")
+            or self.subscription_id
+            or self.symbol
+            or None
+        )
         timestamp = snapshot.received_at
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
@@ -841,7 +860,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             subscription = None
             if isinstance(snapshot.metadata, Mapping):
                 subscription = snapshot.metadata.get("subscription_id")
-            metadata["subscription_id"] = subscription or self.symbol or snapshot.symbol
+            metadata["subscription_id"] = (
+                subscription or self.subscription_id or self.symbol or snapshot.symbol
+            )
         if "symbol" not in metadata or not metadata["symbol"]:
             fallback_symbol = None
             if isinstance(snapshot.metadata, Mapping):
@@ -888,7 +909,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             subscription = None
             if isinstance(snapshot.metadata, Mapping):
                 subscription = snapshot.metadata.get("subscription_id")
-            event_metadata["subscription_id"] = subscription or self.symbol or snapshot.symbol
+            event_metadata["subscription_id"] = (
+                subscription or self.subscription_id or self.symbol or snapshot.symbol
+            )
         if "symbol" not in event_metadata or not event_metadata["symbol"]:
             fallback_symbol = None
             if isinstance(snapshot.metadata, Mapping):
