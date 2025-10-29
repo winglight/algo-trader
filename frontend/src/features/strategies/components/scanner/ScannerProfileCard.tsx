@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
+import type { ScannerFilterDefinition } from '@features/dashboard/types';
 import type { ScannerProfileUpdatePayload } from '@services/strategyApi';
 import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
 import {
   ProfileFormState,
   ProfileFilterRow,
+  type ProfileStructuredFilterState,
   buildProfilePayload,
   cloneProfileState,
   createRowId,
@@ -23,12 +25,77 @@ interface ScannerProfileCardProps {
   options: ScannerProfileOptions;
   optionsLoading?: boolean;
   optionsError?: string | null;
+  definitions: ScannerFilterDefinition[];
   onSave: (payload: ScannerProfileUpdatePayload) => Promise<void>;
 }
 
 type ProfileDisplayRow = { key: string; value: string };
+type StructuredDisplayRow = { key: string; label: string; value: string };
 
-const buildProfileDisplayFromState = (state: ProfileFormState) => {
+const parseBooleanLabel = (value: string): string | null => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  if (['true', '1', 'yes', 'on'].includes(normalized)) {
+    return '是';
+  }
+  if (['false', '0', 'no', 'off'].includes(normalized)) {
+    return '否';
+  }
+  return null;
+};
+
+const resolveStructuredState = (
+  state: ProfileFormState,
+  definitions: ScannerFilterDefinition[]
+): Array<{ definition: ScannerFilterDefinition; state: ProfileStructuredFilterState }> => {
+  const entries = new Map<string, ProfileStructuredFilterState>();
+  for (const entry of state.structuredFilters) {
+    entries.set(entry.key, entry);
+  }
+  return definitions.map((definition) => ({
+    definition,
+    state: entries.get(definition.key) ?? { key: definition.key, value: '' }
+  }));
+};
+
+const formatStructuredDisplayValue = (
+  value: string,
+  definition: ScannerFilterDefinition
+): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '—';
+  }
+  const booleanLabel = parseBooleanLabel(trimmed);
+  if (booleanLabel !== null) {
+    return booleanLabel;
+  }
+  const numeric = Number(trimmed);
+  const type = (definition.type ?? '').toLowerCase();
+  if (
+    Number.isFinite(numeric) &&
+    ['number', 'float', 'double', 'decimal', 'range', 'slider', 'integer', 'int'].includes(type)
+  ) {
+    return formatNumber(numeric);
+  }
+  if (definition.options?.length) {
+    const matched = definition.options.find((option) => {
+      const optionLabel = option.label?.trim();
+      return String(option.value) === trimmed || optionLabel === trimmed;
+    });
+    if (matched) {
+      return matched.label ?? String(matched.value);
+    }
+  }
+  return trimmed;
+};
+
+const buildProfileDisplayFromState = (
+  state: ProfileFormState,
+  definitions: ScannerFilterDefinition[]
+) => {
   const numberOfRowsValue = state.numberOfRows.trim();
   const rowsDisplay = numberOfRowsValue ? formatNumber(Number(numberOfRowsValue)) : '—';
   const filters: ProfileDisplayRow[] = [];
@@ -40,11 +107,19 @@ const buildProfileDisplayFromState = (state: ProfileFormState) => {
     }
     filters.push({ key, value });
   }
+  const structured: StructuredDisplayRow[] = resolveStructuredState(state, definitions).map(
+    ({ definition, state: entry }) => ({
+      key: definition.key,
+      label: definition.label ?? definition.key,
+      value: formatStructuredDisplayValue(entry.value, definition)
+    })
+  );
   return {
     instrument: state.instrument.trim() || '—',
     location: state.location.trim() || '—',
     scanCode: state.scanCode.trim() || '—',
     numberOfRows: rowsDisplay,
+    structured,
     filters
   };
 };
@@ -76,6 +151,7 @@ const ScannerProfileCard = ({
   options,
   optionsLoading = false,
   optionsError = null,
+  definitions,
   onSave
 }: ScannerProfileCardProps) => {
   const [editing, setEditing] = useState(false);
@@ -92,7 +168,14 @@ const ScannerProfileCard = ({
   }, [initial, editing]);
 
   const profileSaving = status === 'pending';
-  const displayState = useMemo(() => buildProfileDisplayFromState(savedState), [savedState]);
+  const resolvedDefinitions = useMemo(
+    () => definitions.map((definition) => ({ ...definition, key: definition.key.trim() })),
+    [definitions]
+  );
+  const displayState = useMemo(
+    () => buildProfileDisplayFromState(savedState, resolvedDefinitions),
+    [savedState, resolvedDefinitions]
+  );
 
   const instrumentOptions = useMemo(
     () => mergeOptionList(options.instruments, [initial.instrument, savedState.instrument, draft.instrument]),
@@ -124,14 +207,14 @@ const ScannerProfileCard = ({
   };
 
   const handleSave = async () => {
-    const validationMessage = validateProfile(draft, allowedOptions);
+    const validationMessage = validateProfile(draft, allowedOptions, resolvedDefinitions);
     if (validationMessage) {
       setFormError(validationMessage);
       return;
     }
     setFormError(null);
     try {
-      await onSave(buildProfilePayload(draft, allowedOptions));
+      await onSave(buildProfilePayload(draft, allowedOptions, resolvedDefinitions));
       const normalized = normalizeProfileDraft(draft);
       setSavedState(cloneProfileState(normalized));
       setDraft(cloneProfileState(normalized));
@@ -160,6 +243,135 @@ const ScannerProfileCard = ({
       ...previous,
       filters: [...previous.filters, { id: createRowId(), key: '', value: '' }]
     }));
+  };
+
+  const structuredFilters = useMemo(
+    () => resolveStructuredState(draft, resolvedDefinitions),
+    [draft, resolvedDefinitions]
+  );
+
+  const handleStructuredChange = (key: string, nextValue: string) => {
+    setDraft((previous) => ({
+      ...previous,
+      structuredFilters: previous.structuredFilters.some((entry) => entry.key === key)
+        ? previous.structuredFilters.map((entry) =>
+            entry.key === key ? { ...entry, value: nextValue } : entry
+          )
+        : [...previous.structuredFilters, { key, value: nextValue }]
+    }));
+  };
+
+  const renderStructuredInput = (
+    definition: ScannerFilterDefinition,
+    state: ProfileStructuredFilterState
+  ) => {
+    const label = definition.label ?? definition.key;
+    const normalizedType = (definition.type ?? '').toLowerCase();
+    const placeholder = definition.placeholder ?? '';
+    const description = definition.description ?? '';
+    if (['boolean', 'bool'].includes(normalizedType)) {
+      const checked = parseBooleanLabel(state.value) === '是';
+      return (
+        <label key={definition.key} className={styles.formFieldFull}>
+          <span className={styles.fieldLabel}>{label}</span>
+          <div className={styles.structuredToggle}>
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(event) =>
+                handleStructuredChange(definition.key, event.target.checked ? 'true' : 'false')
+              }
+              disabled={profileSaving}
+            />
+            <span>{checked ? '开启' : '关闭'}</span>
+          </div>
+          {description ? <div className={styles.fieldDescription}>{description}</div> : null}
+        </label>
+      );
+    }
+    if (['range', 'slider'].includes(normalizedType)) {
+      const numericValue = Number(state.value.trim());
+      const resolvedValue = Number.isFinite(numericValue)
+        ? numericValue
+        : definition.min ?? definition.max ?? 0;
+      const displayValue = Number.isFinite(numericValue)
+        ? formatNumber(numericValue)
+        : '—';
+      const step = definition.step ?? 1;
+      return (
+        <label key={definition.key} className={styles.formFieldFull}>
+          <span className={styles.fieldLabel}>{label}</span>
+          <div className={styles.rangeField}>
+            <input
+              type="range"
+              className={styles.rangeInput}
+              min={definition.min ?? undefined}
+              max={definition.max ?? undefined}
+              step={step}
+              value={resolvedValue}
+              onChange={(event) => handleStructuredChange(definition.key, event.target.value)}
+              disabled={profileSaving}
+            />
+            <span className={styles.rangeValue}>{displayValue}</span>
+          </div>
+          {description ? <div className={styles.fieldDescription}>{description}</div> : null}
+        </label>
+      );
+    }
+    if (['number', 'float', 'double', 'decimal', 'integer', 'int'].includes(normalizedType)) {
+      const step = definition.step ?? (['integer', 'int'].includes(normalizedType) ? 1 : undefined);
+      return (
+        <label key={definition.key} className={styles.formFieldFull}>
+          <span className={styles.fieldLabel}>{label}</span>
+          <input
+            className={styles.fieldInput}
+            type="number"
+            value={state.value}
+            min={definition.min ?? undefined}
+            max={definition.max ?? undefined}
+            step={step}
+            onChange={(event) => handleStructuredChange(definition.key, event.target.value)}
+            disabled={profileSaving}
+            placeholder={placeholder}
+          />
+          {description ? <div className={styles.fieldDescription}>{description}</div> : null}
+        </label>
+      );
+    }
+    if (definition.options?.length) {
+      return (
+        <label key={definition.key} className={styles.formFieldFull}>
+          <span className={styles.fieldLabel}>{label}</span>
+          <select
+            className={styles.fieldInput}
+            value={state.value}
+            onChange={(event) => handleStructuredChange(definition.key, event.target.value)}
+            disabled={profileSaving}
+          >
+            <option value="">请选择 {label}</option>
+            {definition.options.map((option) => (
+              <option key={`${definition.key}-${String(option.value)}`} value={String(option.value)}>
+                {option.label ?? String(option.value)}
+              </option>
+            ))}
+          </select>
+          {description ? <div className={styles.fieldDescription}>{description}</div> : null}
+        </label>
+      );
+    }
+    return (
+      <label key={definition.key} className={styles.formFieldFull}>
+        <span className={styles.fieldLabel}>{label}</span>
+        <input
+          className={styles.fieldInput}
+          value={state.value}
+          onChange={(event) => handleStructuredChange(definition.key, event.target.value)}
+          disabled={profileSaving}
+          placeholder={placeholder || `输入 ${label}`}
+        />
+        {description ? <div className={styles.fieldDescription}>{description}</div> : null}
+      </label>
+    );
   };
 
   return (
@@ -283,6 +495,9 @@ const ScannerProfileCard = ({
               disabled={profileSaving}
             />
           </label>
+          {structuredFilters.map(({ definition, state }) =>
+            renderStructuredInput(definition, state)
+          )}
           <div className={styles.formFieldFull}>
             <span className={styles.fieldLabel}>过滤条件</span>
             <div className={styles.filterEditor}>
@@ -346,6 +561,12 @@ const ScannerProfileCard = ({
               <dt>Number of Rows</dt>
               <dd>{displayState.numberOfRows}</dd>
             </div>
+            {displayState.structured.map((entry) => (
+              <div key={entry.key}>
+                <dt>{entry.label}</dt>
+                <dd>{entry.value}</dd>
+              </div>
+            ))}
           </dl>
           {displayState.filters.length ? (
             <div className={styles.filterGrid}>

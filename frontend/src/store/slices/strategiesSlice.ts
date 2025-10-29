@@ -13,7 +13,8 @@ import type {
   ScannerChildRuntime,
   ScannerSelectionLite,
   ScannerRuntimeState,
-  StrategyRiskLogEntry
+  StrategyRiskLogEntry,
+  ScannerFilterDefinition
 } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
@@ -125,6 +126,7 @@ interface StrategiesState {
     instruments: string[];
     locations: string[];
     scanCodes: string[];
+    filterDefinitions: ScannerFilterDefinition[];
   } | null;
   scannerMetadataStatus: RequestStatus;
   scannerMetadataError?: string;
