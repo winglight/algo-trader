@@ -24,7 +24,8 @@ const entries: MarketDataRangeEntryPayload[] = [
     total_size: 1024 * 1024,
     metadata: {
       volume: 123456,
-      records: 50000
+      records: 50000,
+      updated_at: '2023-01-11T00:00:00Z'
     }
   },
   {
@@ -38,14 +39,20 @@ const entries: MarketDataRangeEntryPayload[] = [
         total_size: 2048 * 1024,
         total_volume: 654321,
         record_count: 800
-      }
+      },
+      updatedAt: '2023-01-13T12:34:56Z'
     }
   },
   {
     symbol: 'ES',
     data_type: 'bar_5m',
     path: '/data/market-data/bar_5m/symbol=ES/20221224_000000-20221224_235959.parquet',
-    size_bytes: 256 * 1024
+    size_bytes: 256 * 1024,
+    metadata: {
+      stats: {
+        updated_at: '2022-12-24T23:59:59Z'
+      }
+    }
   },
   {
     symbol: 'ES',
@@ -58,14 +65,21 @@ const entries: MarketDataRangeEntryPayload[] = [
       summary: {
         volume: 9999,
         records: 1200
-      }
+      },
+      last_updated_at: '2023-01-08T12:00:00Z'
     }
   },
   {
     symbol: 'ES',
     data_type: 'dom_snapshot',
     path: '/data/market-data/dom/symbol=ES/20230108T000000Z-20230110T000500Z.parquet',
-    size_bytes: 128 * 1024
+    size_bytes: 128 * 1024,
+    metadata: {
+      stats: {
+        records: 2400
+      },
+      lastModified: '2023-01-10T01:05:00Z'
+    }
   },
   {
     symbol: 'NQ',
@@ -102,6 +116,49 @@ assertEqual(dom.fileCount, 4, 'DOM stats should sum file counts');
 assertEqual(dom.totalSize, 655_360, 'DOM stats should aggregate total size');
 assertEqual(dom.totalVolume, 9_999, 'DOM stats should sum total volume');
 assertEqual(dom.recordCount, 1_200, 'DOM stats should sum record counts');
+
+const normalizedEntries = __TESTING__.normaliseRangeEntries(entries, 'ES');
+assertEqual(normalizedEntries.length, 5, 'normaliseRangeEntries should include all entries for symbol');
+
+const firstEntry = normalizedEntries[0];
+assertEqual(firstEntry.dataType, 'bar_5m', 'Entries should be sorted by ascending start timestamp');
+assertEqual(
+  firstEntry.start,
+  '2022-12-24T00:00:00.000Z',
+  'normaliseRangeEntries should parse start timestamp from path when missing'
+);
+assertEqual(
+  firstEntry.end,
+  '2022-12-24T23:59:59.000Z',
+  'normaliseRangeEntries should parse end timestamp from path when missing'
+);
+
+const domSnapshotEntry = normalizedEntries.find((item) => item.dataType === 'dom_snapshot');
+assert(domSnapshotEntry, 'normaliseRangeEntries should keep DOM snapshot entries');
+if (!domSnapshotEntry) {
+  throw new Error('Expected DOM snapshot entry to exist');
+}
+assertEqual(
+  domSnapshotEntry.updatedAt,
+  '2023-01-10T01:05:00.000Z',
+  'normaliseRangeEntries should surface updatedAt metadata'
+);
+
+const barOneMinuteEntry = normalizedEntries.find((item) => item.dataType === 'bar_1m');
+assert(barOneMinuteEntry, 'normaliseRangeEntries should preserve primary interval entries');
+if (!barOneMinuteEntry) {
+  throw new Error('Expected bar_1m entry to exist');
+}
+assertEqual(
+  barOneMinuteEntry.recordCount,
+  50_000,
+  'normaliseRangeEntries should expose record counts from metadata'
+);
+assertEqual(
+  barOneMinuteEntry.path,
+  null,
+  'normaliseRangeEntries should omit path when not provided'
+);
 
 console.log('marketDataAdminApi aggregation tests passed');
 

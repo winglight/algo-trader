@@ -52,6 +52,55 @@ let directoryResponseItems: DirectoryItem[] = [];
 let directoryPreferredSymbol: string | null = null;
 let shouldFailRefreshRequest = false;
 
+interface RangePayload {
+  items: Array<Record<string, unknown>>;
+  last_refreshed?: string;
+}
+
+const initialSymbolRangeResponse: RangePayload = {
+  items: [
+    {
+      symbol: 'ES',
+      data_type: 'bar_1m',
+      start: '2023-01-01T00:00:00Z',
+      end: '2023-01-01T01:00:00Z',
+      total_size: 4096,
+      metadata: { records: 600, updated_at: '2023-01-02T01:00:00Z' }
+    },
+    {
+      symbol: 'ES',
+      data_type: 'dom_depth',
+      path: '/cache/dom/ES/20230101T010000Z-20230101T013000Z.parquet',
+      size_bytes: 8192,
+      metadata: { stats: { records: 300 }, lastModified: '2023-01-02T02:00:00Z' }
+    }
+  ],
+  last_refreshed: '2023-01-02T03:00:00Z'
+};
+
+const refreshedSymbolRangeResponse: RangePayload = {
+  items: [
+    {
+      symbol: 'ES',
+      data_type: 'bar_1m',
+      start: '2023-01-01T00:00:00Z',
+      end: '2023-01-01T02:00:00Z',
+      total_size: 8192,
+      metadata: { records: 1_200, updated_at: '2023-01-02T04:00:00Z' }
+    },
+    {
+      symbol: 'ES',
+      data_type: 'dom_depth',
+      path: '/cache/dom/ES/20230101T020000Z-20230101T023000Z.parquet',
+      size_bytes: 16_384,
+      metadata: { stats: { records: 600 }, lastModified: '2023-01-02T05:00:00Z' }
+    }
+  ],
+  last_refreshed: '2023-01-02T05:30:00Z'
+};
+
+let symbolRangeResponse: RangePayload = initialSymbolRangeResponse;
+
 const mockDirectoryItems: DirectoryItem[] = [
   {
     symbol: 'ES',
@@ -88,6 +137,8 @@ const createJsonResponse = (payload: unknown) => ({
   text: async () => JSON.stringify(payload)
 });
 
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
 (globalThis as unknown as Record<string, unknown>).fetch = async (
   input: RequestInfo | URL,
   init?: RequestInit
@@ -106,7 +157,11 @@ const createJsonResponse = (payload: unknown) => ({
     return createJsonResponse({ items: refreshedDirectoryItems, preferred_symbol: 'CL' });
   }
   if (url.includes('/data/market/ranges') && url.includes('symbol=')) {
-    return createJsonResponse({ items: [] });
+    if (url.includes('refresh=true')) {
+      symbolRangeResponse = clone(refreshedSymbolRangeResponse);
+      return createJsonResponse(clone(symbolRangeResponse));
+    }
+    return createJsonResponse(clone(symbolRangeResponse));
   }
   if (url.includes('/data/market/ranges')) {
     const payload: Record<string, unknown> = { items: directoryResponseItems };
@@ -178,6 +233,7 @@ await (async () => {
   directoryResponseItems = mockDirectoryItems;
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = false;
+  symbolRangeResponse = clone(initialSymbolRangeResponse);
   progressHandlers = {};
   subscriptionDisposed = false;
   const renderResult = render(
@@ -186,6 +242,7 @@ await (async () => {
     </Provider>
   );
   const user = userEvent.setup({ document: window.document });
+  let initialLastRefreshedText = '';
 
   await waitFor(() => {
     const trigger = Array.from(document.querySelectorAll('button')).find((element) =>
@@ -198,6 +255,23 @@ await (async () => {
       throw new Error('Backfill button should become enabled after initial load');
     }
   });
+
+  await waitFor(() => {
+    const rows = document.querySelectorAll('[data-testid="catalog-entry-row"]');
+    if (rows.length !== 2) {
+      throw new Error('Catalog should render initial entries');
+    }
+    const refreshValue = document.querySelector('.refreshValue') as HTMLElement | null;
+    if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === '—') {
+      throw new Error('Catalog refresh timestamp should be visible');
+    }
+    initialLastRefreshedText = refreshValue.textContent.trim();
+  });
+
+  const initialCatalog = document.querySelector('[data-testid="market-data-catalog"]');
+  if (!initialCatalog?.textContent?.includes('/cache/dom/ES/20230101T010000Z-20230101T013000Z.parquet')) {
+    throw new Error('Initial catalog entries should include DOM cache path');
+  }
 
   const backfillButton = Array.from(document.querySelectorAll('button')).find((element) =>
     element.textContent?.includes('补录')
@@ -345,6 +419,20 @@ await (async () => {
   });
 
   await waitFor(() => {
+    const updatedCatalog = document.querySelector('[data-testid="market-data-catalog"]');
+    if (!updatedCatalog?.textContent?.includes('/cache/dom/ES/20230101T020000Z-20230101T023000Z.parquet')) {
+      throw new Error('Catalog entries should update after refresh response');
+    }
+  });
+
+  await waitFor(() => {
+    const refreshValue = document.querySelector('.refreshValue');
+    if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === initialLastRefreshedText) {
+      throw new Error('Catalog refresh timestamp should update after refresh');
+    }
+  });
+
+  await waitFor(() => {
     if (!subscriptionDisposed) {
       throw new Error('Progress subscription should be disposed after completion');
     }
@@ -361,6 +449,7 @@ await (async () => {
   directoryResponseItems = mockDirectoryItems;
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = false;
+  symbolRangeResponse = clone(initialSymbolRangeResponse);
   progressHandlers = {};
   subscriptionDisposed = false;
   const renderResult = render(
@@ -424,6 +513,7 @@ await (async () => {
   directoryResponseItems = mockDirectoryItems;
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = true;
+  symbolRangeResponse = clone(initialSymbolRangeResponse);
   progressHandlers = {};
   subscriptionDisposed = false;
 

@@ -239,6 +239,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return '';
   }, [backfillJob]);
 
+  const lastRefreshedText = useMemo(
+    () => formatTimestamp(coverage?.lastRefreshed ?? null),
+    [coverage?.lastRefreshed]
+  );
+
   const confirmButtonLabel = useMemo(() => {
     if (backfillJob) {
       return '等待完成…';
@@ -576,9 +581,54 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           </div>
         </div>
         {error ? <div className={styles.errorBanner}>{error}</div> : null}
+        <div className={styles.refreshRow}>
+          <span className={styles.refreshLabel}>目录刷新时间</span>
+          <span className={styles.refreshValue}>{lastRefreshedText}</span>
+        </div>
         <div className={styles.statsGrid}>
           {renderStatsCard('K 线数据', coverage?.bars ?? null)}
           {renderStatsCard('DOM 数据', coverage?.dom ?? null)}
+        </div>
+        <div className={styles.catalogSection}>
+          <div className={styles.catalogHeader}>缓存文件</div>
+          {coverage?.entries?.length ? (
+            <table className={styles.catalogTable} data-testid="market-data-catalog">
+              <thead>
+                <tr>
+                  <th>数据类型</th>
+                  <th>开始时间</th>
+                  <th>结束时间</th>
+                  <th>文件大小</th>
+                  <th>记录数</th>
+                  <th>更新时间</th>
+                  <th>路径</th>
+                </tr>
+              </thead>
+              <tbody>
+                {coverage.entries.map((entry, index) => (
+                  <tr key={`${entry.dataType}-${entry.start ?? 'null'}-${index}`} data-testid="catalog-entry-row">
+                    <td>{entry.dataType}</td>
+                    <td>{formatTimestamp(entry.start)}</td>
+                    <td>{formatTimestamp(entry.end)}</td>
+                    <td>{formatBytes(entry.sizeBytes)}</td>
+                    <td>{formatNumber(entry.recordCount ?? null)}</td>
+                    <td>{formatTimestamp(entry.updatedAt)}</td>
+                    <td>
+                      {entry.path ? (
+                        <span className={styles.catalogPath} title={entry.path}>
+                          {entry.path}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className={styles.catalogEmpty}>暂无缓存文件</div>
+          )}
         </div>
         <div className={styles.footer}>
           <div className={styles.windowHint}>{recommendedWindowHint}</div>
