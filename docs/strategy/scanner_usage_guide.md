@@ -147,7 +147,7 @@
    - 保存后，前端调用 `createStrategy` thunk，将输入转换成 `POST /strategies` 请求。【F:frontend/src/pages/StrategiesPage.tsx†L1-L144】【F:frontend/src/components/modals/StrategyEditorModal.tsx†L1-L200】【F:frontend/src/store/thunks/strategies.ts†L481-L515】
 
 2. **查看 Scanner Summary。** 在策略详情面板的 `summary` 标签页，若检测到 `strategyType === 'scanner'`，会渲染 `ScannerSummarySection`：
-   - “Scanner 调度”区域展示执行频率、时间、时区与工作日；
+   - “Scanner 调度”区域展示执行频率、时间、时区与工作日；频率下拉提供“每小时/每天/每周/每月”四个选项，对应后端的 `hourly`/`daily`/`weekly`/`monthly`，并会根据选择自动隐藏不适用字段（偏移仅对小时/日频开放，周频显示工作日勾选，月频要求填写月度日）。时区列表使用 `UTC±HH:00` 标签映射合法 IANA 标识，偏移字段仅接受整数值；
    - “IB 订阅参数”显示订阅配置与附加过滤条件；
    - “子策略模板”列出模板标识、最大子策略数与阈值；
    - “最新扫描”提供状态、触发原因、候选数量，并包含 “Run Scan” 与 “Start/Stop Streaming” 控制按钮。点击 `Run Scan` 会请求最新运行快照，Streaming 开启后会显示提示，60 秒后自动结束。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L10-L424】【F:docs/strategy/scanner_design.md†L178-L189】
