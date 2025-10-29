@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     schedule JSON NULL,
     scanner_profile JSON NULL,
     scanner_schedule JSON NULL,
+    scanner_filter_definitions TEXT NULL,
     child_strategy_type VARCHAR(191) NULL,
     child_parameters JSON NULL,
     max_children INT NULL,
