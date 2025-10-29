@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type ChangeEvent } from 'react';
 import clsx from 'clsx';
 import type { ScannerChildConfigUpdatePayload } from '@services/strategyApi';
 import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
@@ -16,6 +16,8 @@ import {
 import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './ScannerSummarySection.module.css';
 import type { StrategyTemplateItem } from '@features/dashboard/types';
+import { FieldHelp } from '@components/FieldHelp';
+import { getScannerHelpText } from './scannerFieldHelp';
 
 interface ScannerChildCardProps {
   initial: ChildFormState;
@@ -209,6 +211,11 @@ const ScannerChildCard = ({ initial, status, error, onSave, templates }: Scanner
     setFormError(null);
   };
 
+  const childStrategyId = useId();
+  const maxChildrenId = useId();
+  const selectionLimitLabelId = useId();
+  const parameterLabelId = useId();
+
   return (
     <section className={clsx(panelStyles.sectionCard, styles.scannerCard)}>
       <div className={styles.cardHeader}>
@@ -258,9 +265,15 @@ const ScannerChildCard = ({ initial, status, error, onSave, templates }: Scanner
       ) : null}
       {editing ? (
         <div className={styles.formGrid}>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>子策略</span>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="子策略"
+              description={getScannerHelpText('child.childStrategyType')}
+              htmlFor={childStrategyId}
+            />
             <select
+              id={childStrategyId}
               className={styles.fieldInput}
               value={draft.childStrategyType}
               onChange={handleTemplateChange}
@@ -273,10 +286,16 @@ const ScannerChildCard = ({ initial, status, error, onSave, templates }: Scanner
                 </option>
               ))}
             </select>
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>最大子策略数</span>
+          </div>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="最大子策略数"
+              description={getScannerHelpText('child.maxChildren')}
+              htmlFor={maxChildrenId}
+            />
             <input
+              id={maxChildrenId}
               className={styles.fieldInput}
               type="number"
               min={1}
@@ -286,19 +305,34 @@ const ScannerChildCard = ({ initial, status, error, onSave, templates }: Scanner
               }
               disabled={childSaving}
             />
-          </label>
+          </div>
           <div className={clsx(styles.formField, styles.formFieldStatic)}>
-            <span className={styles.fieldLabel}>选择阈值</span>
+            <FieldHelp
+              id={selectionLimitLabelId}
+              className={styles.fieldLabel}
+              label="选择阈值"
+              description={getScannerHelpText('child.selectionLimit')}
+            />
             <span
               className={styles.fieldStaticValue}
               data-testid="child-selection-limit-display"
+              aria-labelledby={selectionLimitLabelId}
             >
               {draftSelectionLimit}
             </span>
           </div>
           <div className={styles.formFieldFull}>
-            <span className={styles.fieldLabel}>参数配置</span>
-            <div className={styles.filterEditor}>
+            <FieldHelp
+              id={parameterLabelId}
+              className={styles.fieldLabel}
+              label="参数配置"
+              description={getScannerHelpText('child.parameters')}
+            />
+            <div
+              className={styles.filterEditor}
+              role="group"
+              aria-labelledby={parameterLabelId}
+            >
               {draft.parameters.map((row) => (
                 <div key={row.id} className={styles.filterEditorRow}>
                   <input
