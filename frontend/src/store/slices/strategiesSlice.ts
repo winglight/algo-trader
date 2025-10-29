@@ -939,7 +939,7 @@ const strategiesSlice = createSlice({
       .addCase(saveScannerChildConfig.rejected, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
         state.scannerChildStatus[id] = 'error';
-        state.scannerChildError[id] = action.error.message ?? '保存子策略模板失败';
+        state.scannerChildError[id] = action.error.message ?? '保存子策略失败';
       })
       .addCase(updateStrategyParameters.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
