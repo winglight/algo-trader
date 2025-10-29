@@ -860,6 +860,20 @@ interface RiskLogListProps {
 }
 
 const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListProps) => {
+  const [expandedLogs, setExpandedLogs] = useState<Set<string>>(() => new Set());
+
+  const toggleLogDetails = useCallback((logKey: string) => {
+    setExpandedLogs((previous) => {
+      const next = new Set(previous);
+      if (next.has(logKey)) {
+        next.delete(logKey);
+      } else {
+        next.add(logKey);
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <div className={styles.riskLogsPanel}>
       <div className={styles.riskLogsHeader}>
@@ -890,6 +904,7 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
             const levelClass =
               RUNTIME_LOG_LEVEL_CLASS[log.level] ?? styles.runtimeLogLevelInfo;
             const summaryToneClass = getRiskLogSummaryToneClass(log.status);
+            const isExpanded = expandedLogs.has(logKey);
             return (
               <li className={styles.runtimeLogItem} key={logKey}>
                 <div className={styles.runtimeLogHeader}>
@@ -948,17 +963,29 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
                   </ul>
                 ) : null}
                 {log.details.length ? (
-                  <dl className={styles.runtimeLogDetails}>
-                    {log.details.map((detail, detailIndex) => (
-                      <div
-                        key={`${logKey}-detail-${detailIndex}`}
-                        className={styles.runtimeLogDetail}
-                      >
-                        <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                        <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <div className={styles.runtimeLogDetailToggle}>
+                    <button
+                      type="button"
+                      className={styles.runtimeLogDetailToggleButton}
+                      onClick={() => toggleLogDetails(logKey)}
+                      aria-expanded={isExpanded}
+                    >
+                      {isExpanded ? 'Hide details' : 'Show details'}
+                    </button>
+                    {isExpanded ? (
+                      <dl className={styles.runtimeLogDetails}>
+                        {log.details.map((detail, detailIndex) => (
+                          <div
+                            key={`${logKey}-detail-${detailIndex}`}
+                            className={styles.runtimeLogDetail}
+                          >
+                            <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                            <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    ) : null}
+                  </div>
                 ) : null}
               </li>
             );
