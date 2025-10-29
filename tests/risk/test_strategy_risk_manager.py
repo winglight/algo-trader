@@ -373,6 +373,42 @@ def test_triggers_loss_stop_once_until_flat() -> None:
     asyncio.run(_run())
 
 
+def test_record_execution_triggers_max_position_stop_once() -> None:
+    async def _run() -> None:
+        manager = StrategyRiskManager()
+        handler = StubStopHandler()
+        manager.set_stop_handler(handler)
+        manager.register_strategy(
+            StrategyRiskConfig(strategy_id=1212, max_position=3.0)
+        )
+
+        await manager.record_execution(1212, symbol="ES", net_position=3.5)
+
+        assert handler.calls == [(1212, "ES", "max_position_breach")]
+        state = manager._state.get(1212)
+        assert state is not None
+        assert state.position_stop_requested is True
+
+        await manager.record_execution(1212, symbol="ES", net_position=4.0)
+
+        assert handler.calls == [(1212, "ES", "max_position_breach")]
+
+        await manager.record_execution(1212, symbol="ES", net_position=2.0)
+
+        state = manager._state.get(1212)
+        assert state is not None
+        assert state.position_stop_requested is False
+
+        await manager.record_execution(1212, symbol="ES", net_position=-3.2)
+
+        assert handler.calls == [
+            (1212, "ES", "max_position_breach"),
+            (1212, "ES", "max_position_breach"),
+        ]
+
+    asyncio.run(_run())
+
+
 def test_assess_order_triggers_loss_stop_without_execution() -> None:
     async def _run() -> None:
         manager = StrategyRiskManager()
