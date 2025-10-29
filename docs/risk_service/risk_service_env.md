@@ -1,8 +1,8 @@
-# Risk 服务 IB 配置与环境生成说明
+# Risk 服务环境生成说明
 
 ## 1. 背景
 - Risk 服务在运行时需要两类配置：FastAPI 元数据/推送通道参数以及风险引擎的告警等级、追踪止损等调优选项。
-- 与 Account / Orders / Market Data 服务一致，仓库提供自动化脚本生成 `.env.risk` 模板，避免手动维护 Redis、IB 连接等公共配置。
+- 与 Account / Orders / Market Data 服务一致，仓库提供自动化脚本生成 `.env.risk` 模板，避免手动维护 Redis 等公共配置。
 - 模板默认与 `config/risk_service.env.example` 保持同步，可在生成后按部署环境修改。
 
 ## 2. 生成脚本
@@ -20,9 +20,9 @@
 - **行情与仓位订阅**：生成脚本会同步写入 `MARKET_DATA_REDIS_CHANNEL_PREFIX`、`MARKET_DATA_REDIS_DOM_CHANNEL`、`MARKET_DATA_REDIS_TICKER_CHANNEL`、`MARKET_DATA_REDIS_BAR_CHANNEL`，与 Market Data / Strategy 服务保持一致；同时输出 `ACCOUNT_REDIS_CHANNEL_PREFIX`、`ACCOUNT_REDIS_POSITIONS_CHANNEL`，便于风险服务直接监听账户仓位通道，与行情价格一起驱动实时风控。新增的 `RISK_MARKET_DATA_RETRY_INTERVAL` 控制后台重试刷新行情订阅的间隔（默认 5 秒），当下游行情服务持续不可用时可放大该值以减轻压力。
 - **告警与指标**：订阅建立失败时会写入结构化日志事件 `risk.market_data.subscription_failure`，包含 `stage`、`reason`、`symbol` 等字段，方便监控系统直接检索。风险指标推送的 `risk.metric` 载荷现新增 `service_health.failures` 与 `service_health.retries` 计数，可用于看板持续跟踪行情可用性。
 - **风险引擎调优**：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL` 等控制追踪止损冷却、默认减仓比例与告警等级映射。
-- **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在需要时复用 IB 客户端（如后续扩展到实时账户拉取）。若 `.env` 没有显式值，将使用 `.env.example` 的 `REDIS_URL=redis://127.0.0.1:6379/0` 与默认 `IB_GATEWAY_HOST=127.0.0.1` 等字段填充，确保示例命令可直接运行。
+- **共享配置**：`REDIS_URL` 指向消息总线，`MARIADB_*` 字段复用根目录 `.env` 的数据库连接参数。若 `.env` 没有显式值，将使用 `.env.example` 的 `REDIS_URL=redis://127.0.0.1:6379/0` 等字段填充，确保示例命令可直接运行。
 
 ## 4. 部署建议
 - 生成模板后，请根据实际风险指标需求调整 `RISK_PERFORMANCE_METRICS`，仅统计必要的指标可降低 Redis 流量。
 - 若生产与测试共用 Redis，可结合 `RISK_ALERTS_CHANNEL` 加前缀（如 `prod.risk.alert`）区分环境。
-- 建议将最终 `.env.risk` 纳入部署流程（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与 IB 连接参数一致。
+- 建议将最终 `.env.risk` 纳入部署流程（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与数据库连接参数一致。
