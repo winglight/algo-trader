@@ -965,6 +965,33 @@
   line-height: 1.4;
 }
 
+.runtimeLogDetailToggle {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runtimeLogDetailToggleButton {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.runtimeLogDetailToggleButton:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.4);
+  outline-offset: 2px;
+}
+
+.runtimeLogDetailToggleButton:hover {
+  color: var(--color-text-primary);
+}
+
 .riskLogSummaryNeutral {
   color: var(--color-text-secondary);
 }

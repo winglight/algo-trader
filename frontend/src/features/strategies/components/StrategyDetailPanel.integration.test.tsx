@@ -2399,6 +2399,11 @@ const dependenciesFactory = () => {
     markup.includes('Legacy log entry without checks'),
     'Risk log list should fall back to the raw message when summary data is unavailable'
   );
+  assert(markup.includes('Show details'), 'Risk log list should provide a control to reveal detail payloads');
+  assert(
+    !markup.includes('automated'),
+    'Risk log details should be hidden from the default rendering state'
+  );
   assert(
     /riskLogSummaryBlocked[^>]*>持仓风险警报/.test(markup),
     'Blocked risk evaluations should render with the blocked tone class'
