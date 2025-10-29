@@ -125,7 +125,7 @@ function FieldHelp({
       target.focus();
     };
 
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: Event) => {
       const target = event.target as Node;
       if (popoverNode?.contains(target)) {
         return;

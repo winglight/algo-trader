@@ -603,6 +603,7 @@ def load_strategy_service_settings(
             env_map,
             "STRATEGY_ACCOUNT_BASE_URL",
             "ACCOUNT_BASE_URL",
+            "ACCOUNT_SERVICE_URL",
         )
     )
     if account_service_base_url_raw is None:
@@ -617,6 +618,7 @@ def load_strategy_service_settings(
             env_map,
             "STRATEGY_ACCOUNT_TIMEOUT",
             "ACCOUNT_TIMEOUT",
+            "ACCOUNT_SERVICE_TIMEOUT",
         ),
         default=defaults.account_service_timeout,
     )
