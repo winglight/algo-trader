@@ -1,4 +1,4 @@
-import type { StrategyDetailSummary } from '@features/dashboard/types';
+import type { StrategyDetailSummary, StrategyTemplateItem } from '@features/dashboard/types';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
@@ -272,6 +272,37 @@ export const buildChildFormState = (
   return { childStrategyType, maxChildren, selectionLimit, parameters };
 };
 
+export const buildChildParametersFromTemplate = (
+  template: StrategyTemplateItem | null | undefined
+): ChildParameterRow[] => {
+  if (!template || !Array.isArray(template.parameters) || !template.parameters.length) {
+    return [];
+  }
+  const rows: ChildParameterRow[] = [];
+  for (const parameter of template.parameters) {
+    if (!parameter || typeof parameter !== 'object') {
+      continue;
+    }
+    const key = typeof parameter.name === 'string' ? parameter.name.trim() : '';
+    if (!key) {
+      continue;
+    }
+    const defaultCandidate =
+      parameter.defaultValue !== undefined && parameter.defaultValue !== null
+        ? parameter.defaultValue
+        : parameter.value;
+    if (defaultCandidate === undefined || defaultCandidate === null) {
+      continue;
+    }
+    const value = stringifyValue(defaultCandidate);
+    if (!value.trim()) {
+      continue;
+    }
+    rows.push({ id: createRowId(), key, value });
+  }
+  return rows;
+};
+
 export const buildSchedulePayload = (draft: ScheduleFormState): ScannerScheduleUpdatePayload => {
   const payload: ScannerScheduleUpdatePayload = {
     frequency: draft.frequency.trim()
@@ -375,7 +406,7 @@ export const validateProfile = (draft: ProfileFormState): string | null => {
 
 export const validateChild = (draft: ChildFormState): string | null => {
   if (!draft.childStrategyType.trim()) {
-    return '子策略模板标识必填';
+    return '子策略必选';
   }
   if (draft.maxChildren.trim()) {
     const value = Number(draft.maxChildren.trim());
