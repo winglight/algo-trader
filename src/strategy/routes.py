@@ -716,6 +716,9 @@ def _serialize_strategy_config(
         "scanner_schedule": dict(config.scanner_schedule)
         if config.scanner_schedule is not None
         else None,
+        "scanner_filter_definitions": dict(config.scanner_filter_definitions)
+        if config.scanner_filter_definitions is not None
+        else None,
         "child_strategy_type": config.child_strategy_type,
         "child_parameters": dict(config.child_parameters),
         "max_children": config.max_children,
@@ -968,6 +971,148 @@ def _resolve_parameter_definitions(
     return _normalise_parameter_definitions(entries)
 
 
+_SCANNER_PROFILE_IGNORED_KEYS = {
+    "instrument",
+    "instrument_type",
+    "instrumentType",
+    "sec_type",
+    "secType",
+    "location_code",
+    "locationCode",
+    "scan_code",
+    "scanCode",
+    "number_of_rows",
+    "numberOfRows",
+    "filters",
+}
+
+
+def _normalise_scanner_filter_definitions(
+    entries: Iterable[Mapping[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    normalised: dict[str, dict[str, Any]] = {}
+    if entries is None:
+        return normalised
+    for raw in entries:
+        if not isinstance(raw, Mapping):
+            continue
+        name = raw.get("name")
+        if not name:
+            continue
+        key = str(name)
+        metadata = {str(k): v for k, v in raw.items() if k != "name"}
+        normalised[key] = metadata
+    return normalised
+
+
+def _filters_from_spec(spec: Any) -> dict[str, Any]:
+    filters: dict[str, Any] = {}
+    if spec is None:
+        return filters
+    if isinstance(spec, Mapping):
+        mapping_filters = spec.get("filters")
+        if isinstance(mapping_filters, Mapping):
+            for key, value in mapping_filters.items():
+                filters[str(key)] = value
+        for key, value in spec.items():
+            if key in _SCANNER_PROFILE_IGNORED_KEYS:
+                continue
+            if not isinstance(key, str):
+                continue
+            filters.setdefault(str(key), value)
+        return filters
+
+    spec_filters = getattr(spec, "filters", None)
+    if isinstance(spec_filters, Mapping):
+        for key, value in spec_filters.items():
+            filters[str(key)] = value
+    to_payload = getattr(spec, "to_ib_payload", None)
+    if callable(to_payload):
+        try:
+            payload = to_payload()
+        except Exception:  # pragma: no cover - defensive
+            payload = None
+        if isinstance(payload, Mapping):
+            for key, value in payload.items():
+                if not isinstance(key, str) or key in _SCANNER_PROFILE_IGNORED_KEYS:
+                    continue
+                filters.setdefault(key, value)
+    return filters
+
+
+def _filters_from_profile(profile: Mapping[str, Any] | None) -> dict[str, Any]:
+    if profile is None:
+        return {}
+    filters: dict[str, Any] = {}
+    mapping = dict(profile)
+    nested = mapping.get("filters")
+    if isinstance(nested, Mapping):
+        for key, value in nested.items():
+            filters[str(key)] = value
+    for key, value in mapping.items():
+        if not isinstance(key, str) or key in _SCANNER_PROFILE_IGNORED_KEYS:
+            continue
+        filters.setdefault(str(key), value)
+    return filters
+
+
+def _extract_scanner_filter_values(
+    strategy: BaseStrategy | None, config: StrategyConfigModel
+) -> dict[str, Any]:
+    if strategy is not None:
+        values = _filters_from_spec(getattr(strategy, "scanner_spec", None))
+        if values:
+            return values
+    values = _filters_from_profile(config.scanner_profile)
+    if values:
+        return values
+    return {}
+
+
+def _resolve_scanner_filter_definitions(
+    *,
+    strategy: BaseStrategy | None,
+    config: StrategyConfigModel,
+    registry: StrategyRegistry | None,
+) -> dict[str, dict[str, Any]]:
+    if strategy is not None:
+        definitions = _normalise_scanner_filter_definitions(
+            strategy.describe_scanner_filters()
+        )
+    else:
+        entries: Iterable[Mapping[str, Any]] | None = None
+        template: BaseStrategy | None = None
+        if registry is not None:
+            try:
+                template = registry.create_instance(config.model_copy())
+            except StrategyRegistrationError:
+                template = None
+            except StrategyError:
+                LOGGER.warning(
+                    "Failed to instantiate strategy '%s' for scanner filters",
+                    config.strategy_type,
+                    exc_info=True,
+                )
+                template = None
+        if template is not None:
+            entries = template.describe_scanner_filters()
+        elif config.scanner_filter_definitions:
+            entries = (
+                {
+                    "name": name,
+                    **(dict(meta) if isinstance(meta, Mapping) else {}),
+                }
+                for name, meta in config.scanner_filter_definitions.items()
+            )
+        definitions = _normalise_scanner_filter_definitions(entries)
+
+    values = _extract_scanner_filter_values(strategy, config)
+    if values:
+        for name, value in values.items():
+            definitions.setdefault(name, {})["value"] = value
+    return definitions
+
+
 def _coerce_optional_int(value: Any) -> int | None:
     if value is None:
         return None
@@ -1046,6 +1191,7 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
     description = getattr(strategy, "description", None)
     scanner_profile = _snapshot_scanner_profile(strategy)
     scanner_schedule = _snapshot_scanner_schedule(strategy)
+    scanner_filter_definitions = _snapshot_scanner_filter_definitions(strategy)
     child_strategy_type = _snapshot_child_strategy_type(strategy)
     child_parameters = _snapshot_child_parameters(strategy)
     max_children = _snapshot_child_limit(strategy, "max_children")
@@ -1059,6 +1205,7 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
         schedule=_snapshot_schedule(strategy),
         scanner_profile=scanner_profile,
         scanner_schedule=scanner_schedule,
+        scanner_filter_definitions=scanner_filter_definitions,
         child_strategy_type=child_strategy_type,
         child_parameters=child_parameters,
         max_children=max_children,
@@ -1339,6 +1486,17 @@ def _snapshot_scanner_schedule(strategy: BaseStrategy) -> dict[str, Any] | None:
     return _as_serializable_mapping(getattr(strategy, "schedule", None))
 
 
+def _snapshot_scanner_filter_definitions(
+    strategy: BaseStrategy,
+) -> dict[str, dict[str, Any]] | None:
+    describe = getattr(strategy, "describe_scanner_filters", None)
+    if not callable(describe):
+        return None
+    entries = describe()
+    definitions = _normalise_scanner_filter_definitions(entries)
+    return definitions or None
+
+
 def _snapshot_child_strategy_type(strategy: BaseStrategy) -> str | None:
     if not hasattr(strategy, "child_strategy_type"):
         return None
@@ -1401,6 +1559,7 @@ async def _persist_registered_strategy(
         update={
             "parameters": _snapshot_parameters(strategy),
             "schedule": _snapshot_schedule(strategy),
+            "scanner_filter_definitions": _snapshot_scanner_filter_definitions(strategy),
             "enabled": strategy.enabled,
             "title": runtime_name,
         }
@@ -1592,6 +1751,13 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         registry=registry,
     )
     config_payload["parameter_definitions"] = parameter_definitions
+
+    scanner_filter_definitions = _resolve_scanner_filter_definitions(
+        strategy=strategy,
+        config=config_model,
+        registry=registry,
+    )
+    config_payload["scanner_filter_definitions"] = scanner_filter_definitions
 
     runtime_snapshot = await performance.get_runtime_snapshot(record.id)
     runtime_payload: dict[str, Any] = dict(runtime_snapshot or {})
