@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import clsx from 'clsx';
 import type { ScannerChildConfigUpdatePayload } from '@services/strategyApi';
 import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
 import {
   ChildFormState,
   ChildParameterRow,
+  buildChildParametersFromTemplate,
   buildChildPayload,
   cloneChildState,
   createRowId,
@@ -14,17 +15,22 @@ import {
 } from './ScannerSummaryFormUtils';
 import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './ScannerSummarySection.module.css';
+import type { StrategyTemplateItem } from '@features/dashboard/types';
 
 interface ScannerChildCardProps {
   initial: ChildFormState;
   status: ScannerUpdateStatus;
   error?: string;
   onSave: (payload: ScannerChildConfigUpdatePayload) => Promise<void>;
+  templates: StrategyTemplateItem[];
 }
 
 type ChildDisplayRow = { key: string; value: string };
 
-const buildChildDisplayFromState = (state: ChildFormState) => {
+const buildChildDisplayFromState = (
+  state: ChildFormState,
+  templateMap: Map<string, StrategyTemplateItem>
+) => {
   const parameters: ChildDisplayRow[] = [];
   for (const row of state.parameters) {
     const key = row.key.trim();
@@ -34,8 +40,12 @@ const buildChildDisplayFromState = (state: ChildFormState) => {
     }
     parameters.push({ key, value });
   }
+  const identifier = state.childStrategyType.trim();
+  const template = identifier ? templateMap.get(identifier) ?? null : null;
+  const templateLabel =
+    template?.name?.trim() || template?.description?.trim() || identifier || '—';
   return {
-    childStrategyType: state.childStrategyType.trim() || '—',
+    childStrategyType: templateLabel || '—',
     maxChildren: state.maxChildren.trim() ? formatNumber(Number(state.maxChildren.trim())) : '—',
     selectionLimit: state.selectionLimit.trim()
       ? formatNumber(Number(state.selectionLimit.trim()))
@@ -44,7 +54,19 @@ const buildChildDisplayFromState = (state: ChildFormState) => {
   };
 };
 
-const ScannerChildCard = ({ initial, status, error, onSave }: ScannerChildCardProps) => {
+const isCustomTemplate = (template: StrategyTemplateItem): boolean => {
+  const identifier = template.id.trim().toLowerCase();
+  if (!identifier) {
+    return false;
+  }
+  if (identifier.startsWith('custom') || identifier.includes(':custom')) {
+    return true;
+  }
+  const label = template.name?.trim().toLowerCase() ?? '';
+  return label.includes('自定义') || label.includes('custom');
+};
+
+const ScannerChildCard = ({ initial, status, error, onSave, templates }: ScannerChildCardProps) => {
   const [editing, setEditing] = useState(false);
   const [savedState, setSavedState] = useState<ChildFormState>(() => cloneChildState(initial));
   const [draft, setDraft] = useState<ChildFormState>(() => cloneChildState(initial));
@@ -58,8 +80,57 @@ const ScannerChildCard = ({ initial, status, error, onSave }: ScannerChildCardPr
     }
   }, [initial, editing]);
 
+  const selectableTemplates = useMemo(() => {
+    return templates
+      .filter((template) => {
+        const identifier = template.id.trim();
+        if (!identifier) {
+          return false;
+        }
+        const lowered = identifier.toLowerCase();
+        if (lowered.startsWith('scanner_')) {
+          return false;
+        }
+        return !isCustomTemplate(template);
+      })
+      .map((template) => {
+        const identifier = template.id.trim();
+        return {
+          id: identifier,
+          label: template.name?.trim() || identifier
+        };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [templates]);
+
+  const templateMap = useMemo(() => {
+    const map = new Map<string, StrategyTemplateItem>();
+    templates.forEach((template) => {
+      const identifier = template.id.trim();
+      if (identifier) {
+        map.set(identifier, template);
+      }
+    });
+    return map;
+  }, [templates]);
+
   const childSaving = status === 'pending';
-  const displayState = useMemo(() => buildChildDisplayFromState(savedState), [savedState]);
+  const displayState = useMemo(
+    () => buildChildDisplayFromState(savedState, templateMap),
+    [savedState, templateMap]
+  );
+
+  const optionEntries = useMemo(() => {
+    const identifier = draft.childStrategyType.trim();
+    if (!identifier) {
+      return selectableTemplates;
+    }
+    if (selectableTemplates.some((entry) => entry.id === identifier)) {
+      return selectableTemplates;
+    }
+    const fallbackLabel = templateMap.get(identifier)?.name?.trim() || identifier;
+    return [{ id: identifier, label: fallbackLabel }, ...selectableTemplates];
+  }, [draft.childStrategyType, selectableTemplates, templateMap]);
 
   const handleEdit = () => {
     setDraft(cloneChildState(savedState));
@@ -112,10 +183,27 @@ const ScannerChildCard = ({ initial, status, error, onSave }: ScannerChildCardPr
     }));
   };
 
+  const handleTemplateChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const nextValue = event.target.value;
+    setDraft((previous) => {
+      if (previous.childStrategyType === nextValue) {
+        return previous;
+      }
+      const nextTemplate = nextValue ? templateMap.get(nextValue) ?? null : null;
+      const templateParameters = buildChildParametersFromTemplate(nextTemplate);
+      return {
+        ...previous,
+        childStrategyType: nextValue,
+        parameters: templateParameters.length ? templateParameters : []
+      };
+    });
+    setFormError(null);
+  };
+
   return (
     <section className={clsx(panelStyles.sectionCard, styles.scannerCard)}>
       <div className={styles.cardHeader}>
-        <div className={panelStyles.sectionHeader}>子策略模板</div>
+        <div className={panelStyles.sectionHeader}>子策略</div>
         <div className={styles.actionGroup}>
           {editing ? (
             <>
@@ -162,15 +250,20 @@ const ScannerChildCard = ({ initial, status, error, onSave }: ScannerChildCardPr
       {editing ? (
         <div className={styles.formGrid}>
           <label className={styles.formField}>
-            <span className={styles.fieldLabel}>模板标识</span>
-            <input
+            <span className={styles.fieldLabel}>子策略</span>
+            <select
               className={styles.fieldInput}
               value={draft.childStrategyType}
-              onChange={(event) =>
-                setDraft((previous) => ({ ...previous, childStrategyType: event.target.value }))
-              }
+              onChange={handleTemplateChange}
               disabled={childSaving}
-            />
+            >
+              <option value="">请选择子策略</option>
+              {optionEntries.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.label}
+                </option>
+              ))}
+            </select>
           </label>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>最大子策略数</span>
