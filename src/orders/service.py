@@ -763,7 +763,21 @@ class OrderExecutionService:
                                 "orders.reassigned_to": order.id,
                             },
                         )
+                        for metric in (
+                            "commission",
+                            "pnl",
+                            "realized_pnl",
+                            "unrealized_pnl",
+                        ):
+                            updates.pop(metric, None)
                         self._merge_reassigned_trade_metrics(updates, snapshot)
+                        for metric in (
+                            "commission",
+                            "pnl",
+                            "realized_pnl",
+                            "unrealized_pnl",
+                        ):
+                            updates.pop(metric, None)
                         updates["ib_order_id"] = ib_order_id
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
@@ -826,7 +840,7 @@ class OrderExecutionService:
                 merged_remaining_value is not None
                 and (
                     candidate_remaining is None
-                    or merged_remaining_value < candidate_remaining - 1e-9
+                    or merged_remaining_value > candidate_remaining + 1e-9
                 )
             ):
                 updates["remaining_quantity"] = merged_remaining
@@ -880,7 +894,7 @@ class OrderExecutionService:
         updates: dict[str, Any],
         source: OrderRecord,
     ) -> None:
-        """Inherit trade metrics recorded under a stale order before reassignment."""
+        """Inherit fill tracking details recorded under a stale order."""
 
         source_timestamp = getattr(source, "updated_at", None)
         if isinstance(source_timestamp, datetime):
@@ -921,28 +935,13 @@ class OrderExecutionService:
             current_float = _coerce_float(current)
             source_float = _coerce_float(source_remaining)
             if source_float is not None and (
-                current_float is None or source_float < current_float - 1e-9
+                current_float is None or source_float > current_float + 1e-9
             ):
                 updates["remaining_quantity"] = source_remaining
 
         _prefer_absent("avg_fill_price", source.avg_fill_price)
         _prefer_absent("fill_price", source.fill_price)
         _prefer_absent("executed_at", source.executed_at)
-
-        for field in ("commission", "pnl", "realized_pnl", "unrealized_pnl"):
-            value = getattr(source, field, None)
-            if value is None:
-                continue
-            current = updates.get(field)
-            if current is None:
-                updates[field] = value
-                continue
-            current_float = _coerce_float(current)
-            value_float = _coerce_float(value)
-            if current_float is None and value_float is not None:
-                updates[field] = value
-            elif value_float is not None and abs(current_float or 0.0) < 1e-9 and abs(value_float) >= 1e-9:
-                updates[field] = value
 
     async def _mark_submission_failed(
         self,
