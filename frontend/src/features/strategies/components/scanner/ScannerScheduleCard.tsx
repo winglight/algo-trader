@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import type { ScannerScheduleUpdatePayload } from '@services/strategyApi';
 import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
@@ -11,6 +11,8 @@ import {
   normalizeScheduleDraft,
   validateSchedule
 } from './ScannerSummaryFormUtils';
+import { FieldHelp } from '@components/FieldHelp';
+import { getScannerHelpText } from './scannerFieldHelp';
 import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './ScannerSummarySection.module.css';
 
@@ -92,6 +94,19 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
     });
   };
 
+  const frequencyId = useId();
+  const timeOfDayId = useId();
+  const timezoneId = useId();
+  const offsetId = useId();
+  const dayOfMonthId = useId();
+  const weekdaysLabelId = useId();
+  const weekdaysGroupId = `${weekdaysLabelId}-group`;
+  const weekdayBaseId = useId();
+  const weekdayOptionIds = useMemo(
+    () => WEEKDAY_LABELS.map((_, index) => `${weekdayBaseId}-${index}`),
+    [weekdayBaseId]
+  );
+
   const handleEdit = () => {
     setDraft(cloneScheduleState(savedState));
     setFormError(null);
@@ -171,9 +186,15 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
       ) : null}
       {editing ? (
         <div className={styles.formGrid}>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>执行频率</span>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="执行频率"
+              description={getScannerHelpText('schedule.frequency')}
+              htmlFor={frequencyId}
+            />
             <select
+              id={frequencyId}
               className={styles.fieldInput}
               value={draft.frequency}
               onChange={(event) => {
@@ -201,10 +222,16 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
                 </option>
               ))}
             </select>
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>触发时间</span>
+          </div>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="触发时间"
+              description={getScannerHelpText('schedule.timeOfDay')}
+              htmlFor={timeOfDayId}
+            />
             <input
+              id={timeOfDayId}
               className={styles.fieldInput}
               type="time"
               step={60}
@@ -214,10 +241,16 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
               }
               disabled={scheduleSaving}
             />
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>时区</span>
+          </div>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="时区"
+              description={getScannerHelpText('schedule.timezone')}
+              htmlFor={timezoneId}
+            />
             <select
+              id={timezoneId}
               className={styles.fieldInput}
               value={draft.timezone}
               onChange={(event) =>
@@ -232,11 +265,17 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
                 </option>
               ))}
             </select>
-          </label>
+          </div>
           {showOffset ? (
-            <label className={styles.formField}>
-              <span className={styles.fieldLabel}>偏移（秒）</span>
+            <div className={styles.formField}>
+              <FieldHelp
+                className={styles.fieldLabel}
+                label="偏移（秒）"
+                description={getScannerHelpText('schedule.offsetSeconds')}
+                htmlFor={offsetId}
+              />
               <input
+                id={offsetId}
                 className={styles.fieldInput}
                 type="number"
                 value={draft.offsetSeconds}
@@ -245,30 +284,50 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
                 }
                 disabled={scheduleSaving}
               />
-            </label>
+            </div>
           ) : null}
           {showWeekdays ? (
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>工作日</span>
-              <div className={styles.weekdayOptions}>
-                {WEEKDAY_LABELS.map((label, index) => (
-                  <label key={label} className={styles.weekdayOption}>
-                    <input
-                      type="checkbox"
-                      checked={draft.weekdays.includes(index)}
-                      onChange={() => toggleWeekday(index)}
-                      disabled={scheduleSaving}
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
+              <FieldHelp
+                id={weekdaysLabelId}
+                className={styles.fieldLabel}
+                label="工作日"
+                description={getScannerHelpText('schedule.weekdays')}
+              />
+              <div
+                className={styles.weekdayOptions}
+                role="group"
+                aria-labelledby={weekdaysLabelId}
+                id={weekdaysGroupId}
+              >
+                {WEEKDAY_LABELS.map((label, index) => {
+                  const optionId = weekdayOptionIds[index];
+                  return (
+                    <label key={label} className={styles.weekdayOption} htmlFor={optionId}>
+                      <input
+                        id={optionId}
+                        type="checkbox"
+                        checked={draft.weekdays.includes(index)}
+                        onChange={() => toggleWeekday(index)}
+                        disabled={scheduleSaving}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
           ) : null}
           {showDayOfMonth ? (
-            <label className={styles.formField}>
-              <span className={styles.fieldLabel}>月度日</span>
+            <div className={styles.formField}>
+              <FieldHelp
+                className={styles.fieldLabel}
+                label="月度日"
+                description={getScannerHelpText('schedule.dayOfMonth')}
+                htmlFor={dayOfMonthId}
+              />
               <input
+                id={dayOfMonthId}
                 className={styles.fieldInput}
                 type="number"
                 min={1}
@@ -279,7 +338,7 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
                 }
                 disabled={scheduleSaving}
               />
-            </label>
+            </div>
           ) : null}
         </div>
       ) : (
