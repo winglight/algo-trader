@@ -3302,9 +3302,24 @@ def test_service_monitoring_and_restart_flow() -> None:
 
 
 def test_market_data_catalog_listing(
-    data_app: Tuple[TestClient, TaskQueue, WebSocketHub]
+    data_app: Tuple[TestClient, TaskQueue, WebSocketHub],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, _, _ = data_app
+    record_counts = {
+        "AAPL_20240101_20240102.parquet": 1_000,
+        "AAPL_20240201.parquet": 2_000,
+        "MSFT_2024-03-01.parquet": 1_500,
+    }
+
+    def _fake_read_parquet_record_count(path: Path) -> int | None:
+        return record_counts.get(path.name)
+
+    monkeypatch.setattr(
+        "server.market_data._read_parquet_record_count",
+        _fake_read_parquet_record_count,
+    )
+
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -3315,6 +3330,9 @@ def test_market_data_catalog_listing(
     assert payload["last_refreshed"] is not None
     symbols = {item["symbol"] for item in payload["items"]}
     assert symbols == {"AAPL", "MSFT"}
+    assert all("record_count" in item for item in payload["items"])
+    all_counts = sorted(item["record_count"] for item in payload["items"])
+    assert all_counts == [1_000, 1_500, 2_000]
 
     filtered = client.get(
         "/data/market/ranges",
@@ -3325,6 +3343,7 @@ def test_market_data_catalog_listing(
     filtered_payload = filtered.json()
     assert filtered_payload["total"] == 2
     assert all(item["symbol"] == "AAPL" for item in filtered_payload["items"])
+    assert sorted(item["record_count"] for item in filtered_payload["items"]) == [1_000, 2_000]
 
     refresh = client.post("/data/market/catalog/refresh", headers=headers)
     assert refresh.status_code == 200
