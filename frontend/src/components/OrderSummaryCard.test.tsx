@@ -66,6 +66,29 @@ assert(
   'Strategy orders should display 策略 origin label with strategy name'
 );
 
+const protectiveStopOrder = makeOrder({
+  source: 'risk',
+  orderSource: 'risk',
+  ruleId: 'protective_stop',
+  notes: 'auto_stop:loss_breach'
+});
+const protectiveStopRender = renderOrder(protectiveStopOrder);
+assert(
+  protectiveStopRender.includes('来源 风控-止损（亏损超限自动止损）'),
+  'Protective stop orders should append auto stop reason to origin label'
+);
+
+const unknownAutoStopOrder = makeOrder({
+  source: 'strategy',
+  orderSource: 'strategy',
+  notes: 'auto_stop:custom_reason'
+});
+const unknownAutoStopRender = renderOrder(unknownAutoStopOrder);
+assert(
+  unknownAutoStopRender.includes('来源 策略-Alpha Strategy（自动止损(custom_reason)）'),
+  'Orders with unknown auto stop reason should fall back to displaying the code'
+);
+
 const expectedTimestamp = formatLocalDateTime(baseOrder.updatedAt);
 assert(
   strategyRender.includes(`最新更新 ${expectedTimestamp}`),
