@@ -15,6 +15,8 @@ import httpx
 from ..orders.models import OrderSide, OrderSource, OrderType
 from ..risk.engine import RiskDecision
 from ..risk.strategy_manager import (
+    ACCOUNT_POSITION_UNAVAILABLE_CODE,
+    ACCOUNT_POSITION_UNAVAILABLE_MESSAGE,
     StrategyOrderRequest,
     StrategyRiskDecision,
     StrategyRiskEvaluationResult,
@@ -495,6 +497,10 @@ class StrategyOrderExecutor:
         floating_loss: float | None = None
         loss_duration: float | None = None
         position_source: str | None = None
+        position_available = False
+        position_unavailable = False
+        fallback_position_source: str | None = None
+        unavailable_details: dict[str, Any] | None = None
 
         if risk_manager is not None:
             state = risk_manager.current_state(strategy_key)
@@ -563,6 +569,7 @@ class StrategyOrderExecutor:
                         )
                         continue
                     position_source = "account_snapshot"
+                    position_available = True
                     break
 
         provider = self._position_provider
@@ -576,6 +583,7 @@ class StrategyOrderExecutor:
             try:
                 current_position = await _resolve_position(strategy_key, submission.symbol)
                 position_source = "position_provider"
+                position_available = True
             except TypeError:
                 fallback_args = []
                 if strategy_name is not None and strategy_name != strategy_key:
@@ -585,6 +593,7 @@ class StrategyOrderExecutor:
                     try:
                         current_position = await _resolve_position(*args)
                         position_source = "position_provider"
+                        position_available = True
                         break
                     except Exception:  # pragma: no cover - defensive logging only
                         LOGGER.exception(
@@ -599,9 +608,24 @@ class StrategyOrderExecutor:
                             submission.symbol,
                         )
 
-        if position_source is None and state is not None:
+        if not position_available and state is not None:
             if state.get("net_position") is not None:
-                position_source = "risk_state"
+                fallback_position_source = "risk_state"
+
+        if not position_available:
+            position_unavailable = True
+            position_source = "unavailable"
+            unavailable_details = {
+                "symbol": submission.symbol,
+                "position_source": position_source,
+                "current_position": current_position,
+            }
+            try:
+                unavailable_details["quantity"] = float(submission.quantity)
+            except (TypeError, ValueError):
+                pass
+            if fallback_position_source is not None:
+                unavailable_details["fallback_position_source"] = fallback_position_source
 
         if risk_manager is not None:
             request = StrategyOrderRequest(
@@ -621,8 +645,66 @@ class StrategyOrderExecutor:
             permitted = decision.permitted
             reason = decision.reason
             strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
+        elif position_unavailable:
+            reason = (
+                ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(symbol=submission.symbol)
+            )
+            permitted = False
+            evaluation_payload: dict[str, Any] = {
+                "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                "passed": False,
+                "message": reason,
+                "current_value": None,
+                "threshold": None,
+            }
+            if unavailable_details:
+                evaluation_payload["details"] = dict(unavailable_details)
+            strategy_risk_metadata = {
+                "permitted": False,
+                "reason": reason,
+                "evaluations": [evaluation_payload],
+                "violations": [
+                    {
+                        "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                        "message": reason,
+                    }
+                ],
+            }
 
         evaluator = self._risk_evaluator
+        unavailable_reason: str | None = None
+        if position_unavailable:
+            unavailable_reason = ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(
+                symbol=submission.symbol
+            )
+            if reason is None:
+                reason = unavailable_reason
+        if position_unavailable and permitted:
+            permitted = False
+            if reason is None:
+                reason = unavailable_reason
+            if strategy_risk_metadata is None:
+                evaluation_payload = {
+                    "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                    "passed": False,
+                    "message": reason,
+                    "current_value": None,
+                    "threshold": None,
+                }
+                if unavailable_details:
+                    evaluation_payload["details"] = dict(unavailable_details)
+                strategy_risk_metadata = {
+                    "permitted": False,
+                    "reason": reason,
+                    "evaluations": [evaluation_payload],
+                    "violations": [
+                        {
+                            "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                            "message": reason,
+                        }
+                    ],
+                }
+
         if permitted and evaluator is not None:
             try:
                 decision = await evaluator(str(strategy_key), submission)
