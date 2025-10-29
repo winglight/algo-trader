@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import clsx from 'clsx';
 import type {
+  ScannerFilterDefinition,
   ScannerRuntimeState,
   StrategyDetailSummary,
   StrategyItem,
@@ -83,8 +84,49 @@ const ScannerSummarySection = ({
     }
   }, [dispatch, metadataStatus]);
 
+  const mergeDefinitions = (
+    metadataDefs?: ScannerFilterDefinition[] | null,
+    summaryDefs?: ScannerFilterDefinition[] | null
+  ): ScannerFilterDefinition[] => {
+    const order: string[] = [];
+    const registry = new Map<string, ScannerFilterDefinition>();
+    const sources: Array<ScannerFilterDefinition[] | null | undefined> = [metadataDefs, summaryDefs];
+    for (const source of sources) {
+      if (!source) {
+        continue;
+      }
+      for (const definition of source) {
+        if (!definition || typeof definition !== 'object') {
+          continue;
+        }
+        const key = typeof definition.key === 'string' ? definition.key.trim() : '';
+        if (!key) {
+          continue;
+        }
+        const existing = registry.get(key) ?? null;
+        const merged: ScannerFilterDefinition = {
+          ...(existing ?? {}),
+          ...definition,
+          key
+        };
+        if (!existing) {
+          order.push(key);
+        }
+        registry.set(key, merged);
+      }
+    }
+    return order.map((key) => registry.get(key)!).filter((entry): entry is ScannerFilterDefinition => Boolean(entry));
+  };
+
   const scheduleInitial = useMemo(() => buildScheduleFormState(summary), [summary]);
-  const profileInitial = useMemo(() => buildProfileFormState(summary), [summary]);
+  const profileDefinitions = useMemo(
+    () => mergeDefinitions(metadata?.filterDefinitions, summary?.scannerFilterDefinitions),
+    [metadata?.filterDefinitions, summary?.scannerFilterDefinitions]
+  );
+  const profileInitial = useMemo(
+    () => buildProfileFormState(summary, profileDefinitions),
+    [summary, profileDefinitions]
+  );
   const childInitial = useMemo(() => {
     const base = buildChildFormState(summary);
     if (!base.childStrategyType.trim() || base.parameters.length) {
@@ -103,7 +145,12 @@ const ScannerSummarySection = ({
     };
   }, [summary, templates]);
 
-  const profileOptions = metadata ?? { instruments: [], locations: [], scanCodes: [] };
+  const profileOptions = metadata ?? {
+    instruments: [],
+    locations: [],
+    scanCodes: [],
+    filterDefinitions: []
+  };
   const metadataLoading = metadataStatus === 'loading';
 
   const latestSelections = Array.isArray(runtime?.selections) ? runtime!.selections!.slice(0, 3) : [];
@@ -142,6 +189,7 @@ const ScannerSummarySection = ({
         options={profileOptions}
         optionsLoading={metadataLoading}
         optionsError={metadataError}
+        definitions={profileDefinitions}
         onSave={onSaveProfile}
       />
       <ScannerChildCard

@@ -9,7 +9,12 @@ import type {
   ScannerProfileUpdatePayload,
   ScannerScheduleUpdatePayload
 } from '@services/strategyApi';
-import type { ScannerRuntimeState, StrategyDetailSummary, StrategyItem } from '@features/dashboard/types';
+import type {
+  ScannerRuntimeState,
+  StrategyDetailSummary,
+  StrategyItem,
+  StrategyTemplateItem
+} from '@features/dashboard/types';
 import strategiesReducer from '@store/slices/strategiesSlice';
 import authReducer from '@store/slices/authSlice';
 
@@ -62,9 +67,25 @@ const baseSummary: StrategyDetailSummary = {
     location_code: 'NASDAQ',
     scan_code: 'TOP_PERC_GAIN',
     number_of_rows: 50,
-    filters: { marketCap: '>1B' },
+    filters: { marketCap: '>1B', minVolume: 15000, onlyPrimary: true },
     ranking: 'Volume'
   },
+  scannerFilterDefinitions: [
+    {
+      key: 'minVolume',
+      label: '最小成交量',
+      type: 'number',
+      min: 1000,
+      max: 50000,
+      defaultValue: 1000
+    },
+    {
+      key: 'onlyPrimary',
+      label: '仅主交易所',
+      type: 'boolean',
+      defaultValue: false
+    }
+  ],
   childStrategyType: 'swing-child',
   childParameters: { threshold: 0.5, leverage: 2 },
   maxChildren: 8,
@@ -86,12 +107,55 @@ const baseRuntime: ScannerRuntimeState = {
   schedule_timezone: 'America/New_York'
 };
 
+const baseTemplates: StrategyTemplateItem[] = [
+  {
+    id: 'swing-child',
+    name: 'Swing Child',
+    description: 'swing template'
+  },
+  {
+    id: 'momentum-child',
+    name: 'Momentum Child',
+    description: 'momentum template',
+    parameters: [
+      { name: 'window', defaultValue: 5, value: 5 },
+      { name: 'threshold', defaultValue: '2.5', value: '2.5' }
+    ]
+  },
+  {
+    id: 'scanner-internal',
+    name: 'Scanner Internal',
+    description: 'internal template'
+  },
+  {
+    id: 'custom-manual',
+    name: '自定义模板',
+    description: 'custom template'
+  }
+];
+
 const baseStrategiesState = strategiesReducer(undefined, { type: '@@INIT' } as never);
 const metadataReadyState = {
   scannerMetadata: {
     instruments: ['FUT', 'STK'],
     locations: ['GLOBEX', 'NASDAQ'],
-    scanCodes: ['HOT_BY_VOLUME', 'TOP_PERC_GAIN']
+    scanCodes: ['HOT_BY_VOLUME', 'TOP_PERC_GAIN'],
+    filterDefinitions: [
+      {
+        key: 'minVolume',
+        label: '最小成交量',
+        type: 'number',
+        min: 500,
+        max: 100000,
+        defaultValue: 2000
+      },
+      {
+        key: 'onlyPrimary',
+        label: '仅主交易所',
+        type: 'boolean',
+        defaultValue: true
+      }
+    ]
   },
   scannerMetadataStatus: 'succeeded' as const,
   scannerMetadataError: undefined
@@ -156,6 +220,10 @@ const renderWithStore = (ui: React.ReactElement) => {
     assert(view.getByText('IB 订阅参数'), 'should render profile card header');
     assert(view.getByText('STK'), 'should render instrument value');
     assert(view.getByText('NASDAQ'), 'should render location value');
+    assert(view.getByText('最小成交量'), 'should render structured filter label');
+    assert(view.getByText('15,000'), 'should render numeric structured value');
+    assert(view.getByText('仅主交易所'), 'should render boolean structured label');
+    assert(view.getByText('是'), 'should render boolean structured value');
 
     assert(view.getByText('子策略'), 'should render child template header');
     assert(view.getByText('Swing Child'), 'should render child strategy type label');
@@ -323,6 +391,15 @@ await (async () => {
     await user.clear(rowsInput);
     await user.type(rowsInput, '25');
 
+    const minVolumeInput = within(editingProfileCard!).getByLabelText('最小成交量');
+    await user.clear(minVolumeInput as HTMLInputElement);
+    await user.type(minVolumeInput as HTMLInputElement, '25000');
+
+    const primaryCheckbox = within(editingProfileCard!).getByRole('checkbox', { name: '仅主交易所' });
+    assert((primaryCheckbox as HTMLInputElement).checked, 'structured checkbox should default to checked');
+    await user.click(primaryCheckbox);
+    assert(!(primaryCheckbox as HTMLInputElement).checked, 'structured checkbox should toggle off');
+
     const filterKeyInputs = within(editingProfileCard!).getAllByPlaceholderText('键');
     const filterValueInputs = within(editingProfileCard!).getAllByPlaceholderText('值');
     await user.clear(filterKeyInputs[0]!);
@@ -354,7 +431,12 @@ await (async () => {
           location: 'GLOBEX',
           scanCode: 'HOT_BY_VOLUME',
           numberOfRows: 25,
-          filters: { 'market-cap': 'over-1B', sector: 'technology' }
+          filters: {
+            minVolume: 25000,
+            onlyPrimary: false,
+            'market-cap': 'over-1B',
+            sector: 'technology'
+          }
         }),
       'profile payload should match expected values'
     );
