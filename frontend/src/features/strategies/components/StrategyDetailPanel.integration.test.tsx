@@ -29,6 +29,7 @@ import {
   submitScannerOverrides,
   loadStrategyDetail,
   loadStrategyPerformance,
+  loadStrategyTemplates,
   saveScannerSchedule,
   saveScannerProfile,
   saveScannerChildConfig
@@ -137,6 +138,31 @@ const dependenciesFactory = () => {
 
   store.dispatch(setStrategies([strategy]));
   store.dispatch(selectStrategy(strategyId));
+  store.dispatch(
+    loadStrategyTemplates.fulfilled(
+      [
+        {
+          id: 'swing-child',
+          name: 'Swing Child',
+          description: 'Swing template',
+          parameters: [
+            { name: 'threshold', label: 'Threshold', type: 'number', value: 0.5, defaultValue: 0.5 },
+            { name: 'leverage', label: 'Leverage', type: 'number', value: 2, defaultValue: 2 }
+          ]
+        },
+        {
+          id: 'momentum-child',
+          name: 'Momentum Child',
+          description: 'Momentum template',
+          parameters: [
+            { name: 'window', label: 'Window', type: 'number', value: 5, defaultValue: 5 }
+          ]
+        }
+      ],
+      '',
+      undefined
+    )
+  );
 
   const originalDispatch = store.dispatch;
   let ordersPendingCount = 0;
@@ -219,7 +245,7 @@ const dependenciesFactory = () => {
         selectionLimit: 10
       })
     },
-    { type: 'error', message: '保存子策略模板失败' }
+    { type: 'error', message: '保存子策略失败' }
   ];
 
   function dispatchThunkLifecycle<Payload>(params: {
@@ -1156,14 +1182,14 @@ const dependenciesFactory = () => {
       fireEvent.click(within(profileSection).getByRole('button', { name: '取消' }));
     });
 
-    const childCard = panel.getByText('子策略模板').closest('section');
+    const childCard = panel.getByText('子策略', { selector: 'div' }).closest('section');
     assert(childCard, 'Child config card should exist');
     const childSection = childCard as HTMLElement;
     await act(async () => {
       fireEvent.click(within(childSection).getByRole('button', { name: '编辑' }));
     });
     await act(async () => {
-      fireEvent.change(within(childSection).getByLabelText('模板标识'), {
+      fireEvent.change(within(childSection).getByLabelText('子策略'), {
         target: { value: 'momentum-child' }
       });
     });
@@ -1177,9 +1203,21 @@ const dependenciesFactory = () => {
         target: { value: '10' }
       });
     });
-    const parameterKeyInputs = within(childSection).getAllByPlaceholderText('参数名');
-    const parameterValueInputs = within(childSection).getAllByPlaceholderText('参数值');
+    let parameterKeyInputs = within(childSection).queryAllByPlaceholderText('参数名') as HTMLInputElement[];
+    let parameterValueInputs = within(childSection).queryAllByPlaceholderText('参数值') as HTMLInputElement[];
+    if (parameterKeyInputs.length === 0) {
+      await act(async () => {
+        fireEvent.click(within(childSection).getByRole('button', { name: '添加参数' }));
+      });
+      parameterKeyInputs = within(childSection).getAllByPlaceholderText('参数名') as HTMLInputElement[];
+      parameterValueInputs = within(childSection).getAllByPlaceholderText('参数值') as HTMLInputElement[];
+    }
     assert(parameterKeyInputs.length >= 1 && parameterValueInputs.length >= 1, 'Child parameter rows should exist');
+    if (!parameterKeyInputs[0]!.value.trim()) {
+      await act(async () => {
+        fireEvent.change(parameterKeyInputs[0]!, { target: { value: 'threshold' } });
+      });
+    }
     await act(async () => {
       fireEvent.change(parameterValueInputs[0]!, { target: { value: '0.75' } });
     });
@@ -1217,7 +1255,7 @@ const dependenciesFactory = () => {
     await waitFor(() => {
       within(childSection).getByText('保存成功');
     });
-    within(childSection).getByText('momentum-child');
+    within(childSection).getByText('Momentum Child');
     within(childSection).getByText('5');
     within(childSection).getByText('10');
     within(childSection).getByText('threshold');
@@ -1252,7 +1290,7 @@ const dependenciesFactory = () => {
       );
     });
     await waitFor(() => {
-      within(childSection).getByText('保存子策略模板失败');
+      within(childSection).getByText('保存子策略失败');
     });
     childState = store.getState() as RootState;
     assert(
@@ -1260,7 +1298,7 @@ const dependenciesFactory = () => {
       'Child config failure should mark status as error'
     );
     assert(
-      childState.strategies.scannerChildError[strategyId] === '保存子策略模板失败',
+      childState.strategies.scannerChildError[strategyId] === '保存子策略失败',
       'Child config failure should record error message'
     );
     await act(async () => {
