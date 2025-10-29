@@ -47,7 +47,7 @@ class StrategyRiskConfig:
     max_trade_quantity: float | None = None
     max_unrealized_loss: float | None = None
     allow_add_ons: bool = True
-    stop_timeout: float | None = None  # seconds before scheduling a protective stop
+    stop_timeout: float | None = None  # maximum loss duration in seconds before forcing a stop
     stop_reason: str = "scheduled_stop_timeout"
 
 
@@ -114,10 +114,10 @@ class _StrategyState:
     last_update: datetime | None = None
     stop_task: asyncio.Task[None] | None = None
     loss_stop_requested: bool = False
+    duration_stop_requested: bool = False
     position_stop_requested: bool = False
     loss_breach_started_at: datetime | None = None
     last_unrealized_pnl: float = 0.0
-    loss_duration_logged: bool = False
 
     def cancel_stop(self) -> None:
         task = self.stop_task
@@ -361,8 +361,28 @@ class StrategyRiskManager:
             )
         )
 
-        breach = False
         loss_duration: float | None = None
+        if request.loss_duration is not None:
+            try:
+                loss_duration = max(float(request.loss_duration), 0.0)
+            except (TypeError, ValueError):
+                loss_duration = None
+        if loss_duration is None:
+            try:
+                if state.loss_duration:
+                    loss_duration = max(float(state.loss_duration), 0.0)
+            except (TypeError, ValueError):
+                loss_duration = None
+        if loss_duration is None and state.loss_breach_started_at is not None:
+            now = datetime.now(timezone.utc)
+            loss_duration = max(
+                (now - state.loss_breach_started_at).total_seconds(),
+                0.0,
+            )
+        if loss_duration is not None:
+            state.loss_duration = loss_duration
+
+        breach = False
         unrealized_value = 0.0
 
         max_loss = config.max_unrealized_loss
@@ -390,81 +410,35 @@ class StrategyRiskManager:
             limit = -abs(max_loss)
             breach = unrealized_loss <= limit - tolerance
             block_new_exposure = False
-            loss_timer_remaining: float | None = None
-
-            if request.loss_duration is not None:
-                try:
-                    loss_duration = max(float(request.loss_duration), 0.0)
-                except (TypeError, ValueError):
-                    loss_duration = None
-            if loss_duration is None and state is not None:
-                if state.loss_breach_started_at is not None:
-                    now = datetime.now(timezone.utc)
-                    loss_duration = max(
-                        (now - state.loss_breach_started_at).total_seconds(), 0.0
-                    )
-                elif state.loss_duration:
-                    loss_duration = max(float(state.loss_duration), 0.0)
 
             if state is not None:
                 state.unrealized_pnl = unrealized_value
+
             if breach:
                 block_new_exposure = True
-                if config.stop_timeout is not None and config.stop_timeout > 0:
-                    if loss_duration is None:
-                        loss_timer_remaining = float(config.stop_timeout)
-                        block_new_exposure = False
-                    else:
-                        remaining = max(config.stop_timeout - loss_duration, 0.0)
-                        loss_timer_remaining = remaining
-                        if remaining > 0.0:
-                            block_new_exposure = False
-                else:
-                    loss_timer_remaining = 0.0
-
-            timer_fragment: str | None = None
-            if breach:
-                if loss_timer_remaining is None:
-                    timer_fragment = "loss_timer_remaining unknown"
-                else:
-                    timer_fragment = f"loss_timer_remaining {loss_timer_remaining:.2f}s"
-
-            daily_loss_passed = True
-            if breach:
-                if block_new_exposure and projected_abs > current_abs + tolerance:
-                    daily_loss_passed = False
-                    base_message = (
+                if projected_abs > current_abs + tolerance:
+                    message = (
                         f"Unrealized loss {unrealized_loss:.2f} breaches unrealized loss limit {limit:.2f}"
                     )
-                    if timer_fragment is not None:
-                        base_message = f"{base_message} ({timer_fragment})"
-                    message = base_message
                     violations.append(
                         StrategyViolation(code="max_unrealized_loss", message=message)
                     )
-                elif block_new_exposure:
-                    base_message = (
-                        f"Unrealized loss {unrealized_loss:.2f} breach active; order does not increase exposure"
-                    )
-                    if timer_fragment is not None:
-                        base_message = f"{base_message} ({timer_fragment})"
-                    message = base_message
+                    loss_passed = False
                 else:
-                    base_message = (
-                        f"Unrealized loss {unrealized_loss:.2f} within loss timer grace period"
+                    message = (
+                        "Unrealized loss breach active; order does not increase exposure"
                     )
-                    if timer_fragment is not None:
-                        base_message = f"{base_message} ({timer_fragment})"
-                    message = base_message
+                    loss_passed = True
             else:
                 message = (
                     f"Unrealized loss {unrealized_loss:.2f} within unrealized loss limit {limit:.2f}"
                 )
+                loss_passed = True
 
             evaluations.append(
                 StrategyRiskEvaluationResult(
                     code="max_unrealized_loss",
-                    passed=daily_loss_passed,
+                    passed=loss_passed,
                     message=message,
                     current_value=unrealized_loss,
                     threshold=limit,
@@ -473,7 +447,6 @@ class StrategyRiskManager:
                         "unrealized_pnl": request.unrealized_pnl,
                         "unrealized_loss": unrealized_loss,
                         "loss_duration": loss_duration,
-                        "loss_timer_remaining": loss_timer_remaining if breach else None,
                         "block_new_exposure": block_new_exposure,
                         "breached": breach,
                         "current_position_abs": current_abs,
@@ -482,31 +455,87 @@ class StrategyRiskManager:
                 )
             )
 
-        permitted = not violations
-        if (
-            breach
-            and state is not None
-            and abs(current_position) >= tolerance
-            and request.symbol
-        ):
-            if state.loss_breach_started_at is None:
-                state.loss_breach_started_at = datetime.now(timezone.utc)
-                state.loss_duration = 0.0
-                state.loss_duration_logged = False
-            if not (
-                state.loss_stop_requested
-                and (config.stop_timeout is None or config.stop_timeout <= 0)
+            if (
+                breach
+                and state is not None
+                and abs(current_position) >= tolerance
+                and request.symbol
             ):
+                if state.loss_breach_started_at is None:
+                    state.loss_breach_started_at = datetime.now(timezone.utc)
                 state.loss_stop_requested = False
-            self._request_loss_stop_from_assessment(
-                key,
-                config,
-                symbol=request.symbol,
-                net_position=current_position,
-                unrealized_pnl=unrealized_value,
-                realized_pnl=request.realized_pnl,
-                loss_duration_hint=loss_duration,
+                self._request_loss_stop_from_assessment(
+                    key,
+                    config,
+                    symbol=request.symbol,
+                    net_position=current_position,
+                    unrealized_pnl=unrealized_value,
+                    realized_pnl=request.realized_pnl,
+                    loss_duration_hint=loss_duration,
+                )
+
+        duration_limit = config.stop_timeout
+        duration_violated = False
+        if duration_limit is not None and duration_limit > 0:
+            duration_seconds = float(duration_limit)
+            duration_value = loss_duration
+            duration_passed = True
+            if duration_value is None:
+                duration_message = (
+                    "Loss duration unavailable; cannot evaluate loss duration limit"
+                )
+            else:
+                if duration_value >= duration_seconds - tolerance:
+                    duration_violated = True
+                    if projected_abs > current_abs + tolerance:
+                        duration_message = (
+                            f"Loss duration {duration_value:.2f}s exceeds loss duration limit {duration_seconds:.2f}s"
+                        )
+                        violations.append(
+                            StrategyViolation(code="loss_duration", message=duration_message)
+                        )
+                        duration_passed = False
+                    else:
+                        duration_message = (
+                            f"Loss duration {duration_value:.2f}s exceeds loss duration limit {duration_seconds:.2f}s; order does not increase exposure"
+                        )
+                else:
+                    duration_message = (
+                        f"Loss duration {duration_value:.2f}s within loss duration limit {duration_seconds:.2f}s"
+                    )
+
+            evaluations.append(
+                StrategyRiskEvaluationResult(
+                    code="loss_duration",
+                    passed=duration_passed,
+                    message=duration_message,
+                    current_value=duration_value,
+                    threshold=duration_seconds,
+                    details={
+                        "loss_duration": duration_value,
+                        "limit_seconds": duration_seconds,
+                        "breached": duration_violated,
+                        "current_position_abs": current_abs,
+                        "projected_position_abs": projected_abs,
+                    },
+                )
             )
+
+            if (
+                duration_violated
+                and state is not None
+                and abs(current_position) >= tolerance
+                and request.symbol
+            ):
+                self._request_duration_stop_from_assessment(
+                    key,
+                    config,
+                    symbol=request.symbol,
+                    net_position=current_position,
+                    loss_duration=duration_value,
+                )
+
+        permitted = not violations
         return StrategyRiskDecision(
             permitted=permitted,
             violations=tuple(violations),
@@ -577,6 +606,24 @@ class StrategyRiskManager:
                     self._reset_loss_state(state)
             else:
                 self._reset_loss_state(state)
+
+            duration_limit = config.stop_timeout
+            if duration_limit is not None and duration_limit > 0:
+                if (
+                    state.loss_duration >= duration_limit - 1e-9
+                    and abs(state.net_position) >= 1e-9
+                ):
+                    if (
+                        handler is not None
+                        and symbol
+                        and not state.duration_stop_requested
+                    ):
+                        state.duration_stop_requested = True
+                        trigger = trigger or (handler, key, symbol, "loss_duration_breach")
+                else:
+                    state.duration_stop_requested = False
+            else:
+                state.duration_stop_requested = False
 
         if trigger is not None:
             handler, strategy_key, stop_symbol, reason = trigger
@@ -656,6 +703,70 @@ class StrategyRiskManager:
             handler, strategy_key, stop_symbol, reason = trigger
             await self._trigger_stop_safely(handler, strategy_key, stop_symbol, reason)
 
+    def _request_duration_stop_from_assessment(
+        self,
+        strategy_id: StrategyIdentifier,
+        config: StrategyRiskConfig,
+        *,
+        symbol: str,
+        net_position: float,
+        loss_duration: float | None,
+    ) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        loop.create_task(
+            self._schedule_duration_stop(
+                strategy_id,
+                config,
+                symbol=symbol,
+                net_position=net_position,
+                loss_duration=loss_duration,
+            )
+        )
+
+    async def _schedule_duration_stop(
+        self,
+        strategy_id: StrategyIdentifier,
+        config: StrategyRiskConfig,
+        *,
+        symbol: str,
+        net_position: float,
+        loss_duration: float | None,
+    ) -> None:
+        trigger: tuple[StopHandler, StrategyIdentifier, str, str] | None = None
+
+        async with self._lock:
+            state = self._state.setdefault(strategy_id, _StrategyState())
+            state.symbol = symbol
+            try:
+                state.net_position = float(net_position)
+            except (TypeError, ValueError):
+                pass
+            if loss_duration is not None:
+                try:
+                    state.loss_duration = max(float(loss_duration), 0.0)
+                except (TypeError, ValueError):
+                    pass
+
+            handler = self._stop_handler
+            if (
+                handler is not None
+                and symbol
+                and abs(state.net_position) >= 1e-9
+            ):
+                if not state.duration_stop_requested:
+                    state.duration_stop_requested = True
+                    trigger = (handler, strategy_id, symbol, "loss_duration_breach")
+            else:
+                state.duration_stop_requested = False
+
+        if trigger is not None:
+            handler, strategy_key, stop_symbol, reason = trigger
+            await self._trigger_stop_safely(handler, strategy_key, stop_symbol, reason)
+
     async def _trigger_stop_safely(
         self,
         handler: StopHandler,
@@ -670,50 +781,6 @@ class StrategyRiskManager:
                 "Stop handler failed for strategy %s (%s)", strategy_id, reason
             )
 
-    async def _issue_loss_stop(
-        self,
-        strategy_id: StrategyIdentifier,
-        config: StrategyRiskConfig,
-        symbol: str,
-        started_at: datetime,
-        delay: float,
-    ) -> None:
-        try:
-            if delay > 0:
-                await asyncio.sleep(delay)
-
-            handler = self._stop_handler
-            if handler is None:
-                return None
-
-            trigger = False
-            reason = "loss_breach"
-
-            async with self._lock:
-                state = self._state.get(strategy_id)
-                if (
-                    state is not None
-                    and not state.loss_stop_requested
-                    and state.loss_breach_started_at == started_at
-                    and abs(state.net_position) >= 1e-9
-                    and config.max_unrealized_loss is not None
-                ):
-                    if state.unrealized_pnl <= -abs(config.max_unrealized_loss) - 1e-9:
-                        state.loss_stop_requested = True
-                        state.last_unrealized_pnl = state.unrealized_pnl
-                        trigger = True
-                        symbol = state.symbol or symbol
-
-            if trigger and symbol is not None:
-                await self._trigger_stop_safely(handler, strategy_id, symbol, reason)
-        except asyncio.CancelledError:  # pragma: no cover - defensive
-            raise
-        finally:
-            async with self._lock:
-                state = self._state.get(strategy_id)
-                if state is not None and state.stop_task is asyncio.current_task():
-                    state.stop_task = None
-
     def _schedule_loss_stop_locked(
         self,
         strategy_id: StrategyIdentifier,
@@ -726,83 +793,34 @@ class StrategyRiskManager:
     ) -> tuple[StopHandler, StrategyIdentifier, str, str] | None:
         handler = self._stop_handler
 
-        duration_seconds: float | None = None
         if loss_duration_hint is not None:
             try:
-                duration_seconds = max(float(loss_duration_hint), 0.0)
+                state.loss_duration = max(float(loss_duration_hint), 0.0)
             except (TypeError, ValueError):
-                duration_seconds = None
-
-        if duration_seconds is not None:
-            candidate_start = now - timedelta(seconds=duration_seconds)
-            should_update_start = False
-            if state.loss_breach_started_at is None:
-                should_update_start = True
-            else:
-                current_duration = (now - state.loss_breach_started_at).total_seconds()
-                if current_duration < 0 or abs(current_duration - duration_seconds) > 1.0:
-                    should_update_start = True
-            if should_update_start:
-                state.loss_breach_started_at = candidate_start
-                state.loss_duration = duration_seconds
-                state.loss_duration_logged = False
+                pass
 
         if state.loss_breach_started_at is None:
             state.loss_breach_started_at = now
-            state.loss_duration = 0.0
-            state.loss_duration_logged = False
 
-        if config.stop_timeout is not None and config.stop_timeout > 0:
-            elapsed = (now - state.loss_breach_started_at).total_seconds()
-            state.loss_duration = max(elapsed, 0.0)
-            if (
-                not state.loss_duration_logged
-                and elapsed >= config.stop_timeout - 1e-9
-            ):
-                _LOGGER.warning(
-                    "Strategy %s unrealized loss breach persisted for %.2fs (limit %.2fs, unrealized %.2f)",
-                    strategy_id,
-                    elapsed,
-                    config.stop_timeout,
-                    state.unrealized_pnl,
-                )
-                state.loss_duration_logged = True
-            state.loss_stop_requested = False
-            if (
-                handler is not None
-                and symbol is not None
-                and abs(state.net_position) >= 1e-9
-            ):
-                delay = max(config.stop_timeout - elapsed, 0.0)
-                if state.stop_task is None or state.stop_task.done():
-                    loop = asyncio.get_running_loop()
-                    state.stop_task = loop.create_task(
-                        self._issue_loss_stop(
-                            strategy_id,
-                            config,
-                            symbol,
-                            state.loss_breach_started_at,
-                            delay,
-                        )
-                    )
-        else:
-            if abs(state.net_position) < 1e-9:
-                return None
+        if abs(state.net_position) < 1e-9 or handler is None or not symbol:
             state.cancel_stop()
-            if handler is not None and symbol is not None:
-                if not state.loss_stop_requested:
-                    state.loss_stop_requested = True
-                    state.last_unrealized_pnl = state.unrealized_pnl
-                    return (handler, strategy_id, symbol, "loss_breach")
+            state.loss_stop_requested = False
+            return None
+
+        state.cancel_stop()
+        if not state.loss_stop_requested:
+            state.loss_stop_requested = True
+            state.last_unrealized_pnl = state.unrealized_pnl
+            return (handler, strategy_id, symbol, "loss_breach")
         return None
 
     @staticmethod
     def _reset_loss_state(state: _StrategyState) -> None:
         state.cancel_stop()
         state.loss_stop_requested = False
+        state.duration_stop_requested = False
         state.loss_breach_started_at = None
         state.loss_duration = 0.0
-        state.loss_duration_logged = False
 
     def current_state(
         self, strategy_id: StrategyIdentifier
@@ -823,6 +841,7 @@ class StrategyRiskManager:
             "last_update": state.last_update.isoformat() if state.last_update else None,
             "stop_pending": state.stop_task is not None and not state.stop_task.done(),
             "loss_stop_requested": state.loss_stop_requested,
+            "duration_stop_requested": state.duration_stop_requested,
             "loss_breach_started_at": state.loss_breach_started_at.isoformat()
             if state.loss_breach_started_at
             else None,
