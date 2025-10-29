@@ -64,6 +64,7 @@ from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
 from src.app_logging.config import LoggingConfig
 from src.server.routes.websocket import _json_safe
+from src.strategy.scanner.models import ScannerScheduleConfig
 
 
 HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -1020,6 +1021,20 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         },
     }
 
+    scanner_schedule_state: dict[str, Any] = {
+        "frequency": "daily",
+        "time_of_day": "09:30:00",
+        "timezone": "UTC",
+        "weekdays": [0, 1, 2, 3, 4],
+        "offset_seconds": 0,
+    }
+    scanner_template_state: dict[str, Any] = {
+        "child_strategy_type": "scanner-child",
+        "child_parameters": {"symbol": "MNQ"},
+        "max_children": 5,
+        "selection_limit": 5,
+    }
+
     captured: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1068,6 +1083,21 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             assert body["skip_weekends"] is False
             assert body["windows"] == [{"start": "10:00", "end": "15:00"}]
             return httpx.Response(200, json={"strategy": updated_strategy_payload})
+        if request.url.path == "/strategies/101/scanner/schedule":
+            body = entry.get("json", {})
+            for key, value in body.items():
+                if value is None:
+                    scanner_schedule_state.pop(key, None)
+                else:
+                    scanner_schedule_state[key] = value
+            schedule_model = ScannerScheduleConfig.from_mapping(scanner_schedule_state)
+            return httpx.Response(
+                200,
+                json={
+                    "message": "Scanner schedule updated",
+                    "scanner_schedule": schedule_model.describe(),
+                },
+            )
         if request.url.path == "/strategies/101/summary":
             body = entry.get("json", {})
             if "primary_symbol" in body:
@@ -1075,6 +1105,32 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             if "data_source" in body:
                 summary_payload["data_source"] = body["data_source"]
             return httpx.Response(200, json={"summary": summary_payload})
+        if request.url.path == "/strategies/101/scanner/template":
+            body = entry.get("json", {})
+            for key, value in body.items():
+                if key == "child_parameters":
+                    if value is None:
+                        scanner_template_state["child_parameters"] = {}
+                    elif isinstance(value, Mapping):
+                        params = dict(scanner_template_state.get("child_parameters") or {})
+                        params.update(dict(value))
+                        scanner_template_state["child_parameters"] = params
+                    else:
+                        raise AssertionError("child_parameters must be a mapping")
+                elif value is None:
+                    scanner_template_state[key] = None
+                else:
+                    scanner_template_state[key] = value
+            response_payload = {
+                "message": "Scanner template updated",
+                "child_strategy_type": scanner_template_state.get("child_strategy_type"),
+                "child_parameters": dict(
+                    scanner_template_state.get("child_parameters") or {}
+                ),
+                "max_children": scanner_template_state.get("max_children"),
+                "selection_limit": scanner_template_state.get("selection_limit"),
+            }
+            return httpx.Response(200, json=response_payload)
         if request.url.path == "/strategies/101/runtime":
             params = entry["params"]
             if params.get("refresh") == "true":
@@ -1851,6 +1907,45 @@ def test_strategy_proxy_routes(
     assert schedule_response.status_code == 200
     assert schedule_response.json()["strategy"]["skip_weekends"] is False
 
+    scanner_schedule_patch = {
+        "frequency": "weekly",
+        "time_of_day": "15:30:00",
+        "timezone": "Europe/London",
+        "weekdays": [1, "fri"],
+        "offset_seconds": 120,
+    }
+    scanner_schedule_response = client.patch(
+        "/strategy/101/scanner/schedule",
+        json=scanner_schedule_patch,
+        headers=headers,
+    )
+    assert scanner_schedule_response.status_code == 200
+    scanner_schedule_payload = scanner_schedule_response.json()["scanner_schedule"]
+    assert scanner_schedule_payload["frequency"] == "weekly"
+    assert scanner_schedule_payload["timezone"] == "Europe/London"
+    assert scanner_schedule_payload["time_of_day"] == "15:30:00"
+    assert set(scanner_schedule_payload["weekdays"]) == {1, 4}
+    assert scanner_schedule_payload["offset_seconds"] == 120
+
+    scanner_template_patch = {
+        "child_strategy_type": "scanner-child-v2",
+        "child_parameters": {"order_quantity": 3},
+        "max_children": 7,
+        "selection_limit": 4,
+    }
+    scanner_template_response = client.patch(
+        "/strategy/101/scanner/template",
+        json=scanner_template_patch,
+        headers=headers,
+    )
+    assert scanner_template_response.status_code == 200
+    scanner_template_payload = scanner_template_response.json()
+    assert scanner_template_payload["child_strategy_type"] == "scanner-child-v2"
+    assert scanner_template_payload["child_parameters"]["order_quantity"] == 3
+    assert scanner_template_payload["child_parameters"]["symbol"] == "MNQ"
+    assert scanner_template_payload["max_children"] == 7
+    assert scanner_template_payload["selection_limit"] == 4
+
     runtime_response = client.get(
         "/strategy/101/runtime",
         params={"refresh": True},
@@ -1984,7 +2079,23 @@ def test_strategy_proxy_routes(
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
 
-    assert len(captured) == 27
+    schedule_entries = [
+        entry
+        for entry in captured
+        if entry["path"] == "/strategies/101/scanner/schedule"
+    ]
+    assert len(schedule_entries) == 1
+    assert schedule_entries[0]["json"] == scanner_schedule_patch
+
+    template_entries = [
+        entry
+        for entry in captured
+        if entry["path"] == "/strategies/101/scanner/template"
+    ]
+    assert len(template_entries) == 1
+    assert template_entries[0]["json"] == scanner_template_patch
+
+    assert len(captured) == 29
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
