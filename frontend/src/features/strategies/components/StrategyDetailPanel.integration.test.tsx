@@ -908,8 +908,8 @@ const dependenciesFactory = () => {
         ? (scheduleDetailCheck?.weekdays as number[])
         : [];
       assert(
-        scheduleStateCheck.strategies.scannerScheduleStatus[strategyId] === 'succeeded',
-        'Saving schedule should mark status as succeeded'
+        scheduleStateCheck.strategies.scannerScheduleStatus[strategyId] === 'success',
+        'Saving schedule should mark status as success'
       );
       assert(
         scheduleDetailCheck?.frequency === 'weekly',
@@ -995,8 +995,8 @@ const dependenciesFactory = () => {
     });
     scheduleState = store.getState() as RootState;
     assert(
-      scheduleState.strategies.scannerScheduleStatus[strategyId] === 'failed',
-      'Schedule failure should mark status as failed'
+      scheduleState.strategies.scannerScheduleStatus[strategyId] === 'error',
+      'Schedule failure should mark status as error'
     );
     assert(
       scheduleState.strategies.scannerScheduleError[strategyId] === '保存扫描调度失败',
@@ -1072,8 +1072,8 @@ const dependenciesFactory = () => {
     within(profileSection).getByText('sector');
     let profileState = store.getState() as RootState;
     assert(
-      profileState.strategies.scannerProfileStatus[strategyId] === 'succeeded',
-      'Profile save should mark status as succeeded'
+      profileState.strategies.scannerProfileStatus[strategyId] === 'success',
+      'Profile save should mark status as success'
     );
     const profileDetail = profileState.strategies.details[strategyId]?.scannerProfile as
       | Record<string, unknown>
@@ -1096,8 +1096,8 @@ const dependenciesFactory = () => {
     });
     profileState = store.getState() as RootState;
     assert(
-      profileState.strategies.scannerProfileStatus[strategyId] === 'failed',
-      'Profile failure should mark status as failed'
+      profileState.strategies.scannerProfileStatus[strategyId] === 'error',
+      'Profile failure should mark status as error'
     );
     assert(
       profileState.strategies.scannerProfileError[strategyId] === '保存订阅配置失败',
@@ -1170,8 +1170,8 @@ const dependenciesFactory = () => {
     within(childSection).getByText('1d');
     let childState = store.getState() as RootState;
     assert(
-      childState.strategies.scannerChildStatus[strategyId] === 'succeeded',
-      'Child config save should mark status as succeeded'
+      childState.strategies.scannerChildStatus[strategyId] === 'success',
+      'Child config save should mark status as success'
     );
     const childDetail = childState.strategies.details[strategyId];
     assert(childDetail?.childStrategyType === 'momentum-child', 'Child detail should record strategy type');
@@ -1193,8 +1193,8 @@ const dependenciesFactory = () => {
     });
     childState = store.getState() as RootState;
     assert(
-      childState.strategies.scannerChildStatus[strategyId] === 'failed',
-      'Child config failure should mark status as failed'
+      childState.strategies.scannerChildStatus[strategyId] === 'error',
+      'Child config failure should mark status as error'
     );
     assert(
       childState.strategies.scannerChildError[strategyId] === '保存子策略模板失败',
