@@ -106,6 +106,7 @@ class _StrategyState:
     last_update: datetime | None = None
     stop_task: asyncio.Task[None] | None = None
     loss_stop_requested: bool = False
+    position_stop_requested: bool = False
     loss_breach_started_at: datetime | None = None
     last_unrealized_pnl: float = 0.0
     loss_duration_logged: bool = False
@@ -505,14 +506,38 @@ class StrategyRiskManager:
             state.last_unrealized_pnl = state.unrealized_pnl
             state.loss_duration = max(float(loss_duration or 0.0), 0.0)
 
+            handler = self._stop_handler
+
+            max_position = config.max_position
+            if max_position is not None:
+                limit = abs(max_position)
+                if abs(state.net_position) > limit + 1e-9:
+                    if (
+                        handler is not None
+                        and symbol
+                        and not state.position_stop_requested
+                    ):
+                        state.position_stop_requested = True
+                        trigger = trigger or (
+                            handler,
+                            key,
+                            symbol,
+                            "max_position_breach",
+                        )
+                else:
+                    state.position_stop_requested = False
+            else:
+                state.position_stop_requested = False
+
             if abs(state.net_position) < 1e-9:
+                state.position_stop_requested = False
                 self._reset_loss_state(state)
                 return None
 
             max_loss = config.max_unrealized_loss
             if max_loss is not None:
                 if state.unrealized_pnl <= -abs(max_loss) - 1e-9:
-                    trigger = self._schedule_loss_stop_locked(
+                    loss_trigger = self._schedule_loss_stop_locked(
                         key,
                         config,
                         state,
@@ -520,6 +545,8 @@ class StrategyRiskManager:
                         now=datetime.now(timezone.utc),
                         loss_duration_hint=loss_duration,
                     )
+                    if loss_trigger is not None:
+                        trigger = trigger or loss_trigger
                 else:
                     self._reset_loss_state(state)
             else:
