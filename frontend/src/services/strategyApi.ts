@@ -24,7 +24,9 @@ import type {
   StrategyDistributionPoint,
   ScannerSelectionLite,
   ScannerChildRuntime,
-  ScannerRuntimeState
+  ScannerRuntimeState,
+  ScannerFilterDefinition,
+  ScannerFilterOption
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 import { normalizeTimestampToUtc } from '../utils/timezone.js';
@@ -200,12 +202,15 @@ export interface ScannerMetadataResponsePayload {
   instruments?: string[] | null;
   locations?: string[] | null;
   scanCodes?: string[] | null;
+  filterDefinitions?: Array<Record<string, unknown>> | ScannerFilterDefinition[] | null;
+  filter_definitions?: Array<Record<string, unknown>> | ScannerFilterDefinition[] | null;
 }
 
 export interface ScannerMetadataPayload {
   instruments: string[];
   locations: string[];
   scanCodes: string[];
+  filterDefinitions: ScannerFilterDefinition[];
 }
 
 export interface ScannerScheduleUpdatePayload {
@@ -298,6 +303,7 @@ export interface StrategyConfigResponsePayload {
   enabled?: boolean;
   parameters?: Record<string, unknown> | null;
   parameter_definitions?: Array<Record<string, unknown>> | null;
+  scanner_filter_definitions?: ScannerFilterDefinition[] | Array<Record<string, unknown>> | null;
   schedule?: {
     skip_weekends?: boolean | null;
     windows?: Array<Record<string, unknown>> | null;
@@ -1283,6 +1289,138 @@ const mapParameterDefinitionsFromConfig = (
   return parameters.length ? parameters : null;
 };
 
+const toScannerFilterOptions = (value: unknown): ScannerFilterDefinition['options'] => {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const options = value
+    .map((entry): ScannerFilterOption | null => {
+      if (!entry) {
+        return null;
+      }
+      if (typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean') {
+        return { value: entry, label: String(entry) };
+      }
+      if (typeof entry === 'object') {
+        const record = entry as Record<string, unknown>;
+        const rawValue =
+          record.value ?? record.key ?? record.id ?? record.code ?? record.name ?? record.label;
+        if (
+          rawValue === undefined ||
+          rawValue === null ||
+          !['string', 'number', 'boolean'].includes(typeof rawValue)
+        ) {
+          return null;
+        }
+        const valueType = typeof rawValue as 'string' | 'number' | 'boolean';
+        const optionValue = rawValue as string | number | boolean;
+        const labelSource = record.label ?? record.title ?? record.name ?? null;
+        const label =
+          typeof labelSource === 'string'
+            ? labelSource
+            : valueType === 'string'
+              ? (optionValue as string)
+              : String(optionValue);
+        return {
+          value: optionValue,
+          label
+        };
+      }
+      return null;
+    })
+    .filter((entry): entry is ScannerFilterOption => Boolean(entry));
+  return options.length ? options : null;
+};
+
+const mapScannerFilterDefinitionEntry = (entry: unknown): ScannerFilterDefinition | null => {
+  if (!entry || typeof entry !== 'object') {
+    return null;
+  }
+  if ((entry as ScannerFilterDefinition).key && typeof (entry as ScannerFilterDefinition).key === 'string') {
+    const normalizedKey = (entry as ScannerFilterDefinition).key.trim();
+    if (!normalizedKey) {
+      return null;
+    }
+    return {
+      ...entry,
+      key: normalizedKey
+    } as ScannerFilterDefinition;
+  }
+  const record = entry as Record<string, unknown>;
+  const keySource = record.key ?? record.name ?? record.field ?? record.identifier;
+  const key = typeof keySource === 'string' ? keySource.trim() : '';
+  if (!key) {
+    return null;
+  }
+  const typeSource = record.type ?? record.input_type ?? record.kind ?? record.value_type;
+  const descriptionSource = record.description ?? record.help ?? record.hint ?? null;
+  const placeholderSource = record.placeholder ?? record.placeholder_text ?? null;
+  const defaultSource =
+    record.defaultValue ?? record.default_value ?? record.default ?? record.initial ?? record.value;
+  const minSource = record.min ?? record.min_value ?? record.minimum ?? null;
+  const maxSource = record.max ?? record.max_value ?? record.maximum ?? null;
+  const stepSource = record.step ?? record.step_value ?? record.interval ?? null;
+  const requiredSource = record.required ?? record.is_required ?? record.mandatory ?? null;
+  const optionsSource = record.options ?? record.choices ?? record.values ?? null;
+
+  const definition: ScannerFilterDefinition = {
+    key,
+    label:
+      typeof record.label === 'string'
+        ? record.label
+        : typeof record.title === 'string'
+          ? record.title
+          : typeof record.name === 'string'
+            ? record.name
+            : null,
+    type: typeof typeSource === 'string' ? typeSource.trim().toLowerCase() : null,
+    description: typeof descriptionSource === 'string' ? descriptionSource : null,
+    placeholder: typeof placeholderSource === 'string' ? placeholderSource : null,
+    defaultValue: defaultSource,
+    options: toScannerFilterOptions(optionsSource)
+  };
+
+  const minValue = toNumber(minSource);
+  if (minValue !== null) {
+    definition.min = minValue;
+  }
+  const maxValue = toNumber(maxSource);
+  if (maxValue !== null) {
+    definition.max = maxValue;
+  }
+  const stepValue = toNumber(stepSource);
+  if (stepValue !== null) {
+    definition.step = stepValue;
+  }
+  if (typeof requiredSource === 'boolean') {
+    definition.required = requiredSource;
+  } else if (typeof requiredSource === 'string') {
+    const normalized = requiredSource.trim().toLowerCase();
+    if (normalized) {
+      definition.required = ['true', '1', 'yes', 'required'].includes(normalized);
+    }
+  }
+  return definition;
+};
+
+const mapScannerFilterDefinitionsFromConfig = (
+  payload: StrategyConfigResponsePayload
+): ScannerFilterDefinition[] | null => {
+  const entries = Array.isArray(payload.scanner_filter_definitions)
+    ? payload.scanner_filter_definitions
+    : null;
+  if (!entries?.length) {
+    return null;
+  }
+  const definitions = entries
+    .map((entry) => mapScannerFilterDefinitionEntry(entry))
+    .filter((value): value is ScannerFilterDefinition => Boolean(value));
+  if (!definitions.length) {
+    return null;
+  }
+  return definitions;
+};
+
 const mapStrategyDetailSummary = (
   payload: StrategyConfigResponsePayload
 ): StrategyDetailSummary => {
@@ -1330,6 +1468,7 @@ const mapStrategyDetailSummary = (
     filePath,
     scannerProfile,
     scannerSchedule,
+    scannerFilterDefinitions: mapScannerFilterDefinitionsFromConfig(payload),
     childStrategyType,
     childParameters,
     maxChildren,
@@ -2752,10 +2891,19 @@ export const fetchScannerMetadata = async (
   const instruments = normalize(payload.instruments);
   const locations = normalize(payload.locations);
   const scanCodes = normalize(payload.scanCodes);
+  const definitionEntries =
+    (Array.isArray(payload.filterDefinitions)
+      ? payload.filterDefinitions
+      : Array.isArray(payload.filter_definitions)
+        ? payload.filter_definitions
+        : null) ?? [];
+  const filterDefinitions = definitionEntries
+    .map((entry) => mapScannerFilterDefinitionEntry(entry))
+    .filter((entry): entry is ScannerFilterDefinition => Boolean(entry));
   instruments.sort();
   locations.sort();
   scanCodes.sort();
-  return { instruments, locations, scanCodes };
+  return { instruments, locations, scanCodes, filterDefinitions };
 };
 
 const toScannerScheduleBody = (schedule: ScannerScheduleUpdatePayload) => {
@@ -2827,6 +2975,7 @@ const mapSummaryFallback = (
     filePath: null,
     scannerProfile: null,
     scannerSchedule: null,
+    scannerFilterDefinitions: null,
     childStrategyType: null,
     childParameters: null,
     maxChildren: null,
