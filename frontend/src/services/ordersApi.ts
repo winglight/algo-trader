@@ -746,6 +746,9 @@ export const createOrder = async (
 
   if (payload.price !== undefined && payload.price !== null && Number.isFinite(payload.price)) {
     body.price = payload.price;
+    if (orderType === 'LMT') {
+      body.limit_price = payload.price;
+    }
   }
   if (payload.stopPrice !== undefined && payload.stopPrice !== null && Number.isFinite(payload.stopPrice)) {
     body.stop_price = payload.stopPrice;
