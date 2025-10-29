@@ -12,7 +12,15 @@ from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
 
 from ..orders.models import OrderSide
 
+ACCOUNT_POSITION_UNAVAILABLE_CODE = "account_position_unavailable"
+ACCOUNT_POSITION_UNAVAILABLE_MESSAGE = (
+    "Account position unavailable for {symbol}; order rejected"
+)
+
+
 __all__ = [
+    "ACCOUNT_POSITION_UNAVAILABLE_CODE",
+    "ACCOUNT_POSITION_UNAVAILABLE_MESSAGE",
     "StrategyRiskConfig",
     "StrategyOrderRequest",
     "StrategyRiskEvaluationResult",
@@ -190,18 +198,18 @@ class StrategyRiskManager:
 
         key = self._normalise_id(strategy_id)
         config = self._configs.get(key)
-        if config is None:
-            return StrategyRiskDecision(permitted=True)
 
-        config_snapshot: Mapping[str, Any] = {
-            "strategy_id": config.strategy_id,
-            "max_position": config.max_position,
-            "max_trade_quantity": config.max_trade_quantity,
-            "max_unrealized_loss": config.max_unrealized_loss,
-            "allow_add_ons": config.allow_add_ons,
-            "stop_timeout": config.stop_timeout,
-            "stop_reason": config.stop_reason,
-        }
+        config_snapshot: Mapping[str, Any] | None = None
+        if config is not None:
+            config_snapshot = {
+                "strategy_id": config.strategy_id,
+                "max_position": config.max_position,
+                "max_trade_quantity": config.max_trade_quantity,
+                "max_unrealized_loss": config.max_unrealized_loss,
+                "allow_add_ons": config.allow_add_ons,
+                "stop_timeout": config.stop_timeout,
+                "stop_reason": config.stop_reason,
+            }
 
         violations: list[StrategyViolation] = []
         evaluations: list[StrategyRiskEvaluationResult] = []
@@ -219,6 +227,37 @@ class StrategyRiskManager:
         tolerance = 1e-9
 
         quantity = max(float(request.quantity), 0.0)
+
+        if request.position_source == "unavailable":
+            message = ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(symbol=request.symbol)
+            evaluations.append(
+                StrategyRiskEvaluationResult(
+                    code=ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                    passed=False,
+                    message=message,
+                    details={
+                        "symbol": request.symbol,
+                        "quantity": quantity,
+                        "position_source": request.position_source,
+                    },
+                )
+            )
+            violations.append(
+                StrategyViolation(
+                    code=ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                    message=message,
+                )
+            )
+            return StrategyRiskDecision(
+                permitted=False,
+                violations=tuple(violations),
+                evaluations=tuple(evaluations),
+                config_snapshot=config_snapshot,
+            )
+
+        if config is None:
+            return StrategyRiskDecision(permitted=True)
+
         if quantity <= 0.0:
             return StrategyRiskDecision(
                 permitted=True,

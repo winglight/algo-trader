@@ -8,6 +8,7 @@ import pytest
 
 from src.orders.models import OrderSide
 from src.risk.strategy_manager import (
+    ACCOUNT_POSITION_UNAVAILABLE_CODE,
     StrategyOrderRequest,
     StrategyRiskConfig,
     StrategyRiskEvaluationResult,
@@ -47,6 +48,29 @@ def _get_evaluation(
     decision: StrategyRiskDecision, code: str
 ) -> StrategyRiskEvaluationResult:
     return next(result for result in decision.evaluations if result.code == code)
+
+
+def test_rejects_orders_when_account_position_unavailable() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(StrategyRiskConfig(strategy_id=111, max_position=5.0))
+
+    decision = manager.assess_order(
+        111,
+        _build_request(position_source="unavailable", quantity=1.0),
+    )
+
+    assert not decision.permitted
+    violation = next(
+        violation
+        for violation in decision.violations
+        if violation.code == ACCOUNT_POSITION_UNAVAILABLE_CODE
+    )
+    assert "Account position unavailable" in violation.message
+    evaluation = _get_evaluation(decision, ACCOUNT_POSITION_UNAVAILABLE_CODE)
+    assert not evaluation.passed
+    assert evaluation.details is not None
+    assert evaluation.details.get("position_source") == "unavailable"
+    assert evaluation.details.get("symbol") == "ES"
 
 
 def test_rejects_orders_exceeding_position_limit() -> None:

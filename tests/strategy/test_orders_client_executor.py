@@ -3,6 +3,11 @@ from typing import Any, Mapping
 
 import pytest
 
+from src.risk.strategy_manager import (
+    ACCOUNT_POSITION_UNAVAILABLE_CODE,
+    StrategyRiskConfig,
+    StrategyRiskManager,
+)
 from src.strategy.orders_client import (
     OrdersClientError,
     OrdersClientUnavailable,
@@ -71,7 +76,7 @@ async def test_handle_orders_logs_successful_submission_telemetry() -> None:
     telemetry = _StubTelemetry()
     strategy = _StrategyStub("test-strategy", telemetry)
     client = _SuccessfulClient()
-    executor = StrategyOrderExecutor(client)
+    executor = StrategyOrderExecutor(client, position_snapshot_lookup=lambda *_args: 0.0)
 
     order = {"symbol": "AAPL", "side": "BUY", "quantity": 10}
 
@@ -93,7 +98,7 @@ async def test_handle_orders_logs_failed_submission_telemetry() -> None:
     strategy = _StrategyStub("test-strategy", telemetry)
     error = OrdersClientUnavailable("temporary outage")
     client = _FailingClient(error)
-    executor = StrategyOrderExecutor(client)
+    executor = StrategyOrderExecutor(client, position_snapshot_lookup=lambda *_args: 0.0)
 
     order = {"symbol": "AAPL", "side": "BUY", "quantity": 5}
 
@@ -134,3 +139,45 @@ async def test_handle_orders_logs_skipped_submission_reason() -> None:
     assert event["tone"] == "warning"
     assert event["level"] == "WARN"
     assert event["details"].get("order")
+
+
+@pytest.mark.asyncio
+async def test_handle_orders_rejects_when_account_position_unavailable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _SuccessfulClient()
+    risk_manager = StrategyRiskManager()
+    risk_manager.register_strategy(StrategyRiskConfig(strategy_id="strategy-1", max_position=5.0))
+    executor = StrategyOrderExecutor(
+        client,
+        risk_manager=risk_manager,
+        position_snapshot_lookup=lambda *_args: None,
+    )
+
+    strategy = _StrategyStub("risk-test")
+    strategy.identifier = "strategy-1"
+    caplog.set_level(logging.INFO, logger=strategy.logger.name)
+
+    order = {"symbol": "AAPL", "side": "BUY", "quantity": 1}
+
+    await executor.handle_orders(strategy, [order])
+
+    assert not client.submissions
+    records = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "strategy.risk.evaluated"
+    ]
+    assert records, "expected structured risk evaluation log entry"
+    payload = records[-1].payload
+    assert payload["risk_status"] == "blocked"
+    assert payload.get("position_source") == "unavailable"
+    assert "Account position unavailable" in (payload.get("reason") or "")
+    risk_checks = payload.get("risk_checks")
+    assert risk_checks is not None
+    manager_checks = risk_checks.get("strategy_risk_manager")
+    assert manager_checks is not None
+    assert manager_checks.get("permitted") is False
+    violations = manager_checks.get("violations") or []
+    assert violations
+    assert violations[0]["code"] == ACCOUNT_POSITION_UNAVAILABLE_CODE
