@@ -5,7 +5,7 @@ import type {
   StrategyDetailSummary,
   StrategyItem
 } from '@features/dashboard/types';
-import type { RequestStatus } from '@store/slices/strategiesSlice';
+import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
@@ -22,11 +22,11 @@ interface ScannerSummarySectionProps {
   streamingEnabled: boolean;
   controlsDisabled: boolean;
   controlsDisabledReason?: string | null;
-  scheduleStatus: RequestStatus;
+  scheduleStatus: ScannerUpdateStatus;
   scheduleError?: string;
-  profileStatus: RequestStatus;
+  profileStatus: ScannerUpdateStatus;
   profileError?: string;
-  childStatus: RequestStatus;
+  childStatus: ScannerUpdateStatus;
   childError?: string;
   onRunScan?: () => void;
   onToggleStreaming?: (next: boolean) => void;
@@ -706,9 +706,9 @@ const ScannerSummarySection = ({
     }
   };
 
-  const scheduleSaving = scheduleStatus === 'loading';
-  const profileSaving = profileStatus === 'loading';
-  const childSaving = childStatus === 'loading';
+  const scheduleSaving = scheduleStatus === 'pending';
+  const profileSaving = profileStatus === 'pending';
+  const childSaving = childStatus === 'pending';
 
   return (
     <div className={styles.scannerStack}>
@@ -760,10 +760,10 @@ const ScannerSummarySection = ({
             {scheduleFormError}
           </div>
         ) : null}
-        {!editingSchedule && scheduleStatus === 'succeeded' ? (
+        {!editingSchedule && scheduleStatus === 'success' ? (
           <div className={styles.statusSuccess}>保存成功</div>
         ) : null}
-        {!editingSchedule && scheduleStatus === 'failed' && scheduleError ? (
+        {!editingSchedule && scheduleStatus === 'error' && scheduleError ? (
           <div className={styles.statusError} role="alert">
             {scheduleError}
           </div>
@@ -928,10 +928,10 @@ const ScannerSummarySection = ({
             {profileFormError}
           </div>
         ) : null}
-        {!editingProfile && profileStatus === 'succeeded' ? (
+        {!editingProfile && profileStatus === 'success' ? (
           <div className={styles.statusSuccess}>保存成功</div>
         ) : null}
-        {!editingProfile && profileStatus === 'failed' && profileError ? (
+        {!editingProfile && profileStatus === 'error' && profileError ? (
           <div className={styles.statusError} role="alert">
             {profileError}
           </div>
@@ -1132,10 +1132,10 @@ const ScannerSummarySection = ({
             {childFormError}
           </div>
         ) : null}
-        {!editingChild && childStatus === 'succeeded' ? (
+        {!editingChild && childStatus === 'success' ? (
           <div className={styles.statusSuccess}>保存成功</div>
         ) : null}
-        {!editingChild && childStatus === 'failed' && childError ? (
+        {!editingChild && childStatus === 'error' && childError ? (
           <div className={styles.statusError} role="alert">
             {childError}
           </div>
