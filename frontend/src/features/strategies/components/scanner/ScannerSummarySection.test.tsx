@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { JSDOM } from 'jsdom';
 import ScannerSummarySection from './ScannerSummarySection';
+import { SCANNER_FIELD_HELP } from './scannerFieldHelp';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
@@ -171,6 +172,72 @@ const renderWithStore = (ui: React.ReactElement) => {
   return render(<Provider store={store}>{ui}</Provider>);
 };
 
+const assertHelpPopoverBehavior = async (
+  user: ReturnType<typeof userEvent.setup>,
+  view: ReturnType<typeof within>,
+  button: HTMLButtonElement,
+  label: string,
+  expectedText: string
+) => {
+  await user.click(button);
+  await waitFor(() => {
+    assert(button.getAttribute('aria-expanded') === 'true', `help button for ${label} should expand when toggled on`);
+  });
+  const dialog = view.getByRole('dialog', { name: label });
+  assert(
+    dialog.textContent?.includes(expectedText),
+    `help dialog for ${label} should render registry text`
+  );
+  const closeButton = within(dialog).getByRole('button', { name: 'Close' });
+  await waitFor(() => {
+    assert(document.activeElement === dialog, `dialog for ${label} should receive initial focus`);
+  });
+  await user.tab();
+  await waitFor(() => {
+    assert(
+      document.activeElement === closeButton,
+      `close button for ${label} help should receive focus after tabbing`
+    );
+  });
+  await user.tab();
+  await waitFor(() => {
+    assert(document.activeElement === dialog, `focus should wrap back to the dialog for ${label}`);
+  });
+  await user.keyboard('{Escape}');
+  await waitFor(() => {
+    assert(!view.queryByRole('dialog', { name: label }), `dialog for ${label} should close on Escape`);
+  });
+  await waitFor(() => {
+    assert(button.getAttribute('aria-expanded') === 'false', `help button for ${label} should collapse after Escape`);
+  });
+  await waitFor(() => {
+    assert(document.activeElement === button, `focus should return to help button for ${label} after closing`);
+  });
+
+  await user.click(button);
+  await waitFor(() => {
+    assert(button.getAttribute('aria-expanded') === 'true', `help button for ${label} should expand when reopened`);
+  });
+  const reopenedDialog = view.getByRole('dialog', { name: label });
+  assert(
+    reopenedDialog.textContent?.includes(expectedText),
+    `help dialog for ${label} should render registry text when reopened`
+  );
+  await waitFor(() => {
+    assert(document.activeElement === reopenedDialog, `dialog for ${label} should regain focus when reopened`);
+  });
+  await user.click(document.body);
+  await waitFor(() => {
+    assert(!view.queryByRole('dialog', { name: label }), `dialog for ${label} should close on outside click`);
+  });
+  await waitFor(() => {
+    assert(button.getAttribute('aria-expanded') === 'false', `help button for ${label} should collapse after outside click`);
+  });
+  await waitFor(() => {
+    assert(document.activeElement === button, `focus should return to help button for ${label} after outside click`);
+  });
+};
+
  (async () => {
   const runCalls: number[] = [];
   const toggleCalls: boolean[] = [];
@@ -290,12 +357,22 @@ await (async () => {
 
     fireEvent.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => {
-      within(scheduleCard!).getByRole('combobox', { name: '执行频率' });
+      within(scheduleCard!).getByRole('combobox', { name: /执行频率/ });
     });
+
+    const frequencyHelpButton = within(scheduleCard!).getByRole('button', { name: 'Toggle help for 执行频率' });
+    assert(
+      frequencyHelpButton.getAttribute('aria-haspopup') === 'dialog',
+      'frequency help button should render in schedule edit mode'
+    );
 
     const selectElements = within(scheduleCard!).getAllByRole('combobox');
     await user.selectOptions(selectElements[0]!, 'weekly');
-    fireEvent.change(within(scheduleCard!).getByLabelText('触发时间'), { target: { value: '08:45' } });
+    const timeInputElement = within(scheduleCard!)
+      .getAllByLabelText(/触发时间/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(timeInputElement, 'should locate trigger time input in schedule form');
+    fireEvent.change(timeInputElement, { target: { value: '08:45' } });
     await user.selectOptions(selectElements[1]!, 'Etc/GMT+6');
     await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
 
@@ -360,7 +437,13 @@ await (async () => {
     });
     const editingProfileCard = profileCard as HTMLElement;
 
-    const instrumentSelect = within(editingProfileCard!).getByRole('combobox', { name: 'Instrument' });
+    const instrumentHelpButton = within(editingProfileCard).getByRole('button', { name: 'Toggle help for Instrument' });
+    assert(
+      instrumentHelpButton.getAttribute('aria-haspopup') === 'dialog',
+      'instrument help button should render in profile edit mode'
+    );
+
+    const instrumentSelect = within(editingProfileCard!).getByRole('combobox', { name: /Instrument/ });
     const instrumentOptions = within(instrumentSelect)
       .getAllByRole('option')
       .map((option) => option.textContent ?? '');
@@ -369,7 +452,7 @@ await (async () => {
       'instrument dropdown should include metadata options'
     );
     await user.selectOptions(instrumentSelect, 'FUT');
-    const locationSelect = within(editingProfileCard!).getByRole('combobox', { name: 'Location' });
+    const locationSelect = within(editingProfileCard!).getByRole('combobox', { name: /Location/ });
     const locationOptions = within(locationSelect)
       .getAllByRole('option')
       .map((option) => option.textContent ?? '');
@@ -378,7 +461,7 @@ await (async () => {
       'location dropdown should include metadata options'
     );
     await user.selectOptions(locationSelect, 'GLOBEX');
-    const scanCodeSelect = within(editingProfileCard!).getByRole('combobox', { name: 'Scan Code' });
+    const scanCodeSelect = within(editingProfileCard!).getByRole('combobox', { name: /Scan Code/ });
     const scanCodeOptions = within(scanCodeSelect)
       .getAllByRole('option')
       .map((option) => option.textContent ?? '');
@@ -387,15 +470,18 @@ await (async () => {
       'scan code dropdown should include metadata options'
     );
     await user.selectOptions(scanCodeSelect, 'HOT_BY_VOLUME');
-    const rowsInput = within(editingProfileCard!).getByRole('spinbutton', { name: 'Number of Rows' });
+    const rowsInput = within(editingProfileCard!).getByRole('spinbutton', { name: /Number of Rows/ });
     await user.clear(rowsInput);
     await user.type(rowsInput, '25');
 
-    const minVolumeInput = within(editingProfileCard!).getByLabelText('最小成交量');
+    const minVolumeInput = within(editingProfileCard!)
+      .getAllByLabelText(/最小成交量/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(minVolumeInput, 'should locate minimum volume input in profile form');
     await user.clear(minVolumeInput as HTMLInputElement);
     await user.type(minVolumeInput as HTMLInputElement, '25000');
 
-    const primaryCheckbox = within(editingProfileCard!).getByRole('checkbox', { name: '仅主交易所' });
+    const primaryCheckbox = within(editingProfileCard!).getByRole('checkbox', { name: /仅主交易所/ });
     assert((primaryCheckbox as HTMLInputElement).checked, 'structured checkbox should default to checked');
     await user.click(primaryCheckbox);
     assert(!(primaryCheckbox as HTMLInputElement).checked, 'structured checkbox should toggle off');
@@ -486,10 +572,16 @@ await (async () => {
       within(childCard!).getByRole('button', { name: '保存' });
     });
 
-    const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' });
+    const childStrategyHelpButton = within(childCard!).getByRole('button', { name: 'Toggle help for 子策略' });
+    assert(
+      childStrategyHelpButton.getAttribute('aria-haspopup') === 'dialog',
+      'child strategy help button should render in child card edit mode'
+    );
+
+    const templateSelect = within(childCard!).getByRole('combobox', { name: /子策略/ });
     await user.selectOptions(templateSelect, 'momentum-child');
 
-    const maxChildrenInput = within(childCard!).getByRole('spinbutton', { name: '最大子策略数' });
+    const maxChildrenInput = within(childCard!).getByRole('spinbutton', { name: /最大子策略数/ });
     fireEvent.change(maxChildrenInput, { target: { value: '5' } });
 
     const selectionDisplay = within(childCard!).getByTestId('child-selection-limit-display');
@@ -567,7 +659,7 @@ await (async () => {
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
 
-    const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' }) as HTMLSelectElement;
+    const templateSelect = within(childCard!).getByRole('combobox', { name: /子策略/ }) as HTMLSelectElement;
     const optionLabels = Array.from(templateSelect.querySelectorAll('option')).map((option) =>
       option.textContent?.trim()
     );
@@ -576,6 +668,89 @@ await (async () => {
     assert(optionLabels.includes('Momentum Child'), 'dropdown should include momentum template');
     assert(!optionLabels.some((label) => label === 'Scanner Internal'), 'internal templates should be filtered');
     assert(!optionLabels.some((label) => label?.includes('自定义')), 'custom templates should be filtered');
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+await (async () => {
+  const user = userEvent.setup({ document: window.document });
+
+  const { container } = renderWithStore(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      templates={baseTemplates}
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+
+    const scheduleCard = view.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'schedule card should exist when testing help dialogs');
+    await user.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(scheduleCard!).getByRole('button', { name: '保存' }));
+    const frequencyHelpButton = within(scheduleCard!).getByRole('button', {
+      name: 'Toggle help for 执行频率'
+    }) as HTMLButtonElement;
+    const frequencyHelpText = SCANNER_FIELD_HELP['schedule.frequency'];
+    assert(frequencyHelpText, 'frequency help text should be defined in registry');
+    await assertHelpPopoverBehavior(
+      user,
+      view,
+      frequencyHelpButton,
+      '执行频率',
+      frequencyHelpText
+    );
+
+    const profileCard = view.getByText('IB 订阅参数').closest('section');
+    assert(profileCard, 'profile card should exist when testing help dialogs');
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
+    const instrumentHelpButton = within(profileCard!).getByRole('button', {
+      name: 'Toggle help for Instrument'
+    }) as HTMLButtonElement;
+    const instrumentHelpText = SCANNER_FIELD_HELP['profile.instrument'];
+    assert(instrumentHelpText, 'instrument help text should be defined in registry');
+    await assertHelpPopoverBehavior(
+      user,
+      view,
+      instrumentHelpButton,
+      'Instrument',
+      instrumentHelpText
+    );
+
+    const childCard = view.getByText('子策略').closest('section');
+    assert(childCard, 'child card should exist when testing help dialogs');
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
+    const childHelpButton = within(childCard!).getByRole('button', {
+      name: 'Toggle help for 子策略'
+    }) as HTMLButtonElement;
+    const childHelpText = SCANNER_FIELD_HELP['child.childStrategyType'];
+    assert(childHelpText, 'child strategy help text should be defined in registry');
+    await assertHelpPopoverBehavior(
+      user,
+      view,
+      childHelpButton,
+      '子策略',
+      childHelpText
+    );
   } finally {
     cleanup();
     container.remove();
@@ -631,7 +806,10 @@ await (async () => {
     assert(scheduleCalls === 0, 'schedule save should not occur when frequency is missing');
 
     await user.type(frequencyInput, 'weekly');
-    const timeInput = within(scheduleCard!).getByLabelText('触发时间') as HTMLInputElement;
+    const timeInput = within(scheduleCard!)
+      .getAllByLabelText(/触发时间/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(timeInput, 'trigger time input should be available for validation checks');
     fireEvent.change(timeInput, { target: { value: 'invalid-time' } });
     await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -640,7 +818,10 @@ await (async () => {
     assert(scheduleCalls === 0, 'schedule save should not occur when time is invalid');
 
     fireEvent.change(timeInput, { target: { value: '08:30' } });
-    const offsetInput = within(scheduleCard!).getByLabelText('偏移（秒）') as HTMLInputElement;
+    const offsetInput = within(scheduleCard!)
+      .getAllByLabelText(/偏移（秒）/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(offsetInput, 'offset input should be available for validation checks');
     fireEvent.change(offsetInput, { target: { value: '3.5' } });
     await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -649,7 +830,10 @@ await (async () => {
     assert(scheduleCalls === 0, 'schedule save should not occur when offset is invalid');
 
     fireEvent.change(offsetInput, { target: { value: '30' } });
-    const dayInput = within(scheduleCard!).getByLabelText('月度日') as HTMLInputElement;
+    const dayInput = within(scheduleCard!)
+      .getAllByLabelText(/月度日/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(dayInput, 'day-of-month input should be available for validation checks');
     fireEvent.change(dayInput, { target: { value: '64' } });
     await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -667,7 +851,7 @@ await (async () => {
     assert(profileCard, 'profile card should exist for validation checks');
     await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
-    const instrumentInput = within(profileCard!).getByRole('textbox', { name: 'Instrument' });
+    const instrumentInput = within(profileCard!).getByRole('textbox', { name: /Instrument/ });
     await user.clear(instrumentInput);
     await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -705,7 +889,7 @@ await (async () => {
     assert(childCard, 'child card should exist for validation checks');
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
-    const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' });
+    const templateSelect = within(childCard!).getByRole('combobox', { name: /子策略/ });
     await user.selectOptions(templateSelect, '');
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -714,7 +898,10 @@ await (async () => {
     assert(childCalls === 0, 'child config save should not occur without template identifier');
 
     await user.selectOptions(templateSelect, 'momentum-child');
-    const maxInput = within(childCard!).getByLabelText('最大子策略数');
+    const maxInput = within(childCard!)
+      .getAllByLabelText(/最大子策略数/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(maxInput, 'max children input should be available for validation checks');
     fireEvent.change(maxInput, { target: { value: '0' } });
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -779,7 +966,10 @@ await (async () => {
     const scheduleTimezone = within(scheduleCard!).getByPlaceholderText('例如：America/New_York') as HTMLInputElement;
     await user.clear(scheduleTimezone);
     await user.type(scheduleTimezone, 'America/Chicago');
-    const scheduleDay = within(scheduleCard!).getByLabelText('月度日') as HTMLInputElement;
+    const scheduleDay = within(scheduleCard!)
+      .getAllByLabelText(/月度日/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(scheduleDay, 'day-of-month input should exist when testing cancel resets');
     fireEvent.change(scheduleDay, { target: { value: '12' } });
     await user.click(within(scheduleCard!).getByRole('button', { name: '取消' }));
     await waitFor(() => within(scheduleCard!).getByRole('button', { name: '编辑' }));
@@ -797,20 +987,21 @@ await (async () => {
         'America/New_York',
       'schedule timezone should reset after cancel'
     );
-    assert(
-      (within(scheduleCard!).getByLabelText('月度日') as HTMLInputElement).value === '15',
-      'schedule day-of-month should reset after cancel'
-    );
+    const reopenedScheduleDay = within(scheduleCard!)
+      .getAllByLabelText(/月度日/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(reopenedScheduleDay, 'schedule day-of-month input should exist after reopening');
+    assert(reopenedScheduleDay.value === '15', 'schedule day-of-month should reset after cancel');
     await user.click(within(scheduleCard!).getByRole('button', { name: '取消' }));
 
     const profileCard = view.getByText('IB 订阅参数').closest('section');
     assert(profileCard, 'profile card should exist when testing cancel resets');
     await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
-    const instrumentInput = within(profileCard!).getByRole('textbox', { name: 'Instrument' }) as HTMLInputElement;
+    const instrumentInput = within(profileCard!).getByRole('textbox', { name: /Instrument/ }) as HTMLInputElement;
     await user.clear(instrumentInput);
     await user.type(instrumentInput, 'FUT');
-    const locationInput = within(profileCard!).getByRole('textbox', { name: 'Location' }) as HTMLInputElement;
+    const locationInput = within(profileCard!).getByRole('textbox', { name: /Location/ }) as HTMLInputElement;
     await user.clear(locationInput);
     await user.type(locationInput, 'GLOBEX');
     await user.click(within(profileCard!).getByRole('button', { name: '取消' }));
@@ -820,11 +1011,11 @@ await (async () => {
     await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
     assert(
-      (within(profileCard!).getByRole('textbox', { name: 'Instrument' }) as HTMLInputElement).value === 'STK',
+      (within(profileCard!).getByRole('textbox', { name: /Instrument/ }) as HTMLInputElement).value === 'STK',
       'profile instrument should reset after cancel'
     );
     assert(
-      (within(profileCard!).getByRole('textbox', { name: 'Location' }) as HTMLInputElement).value === 'SMART',
+      (within(profileCard!).getByRole('textbox', { name: /Location/ }) as HTMLInputElement).value === 'SMART',
       'profile location should reset after cancel'
     );
     await user.click(within(profileCard!).getByRole('button', { name: '取消' }));
@@ -833,9 +1024,12 @@ await (async () => {
     assert(childCard, 'child card should exist when testing cancel resets');
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
-    const childTemplate = within(childCard!).getByRole('combobox', { name: '子策略' }) as HTMLSelectElement;
+    const childTemplate = within(childCard!).getByRole('combobox', { name: /子策略/ }) as HTMLSelectElement;
     await user.selectOptions(childTemplate, 'momentum-child');
-    const childMax = within(childCard!).getByLabelText('最大子策略数') as HTMLInputElement;
+    const childMax = within(childCard!)
+      .getAllByLabelText(/最大子策略数/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(childMax, 'child max input should exist when testing cancel resets');
     fireEvent.change(childMax, { target: { value: '10' } });
     const childParamValues = within(childCard!).getAllByPlaceholderText('参数值');
     fireEvent.change(childParamValues[0]!, { target: { value: '0.8' } });
@@ -846,13 +1040,14 @@ await (async () => {
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
     assert(
-      (within(childCard!).getByRole('combobox', { name: '子策略' }) as HTMLSelectElement).value === 'swing-child',
+      (within(childCard!).getByRole('combobox', { name: /子策略/ }) as HTMLSelectElement).value === 'swing-child',
       'child template identifier should reset after cancel'
     );
-    assert(
-      (within(childCard!).getByLabelText('最大子策略数') as HTMLInputElement).value === '8',
-      'child max children should reset after cancel'
-    );
+    const reopenedChildMax = within(childCard!)
+      .getAllByLabelText(/最大子策略数/)
+      .find((element) => element.tagName === 'INPUT') as HTMLInputElement | undefined;
+    assert(reopenedChildMax, 'child max input should exist after reopening');
+    assert(reopenedChildMax.value === '8', 'child max children should reset after cancel');
   } finally {
     cleanup();
     container.remove();
