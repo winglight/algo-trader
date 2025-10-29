@@ -45,6 +45,10 @@ interface DirectoryItem {
   data_type: string;
   sec_type: string;
   exchange: string;
+  path?: string;
+  size_bytes?: number;
+  record_count?: number;
+  updated_at?: string;
 }
 
 const fetchCalls: FetchCall[] = [];
@@ -65,6 +69,7 @@ const initialSymbolRangeResponse: RangePayload = {
       start: '2023-01-01T00:00:00Z',
       end: '2023-01-01T01:00:00Z',
       total_size: 4096,
+      record_count: 600,
       metadata: { records: 600, updated_at: '2023-01-02T01:00:00Z' }
     },
     {
@@ -72,6 +77,7 @@ const initialSymbolRangeResponse: RangePayload = {
       data_type: 'dom_depth',
       path: '/cache/dom/ES/20230101T010000Z-20230101T013000Z.parquet',
       size_bytes: 8192,
+      record_count: 300,
       metadata: { stats: { records: 300 }, lastModified: '2023-01-02T02:00:00Z' }
     }
   ],
@@ -86,6 +92,7 @@ const refreshedSymbolRangeResponse: RangePayload = {
       start: '2023-01-01T00:00:00Z',
       end: '2023-01-01T02:00:00Z',
       total_size: 8192,
+      record_count: 1_200,
       metadata: { records: 1_200, updated_at: '2023-01-02T04:00:00Z' }
     },
     {
@@ -93,6 +100,7 @@ const refreshedSymbolRangeResponse: RangePayload = {
       data_type: 'dom_depth',
       path: '/cache/dom/ES/20230101T020000Z-20230101T023000Z.parquet',
       size_bytes: 16_384,
+      record_count: 600,
       metadata: { stats: { records: 600 }, lastModified: '2023-01-02T05:00:00Z' }
     }
   ],
@@ -106,7 +114,11 @@ const mockDirectoryItems: DirectoryItem[] = [
     symbol: 'ES',
     data_type: 'bar_1m',
     sec_type: 'FUT',
-    exchange: 'CME'
+    exchange: 'CME',
+    path: '/cache/bars/ES/20230101/segment.parquet',
+    size_bytes: 4096,
+    record_count: 600,
+    updated_at: '2023-01-02T01:00:00Z'
   }
 ];
 
@@ -115,7 +127,11 @@ const refreshedDirectoryItems: DirectoryItem[] = [
     symbol: 'CL',
     data_type: 'bar_1m',
     sec_type: 'FUT',
-    exchange: 'NYMEX'
+    exchange: 'NYMEX',
+    path: '/cache/bars/CL/20230101/segment.parquet',
+    size_bytes: 2_048,
+    record_count: 480,
+    updated_at: '2023-01-03T01:00:00Z'
   }
 ];
 
@@ -124,7 +140,11 @@ const fallbackDirectoryItems: DirectoryItem[] = [
     symbol: 'NQ',
     data_type: 'bar_5m',
     sec_type: 'FUT',
-    exchange: 'CME'
+    exchange: 'CME',
+    path: '/cache/bars/NQ/20230101/segment.parquet',
+    size_bytes: 1_024,
+    record_count: 360,
+    updated_at: '2023-01-04T01:00:00Z'
   }
 ];
 
@@ -188,6 +208,25 @@ const assert: Assertion = (condition, message) => {
   if (!condition) {
     throw new Error(message);
   }
+};
+
+const extractRecordCounts = (rows: NodeListOf<Element>): number[] => {
+  return Array.from(rows).map((row) => {
+    const cells = row.querySelectorAll('td');
+    const cell = cells.item(4);
+    if (!cell) {
+      throw new Error('Record count cell missing');
+    }
+    const text = cell.textContent?.trim() ?? '';
+    if (!text || text === '—') {
+      throw new Error('Record count should render numeric value');
+    }
+    const numeric = Number(text.replace(/[^\d]/g, ''));
+    if (!Number.isFinite(numeric)) {
+      throw new Error(`Record count should be numeric, received ${text}`);
+    }
+    return numeric;
+  });
 };
 
 const store = configureStore({
@@ -260,6 +299,10 @@ await (async () => {
     const rows = document.querySelectorAll('[data-testid="catalog-entry-row"]');
     if (rows.length !== 2) {
       throw new Error('Catalog should render initial entries');
+    }
+    const sortedCounts = extractRecordCounts(rows).sort((a, b) => a - b);
+    if (sortedCounts[0] !== 300 || sortedCounts[1] !== 600) {
+      throw new Error('Initial record counts should match payload values');
     }
     const refreshValue = document.querySelector('.refreshValue') as HTMLElement | null;
     if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === '—') {
@@ -415,6 +458,17 @@ await (async () => {
     );
     if (!refreshCall) {
       throw new Error('Expected coverage refresh after job completion');
+    }
+  });
+
+  await waitFor(() => {
+    const rows = document.querySelectorAll('[data-testid="catalog-entry-row"]');
+    if (rows.length !== 2) {
+      throw new Error('Catalog should keep two entries after refresh');
+    }
+    const sortedCounts = extractRecordCounts(rows).sort((a, b) => a - b);
+    if (sortedCounts[0] !== 600 || sortedCounts[1] !== 1_200) {
+      throw new Error('Refreshed record counts should update to new values');
     }
   });
 
