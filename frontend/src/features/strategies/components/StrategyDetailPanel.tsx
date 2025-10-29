@@ -32,7 +32,10 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
     saveStrategyRiskSettings,
     loadStrategyRiskLogs,
     loadStrategyCandles,
-    updateStrategyParameters
+    updateStrategyParameters,
+    saveScannerSchedule,
+    saveScannerProfile,
+    saveScannerChildConfig
   } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
@@ -60,6 +63,11 @@ import {
   RuntimeLogTone
 } from './runtimeMetrics';
 import { includesKeyword, KLINE_KEYWORDS } from './strategyKeywords';
+import type {
+  ScannerScheduleUpdatePayload,
+  ScannerProfileUpdatePayload,
+  ScannerChildConfigUpdatePayload
+} from '@services/strategyApi';
 
 type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar' | 'children';
 
@@ -1563,6 +1571,7 @@ function StrategyDetailPanel({
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
   );
+  const scannerStrategyId = detail?.id ?? strategy?.id ?? null;
   const detailStatus = useAppSelector((state) =>
     strategy?.id ? state.strategies.detailStatus[strategy.id] ?? 'idle' : 'idle'
   );
@@ -1614,6 +1623,24 @@ function StrategyDetailPanel({
   );
   const riskSaveError = useAppSelector((state) =>
     strategy?.id ? state.strategies.riskSaveError[strategy.id] : undefined
+  );
+  const scannerScheduleStatus = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerScheduleStatus[scannerStrategyId] ?? 'idle' : 'idle'
+  );
+  const scannerScheduleError = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerScheduleError[scannerStrategyId] : undefined
+  );
+  const scannerProfileStatus = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerProfileStatus[scannerStrategyId] ?? 'idle' : 'idle'
+  );
+  const scannerProfileError = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerProfileError[scannerStrategyId] : undefined
+  );
+  const scannerChildStatus = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerChildStatus[scannerStrategyId] ?? 'idle' : 'idle'
+  );
+  const scannerChildError = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerChildError[scannerStrategyId] : undefined
   );
 
   const memoizedRiskLogs: RiskLogView[] = useMemo(
@@ -1994,7 +2021,6 @@ function StrategyDetailPanel({
       setActiveTab('summary');
     }
   }, [activeTab, isScannerStrategy]);
-  const scannerStrategyId = strategy?.id ?? detail?.id ?? null;
   const scannerStrategyName = detail?.name ?? strategy?.name ?? null;
   const {
     runtime: scannerRuntime,
@@ -2856,6 +2882,117 @@ function StrategyDetailPanel({
     [dispatch, strategy?.id]
   );
 
+  const handleSaveScannerSchedule = useCallback(
+    async (values: ScannerScheduleUpdatePayload) => {
+      if (!scannerStrategyId) {
+        throw new Error('缺少策略 ID，无法保存扫描调度');
+      }
+      try {
+        await dispatch(
+          saveScannerSchedule({
+            strategyId: scannerStrategyId,
+            schedule: values
+          })
+        ).unwrap();
+        dispatch(
+          addToast({
+            message: '扫描调度已保存。',
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : '保存扫描调度失败';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw error instanceof Error ? error : new Error(message);
+      }
+    },
+    [dispatch, scannerStrategyId]
+  );
+
+  const handleSaveScannerProfile = useCallback(
+    async (values: ScannerProfileUpdatePayload) => {
+      if (!scannerStrategyId) {
+        throw new Error('缺少策略 ID，无法保存订阅配置');
+      }
+      try {
+        await dispatch(
+          saveScannerProfile({
+            strategyId: scannerStrategyId,
+            profile: values
+          })
+        ).unwrap();
+        dispatch(
+          addToast({
+            message: 'IB 订阅参数已保存。',
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : '保存订阅配置失败';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw error instanceof Error ? error : new Error(message);
+      }
+    },
+    [dispatch, scannerStrategyId]
+  );
+
+  const handleSaveScannerChildConfig = useCallback(
+    async (values: ScannerChildConfigUpdatePayload) => {
+      if (!scannerStrategyId) {
+        throw new Error('缺少策略 ID，无法保存子策略模板');
+      }
+      try {
+        await dispatch(
+          saveScannerChildConfig({
+            strategyId: scannerStrategyId,
+            child: values
+          })
+        ).unwrap();
+        dispatch(
+          addToast({
+            message: '子策略模板已保存。',
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : '保存子策略模板失败';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw error instanceof Error ? error : new Error(message);
+      }
+    },
+    [dispatch, scannerStrategyId]
+  );
+
   const summaryCards = useMemo(
     () =>
       KPI_CONFIG.map((item) => {
@@ -3690,6 +3827,15 @@ function StrategyDetailPanel({
                   }
                   onRunScan={handleRunScanner}
                   onToggleStreaming={handleToggleScannerStreaming}
+                  scheduleStatus={scannerScheduleStatus}
+                  scheduleError={scannerScheduleError}
+                  profileStatus={scannerProfileStatus}
+                  profileError={scannerProfileError}
+                  childStatus={scannerChildStatus}
+                  childError={scannerChildError}
+                  onSaveSchedule={handleSaveScannerSchedule}
+                  onSaveProfile={handleSaveScannerProfile}
+                  onSaveChildConfig={handleSaveScannerChildConfig}
                 />
               ) : summaryMode === 'kline' ? (
                 <KlineSummarySection

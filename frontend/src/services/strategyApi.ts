@@ -196,6 +196,45 @@ export interface ScannerSummaryResponsePayload {
   scanner?: Record<string, unknown> | null;
 }
 
+export interface ScannerScheduleUpdatePayload {
+  frequency: string;
+  timeOfDay?: string | null;
+  timezone?: string | null;
+  offsetSeconds?: number | null;
+  weekdays?: number[] | null;
+  dayOfMonth?: number | null;
+}
+
+export interface ScannerScheduleUpdateParams {
+  strategyId: number | string;
+  schedule: ScannerScheduleUpdatePayload;
+}
+
+export interface ScannerProfileUpdatePayload {
+  instrument: string;
+  location: string;
+  scanCode: string;
+  numberOfRows?: number | null;
+  filters?: Record<string, unknown> | null;
+}
+
+export interface ScannerProfileUpdateParams {
+  strategyId: number | string;
+  profile: ScannerProfileUpdatePayload;
+}
+
+export interface ScannerChildConfigUpdatePayload {
+  childStrategyType: string;
+  parameters?: Record<string, unknown> | null;
+  maxChildren?: number | null;
+  selectionLimit?: number | null;
+}
+
+export interface ScannerChildConfigUpdateParams {
+  strategyId: number | string;
+  child: ScannerChildConfigUpdatePayload;
+}
+
 export interface StrategyPerformanceResponse {
   summary?: Record<string, unknown> | null;
   orders?: {
@@ -2676,6 +2715,159 @@ export const fetchScannerSummary = async (
     `/strategy/${strategyKey}/scanner/summary`,
     token
   );
+};
+
+const toScannerScheduleBody = (schedule: ScannerScheduleUpdatePayload) => {
+  const body: Record<string, unknown> = {
+    frequency: schedule.frequency
+  };
+  if (schedule.timeOfDay !== undefined) {
+    body.time_of_day = schedule.timeOfDay;
+  }
+  if (schedule.timezone !== undefined) {
+    body.timezone = schedule.timezone;
+  }
+  if (schedule.offsetSeconds !== undefined) {
+    body.offset_seconds = schedule.offsetSeconds;
+  }
+  if (schedule.weekdays !== undefined) {
+    body.weekdays = schedule.weekdays;
+  }
+  if (schedule.dayOfMonth !== undefined) {
+    body.day_of_month = schedule.dayOfMonth;
+  }
+  return body;
+};
+
+const toScannerProfileBody = (profile: ScannerProfileUpdatePayload) => {
+  const body: Record<string, unknown> = {
+    instrument: profile.instrument,
+    location_code: profile.location,
+    scan_code: profile.scanCode
+  };
+  if (profile.numberOfRows !== undefined) {
+    body.number_of_rows = profile.numberOfRows;
+  }
+  if (profile.filters !== undefined) {
+    body.filters = profile.filters;
+  }
+  return body;
+};
+
+const toScannerChildBody = (child: ScannerChildConfigUpdatePayload) => {
+  const body: Record<string, unknown> = {
+    child_strategy_type: child.childStrategyType
+  };
+  if (child.parameters !== undefined) {
+    body.child_parameters = child.parameters;
+  }
+  if (child.maxChildren !== undefined) {
+    body.max_children = child.maxChildren;
+  }
+  if (child.selectionLimit !== undefined) {
+    body.selection_limit = child.selectionLimit;
+  }
+  return body;
+};
+
+const mapSummaryFallback = (
+  strategyId: number | string,
+  overrides: Partial<StrategyDetailSummary>
+): StrategyDetailSummary => {
+  const id = ensureStrategyId(strategyId);
+  return {
+    id,
+    name: id,
+    description: null,
+    strategyType: null,
+    primarySymbol: null,
+    dataSource: null,
+    strategyOrigin: null,
+    filePath: null,
+    scannerProfile: null,
+    scannerSchedule: null,
+    childStrategyType: null,
+    childParameters: null,
+    maxChildren: null,
+    selectionLimit: null,
+    triggerCount: null,
+    lastTriggeredAt: null,
+    schedule: null,
+    createdAt: null,
+    updatedAt: null,
+    parameters: null,
+    parameterDefinitions: null,
+    ...overrides
+  };
+};
+
+export const updateScannerSchedule = async (
+  token: string,
+  params: ScannerScheduleUpdateParams
+): Promise<StrategyDetailSummary> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const body = toScannerScheduleBody(params.schedule);
+  const response = await requestJson<StrategySummaryUpdateResponse>(
+    `/strategy/${strategyKey}/scanner/schedule`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    }
+  );
+  if (response.summary) {
+    return mapStrategyDetailSummary(response.summary);
+  }
+  return mapSummaryFallback(strategyKey, {
+    scannerSchedule: body
+  });
+};
+
+export const updateScannerProfile = async (
+  token: string,
+  params: ScannerProfileUpdateParams
+): Promise<StrategyDetailSummary> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const body = toScannerProfileBody(params.profile);
+  const response = await requestJson<StrategySummaryUpdateResponse>(
+    `/strategy/${strategyKey}/scanner/profile`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    }
+  );
+  if (response.summary) {
+    return mapStrategyDetailSummary(response.summary);
+  }
+  return mapSummaryFallback(strategyKey, {
+    scannerProfile: body
+  });
+};
+
+export const updateScannerChildConfig = async (
+  token: string,
+  params: ScannerChildConfigUpdateParams
+): Promise<StrategyDetailSummary> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const body = toScannerChildBody(params.child);
+  const response = await requestJson<StrategySummaryUpdateResponse>(
+    `/strategy/${strategyKey}/scanner/child-config`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    }
+  );
+  if (response.summary) {
+    return mapStrategyDetailSummary(response.summary);
+  }
+  return mapSummaryFallback(strategyKey, {
+    childStrategyType: params.child.childStrategyType,
+    childParameters: params.child.parameters ?? null,
+    maxChildren: params.child.maxChildren ?? null,
+    selectionLimit: params.child.selectionLimit ?? null
+  });
 };
 
 export const fetchStrategyRuntimeDetail = async (
