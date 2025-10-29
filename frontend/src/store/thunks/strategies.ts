@@ -59,7 +59,9 @@ import {
   updateScannerChildConfig,
   type ScannerScheduleUpdateParams,
   type ScannerProfileUpdateParams,
-  type ScannerChildConfigUpdateParams
+  type ScannerChildConfigUpdateParams,
+  fetchScannerMetadata,
+  type ScannerMetadataPayload
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -155,6 +157,15 @@ export const loadStrategyRiskLogs = createAsyncThunk<
   const result = await fetchStrategyRiskLogs(token, params);
   const id = normalizeStrategyId(result.strategyId);
   return { id, logs: result.entries };
+});
+
+export const loadScannerMetadata = createAsyncThunk<
+  ScannerMetadataPayload,
+  void,
+  { state: RootState }
+>('strategies/loadScannerMetadata', async (_, thunkAPI) => {
+  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法加载扫描器元数据');
+  return fetchScannerMetadata(token);
 });
 
 export const loadStrategyMetrics = createAsyncThunk<

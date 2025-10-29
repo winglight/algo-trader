@@ -10,6 +10,7 @@ import {
   createRowId,
   normalizeProfileDraft,
   validateProfile,
+  type ScannerProfileOptions,
   formatNumber
 } from './ScannerSummaryFormUtils';
 import panelStyles from '../StrategyDetailPanel.module.css';
@@ -19,6 +20,9 @@ interface ScannerProfileCardProps {
   initial: ProfileFormState;
   status: ScannerUpdateStatus;
   error?: string;
+  options: ScannerProfileOptions;
+  optionsLoading?: boolean;
+  optionsError?: string | null;
   onSave: (payload: ScannerProfileUpdatePayload) => Promise<void>;
 }
 
@@ -45,7 +49,35 @@ const buildProfileDisplayFromState = (state: ProfileFormState) => {
   };
 };
 
-const ScannerProfileCard = ({ initial, status, error, onSave }: ScannerProfileCardProps) => {
+const mergeOptionList = (base: readonly string[], candidates: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of base) {
+    const trimmed = value.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  for (const value of candidates) {
+    const trimmed = value.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+};
+
+const ScannerProfileCard = ({
+  initial,
+  status,
+  error,
+  options,
+  optionsLoading = false,
+  optionsError = null,
+  onSave
+}: ScannerProfileCardProps) => {
   const [editing, setEditing] = useState(false);
   const [savedState, setSavedState] = useState<ProfileFormState>(() => cloneProfileState(initial));
   const [draft, setDraft] = useState<ProfileFormState>(() => cloneProfileState(initial));
@@ -62,6 +94,23 @@ const ScannerProfileCard = ({ initial, status, error, onSave }: ScannerProfileCa
   const profileSaving = status === 'pending';
   const displayState = useMemo(() => buildProfileDisplayFromState(savedState), [savedState]);
 
+  const instrumentOptions = useMemo(
+    () => mergeOptionList(options.instruments, [initial.instrument, savedState.instrument, draft.instrument]),
+    [options.instruments, initial.instrument, savedState.instrument, draft.instrument]
+  );
+  const locationOptions = useMemo(
+    () => mergeOptionList(options.locations, [initial.location, savedState.location, draft.location]),
+    [options.locations, initial.location, savedState.location, draft.location]
+  );
+  const scanCodeOptions = useMemo(
+    () => mergeOptionList(options.scanCodes, [initial.scanCode, savedState.scanCode, draft.scanCode]),
+    [options.scanCodes, initial.scanCode, savedState.scanCode, draft.scanCode]
+  );
+  const allowedOptions = useMemo<ScannerProfileOptions>(
+    () => ({ instruments: instrumentOptions, locations: locationOptions, scanCodes: scanCodeOptions }),
+    [instrumentOptions, locationOptions, scanCodeOptions]
+  );
+
   const handleEdit = () => {
     setDraft(cloneProfileState(savedState));
     setFormError(null);
@@ -75,14 +124,14 @@ const ScannerProfileCard = ({ initial, status, error, onSave }: ScannerProfileCa
   };
 
   const handleSave = async () => {
-    const validationMessage = validateProfile(draft);
+    const validationMessage = validateProfile(draft, allowedOptions);
     if (validationMessage) {
       setFormError(validationMessage);
       return;
     }
     setFormError(null);
     try {
-      await onSave(buildProfilePayload(draft));
+      await onSave(buildProfilePayload(draft, allowedOptions));
       const normalized = normalizeProfileDraft(draft);
       setSavedState(cloneProfileState(normalized));
       setDraft(cloneProfileState(normalized));
@@ -154,6 +203,11 @@ const ScannerProfileCard = ({ initial, status, error, onSave }: ScannerProfileCa
           {formError}
         </div>
       ) : null}
+      {!formError && optionsError ? (
+        <div className={styles.statusError} role="alert">
+          {optionsError}
+        </div>
+      ) : null}
       {!editing && status === 'success' ? <div className={styles.statusSuccess}>保存成功</div> : null}
       {!editing && status === 'error' && error ? (
         <div className={styles.statusError} role="alert">
@@ -164,36 +218,57 @@ const ScannerProfileCard = ({ initial, status, error, onSave }: ScannerProfileCa
         <div className={styles.formGrid}>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>Instrument</span>
-            <input
+            <select
               className={styles.fieldInput}
               value={draft.instrument}
               onChange={(event) =>
                 setDraft((previous) => ({ ...previous, instrument: event.target.value }))
               }
-              disabled={profileSaving}
-            />
+              disabled={profileSaving || optionsLoading}
+            >
+              <option value="">请选择 Instrument</option>
+              {instrumentOptions.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
           </label>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>Location</span>
-            <input
+            <select
               className={styles.fieldInput}
               value={draft.location}
               onChange={(event) =>
                 setDraft((previous) => ({ ...previous, location: event.target.value }))
               }
-              disabled={profileSaving}
-            />
+              disabled={profileSaving || optionsLoading}
+            >
+              <option value="">请选择 Location</option>
+              {locationOptions.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
           </label>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>Scan Code</span>
-            <input
+            <select
               className={styles.fieldInput}
               value={draft.scanCode}
               onChange={(event) =>
                 setDraft((previous) => ({ ...previous, scanCode: event.target.value }))
               }
-              disabled={profileSaving}
-            />
+              disabled={profileSaving || optionsLoading}
+            >
+              <option value="">请选择 Scan Code</option>
+              {scanCodeOptions.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
           </label>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>Number of Rows</span>
