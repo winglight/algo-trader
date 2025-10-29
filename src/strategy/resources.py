@@ -1327,6 +1327,22 @@ class StrategyServiceResources:
 
         return AccountSnapshotListener(self)
 
+    def _ensure_account_observers(self) -> None:
+        """Ensure position subscriber and snapshot listener are initialised."""
+
+        if self.pubsub_channel is None and self.redis_manager is not None:
+            self.pubsub_channel = PubSubChannel(self.redis_manager)
+
+        if self.redis_manager is not None and self.position_subscriber is None:
+            subscriber = self._create_position_subscriber()
+            if subscriber is not None:
+                self.position_subscriber = subscriber
+
+        if self.account_snapshot_listener is None and self.pubsub_channel is not None:
+            listener = self._create_account_snapshot_listener()
+            if listener is not None:
+                self.account_snapshot_listener = listener
+
     def _create_position_provider(self) -> Callable[..., float | Awaitable[float]] | None:
         """Create a position provider capable of returning cached or remote positions."""
         if self.account_client is None:
@@ -1626,12 +1642,36 @@ class StrategyServiceResources:
             channel = f"{prefix}{channel_name}"
             await self.position_subscriber.start(channel)
             LOGGER.info("Position subscriber started on channel: %s", channel)
+            client = self.account_client
+            if client is not None:
+                try:
+                    status = await client.subscribe()
+                except Exception:
+                    LOGGER.warning(
+                        "Failed to subscribe to account service updates; positions may be stale",
+                        exc_info=True,
+                    )
+                else:
+                    LOGGER.info(
+                        "Account service subscription status: %s (subscriptions=%s)",
+                        getattr(status, "status", "unknown"),
+                        getattr(status, "subscriptions", "unknown"),
+                    )
 
     async def stop_position_subscriber(self) -> None:
         """Stop the position subscriber if running."""
         if self.position_subscriber is not None:
             await self.position_subscriber.stop()
             LOGGER.info("Position subscriber stopped")
+        client = self.account_client
+        if client is not None:
+            try:
+                await client.unsubscribe()
+            except Exception:
+                LOGGER.debug(
+                    "Failed to unsubscribe from account service updates",
+                    exc_info=True,
+                )
 
     async def start_account_snapshot_listener(self) -> None:
         """Start the account snapshot listener if configured."""
@@ -1916,17 +1956,11 @@ class StrategyServiceResources:
                 settings.account_service_base_url,
                 timeout=getattr(settings, 'account_service_timeout', 30.0),
             )
-        
-        # Initialize position provider and subscriber
+        # Initialize position provider once an account client is available.
         if self.account_client is not None:
             position_provider = self._create_position_provider()
-            self.shared_dependencies.setdefault("position_provider", position_provider)
-
-            if self.redis_manager is not None and self.position_subscriber is None:
-                self.position_subscriber = self._create_position_subscriber()
-
-        if self.account_snapshot_listener is None and self.pubsub_channel is not None:
-            self.account_snapshot_listener = self._create_account_snapshot_listener()
+            if position_provider is not None:
+                self.shared_dependencies.setdefault("position_provider", position_provider)
 
         self.shared_dependencies.setdefault(
             "snapshot_position_lookup", self.snapshot_position
@@ -1981,6 +2015,8 @@ class StrategyServiceResources:
                 manager, order_handler=handler
             )
         self.ensure_data_layer_manager(settings)
+        self._ensure_account_observers()
+
         self.refresh_templates()
         self._ensure_dom_service()
         active_settings = settings or self._settings
@@ -2418,6 +2454,7 @@ class StrategyServiceResources:
 
         self.shared_dependencies["data_layer_manager"] = manager
         set_data_source_manager(manager)
+        self._ensure_account_observers()
 
     async def load_persisted_strategies(self) -> list[str]:
         """Load strategy configurations from the repository and register them."""
