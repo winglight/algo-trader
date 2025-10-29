@@ -7,6 +7,7 @@ import importlib
 import importlib.util
 import inspect
 import logging
+import os
 import re
 import time
 from collections import Counter
@@ -2191,19 +2192,51 @@ class StrategyServiceResources:
         )
         if cls is None:
             return None
-        gateway = settings.ib_gateway
+
+        # When the downstream market-data integration is not configured there is no
+        # scanner bridge to initialise.
+        if (
+            self.market_data_bootstrapper is None
+            and self.subscription_coordinator is None
+        ):
+            LOGGER.debug(
+                "Skipping scanner client initialisation; market data integration is unavailable"
+            )
+            return None
+
+        host = os.getenv("IB_GATEWAY_HOST", "127.0.0.1").strip() or "127.0.0.1"
+        try:
+            port = int(os.getenv("IB_GATEWAY_PORT", "4002"))
+        except (TypeError, ValueError):
+            port = 4002
+        try:
+            client_id = int(os.getenv("IB_CLIENT_ID", "83"))
+        except (TypeError, ValueError):
+            client_id = 83
+        try:
+            connect_timeout = float(os.getenv("IB_CONNECT_TIMEOUT", "15.0"))
+        except (TypeError, ValueError):
+            connect_timeout = 15.0
+        read_only_raw = os.getenv("IB_READ_ONLY", "true")
+        read_only = str(read_only_raw).strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+
         candidates: dict[str, Any] = {
-            "host": gateway.host,
-            "hostname": gateway.host,
-            "address": gateway.host,
-            "port": gateway.port,
-            "tcp_port": gateway.port,
-            "client_id": gateway.client_id,
-            "client": gateway.client_id,
-            "connect_timeout": gateway.connect_timeout,
-            "timeout": gateway.connect_timeout,
-            "read_only": gateway.read_only,
-            "readonly": gateway.read_only,
+            "host": host,
+            "hostname": host,
+            "address": host,
+            "port": port,
+            "tcp_port": port,
+            "client_id": client_id,
+            "client": client_id,
+            "connect_timeout": connect_timeout,
+            "timeout": connect_timeout,
+            "read_only": read_only,
+            "readonly": read_only,
             "logger": LOGGER.getChild("scanner.ib"),
             "monitor": self.monitor,
         }
