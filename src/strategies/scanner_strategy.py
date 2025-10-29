@@ -75,9 +75,9 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
     """Stocks scanner that forwards high-demand/low-float candidates to DOM momentum children."""
 
     strategy_type: ClassVar[str] = "scanner_high_demand_low_supply"
-    name: str = "高需求低供给扫描"
+    name: str = "High Demand Low Supply Scanner"
     description: str = (
-        "筛选涨幅显著且流通盘较小的美股标的，交由 DOM 动量模板执行下单。"
+        "Filters stocks with significant gains and low float, forwarding them to DOM momentum children."
     )
     file_path: str = "src/strategies/scanner_strategy.py"
     summary_points: list[str] = field(default_factory=list)
