@@ -397,7 +397,7 @@ def test_triggers_loss_stop_once_until_flat() -> None:
     asyncio.run(_run())
 
 
-def test_record_execution_triggers_max_position_stop_once() -> None:
+def test_record_execution_does_not_trigger_max_position_stop_when_disabled() -> None:
     async def _run() -> None:
         manager = StrategyRiskManager()
         handler = StubStopHandler()
@@ -408,14 +408,14 @@ def test_record_execution_triggers_max_position_stop_once() -> None:
 
         await manager.record_execution(1212, symbol="ES", net_position=3.5)
 
-        assert handler.calls == [(1212, "ES", "max_position_breach")]
         state = manager._state.get(1212)
         assert state is not None
-        assert state.position_stop_requested is True
+        assert state.position_stop_requested is False
+        assert handler.calls == []
 
         await manager.record_execution(1212, symbol="ES", net_position=4.0)
 
-        assert handler.calls == [(1212, "ES", "max_position_breach")]
+        assert handler.calls == []
 
         await manager.record_execution(1212, symbol="ES", net_position=2.0)
 
@@ -425,10 +425,7 @@ def test_record_execution_triggers_max_position_stop_once() -> None:
 
         await manager.record_execution(1212, symbol="ES", net_position=-3.2)
 
-        assert handler.calls == [
-            (1212, "ES", "max_position_breach"),
-            (1212, "ES", "max_position_breach"),
-        ]
+        assert handler.calls == []
 
     asyncio.run(_run())
 
@@ -463,4 +460,3 @@ def test_assess_order_triggers_loss_stop_without_execution() -> None:
         assert state.loss_breach_started_at is not None
 
     asyncio.run(_run())
-
