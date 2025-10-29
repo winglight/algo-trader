@@ -63,6 +63,16 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
             "time_of_day": "13:30:00",
             "timezone": "UTC",
         },
+        scanner_filter_definitions={
+            "volumeAbove": {
+                "type": "int",
+                "label": "Volume Above",
+                "description": "Minimum daily volume.",
+                "default": 100_000,
+                "min": 0,
+                "max": 50_000_000,
+            }
+        },
         child_strategy_type="mean_reversion",
         child_parameters={"lookback": 20, "threshold": 1.5},
         max_children=5,
@@ -90,6 +100,16 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
         "time_of_day": "13:30:00",
         "timezone": "UTC",
     }
+    assert record.scanner_filter_definitions == {
+        "volumeAbove": {
+            "type": "int",
+            "label": "Volume Above",
+            "description": "Minimum daily volume.",
+            "default": 100_000,
+            "min": 0,
+            "max": 50_000_000,
+        }
+    }
     assert record.child_strategy_type == "mean_reversion"
     assert record.child_parameters == {"lookback": 20, "threshold": 1.5}
     assert record.max_children == 5
@@ -112,6 +132,16 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
         "instrument": "STK",
         "location_code": "STK.US.MAJOR",
         "scan_code": "TOP_PERC_GAIN",
+    }
+    assert fetched.scanner_filter_definitions == {
+        "volumeAbove": {
+            "type": "int",
+            "label": "Volume Above",
+            "description": "Minimum daily volume.",
+            "default": 100_000,
+            "min": 0,
+            "max": 50_000_000,
+        }
     }
     assert fetched.child_strategy_type == "mean_reversion"
     assert fetched.child_parameters == {"lookback": 20, "threshold": 1.5}
@@ -138,6 +168,24 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
                 "time_of_day": "14:00:00",
                 "timezone": "America/New_York",
             },
+            "scanner_filter_definitions": {
+                "volumeAbove": {
+                    "type": "int",
+                    "label": "Volume Above",
+                    "description": "Updated volume floor.",
+                    "default": 200_000,
+                    "min": 0,
+                    "max": 60_000_000,
+                },
+                "priceAbove": {
+                    "type": "float",
+                    "label": "Price Above",
+                    "description": "Minimum price.",
+                    "default": 2.5,
+                    "min": 0.0,
+                    "max": 1000.0,
+                },
+            },
             "child_strategy_type": "momentum_child",
             "child_parameters": {"lookback": 10, "threshold": 2.0},
             "max_children": 4,
@@ -163,6 +211,24 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
         "frequency": "weekly",
         "time_of_day": "14:00:00",
         "timezone": "America/New_York",
+    }
+    assert refreshed.scanner_filter_definitions == {
+        "volumeAbove": {
+            "type": "int",
+            "label": "Volume Above",
+            "description": "Updated volume floor.",
+            "default": 200_000,
+            "min": 0,
+            "max": 60_000_000,
+        },
+        "priceAbove": {
+            "type": "float",
+            "label": "Price Above",
+            "description": "Minimum price.",
+            "default": 2.5,
+            "min": 0.0,
+            "max": 1000.0,
+        },
     }
     assert refreshed.child_strategy_type == "momentum_child"
     assert refreshed.child_parameters == {"lookback": 10, "threshold": 2.0}
@@ -327,6 +393,7 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
         schedule=None,
         scanner_profile=None,
         scanner_schedule=None,
+        scanner_filter_definitions=None,
         child_strategy_type=None,
         child_parameters={},
         max_children=None,
@@ -377,6 +444,7 @@ def test_serialize_strategy_record_marks_candle_templates() -> None:
         schedule=None,
         scanner_profile=None,
         scanner_schedule=None,
+        scanner_filter_definitions=None,
         child_strategy_type=None,
         child_parameters={},
         max_children=None,
