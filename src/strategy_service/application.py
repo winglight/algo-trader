@@ -704,6 +704,9 @@ def create_app(
                     if account_config.redis.channels.get("positions") is not None
                     else settings.account_positions_channel
                 ),
+                account_service_base_url=(
+                    account_config.base_url or settings.account_service_base_url
+                ),
             )
 
             settings = effective_settings

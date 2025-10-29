@@ -293,3 +293,30 @@ async def test_position_subscriber_updates_cache_and_risk_manager() -> None:
             },
         )
     ]
+
+
+def test_initialise_creates_account_client_and_subscriber(monkeypatch) -> None:
+    from src.strategy_service.config import StrategyServiceSettings
+
+    monkeypatch.setenv("DATA_LAYER_MODE", "legacy")
+    pubsub = _StubPubSubChannel(message={})
+    resources = StrategyServiceResources(pubsub_channel=pubsub)
+    resources.redis_manager = SimpleNamespace()
+
+    settings = StrategyServiceSettings(
+        account_service_base_url="http://accounts.local/api/",
+        account_service_timeout=12.5,
+        account_channel_prefix="acct.",
+        account_positions_channel="positions",
+    )
+
+    resources.initialise(settings)
+
+    account_client = resources.account_client
+    assert account_client is not None
+    assert account_client.base_url == "http://accounts.local/api"
+    assert getattr(account_client, "_timeout", None) == pytest.approx(12.5)
+
+    subscriber = resources.position_subscriber
+    assert subscriber is not None
+    assert getattr(subscriber, "pubsub", None) is pubsub
