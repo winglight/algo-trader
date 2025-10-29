@@ -34,10 +34,27 @@ export interface MarketDataCoverageStats {
   dataTypes: string[];
 }
 
-export interface MarketDataCoverageResult {
+export interface MarketDataCatalogEntry {
+  dataType: string;
+  start: string | null;
+  end: string | null;
+  fileCount: number | null;
+  sizeBytes: number | null;
+  recordCount: number | null;
+  volume: number | null;
+  updatedAt: string | null;
+  path: string | null;
+}
+
+export interface MarketDataCoverageSummary {
   symbol: string;
   bars: MarketDataCoverageStats | null;
   dom: MarketDataCoverageStats | null;
+}
+
+export interface MarketDataCoverageResult extends MarketDataCoverageSummary {
+  entries: MarketDataCatalogEntry[];
+  lastRefreshed: string | null;
 }
 
 export type HistoricalBackfillProgressMetadata = {
@@ -76,6 +93,21 @@ const RECORD_KEYS = ['record_count', 'recordCount', 'records', 'entries', 'bars'
 const START_KEYS = ['start', 'begin', 'from'];
 const END_KEYS = ['end', 'finish', 'to'];
 const PATH_KEYS = ['path', 'file_path', 'filePath', 'source_path', 'sourcePath'];
+const UPDATED_AT_KEYS = [
+  'updated_at',
+  'updatedAt',
+  'last_updated',
+  'lastUpdated',
+  'last_updated_at',
+  'lastUpdatedAt',
+  'last_modified',
+  'lastModified',
+  'modified_at',
+  'modifiedAt',
+  'refreshed_at',
+  'refreshedAt',
+  'timestamp'
+];
 const ISO_TIMESTAMP_PATTERN =
   /\d{4}-\d{2}-\d{2}(?:[T_]\d{2}[:_-]?\d{2}(?:[:_-]?\d{2})?)?(?:Z|[+-]\d{2}:?\d{2})?/g;
 const COMPACT_TIMESTAMP_PATTERN = /\d{8}T\d{6}(?:\d{2})?Z?/g;
@@ -687,7 +719,7 @@ const collectStatsFromEntry = (
 const aggregateCoverageBySymbol = (
   entries: MarketDataRangeEntryPayload[],
   symbol: string
-): MarketDataCoverageResult => {
+): MarketDataCoverageSummary => {
   const normalizedSymbol = symbol.trim().toUpperCase();
   const barStats = createEmptyStats();
   const domStats = createEmptyStats();
@@ -719,6 +751,113 @@ const aggregateCoverageBySymbol = (
     bars,
     dom
   };
+};
+
+const normaliseRangeEntries = (
+  entries: MarketDataRangeEntryPayload[],
+  symbol: string
+): MarketDataCatalogEntry[] => {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  if (!normalizedSymbol) {
+    return [];
+  }
+
+  const normalizedEntries: MarketDataCatalogEntry[] = [];
+
+  for (const entry of entries) {
+    const entrySymbol = maybeString(entry.symbol ?? null);
+    if (!entrySymbol || entrySymbol.trim().toUpperCase() !== normalizedSymbol) {
+      continue;
+    }
+
+    const normalizedType = normaliseDataType(entry.data_type ?? entry.dataType ?? null);
+    if (!normalizedType) {
+      continue;
+    }
+
+    const metadata = toRecord(entry.metadata ?? null);
+    const statsRecord = toRecord(metadata?.stats ?? null);
+    const summaryRecord = toRecord(metadata?.summary ?? null);
+    const nestedSources = [metadata, statsRecord, summaryRecord];
+    const valueSources = [...nestedSources, metadata];
+
+    let start =
+      normalizeTimestamp(entry.start ?? null) ??
+      collectTimestampFromSources(nestedSources, START_KEYS) ??
+      collectTimestampFromSources([metadata], START_KEYS);
+    let end =
+      normalizeTimestamp(entry.end ?? null) ??
+      collectTimestampFromSources(nestedSources, END_KEYS) ??
+      collectTimestampFromSources([metadata], END_KEYS);
+
+    const pathCandidates = collectPathCandidates(entry, [metadata, ...nestedSources]);
+    if ((!start || !end) && pathCandidates.length) {
+      for (const candidate of pathCandidates) {
+        const { start: candidateStart, end: candidateEnd } = extractTimestampsFromPath(candidate);
+        if (!start && candidateStart) {
+          start = candidateStart;
+        }
+        if (!end && candidateEnd) {
+          end = candidateEnd;
+        }
+        if (start && end) {
+          break;
+        }
+      }
+    }
+
+    const fileCount =
+      normaliseNumber(entry.file_count ?? entry.fileCount ?? null) ?? collectFromSources(valueSources, FILE_COUNT_KEYS);
+    const sizeBytes =
+      normaliseNumber(entry.total_size ?? entry.totalSize ?? entry.size_bytes ?? entry.sizeBytes ?? null) ??
+      collectFromSources(valueSources, SIZE_KEYS);
+    const recordCount =
+      normaliseNumber(entry.records ?? null) ?? collectFromSources(valueSources, RECORD_KEYS);
+    const volume =
+      normaliseNumber(entry.volume ?? null) ?? collectFromSources(valueSources, VOLUME_KEYS);
+    const updatedAt = collectTimestampFromSources(valueSources, UPDATED_AT_KEYS);
+    const path = pathCandidates.find((candidate) => !!candidate) ?? null;
+
+    normalizedEntries.push({
+      dataType: normalizedType,
+      start: start ?? null,
+      end: end ?? null,
+      fileCount: fileCount ?? null,
+      sizeBytes: sizeBytes ?? null,
+      recordCount: recordCount ?? null,
+      volume: volume ?? null,
+      updatedAt,
+      path
+    });
+  }
+
+  normalizedEntries.sort((left, right) => {
+    if (left.start && right.start) {
+      const comparison = compareTimestampValues(left.start, right.start);
+      if (comparison !== 0) {
+        return comparison;
+      }
+    } else if (left.start) {
+      return -1;
+    } else if (right.start) {
+      return 1;
+    }
+
+    if (left.end && right.end) {
+      const comparison = compareTimestampValues(left.end, right.end);
+      if (comparison !== 0) {
+        return comparison;
+      }
+    } else if (left.end) {
+      return -1;
+    } else if (right.end) {
+      return 1;
+    }
+
+    return left.dataType.localeCompare(right.dataType);
+  });
+
+  return normalizedEntries;
 };
 
 const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Promise<T> => {
@@ -785,7 +924,14 @@ export const fetchMarketDataRangesBySymbol = async (
   const endpoint = query ? `/data/market/ranges?${query}` : '/data/market/ranges';
   const payload = await fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
   const items = Array.isArray(payload.items) ? payload.items : [];
-  return aggregateCoverageBySymbol(items, params.symbol);
+  const summary = aggregateCoverageBySymbol(items, params.symbol);
+  const entries = normaliseRangeEntries(items, params.symbol);
+  const lastRefreshed = normalizeTimestamp(payload.last_refreshed ?? null);
+  return {
+    ...summary,
+    entries,
+    lastRefreshed
+  };
 };
 
 export const requestHistoricalBackfill = async (
@@ -812,6 +958,7 @@ export const __TESTING__ = {
   isBarDataType,
   isDomDataType,
   aggregateCoverageBySymbol,
+  normaliseRangeEntries,
   collectStatsFromEntry,
   compareTimestampValues,
   normaliseBackfillProgressMetadata,
