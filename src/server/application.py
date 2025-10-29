@@ -97,7 +97,11 @@ from .discovery import (
     ServiceDiscoveryError,
     ServiceInstance,
 )
-from .websocket import WebSocketHub, forward_redis_events
+from .websocket import (
+    WebSocketHub,
+    forward_redis_events,
+    MARKET_DATA_BACKFILL_TOPIC_PREFIX,
+)
 from .routes import include_routes
 
 
@@ -108,6 +112,8 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
+
+_DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
 
 
 def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
@@ -153,6 +159,15 @@ def _parse_float(value: str | None) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _is_dynamic_topic_prefix(candidate: str) -> bool:
+    if not candidate:
+        return False
+    for base in _DYNAMIC_TOPIC_BASE_PREFIXES:
+        if candidate == base or candidate.endswith(f".{base}"):
+            return True
+    return False
 
 
 def _redis_settings_from_url(url: str) -> RedisSettings:
@@ -680,6 +695,10 @@ def create_app(
                     if prefix and channel.startswith(prefix)
                     else channel
                 )
+                if _is_dynamic_topic_prefix(trimmed):
+                    channel_patterns.add(channel)
+                    channel_patterns.add(f"{channel}.*")
+                    continue
                 parsed = parse_market_topic(trimmed)
                 base_topic = parsed.base if parsed is not None else trimmed
                 if base_topic in MARKET_SYMBOL_TOPICS:

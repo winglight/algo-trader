@@ -279,3 +279,53 @@ async def test_forward_redis_events_passes_through_prices(anyio_backend: str) ->
 
     stop_event.set()
     await asyncio.wait_for(task, 1.0)
+
+
+@pytest.mark.anyio
+async def test_forward_redis_events_broadcasts_backfill_updates(anyio_backend: str) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("forward_redis_events tests require the asyncio backend")
+
+    hub = WebSocketHub()
+    client = DummyWebSocket()
+    await hub.register_client("client-4", client)
+    await hub.subscribe("client-4", ["market_data.backfill.job-123"])
+
+    pubsub = FakePubSub()
+    redis = FakeRedis(pubsub)
+    manager = FakeRedisManager(redis)
+
+    stop_event = asyncio.Event()
+    patterns = ["market_data.backfill", "market_data.backfill.*"]
+    task = asyncio.create_task(
+        forward_redis_events(
+            manager,
+            hub,
+            patterns,
+            stop_event=stop_event,
+            listen_timeout=0.05,
+        )
+    )
+
+    await asyncio.sleep(0)
+    assert pubsub.psubscribed == patterns
+
+    payload = {"job_id": "job-123", "status": "completed"}
+    await pubsub.messages.put(
+        {
+            "channel": b"market_data.backfill.job-123",
+            "pattern": b"market_data.backfill.*",
+            "data": json.dumps(payload).encode("utf-8"),
+        }
+    )
+
+    message = await client.next_message()
+    assert message["type"] == "event"
+    assert message["event"] == "market_data.backfill.job-123"
+    assert message["payload"] == payload
+
+    stop_event.set()
+    await asyncio.wait_for(task, 1.0)
+
+    assert pubsub.punsubscribed == patterns
+    assert pubsub.closed is True
