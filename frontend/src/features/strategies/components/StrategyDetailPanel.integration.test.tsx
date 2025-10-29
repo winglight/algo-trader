@@ -148,6 +148,9 @@ const dependenciesFactory = () => {
   let scannerScheduleSaveCount = 0;
   let scannerProfileSaveCount = 0;
   let scannerChildSaveCount = 0;
+  let schedulePendingCount = 0;
+  let profilePendingCount = 0;
+  let childPendingCount = 0;
   const schedulePayloads: ScannerScheduleUpdatePayload[] = [];
 
   const getCurrentDetail = (): StrategyDetailSummary | null => {
@@ -355,6 +358,15 @@ const dependenciesFactory = () => {
         if (Array.isArray(sections) && sections.includes('orders')) {
           ordersPendingCount += 1;
         }
+      }
+      if (type === saveScannerSchedule.pending.type) {
+        schedulePendingCount += 1;
+      }
+      if (type === saveScannerProfile.pending.type) {
+        profilePendingCount += 1;
+      }
+      if (type === saveScannerChildConfig.pending.type) {
+        childPendingCount += 1;
       }
     }
 
@@ -882,19 +894,26 @@ const dependenciesFactory = () => {
         target: { value: '12' }
       });
     });
-    const weekdayLabels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-    const desiredWeekdays = new Set(['周一', '周五']);
-    for (const label of weekdayLabels) {
-      const checkbox = within(scheduleSection).getByLabelText(label) as HTMLInputElement;
-      const shouldCheck = desiredWeekdays.has(label);
+    const weekdayCheckboxes = within(scheduleSection).getAllByRole('checkbox');
+    const desiredWeekdayIndices = new Set([0, 4]);
+    for (let index = 0; index < weekdayCheckboxes.length; index += 1) {
+      const checkbox = weekdayCheckboxes[index] as HTMLInputElement;
+      const shouldCheck = desiredWeekdayIndices.has(index);
       if (checkbox.checked !== shouldCheck) {
         await act(async () => {
           fireEvent.click(checkbox);
         });
       }
     }
+    const schedulePendingBefore = schedulePendingCount;
     await act(async () => {
       fireEvent.click(within(scheduleSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      assert(
+        schedulePendingCount > schedulePendingBefore,
+        'Schedule save should dispatch a pending status before resolving'
+      );
     });
     await waitFor(() => {
       within(scheduleSection).getByText('保存成功');
@@ -926,6 +945,10 @@ const dependenciesFactory = () => {
       assert(
         scheduleDetailCheck?.offset_seconds === 30,
         'Schedule detail should record updated offset'
+      );
+      assert(
+        scheduleDetailCheck?.day_of_month === 12,
+        'Schedule detail should record updated day-of-month'
       );
       assert(
         scheduleWeekdaysCheck.length === 2 &&
@@ -976,6 +999,10 @@ const dependenciesFactory = () => {
       'Schedule detail should record updated offset'
     );
     assert(
+      scheduleDetailRecord?.day_of_month === 12,
+      'Schedule detail should record updated day-of-month'
+    );
+    assert(
       scheduleWeekdays.length === 2 && scheduleWeekdays.includes(0) && scheduleWeekdays.includes(4),
       'Schedule detail should record updated weekdays'
     );
@@ -987,8 +1014,15 @@ const dependenciesFactory = () => {
         target: { value: '45' }
       });
     });
+    const schedulePendingRetry = schedulePendingCount;
     await act(async () => {
       fireEvent.click(within(scheduleSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      assert(
+        schedulePendingCount > schedulePendingRetry,
+        'Schedule retry should dispatch a pending status before failure'
+      );
     });
     await waitFor(() => {
       within(scheduleSection).getByText('保存扫描调度失败');
@@ -1058,8 +1092,15 @@ const dependenciesFactory = () => {
     await act(async () => {
       fireEvent.change(newValueInputs[newValueInputs.length - 1]!, { target: { value: 'technology' } });
     });
+    const profilePendingBefore = profilePendingCount;
     await act(async () => {
       fireEvent.click(within(profileSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      assert(
+        profilePendingCount > profilePendingBefore,
+        'Profile save should dispatch a pending status before resolving'
+      );
     });
     await waitFor(() => {
       within(profileSection).getByText('保存成功');
@@ -1080,6 +1121,7 @@ const dependenciesFactory = () => {
       | undefined;
     assert(profileDetail?.instrument === 'FUT', 'Profile detail should record updated instrument');
     assert(profileDetail?.location_code === 'GLOBEX', 'Profile detail should record updated location');
+    assert(profileDetail?.number_of_rows === 25, 'Profile detail should record updated number of rows');
     const profileFiltersRecord = profileDetail?.filters as Record<string, unknown> | undefined;
     const marketCapFilter = profileFiltersRecord?.['market-cap'] as string | undefined;
     const sectorFilter = profileFiltersRecord?.sector as string | undefined;
@@ -1088,8 +1130,15 @@ const dependenciesFactory = () => {
     await act(async () => {
       fireEvent.click(within(profileSection).getByRole('button', { name: '编辑' }));
     });
+    const profilePendingRetry = profilePendingCount;
     await act(async () => {
       fireEvent.click(within(profileSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      assert(
+        profilePendingCount > profilePendingRetry,
+        'Profile retry should dispatch a pending status before failure'
+      );
     });
     await waitFor(() => {
       within(profileSection).getByText('保存订阅配置失败');
@@ -1155,8 +1204,15 @@ const dependenciesFactory = () => {
         target: { value: '1d' }
       });
     });
+    const childPendingBefore = childPendingCount;
     await act(async () => {
       fireEvent.click(within(childSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      assert(
+        childPendingCount > childPendingBefore,
+        'Child config save should dispatch a pending status before resolving'
+      );
     });
     await waitFor(() => {
       within(childSection).getByText('保存成功');
@@ -1185,8 +1241,15 @@ const dependenciesFactory = () => {
     await act(async () => {
       fireEvent.click(within(childSection).getByRole('button', { name: '编辑' }));
     });
+    const childPendingRetry = childPendingCount;
     await act(async () => {
       fireEvent.click(within(childSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      assert(
+        childPendingCount > childPendingRetry,
+        'Child config retry should dispatch a pending status before failure'
+      );
     });
     await waitFor(() => {
       within(childSection).getByText('保存子策略模板失败');
@@ -1340,6 +1403,7 @@ const dependenciesFactory = () => {
         savedSchedulePayload?.timeOfDay === '08:45' &&
         savedSchedulePayload?.timezone === 'America/Chicago' &&
         savedSchedulePayload?.offsetSeconds === 30 &&
+        savedSchedulePayload?.dayOfMonth === 12 &&
         Array.isArray(savedSchedulePayload?.weekdays) &&
         (savedSchedulePayload.weekdays as unknown[]).includes(0) &&
         (savedSchedulePayload.weekdays as unknown[]).includes(4),
@@ -1350,12 +1414,24 @@ const dependenciesFactory = () => {
       'Schedule save thunk should be dispatched for success and failure flows'
     );
     assert(
+      schedulePendingCount >= 2,
+      'Schedule save should trigger pending state for each submission'
+    );
+    assert(
       scannerProfileSaveCount === 2,
       'Profile save thunk should be dispatched for success and failure flows'
     );
     assert(
+      profilePendingCount >= 2,
+      'Profile save should trigger pending state for each submission'
+    );
+    assert(
       scannerChildSaveCount === 2,
       'Child config save thunk should be dispatched for success and failure flows'
+    );
+    assert(
+      childPendingCount >= 2,
+      'Child config save should trigger pending state for each submission'
     );
     console.log('Strategy detail panel scanner integration test passed');
 
