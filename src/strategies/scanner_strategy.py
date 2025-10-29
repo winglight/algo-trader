@@ -122,6 +122,59 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
             "将候选列表交给 DOM Momentum 子策略批量执行",
         ]
 
+        self.set_scanner_filter_definitions(
+            {
+                "volumeAbove": {
+                    "type": "int",
+                    "label": "Minimum Daily Volume",
+                    "description": "要求当日成交量高于该阈值。",
+                    "default": spec.filters.get("volumeAbove", 500_000),
+                    "min": 0,
+                    "max": 50_000_000,
+                },
+                "avgVolumeAbove": {
+                    "type": "int",
+                    "label": "Minimum Average Volume",
+                    "description": "过去平均成交量必须高于该值。",
+                    "default": spec.filters.get("avgVolumeAbove", 300_000),
+                    "min": 0,
+                    "max": 50_000_000,
+                },
+                "percentChangeAbove": {
+                    "type": "float",
+                    "label": "Percent Change Above",
+                    "description": "筛选当日涨幅超过指定百分比的股票。",
+                    "default": spec.filters.get("percentChangeAbove", 5.0),
+                    "min": -100.0,
+                    "max": 1000.0,
+                },
+                "priceAbove": {
+                    "type": "float",
+                    "label": "Price Above",
+                    "description": "最低股价限制。",
+                    "default": spec.filters.get("priceAbove", 1.0),
+                    "min": 0.0,
+                    "max": 5_000.0,
+                },
+                "priceBelow": {
+                    "type": "float",
+                    "label": "Price Below",
+                    "description": "最高股价限制。",
+                    "default": spec.filters.get("priceBelow", 10.0),
+                    "min": 0.0,
+                    "max": 10_000.0,
+                },
+                "floatSharesBelow": {
+                    "type": "int",
+                    "label": "Float Shares Below",
+                    "description": "流通股数上限，以突出供应紧张的股票。",
+                    "default": spec.filters.get("floatSharesBelow", 10_000_000),
+                    "min": 0,
+                    "max": 500_000_000,
+                },
+            }
+        )
+
         parameter_definitions = {
             "max_children": {
                 "type": "int",
