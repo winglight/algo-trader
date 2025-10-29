@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from xml.etree import ElementTree
 
 from .models import ScannerSelection, ScannerSubscriptionSpec
 
@@ -31,6 +32,9 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for test environments
 
 DEFAULT_STREAM_DURATION = 60.0
 DEFAULT_STREAM_INTERVAL = 15.0
+
+_SCANNER_METADATA_CACHE: dict[str, list[str]] | None = None
+_SCANNER_METADATA_LOCK = asyncio.Lock()
 
 
 class IBScannerError(RuntimeError):
@@ -147,6 +151,27 @@ class IBScannerClient:
                 await asyncio.get_running_loop().run_in_executor(None, disconnect)
             except RuntimeError:  # pragma: no cover - defensive fallback
                 disconnect()
+
+    # ------------------------------------------------------------------
+    async def fetch_scanner_metadata(self) -> dict[str, list[str]]:
+        """Fetch and cache IB scanner enumerations."""
+
+        global _SCANNER_METADATA_CACHE
+
+        cached = _SCANNER_METADATA_CACHE
+        if cached is not None:
+            return {key: list(values) for key, values in cached.items()}
+
+        async with _SCANNER_METADATA_LOCK:
+            cached = _SCANNER_METADATA_CACHE
+            if cached is not None:
+                return {key: list(values) for key, values in cached.items()}
+
+            ib = await self._ensure_connected()
+            xml_payload = await self._request_scanner_parameters(ib)
+            metadata = self._parse_scanner_parameters(xml_payload)
+            _SCANNER_METADATA_CACHE = metadata
+            return {key: list(values) for key, values in metadata.items()}
 
     # ------------------------------------------------------------------
     async def _call_with_retries(self, func: Callable[[], Awaitable[list[ScannerSelection]]]) -> list[ScannerSelection]:
@@ -312,3 +337,93 @@ class IBScannerClient:
                 "ib_async package is required to use IBScannerClient"
             )
         return IB()
+
+    async def _request_scanner_parameters(self, ib: Any) -> str:
+        fetch = getattr(ib, "reqScannerParametersAsync", None)
+        if fetch is not None and inspect.iscoroutinefunction(fetch):
+            payload = await fetch()
+            return self._normalise_metadata_payload(payload)
+
+        fetch = getattr(ib, "reqScannerParameters", None)
+        if fetch is None:
+            raise RuntimeError("IB client does not provide reqScannerParameters API")
+
+        loop = asyncio.get_running_loop()
+        payload = await loop.run_in_executor(None, fetch)
+        return self._normalise_metadata_payload(payload)
+
+    def _normalise_metadata_payload(self, payload: Any) -> str:
+        if isinstance(payload, bytes):
+            return payload.decode("utf-8", "ignore")
+        if isinstance(payload, str):
+            return payload
+        return ""
+
+    def _parse_scanner_parameters(self, xml_payload: str) -> dict[str, list[str]]:
+        instruments: list[str] = []
+        locations: list[str] = []
+        scan_codes: list[str] = []
+
+        if not xml_payload.strip():
+            return {
+                "instruments": instruments,
+                "locations": locations,
+                "scanCodes": scan_codes,
+            }
+
+        try:
+            root = ElementTree.fromstring(xml_payload)
+        except ElementTree.ParseError:
+            self._logger.warning("Failed to parse scanner metadata payload", exc_info=True)
+            return {
+                "instruments": instruments,
+                "locations": locations,
+                "scanCodes": scan_codes,
+            }
+
+        def append_unique(collection: list[str], candidate: str | None) -> None:
+            if not candidate:
+                return
+            value = candidate.strip()
+            if value and value not in collection:
+                collection.append(value)
+
+        for element in root.findall(".//Instrument"):
+            append_unique(
+                instruments,
+                element.attrib.get("name")
+                or element.attrib.get("type")
+                or element.attrib.get("value")
+                or element.text,
+            )
+
+        for element in root.findall(".//Location"):
+            append_unique(
+                locations,
+                element.attrib.get("code")
+                or element.attrib.get("locationCode")
+                or element.text,
+            )
+
+        for element in root.findall(".//ScanType"):
+            append_unique(
+                scan_codes,
+                element.attrib.get("scanCode")
+                or element.attrib.get("code")
+                or element.attrib.get("name")
+                or element.text,
+            )
+
+        if not scan_codes:
+            for element in root.findall(".//ScanCode"):
+                append_unique(scan_codes, element.text)
+
+        instruments.sort()
+        locations.sort()
+        scan_codes.sort()
+
+        return {
+            "instruments": instruments,
+            "locations": locations,
+            "scanCodes": scan_codes,
+        }

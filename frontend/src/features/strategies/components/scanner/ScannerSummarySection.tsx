@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import clsx from 'clsx';
 import type {
   ScannerRuntimeState,
@@ -12,6 +12,8 @@ import type {
   ScannerProfileUpdatePayload,
   ScannerScheduleUpdatePayload
 } from '@services/strategyApi';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import { loadScannerMetadata } from '@store/thunks/strategies';
 import {
   buildChildFormState,
   buildChildParametersFromTemplate,
@@ -70,6 +72,17 @@ const ScannerSummarySection = ({
   onSaveProfile,
   onSaveChildConfig
 }: ScannerSummarySectionProps) => {
+  const dispatch = useAppDispatch();
+  const metadata = useAppSelector((state) => state.strategies.scannerMetadata);
+  const metadataStatus = useAppSelector((state) => state.strategies.scannerMetadataStatus);
+  const metadataError = useAppSelector((state) => state.strategies.scannerMetadataError);
+
+  useEffect(() => {
+    if (metadataStatus === 'idle') {
+      dispatch(loadScannerMetadata());
+    }
+  }, [dispatch, metadataStatus]);
+
   const scheduleInitial = useMemo(() => buildScheduleFormState(summary), [summary]);
   const profileInitial = useMemo(() => buildProfileFormState(summary), [summary]);
   const childInitial = useMemo(() => {
@@ -89,6 +102,9 @@ const ScannerSummarySection = ({
       parameters: templateParameters
     };
   }, [summary, templates]);
+
+  const profileOptions = metadata ?? { instruments: [], locations: [], scanCodes: [] };
+  const metadataLoading = metadataStatus === 'loading';
 
   const latestSelections = Array.isArray(runtime?.selections) ? runtime!.selections!.slice(0, 3) : [];
   const runMetadata =
@@ -123,6 +139,9 @@ const ScannerSummarySection = ({
         initial={profileInitial}
         status={profileStatus}
         error={profileError}
+        options={profileOptions}
+        optionsLoading={metadataLoading}
+        optionsError={metadataError}
         onSave={onSaveProfile}
       />
       <ScannerChildCard

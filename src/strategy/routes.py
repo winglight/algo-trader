@@ -290,6 +290,52 @@ async def health(request: Request) -> dict[str, object]:
     }
 
 
+@system_router.get(
+    "/strategy/scanner/metadata",
+    summary="Fetch available IB scanner enumerations",
+)
+async def get_scanner_metadata(request: Request) -> dict[str, list[str]]:
+    resources = _get_resources(request)
+    client = getattr(resources, "ib_scanner_client", None)
+    if client is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scanner client unavailable",
+        )
+
+    try:
+        metadata = await client.fetch_scanner_metadata()
+    except Exception as exc:  # pragma: no cover - defensive logging
+        LOGGER.exception("Failed to fetch scanner metadata")
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to fetch scanner metadata",
+        ) from exc
+
+    def _prepare(values: Iterable[str] | None) -> list[str]:
+        if not values:
+            return []
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            text = value.strip()
+            if text and text not in seen:
+                seen.add(text)
+                cleaned.append(text)
+        cleaned.sort()
+        return cleaned
+
+    instruments = _prepare(metadata.get("instruments"))
+    locations = _prepare(metadata.get("locations"))
+    scan_codes = _prepare(metadata.get("scanCodes"))
+
+    return {
+        "instruments": instruments,
+        "locations": locations,
+        "scanCodes": scan_codes,
+    }
+
+
 router = APIRouter(prefix="/strategies", tags=["strategies"])
 
 

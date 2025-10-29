@@ -12,6 +12,22 @@ class AsyncFakeIB:
         self._connected = False
         self.parameters_calls = 0
         self.requests: list[tuple[object, int, list[object]]] = []
+        self.parameters_payload = """<?xml version='1.0' encoding='UTF-8'?>
+<Parameters>
+  <InstrumentList>
+    <Instrument name='STK' />
+    <Instrument name='FUT' />
+  </InstrumentList>
+  <LocationList>
+    <Location code='STK.US.MAJOR' />
+    <Location code='STK.US.MINOR' />
+  </LocationList>
+  <ScanCodeList>
+    <ScanType scanCode='TOP_PERC_GAIN' />
+    <ScanType scanCode='HOT_BY_VOLUME' />
+  </ScanCodeList>
+</Parameters>
+"""
 
     async def connectAsync(self, host: str, port: int, *, clientId: int, timeout: float, readonly: bool) -> None:  # noqa: N802 - mimic IB API
         self._connected = True
@@ -21,6 +37,7 @@ class AsyncFakeIB:
 
     async def reqScannerParametersAsync(self) -> None:  # noqa: N802 - mimic IB API
         self.parameters_calls += 1
+        return self.parameters_payload
 
     async def reqScannerDataAsync(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
         self.requests.append((subscription, numberOfRows, scannerSubscriptionOptions))
@@ -43,6 +60,19 @@ class SyncFakeIB:
         self._connected = False
         self.parameter_calls = 0
         self.requests: list[tuple[object, int, list[object]]] = []
+        self.parameters_payload = """<?xml version='1.0' encoding='UTF-8'?>
+<Parameters>
+  <InstrumentList>
+    <Instrument name='STK' />
+  </InstrumentList>
+  <LocationList>
+    <Location code='STK.US.MINOR' />
+  </LocationList>
+  <ScanCodeList>
+    <ScanType scanCode='HOT_BY_VOLUME' />
+  </ScanCodeList>
+</Parameters>
+"""
 
     def connect(self, host: str, port: int, client_id: int, *, timeout: float, readonly: bool) -> None:  # noqa: N802 - mimic IB API
         self._connected = True
@@ -52,6 +82,7 @@ class SyncFakeIB:
 
     def reqScannerParameters(self) -> None:  # noqa: N802 - mimic IB API
         self.parameter_calls += 1
+        return self.parameters_payload
 
     def reqScannerData(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
         self.requests.append((subscription, numberOfRows, scannerSubscriptionOptions))
@@ -91,6 +122,29 @@ async def test_fetch_once_uses_async_ib_request(monkeypatch: pytest.MonkeyPatch)
     _, rows_requested, tag_values = fake_ib.requests[0]
     assert rows_requested == spec.number_of_rows
     assert {tag.tag: tag.value for tag in tag_values} == {"foo": "1,2"}
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_scanner_metadata_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_ib = AsyncFakeIB()
+    monkeypatch.setattr(engine, "IB", object())
+    engine._SCANNER_METADATA_CACHE = None
+
+    client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
+
+    metadata = await client.fetch_scanner_metadata()
+    assert metadata == {
+        "instruments": ["FUT", "STK"],
+        "locations": ["STK.US.MAJOR", "STK.US.MINOR"],
+        "scanCodes": ["HOT_BY_VOLUME", "TOP_PERC_GAIN"],
+    }
+    assert fake_ib.parameters_calls == 1
+
+    metadata_again = await client.fetch_scanner_metadata()
+    assert metadata_again == metadata
+    assert fake_ib.parameters_calls == 1
 
     await client.close()
 
