@@ -46,9 +46,10 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     session_open_time: str = "09:30"
     session_timezone: str = "America/New_York"
     opening_range_minutes: int = 15
-    trade_window_minutes: int = 120
+    trade_window_minutes: int = 390
     risk_threshold_points: float = 30.0
     cooldown_seconds: float = 180.0
+    fvg_tolerance_points: float = 0.5
 
     _recent_candles: Deque[Dict[str, float]] = field(
         default_factory=lambda: deque(maxlen=6), init=False, repr=False
@@ -64,6 +65,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     _last_signal_time: float = field(default=0.0, init=False, repr=False)
     _long_triggered: bool = field(default=False, init=False, repr=False)
     _short_triggered: bool = field(default=False, init=False, repr=False)
+    _trade_window_notified: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -74,6 +76,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         )
         self.risk_threshold_points = max(0.0, float(self.risk_threshold_points))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
+        self.fvg_tolerance_points = max(0.0, float(self.fvg_tolerance_points))
         self._session_tz = self._load_timezone(self.session_timezone)
         self._session_open_clock = self._parse_session_open(self.session_open_time)
         self.summary_points = [
@@ -122,8 +125,15 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 "type": "int",
                 "default": self.trade_window_minutes,
                 "min": 30,
-                "max": 240,
+                "max": 480,
                 "label": "Trade Window Minutes",
+            },
+            "fvg_tolerance_points": {
+                "type": "float",
+                "default": self.fvg_tolerance_points,
+                "min": 0.0,
+                "max": 5.0,
+                "label": "FVG Tolerance (pts)",
             },
             "risk_threshold_points": {
                 "type": "float",
@@ -180,6 +190,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         self._range_confirmed = False
         self._long_triggered = False
         self._short_triggered = False
+        self._trade_window_notified = False
         self._recent_candles.clear()
         self.logger.info(
             "Reset ORB session state session_date=%s open=%s range_end=%s",
@@ -231,6 +242,17 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             minutes=self.trade_window_minutes
         )
         if local_ts > trade_window_end:
+            if not self._trade_window_notified:
+                self._trade_window_notified = True
+                self.logger.debug(
+                    "ORB trade window closed",
+                    extra={
+                        "event": "strategy.signal.window_closed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "session": str(self._current_session),
+                    },
+                )
             return
         if len(self._recent_candles) < 3:
             return
@@ -238,37 +260,64 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         now = time.time()
         if self.cooldown_seconds > 0 and (now - self._last_signal_time) < self.cooldown_seconds:
             return
+        breakout_high = high_price
+        breakout_low = low_price
         if (
             self._range_high is not None
-            and close_price > self._range_high
+            and breakout_high > self._range_high
             and not self._long_triggered
         ):
             if self._is_bullish_fvg(last_three):
+                entry_price = max(close_price, self._range_high)
                 self._handle_entry(
                     side="BUY",
                     candles=last_three,
-                    entry_price=close_price,
+                    entry_price=entry_price,
                     range_boundary=self._range_high,
                     candle_ts=parsed,
                 )
                 self._long_triggered = True
                 self._last_signal_time = now
                 return
+            self.logger.debug(
+                "ORB bullish breakout rejected by FVG gate",
+                extra={
+                    "event": "strategy.signal.filtered",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": "BUY",
+                    "range_high": float(self._range_high),
+                    "penetration": float(breakout_high - self._range_high),
+                },
+            )
         if (
             self._range_low is not None
-            and close_price < self._range_low
+            and breakout_low < self._range_low
             and not self._short_triggered
         ):
             if self._is_bearish_fvg(last_three):
+                entry_price = min(close_price, self._range_low)
                 self._handle_entry(
                     side="SELL",
                     candles=last_three,
-                    entry_price=close_price,
+                    entry_price=entry_price,
                     range_boundary=self._range_low,
                     candle_ts=parsed,
                 )
                 self._short_triggered = True
                 self._last_signal_time = now
+                return
+            self.logger.debug(
+                "ORB bearish breakdown rejected by FVG gate",
+                extra={
+                    "event": "strategy.signal.filtered",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": "SELL",
+                    "range_low": float(self._range_low),
+                    "penetration": float(self._range_low - breakout_low),
+                },
+            )
 
     # ------------------------------------------------------------------
     def _handle_entry(
@@ -438,7 +487,12 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             return False
         if c2_close <= c2_open:
             return False
-        return c1_high < min(c2_low, c3_low)
+        tolerance = self.fvg_tolerance_points
+        gaps = [
+            c2_low - c1_high,
+            c3_low - c1_high,
+        ]
+        return all(gap >= -tolerance for gap in gaps)
 
     # ------------------------------------------------------------------
     def _is_bearish_fvg(self, candles: list[Mapping[str, float]]) -> bool:
@@ -454,4 +508,9 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             return False
         if c2_close >= c2_open:
             return False
-        return c1_low > max(c2_high, c3_high)
+        tolerance = self.fvg_tolerance_points
+        gaps = [
+            c1_low - c2_high,
+            c1_low - c3_high,
+        ]
+        return all(gap >= -tolerance for gap in gaps)
