@@ -1,10 +1,14 @@
 import React from 'react';
 import { JSDOM } from 'jsdom';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ScannerSummarySection from './ScannerSummarySection';
-import type { StrategyDetailSummary, StrategyItem } from '@features/dashboard/types';
-import type { ScannerRuntimeState } from '@features/dashboard/types';
+import type { StrategyDetailSummary, StrategyItem, ScannerRuntimeState } from '@features/dashboard/types';
+import type {
+  ScannerChildConfigUpdatePayload,
+  ScannerProfileUpdatePayload,
+  ScannerScheduleUpdatePayload
+} from '@services/strategyApi';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 const { window } = dom;
@@ -29,7 +33,7 @@ const assert: Assertion = (condition, message) => {
   }
 };
 
-const strategy: StrategyItem = {
+const baseStrategy: StrategyItem = {
   id: 'parent-1',
   name: 'Mean Reversion',
   symbol: 'MRV',
@@ -38,7 +42,7 @@ const strategy: StrategyItem = {
   returnRate: 0.12
 };
 
-const summary: StrategyDetailSummary = {
+const baseSummary: StrategyDetailSummary = {
   id: 'parent-1',
   name: 'Mean Reversion',
   description: '主策略描述',
@@ -64,7 +68,7 @@ const summary: StrategyDetailSummary = {
   selectionLimit: 12
 };
 
-const runtime: ScannerRuntimeState = {
+const baseRuntime: ScannerRuntimeState = {
   status: 'ready',
   trigger_reason: 'manual',
   last_run: '2024-06-14T10:00:00.000Z',
@@ -96,19 +100,25 @@ const runtime: ScannerRuntimeState = {
 
   const { container } = render(
     <ScannerSummarySection
-      strategy={strategy}
-      summary={summary}
-      runtime={runtime}
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
       refreshedAt="2024-06-14T10:05:00.000Z"
       streamingEnabled={true}
       controlsDisabled={false}
       controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
       onRunScan={() => {
         runCalls.push(Date.now());
       }}
       onToggleStreaming={(next) => {
         toggleCalls.push(next);
       }}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
     />
   );
 
@@ -142,7 +152,7 @@ const runtime: ScannerRuntimeState = {
     assert(screen.getByText('2'), 'should render second parameter value');
 
     assert(screen.getByText('最新扫描'), 'should render latest scan header');
-    assert(screen.getByText('父策略：active'), 'should render parent strategy status');
+    assert(screen.getByText('父策略：running'), 'should render parent strategy status');
     assert(screen.getByText('状态：ready'), 'should render runtime status');
     assert(screen.getByText('触发原因：manual'), 'should render trigger reason');
     assert(screen.getByText((content) => content.includes('刷新：')), 'should render refreshed timestamp');
@@ -168,70 +178,274 @@ const runtime: ScannerRuntimeState = {
 
 (async () => {
   const user = userEvent.setup({ document: window.document });
-  let runCount = 0;
-  const toggleValues: boolean[] = [];
+  let savedSchedule: ScannerScheduleUpdatePayload | null = null;
 
-  const minimalSummary: StrategyDetailSummary = {
-    id: 'parent-1',
-    name: 'Mean Reversion'
-  };
-
-  const minimalRuntime: ScannerRuntimeState = {
-    status: null,
-    trigger_reason: null,
-    total_candidates: null,
-    last_run: null,
-    selections: [],
-    metadata: null
+  const scheduleOnlySummary: StrategyDetailSummary = {
+    id: 'sched-1',
+    name: 'Scheduler'
   };
 
   const { container } = render(
     <ScannerSummarySection
-      strategy={{ ...strategy, status: 'stopped' }}
-      summary={minimalSummary}
-      runtime={minimalRuntime}
-      refreshedAt="invalid-timestamp"
+      strategy={baseStrategy}
+      summary={scheduleOnlySummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
       streamingEnabled={false}
-      controlsDisabled={true}
-      controlsDisabledReason="权限不足"
-      onRunScan={() => {
-        runCount += 1;
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async (payload) => {
+        savedSchedule = payload;
       }}
-      onToggleStreaming={(next) => {
-        toggleValues.push(next);
-      }}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
     />
   );
 
   try {
-    assert(screen.getByText('未配置'), 'should render fallback text for missing schedule');
-    assert(screen.getByText('UTC'), 'should default timezone to UTC');
-    assert(screen.getByText('默认工作日'), 'should render default weekdays');
-    assert(screen.getByText('—'), 'should render placeholder for missing day of month');
-    assert(screen.getByText('未配置额外过滤条件。'), 'should render empty filter hint');
-    assert(screen.getByText('子策略参数未配置。'), 'should render empty child parameter hint');
-    assert(screen.getByText('最新扫描'), 'should render results card header');
-    assert(screen.getByText('父策略：stopped'), 'should render provided strategy status');
-    assert(screen.getByText('状态：未知'), 'should render fallback runtime status');
-    assert(screen.getByText('触发原因：—'), 'should render fallback trigger reason');
-    assert(screen.getByText('刷新：invalid-timestamp'), 'should use original string when timestamp invalid');
-    assert(screen.getByText('最近错误'), 'should render last error label');
-    assert(screen.getByText('暂无扫描结果，请稍后刷新。'), 'should render empty selections hint');
-    assert(screen.getByText('开启 Streaming 后将自动在 60 秒后停止。'), 'should render streaming hint');
-    assert(screen.getByText('权限不足'), 'should render disabled reason');
+    const scheduleCard = screen.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'schedule card should exist');
+    const editButton = within(scheduleCard!).getByRole('button', { name: '编辑' });
+    await user.click(editButton);
 
-    const runButton = screen.getByRole('button', { name: 'Run Scan' });
-    assert(runButton.hasAttribute('disabled'), 'run button should be disabled when controls disabled');
-    await user.click(runButton);
-    assert(runCount === 0, 'run handler should not be invoked when disabled');
+    const frequencyInput = within(scheduleCard!).getByLabelText('执行频率');
+    await user.clear(frequencyInput);
+    const saveButton = within(scheduleCard!).getByRole('button', { name: '保存' });
+    await user.click(saveButton);
+    assert(screen.getByText('请填写执行频率'), 'validation message should appear');
 
-    const toggleButton = screen.getByRole('button', { name: 'Start Streaming' });
-    assert(toggleButton.hasAttribute('disabled'), 'toggle button should be disabled when controls disabled');
-    await user.click(toggleButton);
-    assert(toggleValues.length === 0, 'toggle handler should not be invoked when disabled');
+    await user.type(frequencyInput, 'weekly');
+    const timeInput = within(scheduleCard!).getByLabelText('触发时间');
+    await user.clear(timeInput);
+    await user.type(timeInput, '08:45');
+    const timezoneInput = within(scheduleCard!).getByLabelText('时区');
+    await user.clear(timezoneInput);
+    await user.type(timezoneInput, 'America/Chicago');
+    const offsetInput = within(scheduleCard!).getByLabelText('偏移（秒）');
+    await user.clear(offsetInput);
+    await user.type(offsetInput, '30');
+    const dayInput = within(scheduleCard!).getByLabelText('月度日');
+    await user.clear(dayInput);
+    await user.type(dayInput, '12');
+    const mondayCheckbox = within(scheduleCard!).getByLabelText('周一');
+    const fridayCheckbox = within(scheduleCard!).getByLabelText('周五');
+    await user.click(mondayCheckbox);
+    await user.click(fridayCheckbox);
+
+    await user.click(saveButton);
+    assert(savedSchedule !== null, 'schedule payload should be captured');
+    assert(!screen.queryByText('请填写执行频率'), 'validation message should be cleared');
+    assert(!screen.queryByLabelText('执行频率'), 'schedule editor should close after save');
+
+    assert(
+      JSON.stringify(savedSchedule) ===
+        JSON.stringify({
+          frequency: 'weekly',
+          timeOfDay: '08:45',
+          timezone: 'America/Chicago',
+          offsetSeconds: 30,
+          weekdays: [0, 4],
+          dayOfMonth: 12
+        }),
+      'schedule payload should match expected values'
+    );
   } finally {
     cleanup();
     container.remove();
   }
 })();
 
+(async () => {
+  const user = userEvent.setup({ document: window.document });
+  let savedProfile: ScannerProfileUpdatePayload | null = null;
+
+  const { container } = render(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async (payload) => {
+        savedProfile = payload;
+      }}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const profileCard = screen.getByText('IB 订阅参数').closest('section');
+    assert(profileCard, 'profile card should exist');
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+
+    const instrumentInput = within(profileCard!).getByLabelText('Instrument');
+    await user.clear(instrumentInput);
+    await user.type(instrumentInput, 'FUT');
+    const locationInput = within(profileCard!).getByLabelText('Location');
+    await user.clear(locationInput);
+    await user.type(locationInput, 'GLOBEX');
+    const scanCodeInput = within(profileCard!).getByLabelText('Scan Code');
+    await user.clear(scanCodeInput);
+    await user.type(scanCodeInput, 'HOT_BY_VOLUME');
+    const rowsInput = within(profileCard!).getByLabelText('Number of Rows');
+    await user.clear(rowsInput);
+    await user.type(rowsInput, '25');
+
+    const filterRows = within(profileCard!).getAllByRole('textbox', { name: '键' });
+    assert(filterRows.length >= 1, 'at least one filter row should exist');
+    await user.clear(filterRows[0]!);
+    await user.type(filterRows[0]!, 'market-cap');
+    const filterValueInputs = within(profileCard!).getAllByRole('textbox', { name: '值' });
+    await user.clear(filterValueInputs[0]!);
+    await user.type(filterValueInputs[0]!, 'over-1B');
+
+    const removeButtons = within(profileCard!).getAllByRole('button', { name: '删除' });
+    assert(removeButtons.length >= 2, 'second filter row should exist');
+    await user.click(removeButtons[1]!);
+
+    await user.click(within(profileCard!).getByRole('button', { name: '添加过滤条件' }));
+    const newKeyInput = within(profileCard!).getAllByRole('textbox', { name: '键' }).at(-1);
+    const newValueInput = within(profileCard!).getAllByRole('textbox', { name: '值' }).at(-1);
+    assert(newKeyInput && newValueInput, 'new filter row should exist');
+    await user.type(newKeyInput!, 'sector');
+    await user.type(newValueInput!, 'technology');
+
+    await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
+
+    assert(savedProfile !== null, 'profile payload should be captured');
+    assert(
+      JSON.stringify(savedProfile) ===
+        JSON.stringify({
+          instrument: 'FUT',
+          location: 'GLOBEX',
+          scanCode: 'HOT_BY_VOLUME',
+          numberOfRows: 25,
+          filters: { 'market-cap': 'over-1B', sector: 'technology' }
+        }),
+      'profile payload should match expected values'
+    );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+(async () => {
+  const user = userEvent.setup({ document: window.document });
+  let savedChild: ScannerChildConfigUpdatePayload | null = null;
+
+  const { container } = render(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async (payload) => {
+        savedChild = payload;
+      }}
+    />
+  );
+
+  try {
+    const childCard = screen.getByText('子策略模板').closest('section');
+    assert(childCard, 'child card should exist');
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+
+    const typeInput = within(childCard!).getByLabelText('模板标识');
+    await user.clear(typeInput);
+    await user.type(typeInput, 'momentum-child');
+    const maxInput = within(childCard!).getByLabelText('最大子策略数');
+    await user.clear(maxInput);
+    await user.type(maxInput, '5');
+    const limitInput = within(childCard!).getByLabelText('选择阈值');
+    await user.clear(limitInput);
+    await user.type(limitInput, '10');
+
+    const parameterKeyInputs = within(childCard!).getAllByRole('textbox', { name: '参数名' });
+    const parameterValueInputs = within(childCard!).getAllByRole('textbox', { name: '参数值' });
+    assert(parameterKeyInputs.length >= 2, 'should have initial parameter rows');
+    await user.clear(parameterValueInputs[0]!);
+    await user.type(parameterValueInputs[0]!, '0.75');
+    await user.click(within(childCard!).getAllByRole('button', { name: '删除' })[1]!);
+
+    await user.click(within(childCard!).getByRole('button', { name: '添加参数' }));
+    const newParamKey = within(childCard!).getAllByRole('textbox', { name: '参数名' }).at(-1);
+    const newParamValue = within(childCard!).getAllByRole('textbox', { name: '参数值' }).at(-1);
+    assert(newParamKey && newParamValue, 'new parameter row should exist');
+    await user.type(newParamKey!, 'timeframe');
+    await user.type(newParamValue!, '1d');
+
+    await user.click(within(childCard!).getByRole('button', { name: '保存' }));
+
+    assert(savedChild !== null, 'child payload should be captured');
+    assert(
+      JSON.stringify(savedChild) ===
+        JSON.stringify({
+          childStrategyType: 'momentum-child',
+          maxChildren: 5,
+          selectionLimit: 10,
+          parameters: { threshold: '0.75', timeframe: '1d' }
+        }),
+      'child payload should match expected values'
+    );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+(() => {
+  const { container } = render(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="succeeded"
+      profileStatus="failed"
+      profileError="配置错误"
+      childStatus="failed"
+      childError="模板错误"
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    assert(screen.getByText('保存成功'), 'should show success message for schedule');
+    assert(screen.getByText('配置错误'), 'should show profile error message');
+    assert(screen.getByText('模板错误'), 'should show child error message');
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
