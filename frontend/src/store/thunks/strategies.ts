@@ -53,7 +53,13 @@ import {
   getScannerSummarySnapshot,
   syncScannerChildrenRequest,
   fetchStrategyRiskLogs,
-  type StrategyRiskLogsParams
+  type StrategyRiskLogsParams,
+  updateScannerSchedule,
+  updateScannerProfile,
+  updateScannerChildConfig,
+  type ScannerScheduleUpdateParams,
+  type ScannerProfileUpdateParams,
+  type ScannerChildConfigUpdateParams
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -179,6 +185,48 @@ export const loadStrategyFiles = createAsyncThunk<
     throw new Error('缺少访问令牌，无法获取策略文件列表');
   }
   return listStrategyFilesMapped(token);
+});
+
+export const saveScannerSchedule = createAsyncThunk<
+  { id: string; detail: StrategyDetailSummary },
+  ScannerScheduleUpdateParams,
+  { state: RootState }
+>('strategies/saveScannerSchedule', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法更新扫描调度');
+  }
+  const detail = await updateScannerSchedule(token, params);
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, detail };
+});
+
+export const saveScannerProfile = createAsyncThunk<
+  { id: string; detail: StrategyDetailSummary },
+  ScannerProfileUpdateParams,
+  { state: RootState }
+>('strategies/saveScannerProfile', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法更新扫描订阅配置');
+  }
+  const detail = await updateScannerProfile(token, params);
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, detail };
+});
+
+export const saveScannerChildConfig = createAsyncThunk<
+  { id: string; detail: StrategyDetailSummary },
+  ScannerChildConfigUpdateParams,
+  { state: RootState }
+>('strategies/saveScannerChildConfig', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法更新子策略模板');
+  }
+  const detail = await updateScannerChildConfig(token, params);
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, detail };
 });
 
 export const updateStrategySummarySettings = createAsyncThunk<
