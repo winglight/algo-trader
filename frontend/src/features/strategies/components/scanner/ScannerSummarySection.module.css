@@ -92,9 +92,15 @@
 }
 
 .fieldLabel {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   font-size: 0.75rem;
+  font-weight: 500;
   color: var(--color-text-tertiary);
   letter-spacing: 0.02em;
+  line-height: 1.2;
 }
 
 .fieldDescription {

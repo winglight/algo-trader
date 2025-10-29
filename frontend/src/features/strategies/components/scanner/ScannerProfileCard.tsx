@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import type { ScannerFilterDefinition } from '@features/dashboard/types';
 import type { ScannerProfileUpdatePayload } from '@services/strategyApi';
@@ -17,6 +17,8 @@ import {
 } from './ScannerSummaryFormUtils';
 import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './ScannerSummarySection.module.css';
+import { FieldHelp } from '@components/FieldHelp';
+import { createScannerFieldHelpRegistry, getScannerHelpText } from './scannerFieldHelp';
 
 interface ScannerProfileCardProps {
   initial: ProfileFormState;
@@ -172,6 +174,10 @@ const ScannerProfileCard = ({
     () => definitions.map((definition) => ({ ...definition, key: definition.key.trim() })),
     [definitions]
   );
+  const fieldHelpRegistry = useMemo(
+    () => createScannerFieldHelpRegistry(resolvedDefinitions),
+    [resolvedDefinitions]
+  );
   const displayState = useMemo(
     () => buildProfileDisplayFromState(savedState, resolvedDefinitions),
     [savedState, resolvedDefinitions]
@@ -193,6 +199,20 @@ const ScannerProfileCard = ({
     () => ({ instruments: instrumentOptions, locations: locationOptions, scanCodes: scanCodeOptions }),
     [instrumentOptions, locationOptions, scanCodeOptions]
   );
+
+  const instrumentId = useId();
+  const locationId = useId();
+  const scanCodeId = useId();
+  const numberOfRowsId = useId();
+  const filterEditorLabelId = useId();
+  const structuredBaseId = useId();
+  const structuredFieldIds = useMemo(() => {
+    const entries = new Map<string, string>();
+    resolvedDefinitions.forEach((definition, index) => {
+      entries.set(definition.key, `${structuredBaseId}-${index}`);
+    });
+    return entries;
+  }, [resolvedDefinitions, structuredBaseId]);
 
   const handleEdit = () => {
     setDraft(cloneProfileState(savedState));
@@ -269,13 +289,24 @@ const ScannerProfileCard = ({
     const normalizedType = (definition.type ?? '').toLowerCase();
     const placeholder = definition.placeholder ?? '';
     const description = definition.description ?? '';
+    const fieldId = structuredFieldIds.get(definition.key) ?? `${structuredBaseId}-${definition.key}`;
+    const helpText = getScannerHelpText(`profile.filters.${definition.key}`, {
+      registry: fieldHelpRegistry,
+      fallback: description
+    });
     if (['boolean', 'bool'].includes(normalizedType)) {
       const checked = parseBooleanLabel(state.value) === '是';
       return (
-        <label key={definition.key} className={styles.formFieldFull}>
-          <span className={styles.fieldLabel}>{label}</span>
+        <div key={definition.key} className={styles.formFieldFull}>
+          <FieldHelp
+            className={styles.fieldLabel}
+            label={label}
+            description={helpText}
+            htmlFor={fieldId}
+          />
           <div className={styles.structuredToggle}>
             <input
+              id={fieldId}
               type="checkbox"
               checked={checked}
               onChange={(event) =>
@@ -286,7 +317,7 @@ const ScannerProfileCard = ({
             <span>{checked ? '开启' : '关闭'}</span>
           </div>
           {description ? <div className={styles.fieldDescription}>{description}</div> : null}
-        </label>
+        </div>
       );
     }
     if (['range', 'slider'].includes(normalizedType)) {
@@ -299,10 +330,16 @@ const ScannerProfileCard = ({
         : '—';
       const step = definition.step ?? 1;
       return (
-        <label key={definition.key} className={styles.formFieldFull}>
-          <span className={styles.fieldLabel}>{label}</span>
+        <div key={definition.key} className={styles.formFieldFull}>
+          <FieldHelp
+            className={styles.fieldLabel}
+            label={label}
+            description={helpText}
+            htmlFor={fieldId}
+          />
           <div className={styles.rangeField}>
             <input
+              id={fieldId}
               type="range"
               className={styles.rangeInput}
               min={definition.min ?? undefined}
@@ -315,15 +352,21 @@ const ScannerProfileCard = ({
             <span className={styles.rangeValue}>{displayValue}</span>
           </div>
           {description ? <div className={styles.fieldDescription}>{description}</div> : null}
-        </label>
+        </div>
       );
     }
     if (['number', 'float', 'double', 'decimal', 'integer', 'int'].includes(normalizedType)) {
       const step = definition.step ?? (['integer', 'int'].includes(normalizedType) ? 1 : undefined);
       return (
-        <label key={definition.key} className={styles.formFieldFull}>
-          <span className={styles.fieldLabel}>{label}</span>
+        <div key={definition.key} className={styles.formFieldFull}>
+          <FieldHelp
+            className={styles.fieldLabel}
+            label={label}
+            description={helpText}
+            htmlFor={fieldId}
+          />
           <input
+            id={fieldId}
             className={styles.fieldInput}
             type="number"
             value={state.value}
@@ -335,14 +378,20 @@ const ScannerProfileCard = ({
             placeholder={placeholder}
           />
           {description ? <div className={styles.fieldDescription}>{description}</div> : null}
-        </label>
+        </div>
       );
     }
     if (definition.options?.length) {
       return (
-        <label key={definition.key} className={styles.formFieldFull}>
-          <span className={styles.fieldLabel}>{label}</span>
+        <div key={definition.key} className={styles.formFieldFull}>
+          <FieldHelp
+            className={styles.fieldLabel}
+            label={label}
+            description={helpText}
+            htmlFor={fieldId}
+          />
           <select
+            id={fieldId}
             className={styles.fieldInput}
             value={state.value}
             onChange={(event) => handleStructuredChange(definition.key, event.target.value)}
@@ -356,13 +405,19 @@ const ScannerProfileCard = ({
             ))}
           </select>
           {description ? <div className={styles.fieldDescription}>{description}</div> : null}
-        </label>
+        </div>
       );
     }
     return (
-      <label key={definition.key} className={styles.formFieldFull}>
-        <span className={styles.fieldLabel}>{label}</span>
+      <div key={definition.key} className={styles.formFieldFull}>
+        <FieldHelp
+          className={styles.fieldLabel}
+          label={label}
+          description={helpText}
+          htmlFor={fieldId}
+        />
         <input
+          id={fieldId}
           className={styles.fieldInput}
           value={state.value}
           onChange={(event) => handleStructuredChange(definition.key, event.target.value)}
@@ -370,7 +425,7 @@ const ScannerProfileCard = ({
           placeholder={placeholder || `输入 ${label}`}
         />
         {description ? <div className={styles.fieldDescription}>{description}</div> : null}
-      </label>
+      </div>
     );
   };
 
@@ -428,9 +483,15 @@ const ScannerProfileCard = ({
       ) : null}
       {editing ? (
         <div className={styles.formGrid}>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>Instrument</span>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="Instrument"
+              description={getScannerHelpText('profile.instrument', { registry: fieldHelpRegistry })}
+              htmlFor={instrumentId}
+            />
             <select
+              id={instrumentId}
               className={styles.fieldInput}
               value={draft.instrument}
               onChange={(event) =>
@@ -445,10 +506,16 @@ const ScannerProfileCard = ({
                 </option>
               ))}
             </select>
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>Location</span>
+          </div>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="Location"
+              description={getScannerHelpText('profile.location', { registry: fieldHelpRegistry })}
+              htmlFor={locationId}
+            />
             <select
+              id={locationId}
               className={styles.fieldInput}
               value={draft.location}
               onChange={(event) =>
@@ -463,10 +530,16 @@ const ScannerProfileCard = ({
                 </option>
               ))}
             </select>
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>Scan Code</span>
+          </div>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="Scan Code"
+              description={getScannerHelpText('profile.scanCode', { registry: fieldHelpRegistry })}
+              htmlFor={scanCodeId}
+            />
             <select
+              id={scanCodeId}
               className={styles.fieldInput}
               value={draft.scanCode}
               onChange={(event) =>
@@ -481,10 +554,16 @@ const ScannerProfileCard = ({
                 </option>
               ))}
             </select>
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>Number of Rows</span>
+          </div>
+          <div className={styles.formField}>
+            <FieldHelp
+              className={styles.fieldLabel}
+              label="Number of Rows"
+              description={getScannerHelpText('profile.numberOfRows', { registry: fieldHelpRegistry })}
+              htmlFor={numberOfRowsId}
+            />
             <input
+              id={numberOfRowsId}
               className={styles.fieldInput}
               type="number"
               min={1}
@@ -494,13 +573,22 @@ const ScannerProfileCard = ({
               }
               disabled={profileSaving}
             />
-          </label>
+          </div>
           {structuredFilters.map(({ definition, state }) =>
             renderStructuredInput(definition, state)
           )}
           <div className={styles.formFieldFull}>
-            <span className={styles.fieldLabel}>过滤条件</span>
-            <div className={styles.filterEditor}>
+            <FieldHelp
+              id={filterEditorLabelId}
+              className={styles.fieldLabel}
+              label="过滤条件"
+              description={getScannerHelpText('profile.filters', { registry: fieldHelpRegistry })}
+            />
+            <div
+              className={styles.filterEditor}
+              role="group"
+              aria-labelledby={filterEditorLabelId}
+            >
               {draft.filters.map((row) => (
                 <div key={row.id} className={styles.filterEditorRow}>
                   <input
