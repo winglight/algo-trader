@@ -365,6 +365,13 @@ export interface StrategyCandlesResponse {
 
 export interface StrategySummaryUpdateResponse {
   summary?: StrategyConfigResponsePayload | null;
+  config?: StrategyConfigResponsePayload | null;
+  scanner_schedule?: Record<string, unknown> | null;
+  profile?: Record<string, unknown> | null;
+  child_strategy_type?: string | null;
+  child_parameters?: Record<string, unknown> | null;
+  max_children?: number | string | null;
+  selection_limit?: number | string | null;
 }
 
 export interface StrategyRiskSettingsResponse {
@@ -2811,15 +2818,18 @@ export const updateScannerSchedule = async (
     `/strategy/${strategyKey}/scanner/schedule`,
     token,
     {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(body)
     }
   );
-  if (response.summary) {
-    return mapStrategyDetailSummary(response.summary);
+  const summaryPayload = response.summary ?? response.config ?? null;
+  if (summaryPayload) {
+    return mapStrategyDetailSummary(summaryPayload);
   }
+  const schedulePayload =
+    toRecordOrNull(response.scanner_schedule) ?? (Object.keys(body).length ? body : null);
   return mapSummaryFallback(strategyKey, {
-    scannerSchedule: body
+    scannerSchedule: schedulePayload
   });
 };
 
@@ -2833,15 +2843,17 @@ export const updateScannerProfile = async (
     `/strategy/${strategyKey}/scanner/profile`,
     token,
     {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(body)
     }
   );
-  if (response.summary) {
-    return mapStrategyDetailSummary(response.summary);
+  const summaryPayload = response.summary ?? response.config ?? null;
+  if (summaryPayload) {
+    return mapStrategyDetailSummary(summaryPayload);
   }
+  const profilePayload = toRecordOrNull(response.profile) ?? (Object.keys(body).length ? body : null);
   return mapSummaryFallback(strategyKey, {
-    scannerProfile: body
+    scannerProfile: profilePayload
   });
 };
 
@@ -2852,21 +2864,30 @@ export const updateScannerChildConfig = async (
   const strategyKey = ensureStrategyId(params.strategyId);
   const body = toScannerChildBody(params.child);
   const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${strategyKey}/scanner/child-config`,
+    `/strategy/${strategyKey}/scanner/template`,
     token,
     {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(body)
     }
   );
-  if (response.summary) {
-    return mapStrategyDetailSummary(response.summary);
+  const summaryPayload = response.summary ?? response.config ?? null;
+  if (summaryPayload) {
+    return mapStrategyDetailSummary(summaryPayload);
   }
+  const childParameters =
+    toRecordOrNull(response.child_parameters) ?? params.child.parameters ?? null;
+  const childStrategyType =
+    toStringOrNull(response.child_strategy_type) ?? params.child.childStrategyType ?? null;
+  const maxChildren =
+    toNumber(response.max_children) ?? params.child.maxChildren ?? null;
+  const selectionLimit =
+    toNumber(response.selection_limit) ?? params.child.selectionLimit ?? null;
   return mapSummaryFallback(strategyKey, {
-    childStrategyType: params.child.childStrategyType,
-    childParameters: params.child.parameters ?? null,
-    maxChildren: params.child.maxChildren ?? null,
-    selectionLimit: params.child.selectionLimit ?? null
+    childStrategyType,
+    childParameters,
+    maxChildren,
+    selectionLimit
   });
 };
 
