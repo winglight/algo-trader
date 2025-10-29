@@ -40,9 +40,19 @@ interface FetchCall {
   init?: RequestInit;
 }
 
-const fetchCalls: FetchCall[] = [];
+interface DirectoryItem {
+  symbol: string;
+  data_type: string;
+  sec_type: string;
+  exchange: string;
+}
 
-const mockDirectoryItems = [
+const fetchCalls: FetchCall[] = [];
+let directoryResponseItems: DirectoryItem[] = [];
+let directoryPreferredSymbol: string | null = null;
+let shouldFailRefreshRequest = false;
+
+const mockDirectoryItems: DirectoryItem[] = [
   {
     symbol: 'ES',
     data_type: 'bar_1m',
@@ -51,7 +61,7 @@ const mockDirectoryItems = [
   }
 ];
 
-const refreshedDirectoryItems = [
+const refreshedDirectoryItems: DirectoryItem[] = [
   {
     symbol: 'CL',
     data_type: 'bar_1m',
@@ -59,6 +69,17 @@ const refreshedDirectoryItems = [
     exchange: 'NYMEX'
   }
 ];
+
+const fallbackDirectoryItems: DirectoryItem[] = [
+  {
+    symbol: 'NQ',
+    data_type: 'bar_5m',
+    sec_type: 'FUT',
+    exchange: 'CME'
+  }
+];
+
+directoryResponseItems = mockDirectoryItems;
 
 const createJsonResponse = (payload: unknown) => ({
   ok: true,
@@ -74,13 +95,25 @@ const createJsonResponse = (payload: unknown) => ({
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : '';
   fetchCalls.push({ url, init });
   if (url.includes('/data/market/catalog/refresh')) {
-    return createJsonResponse({ items: refreshedDirectoryItems });
+    if (shouldFailRefreshRequest) {
+      return {
+        ok: false,
+        status: 500,
+        json: async () => ({}),
+        text: async () => '{}'
+      };
+    }
+    return createJsonResponse({ items: refreshedDirectoryItems, preferred_symbol: 'CL' });
   }
   if (url.includes('/data/market/ranges') && url.includes('symbol=')) {
     return createJsonResponse({ items: [] });
   }
   if (url.includes('/data/market/ranges')) {
-    return createJsonResponse({ items: mockDirectoryItems });
+    const payload: Record<string, unknown> = { items: directoryResponseItems };
+    if (directoryPreferredSymbol) {
+      payload.preferred_symbol = directoryPreferredSymbol;
+    }
+    return createJsonResponse(payload);
   }
   if (url.includes('/data/market/backfill/history')) {
     return createJsonResponse({
@@ -142,6 +175,9 @@ marketBackfillRealtimeDependencies.subscribeWebSocket = ((options) => {
 
 await (async () => {
   fetchCalls.length = 0;
+  directoryResponseItems = mockDirectoryItems;
+  directoryPreferredSymbol = null;
+  shouldFailRefreshRequest = false;
   progressHandlers = {};
   subscriptionDisposed = false;
   const renderResult = render(
@@ -322,6 +358,9 @@ console.log('MarketDataModal interval and duration interaction test passed');
 
 await (async () => {
   fetchCalls.length = 0;
+  directoryResponseItems = mockDirectoryItems;
+  directoryPreferredSymbol = null;
+  shouldFailRefreshRequest = false;
   progressHandlers = {};
   subscriptionDisposed = false;
   const renderResult = render(
@@ -379,5 +418,95 @@ await (async () => {
 })();
 
 console.log('MarketDataModal directory refresh test passed');
+
+await (async () => {
+  fetchCalls.length = 0;
+  directoryResponseItems = mockDirectoryItems;
+  directoryPreferredSymbol = null;
+  shouldFailRefreshRequest = true;
+  progressHandlers = {};
+  subscriptionDisposed = false;
+
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+
+  const select = (await waitFor(() => {
+    const element = document.getElementById('market-data-symbol') as HTMLSelectElement | null;
+    if (!element) {
+      throw new Error('Symbol selector should be rendered');
+    }
+    return element;
+  })) as HTMLSelectElement;
+
+  if (select.value !== 'ES') {
+    throw new Error('Initial symbol should be ES');
+  }
+
+  directoryResponseItems = fallbackDirectoryItems;
+  directoryPreferredSymbol = 'NQ';
+
+  const refreshButton = Array.from(document.querySelectorAll('button')).find((element) =>
+    element.textContent?.includes('刷新目录')
+  ) as HTMLButtonElement | undefined;
+  if (!refreshButton) {
+    throw new Error('Refresh button should exist');
+  }
+
+  const initialDirectoryCalls = fetchCalls.filter(
+    (call) => call.url.includes('/data/market/ranges') && !call.url.includes('symbol=')
+  ).length;
+
+  await user.click(refreshButton);
+
+  await waitFor(() => {
+    const refreshIndex = fetchCalls.findIndex((call) => call.url.includes('/data/market/catalog/refresh'));
+    if (refreshIndex === -1) {
+      throw new Error('Refresh request should be issued');
+    }
+    const fallbackCall = fetchCalls.find(
+      (call, index) =>
+        index > refreshIndex &&
+        call.url.includes('/data/market/ranges') &&
+        !call.url.includes('symbol=') &&
+        (call.init?.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    if (!fallbackCall) {
+      throw new Error('Fallback directory request should follow failed refresh');
+    }
+    const directoryCalls = fetchCalls.filter(
+      (call) => call.url.includes('/data/market/ranges') && !call.url.includes('symbol=')
+    ).length;
+    if (directoryCalls <= initialDirectoryCalls) {
+      throw new Error('Fallback directory request count should increase');
+    }
+  });
+
+  await waitFor(() => {
+    const symbolSelect = document.getElementById('market-data-symbol') as HTMLSelectElement | null;
+    if (!symbolSelect) {
+      throw new Error('Symbol selector should remain rendered after fallback');
+    }
+    const options = Array.from(symbolSelect.options).map((option) => option.value);
+    if (!options.includes('NQ')) {
+      throw new Error('Fallback directory options should include NQ');
+    }
+    if (symbolSelect.value !== 'NQ') {
+      throw new Error('Selected symbol should update to fallback entry');
+    }
+  });
+
+  shouldFailRefreshRequest = false;
+  directoryResponseItems = mockDirectoryItems;
+  directoryPreferredSymbol = null;
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal directory refresh fallback test passed');
 
 marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
