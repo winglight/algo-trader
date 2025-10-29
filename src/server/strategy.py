@@ -619,6 +619,36 @@ class StrategyServiceClient:
             )
         return payload
 
+    async def update_scanner_schedule(
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PATCH",
+            f"/strategies/{self._encode_id(strategy_id)}/scanner/schedule",
+            json=dict(updates),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def update_scanner_child_config(
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PATCH",
+            f"/strategies/{self._encode_id(strategy_id)}/scanner/template",
+            json=dict(updates),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
     async def get_runtime_detail(
         self, strategy_id: StrategyIdentifier, *, refresh: bool = False
     ) -> Mapping[str, Any]:
