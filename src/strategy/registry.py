@@ -164,7 +164,13 @@ class StrategyRegistry:
         if config.file_path:
             setattr(strategy, "file_path", config.file_path)
         if config.parameters:
-            strategy.apply_parameter_updates(config.parameters)
+            parameters = dict(config.parameters)
+            definitions = strategy.get_parameter_definitions()
+            if "symbol" not in definitions:
+                parameters.pop("symbol", None)
+            config.parameters = parameters
+            if parameters:
+                strategy.apply_parameter_updates(parameters)
 
         return strategy
 
