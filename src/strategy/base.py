@@ -50,6 +50,7 @@ class BaseStrategy:
         self._logger = logging.getLogger(f"strategy.{self.name}")
         self._parameter_definitions: Dict[str, Dict[str, Any]] = {}
         self._dependencies: Dict[str, Any] = {}
+        self._scanner_filter_definitions: Dict[str, Dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     @property
@@ -149,6 +150,91 @@ class BaseStrategy:
             entry["name"] = name
             entry["value"] = getattr(self, name, entry.get("default"))
             descriptions.append(entry)
+        return descriptions
+
+    # ------------------------------------------------------------------
+    def set_scanner_filter_definitions(
+        self, definitions: Mapping[str, Mapping[str, Any]] | None
+    ) -> None:
+        """Register metadata for scanner filter options."""
+
+        cleaned: Dict[str, Dict[str, Any]] = {}
+        if not definitions:
+            self._scanner_filter_definitions = cleaned
+            return
+
+        for name, metadata in definitions.items():
+            if not isinstance(metadata, MutableMapping):
+                continue
+            key = str(name)
+            if not key:
+                continue
+            entry = dict(metadata)
+            entry.setdefault("type", "float")
+            cleaned[key] = entry
+        self._scanner_filter_definitions = cleaned
+
+    # ------------------------------------------------------------------
+    def describe_scanner_filters(self) -> List[Dict[str, Any]]:
+        """Return metadata describing configurable scanner filters."""
+
+        filters: Dict[str, Any] = {}
+        spec = getattr(self, "scanner_spec", None)
+        if isinstance(spec, Mapping):
+            mapping_filters = spec.get("filters") if isinstance(spec, Mapping) else None
+            if isinstance(mapping_filters, Mapping):
+                for key, value in mapping_filters.items():
+                    filters[str(key)] = value
+            for key, value in spec.items():
+                if key == "filters":
+                    continue
+                if not isinstance(key, str):
+                    continue
+                if key.lower() in {
+                    "instrument",
+                    "location_code",
+                    "locationcode",
+                    "scan_code",
+                    "scancode",
+                    "number_of_rows",
+                    "numberofrows",
+                }:
+                    continue
+                filters.setdefault(str(key), value)
+        else:
+            spec_filters = getattr(spec, "filters", None)
+            if isinstance(spec_filters, Mapping):
+                for key, value in spec_filters.items():
+                    filters[str(key)] = value
+            to_payload = getattr(spec, "to_ib_payload", None)
+            if callable(to_payload):
+                try:
+                    payload = to_payload()
+                except Exception:  # pragma: no cover - defensive
+                    payload = None
+                if isinstance(payload, Mapping):
+                    for key, value in payload.items():
+                        if not isinstance(key, str):
+                            continue
+                        if key in {"instrument", "locationCode", "scanCode", "numberOfRows"}:
+                            continue
+                        filters.setdefault(key, value)
+
+        descriptions: List[Dict[str, Any]] = []
+        for name, meta in self._scanner_filter_definitions.items():
+            entry = dict(meta)
+            entry["name"] = name
+            if name in filters:
+                entry["value"] = filters[name]
+            elif "default" in entry:
+                entry.setdefault("value", entry["default"])
+            descriptions.append(entry)
+
+        for name, value in filters.items():
+            if name in self._scanner_filter_definitions:
+                continue
+            descriptions.append({"name": name, "value": value})
+
         return descriptions
 
     # ------------------------------------------------------------------
