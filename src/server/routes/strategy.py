@@ -336,6 +336,73 @@ class ScannerProfileUpdateRequest(BaseModel):
         return payload
 
 
+class ScannerScheduleUpdateRequest(BaseModel):
+    """Payload accepted when updating a scanner execution schedule."""
+
+    model_config = ConfigDict(extra="allow")
+
+    frequency: str | None = Field(
+        default=None, description="Schedule frequency (daily, weekly, monthly)",
+    )
+    time_of_day: str | None = Field(
+        default=None, description="Time of day the scanner should run",
+    )
+    timezone: str | None = Field(
+        default=None, description="Timezone identifier for the scheduled run",
+    )
+    weekdays: list[int | str] | None = Field(
+        default=None,
+        description="Weekday identifiers applied to weekly schedules",
+    )
+    day_of_month: int | None = Field(
+        default=None, description="Day of month used for monthly schedules",
+    )
+    offset_seconds: int | None = Field(
+        default=None,
+        description="Number of seconds to offset the scheduled trigger",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(exclude_unset=True)
+        extra = getattr(self, "model_extra", None) or {}
+        if extra:
+            payload.update(extra)
+        return payload
+
+
+class ScannerChildConfigUpdateRequest(BaseModel):
+    """Payload accepted when updating scanner child template configuration."""
+
+    child_strategy_type: str | None = Field(
+        default=None,
+        description="Template identifier used for spawned child strategies",
+    )
+    child_parameters: dict[str, Any] | None = Field(
+        default=None,
+        description="Partial parameter overrides applied to child strategies",
+    )
+    max_children: int | None = Field(
+        default=None,
+        description="Maximum number of concurrently running child strategies",
+    )
+    selection_limit: int | None = Field(
+        default=None,
+        description="Limit on the number of selections activated per scan",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if "child_strategy_type" in self.model_fields_set:
+            payload["child_strategy_type"] = self.child_strategy_type
+        if "child_parameters" in self.model_fields_set:
+            payload["child_parameters"] = self.child_parameters
+        if "max_children" in self.model_fields_set:
+            payload["max_children"] = self.max_children
+        if "selection_limit" in self.model_fields_set:
+            payload["selection_limit"] = self.selection_limit
+        return payload
+
+
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
     client = getattr(request.app.state, "strategy_client", None)
     if client is None:
@@ -686,6 +753,54 @@ async def update_scanner_profile(
     client = _get_strategy_client(request)
     try:
         return await client.update_scanner_profile(
+            strategy_id, payload.to_payload()
+        )
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.patch(
+    "/{strategy_id}/scanner/schedule",
+    summary="Update scanner execution schedule",
+)
+async def update_scanner_schedule(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerScheduleUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.update_scanner_schedule(
+            strategy_id, payload.to_payload()
+        )
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.patch(
+    "/{strategy_id}/scanner/template",
+    summary="Update scanner child template configuration",
+)
+async def update_scanner_template(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerChildConfigUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.update_scanner_child_config(
             strategy_id, payload.to_payload()
         )
     except StrategyServiceUnavailable as exc:
@@ -1140,6 +1255,36 @@ async def legacy_update_scanner_profile(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await update_scanner_profile(
+        strategy_id=strategy_id,
+        request=request,
+        payload=payload,
+        user=user,
+    )
+
+
+@legacy_router.patch("/{strategy_id}/scanner/schedule")
+async def legacy_update_scanner_schedule(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerScheduleUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await update_scanner_schedule(
+        strategy_id=strategy_id,
+        request=request,
+        payload=payload,
+        user=user,
+    )
+
+
+@legacy_router.patch("/{strategy_id}/scanner/template")
+async def legacy_update_scanner_template(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerChildConfigUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await update_scanner_template(
         strategy_id=strategy_id,
         request=request,
         payload=payload,
