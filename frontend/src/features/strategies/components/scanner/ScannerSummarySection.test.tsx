@@ -147,7 +147,7 @@ const baseRuntime: ScannerRuntimeState = {
   }
 })();
 
-(async () => {
+await (async () => {
   const user = userEvent.setup({ document: window.document });
   let resolveSchedule: ((payload: ScannerScheduleUpdatePayload) => void) | null = null;
   const scheduleSaved = new Promise<ScannerScheduleUpdatePayload>((resolve) => {
@@ -199,8 +199,9 @@ const baseRuntime: ScannerRuntimeState = {
     fireEvent.change(within(scheduleCard!).getByLabelText('偏移（秒）'), { target: { value: '30' } });
     fireEvent.change(within(scheduleCard!).getByLabelText('月度日'), { target: { value: '12' } });
 
-    await user.click(within(scheduleCard!).getByLabelText('周一'));
-    await user.click(within(scheduleCard!).getByLabelText('周五'));
+    const weekdayCheckboxes = within(scheduleCard!).getAllByRole('checkbox');
+    await user.click(weekdayCheckboxes[0]!);
+    await user.click(weekdayCheckboxes[4]!);
 
     await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
 
@@ -224,7 +225,7 @@ const baseRuntime: ScannerRuntimeState = {
   }
 })();
 
-(async () => {
+await (async () => {
   const user = userEvent.setup({ document: window.document });
   let resolveProfile: ((payload: ScannerProfileUpdatePayload) => void) | null = null;
   const profileSaved = new Promise<ScannerProfileUpdatePayload>((resolve) => {
@@ -258,42 +259,46 @@ const baseRuntime: ScannerRuntimeState = {
     const profileCard = view.getByText('IB 订阅参数').closest('section');
     assert(profileCard, 'profile card should exist');
 
-    fireEvent.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => {
       within(profileCard!).getByRole('button', { name: '保存' });
     });
     const editingProfileCard = profileCard as HTMLElement;
 
-    fireEvent.change(within(editingProfileCard!).getByRole('textbox', { name: 'Instrument' }), {
-      target: { value: 'FUT' }
-    });
-    fireEvent.change(within(editingProfileCard!).getByRole('textbox', { name: 'Location' }), {
-      target: { value: 'GLOBEX' }
-    });
-    fireEvent.change(within(editingProfileCard!).getByRole('textbox', { name: 'Scan Code' }), {
-      target: { value: 'HOT_BY_VOLUME' }
-    });
-    fireEvent.change(within(editingProfileCard!).getByRole('spinbutton', { name: 'Number of Rows' }), {
-      target: { value: '25' }
-    });
+    const instrumentInput = within(editingProfileCard!).getByRole('textbox', { name: 'Instrument' });
+    await user.clear(instrumentInput);
+    await user.type(instrumentInput, 'FUT');
+    const locationInput = within(editingProfileCard!).getByRole('textbox', { name: 'Location' });
+    await user.clear(locationInput);
+    await user.type(locationInput, 'GLOBEX');
+    const scanCodeInput = within(editingProfileCard!).getByRole('textbox', { name: 'Scan Code' });
+    await user.clear(scanCodeInput);
+    await user.type(scanCodeInput, 'HOT_BY_VOLUME');
+    const rowsInput = within(editingProfileCard!).getByRole('spinbutton', { name: 'Number of Rows' });
+    await user.clear(rowsInput);
+    await user.type(rowsInput, '25');
 
     const filterKeyInputs = within(editingProfileCard!).getAllByPlaceholderText('键');
     const filterValueInputs = within(editingProfileCard!).getAllByPlaceholderText('值');
-    fireEvent.change(filterKeyInputs[0]!, { target: { value: 'market-cap' } });
-    fireEvent.change(filterValueInputs[0]!, { target: { value: 'over-1B' } });
+    await user.clear(filterKeyInputs[0]!);
+    await user.type(filterKeyInputs[0]!, 'market-cap');
+    await user.clear(filterValueInputs[0]!);
+    await user.type(filterValueInputs[0]!, 'over-1B');
 
     const removeButtons = within(editingProfileCard!).getAllByRole('button', { name: '删除' });
     if (removeButtons.length > 1) {
-      fireEvent.click(removeButtons[1]!);
+      await user.click(removeButtons[1]!);
     }
 
-    fireEvent.click(within(editingProfileCard!).getByRole('button', { name: '添加过滤条件' }));
+    await user.click(within(editingProfileCard!).getByRole('button', { name: '添加过滤条件' }));
     const newFilterKeys = within(editingProfileCard!).getAllByPlaceholderText('键');
     const newFilterValues = within(editingProfileCard!).getAllByPlaceholderText('值');
-    fireEvent.change(newFilterKeys[newFilterKeys.length - 1]!, { target: { value: 'sector' } });
-    fireEvent.change(newFilterValues[newFilterValues.length - 1]!, { target: { value: 'technology' } });
+    await user.clear(newFilterKeys[newFilterKeys.length - 1]!);
+    await user.type(newFilterKeys[newFilterKeys.length - 1]!, 'sector');
+    await user.clear(newFilterValues[newFilterValues.length - 1]!);
+    await user.type(newFilterValues[newFilterValues.length - 1]!, 'technology');
 
-    fireEvent.click(within(editingProfileCard!).getByRole('button', { name: '保存' }));
+    await user.click(within(editingProfileCard!).getByRole('button', { name: '保存' }));
 
     const savedProfile = await profileSaved;
 
@@ -314,7 +319,7 @@ const baseRuntime: ScannerRuntimeState = {
   }
 })();
 
-(async () => {
+await (async () => {
   const user = userEvent.setup({ document: window.document });
   let resolveChild: ((payload: ScannerChildConfigUpdatePayload) => void) | null = null;
   const childSaved = new Promise<ScannerChildConfigUpdatePayload>((resolve) => {
@@ -348,33 +353,36 @@ const baseRuntime: ScannerRuntimeState = {
     const childCard = view.getByText('子策略模板').closest('section');
     assert(childCard, 'child card should exist');
 
-    fireEvent.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => {
       within(childCard!).getByRole('button', { name: '保存' });
     });
 
-    fireEvent.change(within(childCard!).getByRole('textbox', { name: '模板标识' }), {
-      target: { value: 'momentum-child' }
-    });
+    const templateInput = within(childCard!).getByRole('textbox', { name: '模板标识' });
+    await user.clear(templateInput);
+    await user.type(templateInput, 'momentum-child');
 
     const numberInputs = within(childCard!).getAllByRole('spinbutton');
     fireEvent.change(numberInputs[0]!, { target: { value: '5' } });
     fireEvent.change(numberInputs[1]!, { target: { value: '10' } });
 
     const parameterValueInputs = within(childCard!).getAllByPlaceholderText('参数值');
-    fireEvent.change(parameterValueInputs[0]!, { target: { value: '0.75' } });
+    await user.clear(parameterValueInputs[0]!);
+    await user.type(parameterValueInputs[0]!, '0.75');
     const deleteButtons = within(childCard!).getAllByRole('button', { name: '删除' });
     if (deleteButtons.length > 1) {
-      fireEvent.click(deleteButtons[1]!);
+      await user.click(deleteButtons[1]!);
     }
 
-    fireEvent.click(within(childCard!).getByRole('button', { name: '添加参数' }));
+    await user.click(within(childCard!).getByRole('button', { name: '添加参数' }));
     const newParamKeys = within(childCard!).getAllByPlaceholderText('参数名');
     const newParamValues = within(childCard!).getAllByPlaceholderText('参数值');
-    fireEvent.change(newParamKeys[newParamKeys.length - 1]!, { target: { value: 'timeframe' } });
-    fireEvent.change(newParamValues[newParamValues.length - 1]!, { target: { value: '1d' } });
+    await user.clear(newParamKeys[newParamKeys.length - 1]!);
+    await user.type(newParamKeys[newParamKeys.length - 1]!, 'timeframe');
+    await user.clear(newParamValues[newParamValues.length - 1]!);
+    await user.type(newParamValues[newParamValues.length - 1]!, '1d');
 
-    fireEvent.click(within(childCard!).getByRole('button', { name: '保存' }));
+    await user.click(within(childCard!).getByRole('button', { name: '保存' }));
 
     const savedChild = await childSaved;
 
@@ -394,8 +402,289 @@ const baseRuntime: ScannerRuntimeState = {
   }
 })();
 
-(() => {
+await (async () => {
+  const user = userEvent.setup({ document: window.document });
+  let scheduleCalls = 0;
+  let profileCalls = 0;
+  let childCalls = 0;
+
   const { container } = render(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {
+        scheduleCalls += 1;
+      }}
+      onSaveProfile={async () => {
+        profileCalls += 1;
+      }}
+      onSaveChildConfig={async () => {
+        childCalls += 1;
+      }}
+    />
+  );
+
+  try {
+    const view = within(container);
+
+    const scheduleCard = view.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'schedule card should exist for validation checks');
+    await user.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(scheduleCard!).getByRole('button', { name: '保存' }));
+    const frequencyInput = within(scheduleCard!).getByPlaceholderText('例如：daily') as HTMLInputElement;
+    await user.clear(frequencyInput);
+    await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(scheduleCard!).getByText('请填写执行频率');
+    });
+    assert(scheduleCalls === 0, 'schedule save should not occur when frequency is missing');
+
+    await user.type(frequencyInput, 'weekly');
+    const timeInput = within(scheduleCard!).getByLabelText('触发时间') as HTMLInputElement;
+    fireEvent.change(timeInput, { target: { value: 'invalid-time' } });
+    await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(scheduleCard!).getByText('时间格式应为 HH:MM');
+    });
+    assert(scheduleCalls === 0, 'schedule save should not occur when time is invalid');
+
+    fireEvent.change(timeInput, { target: { value: '08:30' } });
+    const offsetInput = within(scheduleCard!).getByLabelText('偏移（秒）') as HTMLInputElement;
+    fireEvent.change(offsetInput, { target: { value: '3.5' } });
+    await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(scheduleCard!).getByText('偏移需为整数');
+    });
+    assert(scheduleCalls === 0, 'schedule save should not occur when offset is invalid');
+
+    fireEvent.change(offsetInput, { target: { value: '30' } });
+    const dayInput = within(scheduleCard!).getByLabelText('月度日') as HTMLInputElement;
+    fireEvent.change(dayInput, { target: { value: '64' } });
+    await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(scheduleCard!).getByText('月度日需在 1~31 之间');
+    });
+    assert(scheduleCalls === 0, 'schedule save should not occur when day-of-month is invalid');
+
+    fireEvent.change(dayInput, { target: { value: '12' } });
+    await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      assert(scheduleCalls === 1, 'schedule save should succeed after fixing validation errors');
+    });
+
+    const profileCard = view.getByText('IB 订阅参数').closest('section');
+    assert(profileCard, 'profile card should exist for validation checks');
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
+    const instrumentInput = within(profileCard!).getByRole('textbox', { name: 'Instrument' });
+    await user.clear(instrumentInput);
+    await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(profileCard!).getByText('Instrument 字段必填');
+    });
+    assert(profileCalls === 0, 'profile save should not occur when instrument missing');
+
+    await user.type(instrumentInput, 'FUT');
+    const rowsInput = within(profileCard!).getByRole('spinbutton', { name: 'Number of Rows' });
+    fireEvent.change(rowsInput, { target: { value: '-5' } });
+    await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(profileCard!).getByText('Number of Rows 需为正整数');
+    });
+    assert(profileCalls === 0, 'profile save should not occur when number of rows invalid');
+
+    fireEvent.change(rowsInput, { target: { value: '25' } });
+    const filterKeys = within(profileCard!).getAllByPlaceholderText('键');
+    const filterValues = within(profileCard!).getAllByPlaceholderText('值');
+    fireEvent.change(filterKeys[0]!, { target: { value: 'market-cap' } });
+    await user.clear(filterValues[0]!);
+    await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(profileCard!).getByText('过滤条件需同时填写键和值');
+    });
+    assert(profileCalls === 0, 'profile save should not occur when filter pairs mismatched');
+
+    fireEvent.change(filterValues[0]!, { target: { value: 'over-1B' } });
+    await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      assert(profileCalls === 1, 'profile save should occur once validation passes');
+    });
+
+    const childCard = view.getByText('子策略模板').closest('section');
+    assert(childCard, 'child card should exist for validation checks');
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
+    const templateInput = within(childCard!).getByRole('textbox', { name: '模板标识' });
+    await user.clear(templateInput);
+    await user.click(within(childCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(childCard!).getByText('子策略模板标识必填');
+    });
+    assert(childCalls === 0, 'child config save should not occur without template identifier');
+
+    await user.type(templateInput, 'momentum-child');
+    const selectionInput = within(childCard!).getByLabelText('选择阈值');
+    fireEvent.change(selectionInput, { target: { value: '0' } });
+    await user.click(within(childCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(childCard!).getByText('选择阈值需为正整数');
+    });
+    assert(childCalls === 0, 'child config save should not occur when selection limit invalid');
+
+    fireEvent.change(selectionInput, { target: { value: '10' } });
+    const parameterKeys = within(childCard!).getAllByPlaceholderText('参数名');
+    const parameterValues = within(childCard!).getAllByPlaceholderText('参数值');
+    fireEvent.change(parameterKeys[0]!, { target: { value: 'threshold' } });
+    await user.clear(parameterValues[0]!);
+    await user.click(within(childCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      within(childCard!).getByText('参数项需同时填写键和值');
+    });
+    assert(childCalls === 0, 'child config save should not occur when parameter pair incomplete');
+
+    fireEvent.change(parameterValues[0]!, { target: { value: '0.75' } });
+    await user.click(within(childCard!).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      assert(childCalls === 1, 'child config save should occur once validation passes');
+    });
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+await (async () => {
+  const user = userEvent.setup({ document: window.document });
+
+  const { container } = render(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+
+    const scheduleCard = view.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'schedule card should exist when testing cancel resets');
+    await user.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(scheduleCard!).getByRole('button', { name: '保存' }));
+    const scheduleFrequency = within(scheduleCard!).getByPlaceholderText('例如：daily') as HTMLInputElement;
+    await user.clear(scheduleFrequency);
+    await user.type(scheduleFrequency, 'weekly');
+    const scheduleTimezone = within(scheduleCard!).getByPlaceholderText('例如：America/New_York') as HTMLInputElement;
+    await user.clear(scheduleTimezone);
+    await user.type(scheduleTimezone, 'America/Chicago');
+    const scheduleDay = within(scheduleCard!).getByLabelText('月度日') as HTMLInputElement;
+    fireEvent.change(scheduleDay, { target: { value: '12' } });
+    await user.click(within(scheduleCard!).getByRole('button', { name: '取消' }));
+    await waitFor(() => within(scheduleCard!).getByRole('button', { name: '编辑' }));
+    view.getByText('DAILY');
+    view.getByText('09:30');
+    view.getByText('America/New_York');
+    await user.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(scheduleCard!).getByRole('button', { name: '保存' }));
+    assert(
+      (within(scheduleCard!).getByPlaceholderText('例如：daily') as HTMLInputElement).value === 'daily',
+      'schedule frequency should reset after cancel'
+    );
+    assert(
+      (within(scheduleCard!).getByPlaceholderText('例如：America/New_York') as HTMLInputElement).value ===
+        'America/New_York',
+      'schedule timezone should reset after cancel'
+    );
+    assert(
+      (within(scheduleCard!).getByLabelText('月度日') as HTMLInputElement).value === '15',
+      'schedule day-of-month should reset after cancel'
+    );
+    await user.click(within(scheduleCard!).getByRole('button', { name: '取消' }));
+
+    const profileCard = view.getByText('IB 订阅参数').closest('section');
+    assert(profileCard, 'profile card should exist when testing cancel resets');
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
+    const instrumentInput = within(profileCard!).getByRole('textbox', { name: 'Instrument' }) as HTMLInputElement;
+    await user.clear(instrumentInput);
+    await user.type(instrumentInput, 'FUT');
+    const locationInput = within(profileCard!).getByRole('textbox', { name: 'Location' }) as HTMLInputElement;
+    await user.clear(locationInput);
+    await user.type(locationInput, 'GLOBEX');
+    await user.click(within(profileCard!).getByRole('button', { name: '取消' }));
+    await waitFor(() => within(profileCard!).getByRole('button', { name: '编辑' }));
+    view.getByText('STK');
+    view.getByText('SMART');
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
+    assert(
+      (within(profileCard!).getByRole('textbox', { name: 'Instrument' }) as HTMLInputElement).value === 'STK',
+      'profile instrument should reset after cancel'
+    );
+    assert(
+      (within(profileCard!).getByRole('textbox', { name: 'Location' }) as HTMLInputElement).value === 'SMART',
+      'profile location should reset after cancel'
+    );
+    await user.click(within(profileCard!).getByRole('button', { name: '取消' }));
+
+    const childCard = view.getByText('子策略模板').closest('section');
+    assert(childCard, 'child card should exist when testing cancel resets');
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
+    const childTemplate = within(childCard!).getByRole('textbox', { name: '模板标识' }) as HTMLInputElement;
+    await user.clear(childTemplate);
+    await user.type(childTemplate, 'momentum-child');
+    const childMax = within(childCard!).getByLabelText('最大子策略数') as HTMLInputElement;
+    fireEvent.change(childMax, { target: { value: '10' } });
+    const childParamKeys = within(childCard!).getAllByPlaceholderText('参数名');
+    const childParamValues = within(childCard!).getAllByPlaceholderText('参数值');
+    fireEvent.change(childParamKeys[0]!, { target: { value: 'threshold' } });
+    fireEvent.change(childParamValues[0]!, { target: { value: '0.8' } });
+    await user.click(within(childCard!).getByRole('button', { name: '取消' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '编辑' }));
+    view.getByText('swing-child');
+    view.getByText('8');
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
+    assert(
+      (within(childCard!).getByRole('textbox', { name: '模板标识' }) as HTMLInputElement).value === 'swing-child',
+      'child template identifier should reset after cancel'
+    );
+    assert(
+      (within(childCard!).getByLabelText('最大子策略数') as HTMLInputElement).value === '8',
+      'child max children should reset after cancel'
+    );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+await (async () => {
+  const user = userEvent.setup({ document: window.document });
+  const { container, rerender } = render(
     <ScannerSummarySection
       strategy={baseStrategy}
       summary={baseSummary}
@@ -419,8 +708,167 @@ const baseRuntime: ScannerRuntimeState = {
 
   try {
     const view = within(container);
-    assert(view.getByText('保存成功'), 'schedule success badge should render');
-    assert(view.getAllByRole('alert').length >= 2, 'error banners should be visible');
+    assert(view.getByText('保存成功'), 'schedule success badge should render when status success');
+    const errorAlerts = view.getAllByRole('alert');
+    assert(errorAlerts.length >= 2, 'error banners should render when profile/child status error');
+
+    rerender(
+      <ScannerSummarySection
+        strategy={baseStrategy}
+        summary={baseSummary}
+        runtime={baseRuntime}
+        refreshedAt={null}
+        streamingEnabled={false}
+        controlsDisabled={false}
+        controlsDisabledReason={null}
+        scheduleStatus="error"
+        scheduleError="保存扫描调度失败"
+        profileStatus="success"
+        childStatus="success"
+        onRunScan={() => {}}
+        onToggleStreaming={() => {}}
+        onSaveSchedule={async () => {}}
+        onSaveProfile={async () => {}}
+        onSaveChildConfig={async () => {}}
+      />
+    );
+
+    await waitFor(() => {
+      view.getByText('保存扫描调度失败');
+    });
+
+    const scheduleCard = view.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'schedule card should exist when checking pending states');
+    await user.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(scheduleCard!).getByRole('button', { name: '保存' }));
+
+    rerender(
+      <ScannerSummarySection
+        strategy={baseStrategy}
+        summary={baseSummary}
+        runtime={baseRuntime}
+        refreshedAt={null}
+        streamingEnabled={false}
+        controlsDisabled={false}
+        controlsDisabledReason={null}
+        scheduleStatus="pending"
+        profileStatus="idle"
+        childStatus="idle"
+        onRunScan={() => {}}
+        onToggleStreaming={() => {}}
+        onSaveSchedule={async () => {}}
+        onSaveProfile={async () => {}}
+        onSaveChildConfig={async () => {}}
+      />
+    );
+
+    await waitFor(() => {
+      within(scheduleCard!).getByRole('button', { name: '保存中…' });
+    });
+    const scheduleCancel = within(scheduleCard!).getByRole('button', { name: '取消' }) as HTMLButtonElement;
+    assert(scheduleCancel.disabled, 'schedule cancel button should be disabled while pending');
+
+    rerender(
+      <ScannerSummarySection
+        strategy={baseStrategy}
+        summary={baseSummary}
+        runtime={baseRuntime}
+        refreshedAt={null}
+        streamingEnabled={false}
+        controlsDisabled={false}
+        controlsDisabledReason={null}
+        scheduleStatus="idle"
+        profileStatus="pending"
+        childStatus="idle"
+        onRunScan={() => {}}
+        onToggleStreaming={() => {}}
+        onSaveSchedule={async () => {}}
+        onSaveProfile={async () => {}}
+        onSaveChildConfig={async () => {}}
+      />
+    );
+
+    const profileCard = view.getByText('IB 订阅参数').closest('section');
+    assert(profileCard, 'profile card should exist when checking pending states');
+    await user.click(within(profileCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(profileCard!).getByRole('button', { name: '保存' }));
+
+    rerender(
+      <ScannerSummarySection
+        strategy={baseStrategy}
+        summary={baseSummary}
+        runtime={baseRuntime}
+        refreshedAt={null}
+        streamingEnabled={false}
+        controlsDisabled={false}
+        controlsDisabledReason={null}
+        scheduleStatus="idle"
+        profileStatus="pending"
+        childStatus="idle"
+        onRunScan={() => {}}
+        onToggleStreaming={() => {}}
+        onSaveSchedule={async () => {}}
+        onSaveProfile={async () => {}}
+        onSaveChildConfig={async () => {}}
+      />
+    );
+
+    await waitFor(() => {
+      within(profileCard!).getByRole('button', { name: '保存中…' });
+    });
+    const profileCancel = within(profileCard!).getByRole('button', { name: '取消' }) as HTMLButtonElement;
+    assert(profileCancel.disabled, 'profile cancel button should be disabled while pending');
+
+    rerender(
+      <ScannerSummarySection
+        strategy={baseStrategy}
+        summary={baseSummary}
+        runtime={baseRuntime}
+        refreshedAt={null}
+        streamingEnabled={false}
+        controlsDisabled={false}
+        controlsDisabledReason={null}
+        scheduleStatus="idle"
+        profileStatus="idle"
+        childStatus="pending"
+        onRunScan={() => {}}
+        onToggleStreaming={() => {}}
+        onSaveSchedule={async () => {}}
+        onSaveProfile={async () => {}}
+        onSaveChildConfig={async () => {}}
+      />
+    );
+
+    const childCard = view.getByText('子策略模板').closest('section');
+    assert(childCard, 'child card should exist when checking pending states');
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
+
+    rerender(
+      <ScannerSummarySection
+        strategy={baseStrategy}
+        summary={baseSummary}
+        runtime={baseRuntime}
+        refreshedAt={null}
+        streamingEnabled={false}
+        controlsDisabled={false}
+        controlsDisabledReason={null}
+        scheduleStatus="idle"
+        profileStatus="idle"
+        childStatus="pending"
+        onRunScan={() => {}}
+        onToggleStreaming={() => {}}
+        onSaveSchedule={async () => {}}
+        onSaveProfile={async () => {}}
+        onSaveChildConfig={async () => {}}
+      />
+    );
+
+    await waitFor(() => {
+      within(childCard!).getByRole('button', { name: '保存中…' });
+    });
+    const childCancel = within(childCard!).getByRole('button', { name: '取消' }) as HTMLButtonElement;
+    assert(childCancel.disabled, 'child cancel button should be disabled while pending');
   } finally {
     cleanup();
     container.remove();
