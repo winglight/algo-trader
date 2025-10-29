@@ -89,7 +89,6 @@ export type ChildParameterRow = { id: string; key: string; value: string };
 export type ChildFormState = {
   childStrategyType: string;
   maxChildren: string;
-  selectionLimit: string;
   parameters: ChildParameterRow[];
 };
 
@@ -178,7 +177,6 @@ export const cloneProfileState = (state: ProfileFormState): ProfileFormState => 
 export const cloneChildState = (state: ChildFormState): ChildFormState => ({
   childStrategyType: state.childStrategyType,
   maxChildren: state.maxChildren,
-  selectionLimit: state.selectionLimit,
   parameters: state.parameters.map((row) => ({ ...row }))
 });
 
@@ -313,12 +311,6 @@ export const buildChildFormState = (
       : summary?.maxChildren && typeof summary.maxChildren === 'string'
         ? summary.maxChildren
         : '';
-  const selectionLimit =
-    typeof summary?.selectionLimit === 'number'
-      ? String(summary.selectionLimit)
-      : summary?.selectionLimit && typeof summary.selectionLimit === 'string'
-        ? summary.selectionLimit
-        : '';
   const parametersRecord =
     summary?.childParameters && typeof summary.childParameters === 'object'
       ? (summary.childParameters as Record<string, unknown>)
@@ -329,7 +321,7 @@ export const buildChildFormState = (
       parameters.push({ id: createRowId(), key, value: stringifyValue(value) });
     }
   }
-  return { childStrategyType, maxChildren, selectionLimit, parameters };
+  return { childStrategyType, maxChildren, parameters };
 };
 
 export const buildChildParametersFromTemplate = (
@@ -439,10 +431,12 @@ export const buildChildPayload = (draft: ChildFormState): ScannerChildConfigUpda
     }
     parameters[key] = value;
   }
+  const trimmedMaxChildren = draft.maxChildren.trim();
+  const maxChildren = trimmedMaxChildren ? Number(trimmedMaxChildren) : null;
   return {
     childStrategyType: draft.childStrategyType.trim(),
-    maxChildren: draft.maxChildren.trim() ? Number(draft.maxChildren.trim()) : null,
-    selectionLimit: draft.selectionLimit.trim() ? Number(draft.selectionLimit.trim()) : null,
+    maxChildren,
+    selectionLimit: maxChildren,
     parameters: Object.keys(parameters).length ? parameters : null
   };
 };
@@ -530,12 +524,6 @@ export const validateChild = (draft: ChildFormState): string | null => {
       return '最大子策略数需为正整数';
     }
   }
-  if (draft.selectionLimit.trim()) {
-    const value = Number(draft.selectionLimit.trim());
-    if (!Number.isInteger(value) || value <= 0) {
-      return '选择阈值需为正整数';
-    }
-  }
   for (const row of draft.parameters) {
     const hasKey = !!row.key.trim();
     const hasValue = !!row.value.trim();
@@ -575,7 +563,6 @@ export const normalizeProfileDraft = (draft: ProfileFormState): ProfileFormState
 export const normalizeChildDraft = (draft: ChildFormState): ChildFormState => ({
   childStrategyType: draft.childStrategyType.trim(),
   maxChildren: draft.maxChildren.trim(),
-  selectionLimit: draft.selectionLimit.trim(),
   parameters: draft.parameters
     .map((row) => ({ ...row, key: row.key.trim(), value: row.value.trim() }))
     .filter((row) => row.key || row.value)
@@ -743,7 +730,9 @@ export const buildChildDisplay = (summary: StrategyDetailSummary | null | undefi
   return {
     childStrategyType: summary?.childStrategyType ?? '—',
     maxChildren: formatNumber(summary?.maxChildren ?? null),
-    selectionLimit: formatNumber(summary?.selectionLimit ?? null),
+    selectionLimit: formatNumber(
+      summary?.maxChildren ?? summary?.selectionLimit ?? null
+    ),
     parameters: entries
   };
 };
