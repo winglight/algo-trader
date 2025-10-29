@@ -66,6 +66,14 @@ import { addToast } from '@store/slices/toastSlice';
 const normalizeStrategyId = (value: string | number): string =>
   typeof value === 'string' ? value : String(value);
 
+const ensureAuthToken = (thunkAPI: { getState: () => RootState }, message: string): string => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error(message);
+  }
+  return token;
+};
+
 export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
   'strategies/loadList',
   async (_, thunkAPI) => {
@@ -192,10 +200,7 @@ export const saveScannerSchedule = createAsyncThunk<
   ScannerScheduleUpdateParams,
   { state: RootState }
 >('strategies/saveScannerSchedule', async (params, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法更新扫描调度');
-  }
+  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新扫描调度');
   const detail = await updateScannerSchedule(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, detail };
@@ -206,10 +211,7 @@ export const saveScannerProfile = createAsyncThunk<
   ScannerProfileUpdateParams,
   { state: RootState }
 >('strategies/saveScannerProfile', async (params, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法更新扫描订阅配置');
-  }
+  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新扫描订阅配置');
   const detail = await updateScannerProfile(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, detail };
@@ -220,10 +222,7 @@ export const saveScannerChildConfig = createAsyncThunk<
   ScannerChildConfigUpdateParams,
   { state: RootState }
 >('strategies/saveScannerChildConfig', async (params, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法更新子策略模板');
-  }
+  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新子策略模板');
   const detail = await updateScannerChildConfig(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, detail };
