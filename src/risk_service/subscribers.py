@@ -194,7 +194,11 @@ class RiskDataMonitor:
 
 
 def _full_channel(prefix: str, name: str) -> str:
-    return f"{prefix or ''}{name}" if name else ""
+    if not name:
+        return ""
+    if prefix and name.startswith(prefix):
+        return name
+    return f"{prefix or ''}{name}"
 
 
 def _extract_flat_position_symbols(payload: Mapping[str, object]) -> set[str]:

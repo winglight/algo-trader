@@ -66,6 +66,33 @@ def _ticker_symbol_channel(settings, symbol: str) -> str:
 
 
 @pytest.mark.anyio
+async def test_monitor_uses_prefixed_account_channel(
+    dummy_publisher: DummyPublisher, risk_repository, risk_settings_factory
+) -> None:
+    settings = risk_settings_factory(
+        alerts_channel="risk.alert",
+        market_data_channel_prefix="",
+        market_data_ticker_channel="market.ticker",
+        account_channel_prefix="qa.",
+        account_positions_channel="qa.account.positions",
+    )
+    service = RiskService(settings=settings, publisher=dummy_publisher, repository=risk_repository)
+    state_store = RiskStateStore()
+    service.set_state_store(state_store)
+    await service.startup()
+
+    pubsub = FakePubSubChannel()
+    monitor = RiskDataMonitor(settings, service, pubsub, state_store)
+    await monitor.start()
+    await asyncio.sleep(0)
+
+    assert "qa.account.positions" in pubsub._channels
+
+    await monitor.stop()
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_monitor_triggers_loss_events(
     dummy_publisher: DummyPublisher, risk_repository, risk_settings_factory
 ) -> None:
