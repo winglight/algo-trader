@@ -46,9 +46,17 @@ export class MarketDirectoryError extends Error {
   }
 }
 
-const requestJson = async <T>(path: string, token: string): Promise<T> => {
+type RequestJsonMethod = 'GET' | 'POST';
+
+interface RequestJsonOptions {
+  method?: RequestJsonMethod;
+  failureMessage: string;
+}
+
+const requestJson = async <T>(path: string, token: string, options: RequestJsonOptions): Promise<T> => {
+  const { method = 'GET', failureMessage } = options;
   const response = await fetch(resolveRequestUrl(path), {
-    method: 'GET',
+    method,
     headers: {
       Accept: 'application/json',
       Authorization: `Bearer ${token}`
@@ -59,30 +67,7 @@ const requestJson = async <T>(path: string, token: string): Promise<T> => {
     throw new MarketDirectoryError('认证状态已失效，请重新登录', response.status);
   }
   if (!response.ok) {
-    throw new MarketDirectoryError('获取行情目录失败', response.status);
-  }
-
-  try {
-    return (await response.json()) as T;
-  } catch (error) {
-    throw new MarketDirectoryError('解析行情目录响应失败', response.status);
-  }
-};
-
-const postJson = async <T>(path: string, token: string): Promise<T> => {
-  const response = await fetch(resolveRequestUrl(path), {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`
-    }
-  });
-
-  if (response.status === 401) {
-    throw new MarketDirectoryError('认证状态已失效，请重新登录', response.status);
-  }
-  if (!response.ok) {
-    throw new MarketDirectoryError('刷新行情目录失败', response.status);
+    throw new MarketDirectoryError(failureMessage, response.status);
   }
 
   try {
@@ -516,12 +501,17 @@ const toMarketDirectoryResult = (payload: MarketCatalogListResponse): MarketDire
 };
 
 export const fetchMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
-  const payload = await requestJson<MarketCatalogListResponse>('/data/market/ranges', token);
+  const payload = await requestJson<MarketCatalogListResponse>('/data/market/ranges', token, {
+    failureMessage: '获取行情目录失败'
+  });
   return toMarketDirectoryResult(payload);
 };
 
 export const refreshMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
-  const payload = await postJson<MarketCatalogListResponse>('/data/market/catalog/refresh', token);
+  const payload = await requestJson<MarketCatalogListResponse>('/data/market/catalog/refresh', token, {
+    method: 'POST',
+    failureMessage: '刷新行情目录失败'
+  });
   return toMarketDirectoryResult(payload);
 };
 
