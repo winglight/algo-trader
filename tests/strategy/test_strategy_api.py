@@ -207,6 +207,11 @@ def test_create_scanner_strategy_without_symbol(strategy_settings_factory):
         config = detail.json()["config"]
         definitions = {entry["name"]: entry for entry in config["parameter_definitions"]}
         assert "symbol" not in definitions
+        filter_definitions = config["scanner_filter_definitions"]
+        assert isinstance(filter_definitions, dict)
+        assert "volumeAbove" in filter_definitions
+        assert filter_definitions["volumeAbove"]["label"] == "Minimum Daily Volume"
+        assert filter_definitions["volumeAbove"]["value"] == 500000
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
@@ -314,6 +319,7 @@ def test_update_scanner_schedule_and_template(strategy_settings_factory):
         config_payload = detail_response.json()["config"]
         assert config_payload["scanner_schedule"]["frequency"] == "weekly"
         assert set(config_payload["scanner_schedule"]["weekdays"]) == {1, 4}
+        assert "volumeAbove" in config_payload["scanner_filter_definitions"]
         assert config_payload["child_parameters"]["order_quantity"] == 3
         assert config_payload["selection_limit"] == 9
 

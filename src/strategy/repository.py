@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     schedule TEXT NULL,
     scanner_profile TEXT NULL,
     scanner_schedule TEXT NULL,
+    scanner_filter_definitions TEXT NULL,
     child_strategy_type VARCHAR(191) NULL,
     child_parameters TEXT NULL,
     max_children INTEGER NULL,
@@ -82,6 +83,7 @@ class StrategyRecord:
     schedule: StrategyScheduleModel | None
     scanner_profile: dict[str, Any] | None
     scanner_schedule: dict[str, Any] | None
+    scanner_filter_definitions: dict[str, Any] | None
     child_strategy_type: str | None
     child_parameters: dict[str, Any]
     max_children: int | None
@@ -99,6 +101,8 @@ class StrategyRecord:
             object.__setattr__(self, "db_id", self.id)
         if self.child_parameters is None:
             object.__setattr__(self, "child_parameters", {})
+        if self.scanner_filter_definitions is None:
+            object.__setattr__(self, "scanner_filter_definitions", {})
 
     @property
     def name(self) -> str:
@@ -121,6 +125,9 @@ class StrategyRecord:
             schedule=self.schedule,
             scanner_profile=dict(self.scanner_profile) if self.scanner_profile else None,
             scanner_schedule=dict(self.scanner_schedule) if self.scanner_schedule else None,
+            scanner_filter_definitions=dict(self.scanner_filter_definitions)
+            if self.scanner_filter_definitions
+            else None,
             child_strategy_type=self.child_strategy_type,
             child_parameters=dict(self.child_parameters),
             max_children=self.max_children,
@@ -492,7 +499,7 @@ class StrategyRepository(BaseRepository):
                 await self.fetch_one(
                     """
                     SELECT scanner_profile, scanner_schedule, child_strategy_type,
-                           child_parameters, max_children, selection_limit
+                           scanner_filter_definitions, child_parameters, max_children, selection_limit
                       FROM strategies
                      LIMIT 0
                     """
@@ -501,6 +508,7 @@ class StrategyRepository(BaseRepository):
                 statements = [
                     "ALTER TABLE strategies ADD COLUMN scanner_profile TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN scanner_schedule TEXT NULL",
+                    "ALTER TABLE strategies ADD COLUMN scanner_filter_definitions TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN child_strategy_type VARCHAR(191) NULL",
                     "ALTER TABLE strategies ADD COLUMN child_parameters TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN max_children INTEGER NULL",
@@ -515,7 +523,7 @@ class StrategyRepository(BaseRepository):
                     await self.fetch_one(
                         """
                         SELECT scanner_profile, scanner_schedule, child_strategy_type,
-                               child_parameters, max_children, selection_limit
+                               scanner_filter_definitions, child_parameters, max_children, selection_limit
                           FROM strategies
                          LIMIT 0
                         """
@@ -557,6 +565,7 @@ class StrategyRepository(BaseRepository):
         include_scanner = self._scanner_columns_available
         scanner_profile_json = _serialize_optional_mapping(config.scanner_profile)
         scanner_schedule_json = _serialize_optional_mapping(config.scanner_schedule)
+        scanner_filter_defs_json = _serialize_optional_mapping(config.scanner_filter_definitions)
         child_strategy_type = (
             (config.child_strategy_type or "").strip() or None
         )
@@ -584,6 +593,7 @@ class StrategyRepository(BaseRepository):
                 [
                     "scanner_profile = ?",
                     "scanner_schedule = ?",
+                    "scanner_filter_definitions = ?",
                     "child_strategy_type = ?",
                     "child_parameters = ?",
                     "max_children = ?",
@@ -594,6 +604,7 @@ class StrategyRepository(BaseRepository):
                 [
                     scanner_profile_json,
                     scanner_schedule_json,
+                    scanner_filter_defs_json,
                     child_strategy_type,
                     child_parameters_json,
                     max_children,
@@ -652,6 +663,7 @@ class StrategyRepository(BaseRepository):
                     [
                         "scanner_profile",
                         "scanner_schedule",
+                        "scanner_filter_definitions",
                         "child_strategy_type",
                         "child_parameters",
                         "max_children",
@@ -662,6 +674,7 @@ class StrategyRepository(BaseRepository):
                     [
                         scanner_profile_json,
                         scanner_schedule_json,
+                        scanner_filter_defs_json,
                         child_strategy_type,
                         child_parameters_json,
                         max_children,
@@ -786,6 +799,9 @@ class StrategyRepository(BaseRepository):
         last_triggered_at = _deserialize_optional_datetime(data.get("last_triggered_at"))
         scanner_profile = _deserialize_mapping(data.get("scanner_profile"))
         scanner_schedule = _deserialize_mapping(data.get("scanner_schedule"))
+        scanner_filter_definitions = _deserialize_mapping(
+            data.get("scanner_filter_definitions")
+        )
         child_strategy_type = _normalize_optional_str(data.get("child_strategy_type"))
         child_parameters = _deserialize_parameters(data.get("child_parameters"))
         max_children = _coerce_optional_int(data.get("max_children"))
@@ -806,6 +822,7 @@ class StrategyRepository(BaseRepository):
             schedule=schedule,
             scanner_profile=scanner_profile,
             scanner_schedule=scanner_schedule,
+            scanner_filter_definitions=scanner_filter_definitions,
             child_strategy_type=child_strategy_type,
             child_parameters=child_parameters,
             max_children=max_children,
