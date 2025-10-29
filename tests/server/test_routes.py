@@ -232,6 +232,39 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue, WebSocketHub]]:
 
 
 @pytest.fixture()
+def data_app_without_queue(
+    tmp_path,
+) -> Iterator[Tuple[TestClient, BackfillManager, WebSocketHub]]:
+    market_root = tmp_path / "market-data"
+    (market_root / "bars" / "AAPL" / "2024" / "01" / "01").mkdir(parents=True)
+    (market_root / "bars" / "AAPL" / "2024" / "01" / "01" / "AAPL_20240101_20240102.parquet").write_text(
+        "data"
+    )
+    (market_root / "bars" / "AAPL" / "2024" / "02" / "01").mkdir(parents=True)
+    (market_root / "bars" / "AAPL" / "2024" / "02" / "01" / "AAPL_20240201.parquet").write_text("data")
+    (market_root / "quotes" / "MSFT" / "2024" / "03" / "01").mkdir(parents=True)
+    (market_root / "quotes" / "MSFT" / "2024" / "03" / "01" / "MSFT_2024-03-01.parquet").write_text("data")
+
+    catalog = MarketDataCatalog(base_path=market_root)
+    storage = _StubHistoricalStorage(market_root)
+    hub = WebSocketHub()
+    hub.broadcast = AsyncMock()
+    manager = _StubBackfillManager(None, catalog, storage, websocket_hub=hub)
+
+    settings = AppSettings(market_data_path=str(market_root))
+    resources = AppResources(
+        market_data_catalog=catalog,
+        backfill_manager=manager,
+        market_data_client=_StubMarketDataClient(),
+        backfill_worker=_StubBackfillWorker(),
+        websocket_hub=hub,
+    )
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        yield client, manager, hub
+
+
+@pytest.fixture()
 def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
     log_config = LoggingConfig(module_name="server", log_dir=tmp_path, json_format=True)
     log_path = log_config.resolve_log_path()
@@ -3389,6 +3422,44 @@ def test_backfill_job_lifecycle(
     assert detail.status_code == 200
     detail_payload = detail.json()
     assert detail_payload["status"] == "completed"
+
+
+def test_backfill_job_executes_without_queue(
+    data_app_without_queue: Tuple[TestClient, BackfillManager, WebSocketHub],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, manager, hub = data_app_without_queue
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    payload = {
+        "symbol": "AAPL",
+        "data_type": "bars",
+        "start": "2024-01-01T00:00:00+00:00",
+        "end": "2024-01-02T00:00:00+00:00",
+        "metadata": {"source": "test"},
+    }
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="server.market_data"):
+        response = client.post("/data/market/backfill", json=payload, headers=headers)
+
+    assert response.status_code == 202
+    job = response.json()
+    assert job["status"] == "completed"
+    assert job["attempts"] == 1
+    assert job["metadata"].get("record_count") == 3
+    assert manager.has_queue is False
+
+    assert hub.broadcast.await_count >= 1
+    topics = [call.args[0] for call in hub.broadcast.await_args_list]
+    assert f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job['id']}" in topics
+    final_payload = hub.broadcast.await_args_list[-1].args[1]
+    assert final_payload["job"]["status"] == "completed"
+    assert final_payload["job"]["executed"] is True
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("Starting backfill job" in message for message in messages)
 
 
 def test_backfill_history_enqueues_when_queue_present(
