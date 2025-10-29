@@ -455,6 +455,14 @@ class BackfillManager:
         """Execute a job using ``runner`` and update its status."""
 
         job = await self.get_job(job_id)
+        LOGGER.info(
+            "Starting backfill job %s for %s %s from %s to %s",
+            job.id,
+            job.symbol,
+            job.data_type,
+            job.start.isoformat(),
+            job.end.isoformat(),
+        )
         await self._update_job(job, status="running", attempts=job.attempts + 1, error=None)
 
         try:
@@ -499,6 +507,14 @@ class BackfillManager:
                 ) from exc
 
         async def _runner(job: BackfillJob) -> dict[str, Any]:
+            LOGGER.info(
+                "Issuing historical fetch for job %s (%s %s from %s to %s)",
+                job.id,
+                job.symbol,
+                job.data_type,
+                job.start.isoformat(),
+                job.end.isoformat(),
+            )
             await self.append_log(job.id, "Requesting historical bars from market data service")
 
             response = await client.fetch_historical(
@@ -539,6 +555,12 @@ class BackfillManager:
 
             file_path = await provider.cache_bars(job.symbol, payload, timeframe=job.data_type)
             await self.append_log(job.id, f"Persisted {record_count} bars to {file_path}")
+            LOGGER.info(
+                "Persisted %s bars for job %s to %s",
+                record_count,
+                job.id,
+                file_path,
+            )
 
             if source_start is None and payload:
                 source_start = payload[0]["timestamp"].isoformat()

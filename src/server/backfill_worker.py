@@ -87,6 +87,14 @@ class MarketDataBackfillWorker:
         job_id = str(payload.get("job_id") or message.id)
 
         try:
+            LOGGER.info(
+                "Backfill worker starting job %s for %s %s from %s to %s",
+                job_id,
+                payload.get("symbol"),
+                payload.get("data_type"),
+                payload.get("start"),
+                payload.get("end"),
+            )
             await self._manager.append_log(job_id, "Backfill worker dequeued job")
         except BackfillJobNotFound:
             LOGGER.warning("Backfill job %s no longer exists; acknowledging message", job_id)
@@ -121,6 +129,15 @@ class MarketDataBackfillWorker:
             await self._manager.append_log(
                 job.id,
                 "Backfill worker completed job with status %s" % job.status,
+            )
+            LOGGER.info(
+                "Backfill worker finished job %s for %s %s from %s to %s with status %s",
+                job.id,
+                job.symbol,
+                job.data_type,
+                job.start.isoformat(),
+                job.end.isoformat(),
+                job.status,
             )
 
 __all__ = ["MarketDataBackfillWorker"]
