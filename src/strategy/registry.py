@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from dataclasses import dataclass
 from datetime import datetime, time
 from typing import Any, Dict, Mapping, Type
@@ -16,6 +18,8 @@ __all__ = [
     "StrategyConfigModel",
     "StrategyRegistry",
 ]
+
+LOGGER = logging.getLogger(__name__)
 
 
 class TimeWindowModel(BaseModel):
@@ -172,8 +176,18 @@ class StrategyRegistry:
         if config.parameters:
             parameters = dict(config.parameters)
             definitions = strategy.get_parameter_definitions()
-            if "symbol" not in definitions:
-                parameters.pop("symbol", None)
+            if definitions:
+                if "symbol" not in definitions:
+                    parameters.pop("symbol", None)
+                unknown_keys = [key for key in list(parameters) if key not in definitions]
+                if unknown_keys:
+                    LOGGER.warning(
+                        "Dropping unsupported parameters for %s: %s",
+                        config.strategy_type,
+                        ", ".join(sorted(unknown_keys)),
+                    )
+                    for key in unknown_keys:
+                        parameters.pop(key, None)
             config.parameters = parameters
             if parameters:
                 strategy.apply_parameter_updates(parameters)
@@ -191,5 +205,3 @@ class StrategyRegistry:
             windows=windows,
             skip_weekends=model.skip_weekends,
         )
-
-

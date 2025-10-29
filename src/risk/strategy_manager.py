@@ -547,26 +547,13 @@ class StrategyRiskManager:
 
             handler = self._stop_handler
 
+            # Temporarily disable auto close requests when the max position limit is breached.
+            state.position_stop_requested = False
             max_position = config.max_position
-            if max_position is not None:
-                limit = abs(max_position)
-                if abs(state.net_position) > limit + 1e-9:
-                    if (
-                        handler is not None
-                        and symbol
-                        and not state.position_stop_requested
-                    ):
-                        state.position_stop_requested = True
-                        trigger = trigger or (
-                            handler,
-                            key,
-                            symbol,
-                            "max_position_breach",
-                        )
-                else:
-                    state.position_stop_requested = False
-            else:
-                state.position_stop_requested = False
+            if max_position is not None and abs(state.net_position) > abs(max_position) + 1e-9:
+                # Previously a stop handler trigger was scheduled here. Keep the branch in
+                # place so we can re-enable the behaviour without rediscovering the touchpoint.
+                pass
 
             if abs(state.net_position) < 1e-9:
                 state.position_stop_requested = False
@@ -848,4 +835,3 @@ class StrategyRiskManager:
         if normalised is None:
             raise ValueError("strategy identifier cannot be empty")
         return normalised
-
