@@ -182,6 +182,37 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
     asyncio.run(app.state.strategy_engine.dispose())
 
 
+def test_create_scanner_strategy_without_symbol(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    with client:
+        payload = {
+            "strategy_type": "scanner_high_demand_low_supply",
+            "title": "High Demand Scanner",
+            "enabled": True,
+            "parameters": {},
+            "auto_start": False,
+            "ignore_schedule": True,
+        }
+
+        created = client.post("/strategies", json=payload)
+        assert created.status_code == status.HTTP_201_CREATED
+        strategy = created.json()["strategy"]
+        assert strategy["name"] == "High Demand Scanner"
+
+        detail = client.get(f"/strategies/{strategy['id']}")
+        assert detail.status_code == status.HTTP_200_OK
+        config = detail.json()["config"]
+        definitions = {entry["name"]: entry for entry in config["parameter_definitions"]}
+        assert "symbol" not in definitions
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
 def test_create_strategy_infers_description_from_file(strategy_settings_factory):
     settings = strategy_settings_factory({"publish_status_events": False})
     client, resources, app = _create_app(settings)
