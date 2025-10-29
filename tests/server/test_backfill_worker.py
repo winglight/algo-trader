@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 import anyio
@@ -154,3 +155,59 @@ async def test_backfill_worker_marks_job_failed_on_runtime_error(tmp_path, anyio
     assert queue.size() == 0
     assert queue.inflight() == 0
     assert not queue.dead_letters
+
+
+@pytest.mark.anyio()
+async def test_backfill_worker_emits_info_logs(tmp_path, anyio_backend, caplog) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Backfill worker requires the asyncio backend")
+
+    caplog.set_level(logging.INFO)
+
+    catalog = MarketDataCatalog(base_path=tmp_path)
+    queue = TaskQueue(QueueSettings(name="backfill-logging-test"))
+    manager = BackfillManager(queue, catalog=catalog)
+    client = _StubMarketDataClient()
+    worker = MarketDataBackfillWorker(
+        manager,
+        queue,
+        catalog,
+        market_data_client=client,
+    )
+
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=2)
+    job = await manager.enqueue_backfill(
+        symbol="ES",
+        data_type="bar_1m",
+        start=start,
+        end=end,
+    )
+
+    await worker.start()
+    try:
+        with anyio.fail_after(5):
+            while True:
+                stored_job = await manager.get_job(job.id)
+                if stored_job.status == "completed":
+                    break
+                await anyio.sleep(0.05)
+    finally:
+        await worker.stop()
+
+    def _find_record(text: str) -> logging.LogRecord:
+        for record in caplog.records:
+            if text in record.getMessage():
+                return record
+        raise AssertionError(f"Log message containing '{text}' not found")
+
+    record = _find_record("Backfill worker starting job")
+    assert record.levelno == logging.INFO
+    record = _find_record("Backfill worker finished job")
+    assert record.levelno == logging.INFO
+    record = _find_record("Starting backfill job")
+    assert record.levelno == logging.INFO
+    record = _find_record("Issuing historical fetch")
+    assert record.levelno == logging.INFO
+    record = _find_record("Persisted 3 bars for job")
+    assert record.levelno == logging.INFO
