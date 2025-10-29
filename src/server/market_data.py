@@ -66,6 +66,12 @@ __all__ = [
 
 
 
+try:  # pragma: no cover - optional dependency at runtime
+    import pyarrow.parquet as _pyarrow_parquet
+except Exception:  # pragma: no cover - pyarrow missing or incompatible
+    _pyarrow_parquet = None  # type: ignore[assignment]
+
+
 @dataclass(slots=True)
 class CatalogEntry:
     """Represents a single file contributing to a market data range."""
@@ -77,6 +83,7 @@ class CatalogEntry:
     path: Path
     size_bytes: int
     updated_at: datetime
+    record_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the catalog entry for API responses."""
@@ -89,7 +96,36 @@ class CatalogEntry:
             "path": str(self.path),
             "size_bytes": self.size_bytes,
             "updated_at": self.updated_at.isoformat(),
+            "record_count": self.record_count,
         }
+
+
+def _read_parquet_record_count(path: Path) -> int | None:
+    """Return the row count from a parquet file if possible."""
+
+    if _pyarrow_parquet is None:
+        return None
+
+    try:
+        parquet_file = _pyarrow_parquet.ParquetFile(path)
+    except Exception:  # pragma: no cover - optional dependency failure
+        LOGGER.debug("Failed to open parquet file for metadata: %s", path, exc_info=True)
+        return None
+
+    try:
+        metadata = parquet_file.metadata
+    except Exception:  # pragma: no cover - defensive
+        LOGGER.debug("Failed to access parquet metadata: %s", path, exc_info=True)
+        return None
+
+    if metadata is None:
+        return None
+
+    try:
+        return int(metadata.num_rows)
+    except Exception:  # pragma: no cover - defensive
+        LOGGER.debug("Failed to read parquet row count: %s", path, exc_info=True)
+        return None
 
 
 class MarketDataCatalog:
@@ -189,6 +225,7 @@ class MarketDataCatalog:
                         continue
                     start, end = _parse_time_range(file_path.stem)
                     stat = file_path.stat()
+                    record_count = _read_parquet_record_count(file_path)
                     entries.append(
                         CatalogEntry(
                             symbol=symbol,
@@ -198,6 +235,7 @@ class MarketDataCatalog:
                             path=file_path,
                             size_bytes=stat.st_size,
                             updated_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
+                            record_count=record_count,
                         )
                     )
 
