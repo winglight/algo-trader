@@ -47,8 +47,8 @@ const buildChildDisplayFromState = (
   return {
     childStrategyType: templateLabel || '—',
     maxChildren: state.maxChildren.trim() ? formatNumber(Number(state.maxChildren.trim())) : '—',
-    selectionLimit: state.selectionLimit.trim()
-      ? formatNumber(Number(state.selectionLimit.trim()))
+    selectionLimit: state.maxChildren.trim()
+      ? formatNumber(Number(state.maxChildren.trim()))
       : '—',
     parameters
   };
@@ -119,6 +119,15 @@ const ScannerChildCard = ({ initial, status, error, onSave, templates }: Scanner
     () => buildChildDisplayFromState(savedState, templateMap),
     [savedState, templateMap]
   );
+
+  const draftSelectionLimit = useMemo(() => {
+    const trimmed = draft.maxChildren.trim();
+    if (!trimmed) {
+      return '—';
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? formatNumber(parsed) : trimmed;
+  }, [draft.maxChildren]);
 
   const optionEntries = useMemo(() => {
     const identifier = draft.childStrategyType.trim();
@@ -278,19 +287,15 @@ const ScannerChildCard = ({ initial, status, error, onSave, templates }: Scanner
               disabled={childSaving}
             />
           </label>
-          <label className={styles.formField}>
+          <div className={clsx(styles.formField, styles.formFieldStatic)}>
             <span className={styles.fieldLabel}>选择阈值</span>
-            <input
-              className={styles.fieldInput}
-              type="number"
-              min={1}
-              value={draft.selectionLimit}
-              onChange={(event) =>
-                setDraft((previous) => ({ ...previous, selectionLimit: event.target.value }))
-              }
-              disabled={childSaving}
-            />
-          </label>
+            <span
+              className={styles.fieldStaticValue}
+              data-testid="child-selection-limit-display"
+            >
+              {draftSelectionLimit}
+            </span>
+          </div>
           <div className={styles.formFieldFull}>
             <span className={styles.fieldLabel}>参数配置</span>
             <div className={styles.filterEditor}>

@@ -242,7 +242,7 @@ const dependenciesFactory = () => {
         childStrategyType: 'momentum-child',
         childParameters: { threshold: '0.75', timeframe: '1d' },
         maxChildren: 5,
-        selectionLimit: 10
+        selectionLimit: 5
       })
     },
     { type: 'error', message: '保存子策略失败' }
@@ -1198,11 +1198,8 @@ const dependenciesFactory = () => {
         target: { value: '5' }
       });
     });
-    await act(async () => {
-      fireEvent.change(within(childSection).getByLabelText('选择阈值'), {
-        target: { value: '10' }
-      });
-    });
+    const limitDisplay = within(childSection).getByTestId('child-selection-limit-display');
+    assert(limitDisplay.textContent?.trim() === '5', 'Selection limit display should reflect max children');
     let parameterKeyInputs = within(childSection).queryAllByPlaceholderText('参数名') as HTMLInputElement[];
     let parameterValueInputs = within(childSection).queryAllByPlaceholderText('参数值') as HTMLInputElement[];
     if (parameterKeyInputs.length === 0) {
@@ -1270,7 +1267,7 @@ const dependenciesFactory = () => {
     const childDetail = childState.strategies.details[strategyId];
     assert(childDetail?.childStrategyType === 'momentum-child', 'Child detail should record strategy type');
     assert(childDetail?.maxChildren === 5, 'Child detail should record max children');
-    assert(childDetail?.selectionLimit === 10, 'Child detail should record selection limit');
+    assert(childDetail?.selectionLimit === 5, 'Child detail should record selection limit');
     const childParameters = childDetail?.childParameters as Record<string, unknown> | undefined;
     const thresholdParam = childParameters?.threshold as string | undefined;
     const timeframeParam = childParameters?.timeframe as string | undefined;
