@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { JSDOM } from 'jsdom';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import StrategyDetailPanel, { RiskLogList } from './StrategyDetailPanel';
 import type { RiskLogView } from './StrategyDetailPanel';
 import strategiesReducer, {
@@ -28,10 +28,14 @@ import {
   loadScannerSelections,
   submitScannerOverrides,
   loadStrategyDetail,
-  loadStrategyPerformance
+  loadStrategyPerformance,
+  saveScannerSchedule,
+  saveScannerProfile,
+  saveScannerChildConfig
 } from '@store/thunks/strategies';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
+import type { ScannerScheduleUpdatePayload } from '@services/strategyApi';
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) {
@@ -141,14 +145,115 @@ const dependenciesFactory = () => {
   let scannerOverrideSubmitCount = 0;
   let scannerChildrenInvocation = 0;
   let scannerSelectionInvocation = 0;
+  let scannerScheduleSaveCount = 0;
+  let scannerProfileSaveCount = 0;
+  let scannerChildSaveCount = 0;
+  const schedulePayloads: ScannerScheduleUpdatePayload[] = [];
+
+  const getCurrentDetail = (): StrategyDetailSummary | null => {
+    const state = store.getState() as RootState;
+    return state.strategies.details[strategyId] ?? null;
+  };
+
+  const ensureDetail = (detail: StrategyDetailSummary | null): StrategyDetailSummary => ({
+    id: strategyId,
+    name: 'Orders Guard',
+    ...(detail ?? {})
+  });
+
+  const scheduleResults: Array<
+    | { type: 'success'; update: (detail: StrategyDetailSummary | null) => StrategyDetailSummary }
+    | { type: 'error'; message: string }
+  > = [
+    {
+      type: 'success',
+      update: (detail) => ({
+        ...ensureDetail(detail),
+        scannerSchedule: {
+          frequency: 'weekly',
+          time_of_day: '08:45',
+          timezone: 'America/Chicago',
+          offset_seconds: 30,
+          weekdays: [0, 4],
+          day_of_month: 12
+        }
+      })
+    },
+    { type: 'error', message: '保存扫描调度失败' }
+  ];
+
+  const profileResults: Array<
+    | { type: 'success'; update: (detail: StrategyDetailSummary | null) => StrategyDetailSummary }
+    | { type: 'error'; message: string }
+  > = [
+    {
+      type: 'success',
+      update: (detail) => ({
+        ...ensureDetail(detail),
+        scannerProfile: {
+          instrument: 'FUT',
+          location_code: 'GLOBEX',
+          scan_code: 'HOT_BY_VOLUME',
+          number_of_rows: 25,
+          filters: { 'market-cap': 'over-1B', sector: 'technology' }
+        }
+      })
+    },
+    { type: 'error', message: '保存订阅配置失败' }
+  ];
+
+  const childResults: Array<
+    | { type: 'success'; update: (detail: StrategyDetailSummary | null) => StrategyDetailSummary }
+    | { type: 'error'; message: string }
+  > = [
+    {
+      type: 'success',
+      update: (detail) => ({
+        ...ensureDetail(detail),
+        childStrategyType: 'momentum-child',
+        childParameters: { threshold: '0.75', timeframe: '1d' },
+        maxChildren: 5,
+        selectionLimit: 10
+      })
+    },
+    { type: 'error', message: '保存子策略模板失败' }
+  ];
 
   function dispatchThunkLifecycle<Payload>(params: {
     pendingType: string;
     fulfilledType: string;
-    meta: { arg: { strategyId: string; symbols?: string[] } },
-    payload: Payload
+    rejectedType: string;
+    meta: { arg: { strategyId: string; symbols?: string[] } };
+    payload?: Payload;
+    error?: { message: string };
   }) {
     originalDispatch({ type: params.pendingType, meta: params.meta });
+    if (params.error) {
+      const rejectedAction = {
+        type: params.rejectedType,
+        error: { message: params.error.message },
+        meta: params.meta
+      };
+      const promise = new Promise<typeof rejectedAction>((resolve, reject) => {
+        Promise.resolve().then(() => {
+          originalDispatch(rejectedAction);
+          const rejection = Object.assign(new Error(params.error?.message ?? 'Rejected'), {
+            action: rejectedAction
+          });
+          reject(rejection);
+        });
+      }) as Promise<typeof rejectedAction> & { unwrap: () => Promise<never> };
+      promise.unwrap = () =>
+        Promise.reject(
+          Object.assign(new Error(params.error?.message ?? 'Rejected'), {
+            action: rejectedAction
+          })
+        );
+      return promise;
+    }
+    if (params.payload === undefined) {
+      throw new Error('Missing payload for fulfilled lifecycle');
+    }
     const fulfilledAction = {
       type: params.fulfilledType,
       payload: params.payload,
@@ -160,10 +265,7 @@ const dependenciesFactory = () => {
         resolve(fulfilledAction);
       });
     }) as Promise<typeof fulfilledAction> & { unwrap: () => Promise<Payload> };
-    promise.unwrap = () =>
-      new Promise<Payload>((resolve) => {
-        Promise.resolve().then(() => resolve(params.payload));
-      });
+    promise.unwrap = () => Promise.resolve(params.payload as Payload);
     return promise;
   }
 
@@ -186,6 +288,7 @@ const dependenciesFactory = () => {
         return dispatchThunkLifecycle({
           pendingType: loadScannerChildren.pending.type,
           fulfilledType: loadScannerChildren.fulfilled.type,
+          rejectedType: loadScannerChildren.rejected.type,
           meta,
           payload
         });
@@ -201,6 +304,7 @@ const dependenciesFactory = () => {
         return dispatchThunkLifecycle({
           pendingType: loadScannerSelections.pending.type,
           fulfilledType: loadScannerSelections.fulfilled.type,
+          rejectedType: loadScannerSelections.rejected.type,
           meta,
           payload
         });
@@ -233,6 +337,7 @@ const dependenciesFactory = () => {
         return dispatchThunkLifecycle({
           pendingType: submitScannerOverrides.pending.type,
           fulfilledType: submitScannerOverrides.fulfilled.type,
+          rejectedType: submitScannerOverrides.rejected.type,
           meta,
           payload
         });
@@ -551,38 +656,164 @@ const dependenciesFactory = () => {
     period: 'day',
     updated_at: '2024-05-01T00:00:00Z'
   };
+  let latestConfig = JSON.parse(JSON.stringify(detailResponse.config));
+
+  const jsonResponse = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload ?? {}), {
+      status,
+      headers: { 'Content-Type': 'application/json' }
+    });
+
+  const parseJsonBody = (body: BodyInit | null | undefined): Record<string, unknown> => {
+    if (!body) {
+      return {};
+    }
+    if (typeof body === 'string') {
+      try {
+        const parsed = JSON.parse(body);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  };
+
+  const parseOptionalNumber = (value: unknown): number | null => {
+    if (value === null || value === undefined) {
+      return null;
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  };
+
+  const parseWeekdayList = (value: unknown): number[] | null => {
+    if (!Array.isArray(value)) {
+      return null;
+    }
+    const result: number[] = [];
+    for (const entry of value) {
+      const numeric = parseOptionalNumber(entry);
+      if (numeric === null) {
+        continue;
+      }
+      const normalized = Math.trunc(numeric);
+      if (normalized >= 0 && normalized <= 6 && !result.includes(normalized)) {
+        result.push(normalized);
+      }
+    }
+    result.sort((a, b) => a - b);
+    return result;
+  };
+
+  const toSchedulePayloadFromDetail = (
+    detail: StrategyDetailSummary
+  ): ScannerScheduleUpdatePayload => {
+    const record = (detail.scannerSchedule ?? {}) as Record<string, unknown>;
+    const payload: ScannerScheduleUpdatePayload = {
+      frequency:
+        typeof record.frequency === 'string' ? record.frequency : String(record.frequency ?? '')
+    };
+    const timeValue = record.time_of_day;
+    payload.timeOfDay =
+      timeValue === undefined ? null : timeValue == null ? null : String(timeValue);
+    const timezoneValue = record.timezone;
+    payload.timezone =
+      timezoneValue === undefined ? null : timezoneValue == null ? null : String(timezoneValue);
+    const offsetValue = record.offset_seconds;
+    payload.offsetSeconds =
+      offsetValue === undefined ? null : parseOptionalNumber(offsetValue) ?? null;
+    const weekdaysValue = record.weekdays;
+    if (Array.isArray(weekdaysValue)) {
+      payload.weekdays = parseWeekdayList(weekdaysValue) ?? null;
+    } else {
+      payload.weekdays = weekdaysValue === null ? null : null;
+    }
+    const dayValue = record.day_of_month;
+    if (dayValue !== undefined) {
+      const parsed = parseOptionalNumber(dayValue);
+      payload.dayOfMonth = parsed === null ? null : Math.trunc(parsed);
+    } else {
+      payload.dayOfMonth = null;
+    }
+    return payload;
+  };
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-    void init;
     const requestUrl = typeof input === 'string' || input instanceof URL ? input : input.url;
     const target = new URL(requestUrl);
     if (target.pathname === `/strategy/${strategyId}/performance`) {
       const sections = target.searchParams.get('sections');
       if (sections === 'orders') {
-        return new Response(JSON.stringify(ordersResponse), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        });
+        return jsonResponse(ordersResponse);
       }
-      return new Response(JSON.stringify(summaryResponse), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return jsonResponse(summaryResponse);
     }
     if (target.pathname === `/strategy/${strategyId}/metrics`) {
-      return new Response(JSON.stringify(metricsResponse), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return jsonResponse(metricsResponse);
     }
     if (target.pathname === `/strategy/${strategyId}`) {
-      return new Response(JSON.stringify(detailResponse), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
+      return jsonResponse({
+        config: latestConfig,
+        runtime: detailResponse.runtime,
+        risk: detailResponse.risk
       });
     }
-    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'PUT' && target.pathname === `/strategy/${strategyId}/scanner/schedule`) {
+      const attempt = scannerScheduleSaveCount;
+      scannerScheduleSaveCount += 1;
+      const outcome = scheduleResults[Math.min(attempt, scheduleResults.length - 1)];
+      if (outcome.type === 'error') {
+        return jsonResponse({ detail: outcome.message }, 422);
+      }
+      const nextDetail = outcome.update(getCurrentDetail());
+      schedulePayloads.push(toSchedulePayloadFromDetail(nextDetail));
+      const summaryPayload = JSON.parse(JSON.stringify(latestConfig));
+      summaryPayload.scanner_schedule = nextDetail.scannerSchedule ?? null;
+      latestConfig = JSON.parse(JSON.stringify(summaryPayload));
+      return jsonResponse({ summary: summaryPayload });
+    }
+    if (method === 'PUT' && target.pathname === `/strategy/${strategyId}/scanner/profile`) {
+      scannerProfileSaveCount += 1;
+      const outcome = profileResults[Math.min(scannerProfileSaveCount - 1, profileResults.length - 1)];
+      if (outcome.type === 'error') {
+        return jsonResponse({ detail: outcome.message }, 422);
+      }
+      const nextDetail = outcome.update(getCurrentDetail());
+      const summaryPayload = JSON.parse(JSON.stringify(latestConfig));
+      summaryPayload.scanner_profile = nextDetail.scannerProfile ?? parseJsonBody(init?.body ?? null);
+      latestConfig = JSON.parse(JSON.stringify(summaryPayload));
+      return jsonResponse({ summary: summaryPayload });
+    }
+    if (method === 'PUT' && target.pathname === `/strategy/${strategyId}/scanner/child-config`) {
+      scannerChildSaveCount += 1;
+      const outcome = childResults[Math.min(scannerChildSaveCount - 1, childResults.length - 1)];
+      if (outcome.type === 'error') {
+        return jsonResponse({ detail: outcome.message }, 422);
+      }
+      const nextDetail = outcome.update(getCurrentDetail());
+      const summaryPayload = JSON.parse(JSON.stringify(latestConfig));
+      const childBody = parseJsonBody(init?.body ?? null);
+      summaryPayload.child_strategy_type = nextDetail.childStrategyType ?? childBody.child_strategy_type ?? null;
+      summaryPayload.child_parameters = nextDetail.childParameters ?? childBody.child_parameters ?? null;
+      summaryPayload.max_children = nextDetail.maxChildren ?? childBody.max_children ?? null;
+      summaryPayload.selection_limit = nextDetail.selectionLimit ?? childBody.selection_limit ?? null;
+      latestConfig = JSON.parse(JSON.stringify(summaryPayload));
+      return jsonResponse({ summary: summaryPayload });
+    }
+    return jsonResponse({});
   };
 
   let rendered = false;
@@ -619,6 +850,359 @@ const dependenciesFactory = () => {
     });
     panel.getByText('执行频率');
     panel.getByText('最新扫描');
+
+    const scheduleCard = panel.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'Scanner schedule card should exist');
+    const scheduleSection = scheduleCard as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(scheduleSection).getByRole('button', { name: '编辑' }));
+    });
+    await act(async () => {
+      fireEvent.change(within(scheduleSection).getByLabelText('执行频率'), {
+        target: { value: 'weekly' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(scheduleSection).getByLabelText('触发时间'), {
+        target: { value: '08:45' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(scheduleSection).getByLabelText('时区'), {
+        target: { value: 'America/Chicago' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(scheduleSection).getByLabelText('偏移（秒）'), {
+        target: { value: '30' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(scheduleSection).getByLabelText('月度日'), {
+        target: { value: '12' }
+      });
+    });
+    const weekdayLabels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    const desiredWeekdays = new Set(['周一', '周五']);
+    for (const label of weekdayLabels) {
+      const checkbox = within(scheduleSection).getByLabelText(label) as HTMLInputElement;
+      const shouldCheck = desiredWeekdays.has(label);
+      if (checkbox.checked !== shouldCheck) {
+        await act(async () => {
+          fireEvent.click(checkbox);
+        });
+      }
+    }
+    await act(async () => {
+      fireEvent.click(within(scheduleSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('保存成功');
+    });
+    await waitFor(() => {
+      const scheduleStateCheck = store.getState() as RootState;
+      const scheduleDetailCheck = scheduleStateCheck.strategies.details[strategyId]?.scannerSchedule as
+        | Record<string, unknown>
+        | undefined;
+      const scheduleWeekdaysCheck = Array.isArray(scheduleDetailCheck?.weekdays)
+        ? (scheduleDetailCheck?.weekdays as number[])
+        : [];
+      assert(
+        scheduleStateCheck.strategies.scannerScheduleStatus[strategyId] === 'succeeded',
+        'Saving schedule should mark status as succeeded'
+      );
+      assert(
+        scheduleDetailCheck?.frequency === 'weekly',
+        'Schedule detail should record updated frequency'
+      );
+      assert(
+        scheduleDetailCheck?.time_of_day === '08:45',
+        'Schedule detail should record updated time'
+      );
+      assert(
+        scheduleDetailCheck?.timezone === 'America/Chicago',
+        'Schedule detail should record updated timezone'
+      );
+      assert(
+        scheduleDetailCheck?.offset_seconds === 30,
+        'Schedule detail should record updated offset'
+      );
+      assert(
+        scheduleWeekdaysCheck.length === 2 &&
+          scheduleWeekdaysCheck.includes(0) &&
+          scheduleWeekdaysCheck.includes(4),
+        'Schedule detail should record updated weekdays'
+      );
+    });
+    let scheduleState = store.getState() as RootState;
+    const scheduleDetailRecord = scheduleState.strategies.details[strategyId]?.scannerSchedule as
+      | Record<string, unknown>
+      | undefined;
+    const scheduleWeekdays = Array.isArray(scheduleDetailRecord?.weekdays)
+      ? (scheduleDetailRecord?.weekdays as number[])
+      : [];
+    await waitFor(() => {
+      within(scheduleSection).getByText('WEEKLY');
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('08:45');
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('America/Chicago');
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('30');
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('周一、周五');
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('每月 12 日');
+    });
+    assert(
+      scheduleDetailRecord?.frequency === 'weekly',
+      'Schedule detail should record updated frequency'
+    );
+    assert(
+      scheduleDetailRecord?.time_of_day === '08:45',
+      'Schedule detail should record updated time'
+    );
+    assert(
+      scheduleDetailRecord?.timezone === 'America/Chicago',
+      'Schedule detail should record updated timezone'
+    );
+    assert(
+      scheduleDetailRecord?.offset_seconds === 30,
+      'Schedule detail should record updated offset'
+    );
+    assert(
+      scheduleWeekdays.length === 2 && scheduleWeekdays.includes(0) && scheduleWeekdays.includes(4),
+      'Schedule detail should record updated weekdays'
+    );
+    await act(async () => {
+      fireEvent.click(within(scheduleSection).getByRole('button', { name: '编辑' }));
+    });
+    await act(async () => {
+      fireEvent.change(within(scheduleSection).getByLabelText('偏移（秒）'), {
+        target: { value: '45' }
+      });
+    });
+    await act(async () => {
+      fireEvent.click(within(scheduleSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      within(scheduleSection).getByText('保存扫描调度失败');
+    });
+    scheduleState = store.getState() as RootState;
+    assert(
+      scheduleState.strategies.scannerScheduleStatus[strategyId] === 'failed',
+      'Schedule failure should mark status as failed'
+    );
+    assert(
+      scheduleState.strategies.scannerScheduleError[strategyId] === '保存扫描调度失败',
+      'Schedule failure should record error message'
+    );
+    await act(async () => {
+      fireEvent.click(within(scheduleSection).getByRole('button', { name: '取消' }));
+    });
+
+    const profileCard = panel.getByText('IB 订阅参数').closest('section');
+    assert(profileCard, 'Scanner profile card should exist');
+    const profileSection = profileCard as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(profileSection).getByRole('button', { name: '编辑' }));
+    });
+    await act(async () => {
+      fireEvent.change(within(profileSection).getByLabelText('Instrument'), {
+        target: { value: 'FUT' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(profileSection).getByLabelText('Location'), {
+        target: { value: 'GLOBEX' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(profileSection).getByLabelText('Scan Code'), {
+        target: { value: 'HOT_BY_VOLUME' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(profileSection).getByLabelText('Number of Rows'), {
+        target: { value: '25' }
+      });
+    });
+    const filterKeyInputs = within(profileSection).getAllByPlaceholderText('键');
+    const filterValueInputs = within(profileSection).getAllByPlaceholderText('值');
+    assert(filterKeyInputs.length >= 1 && filterValueInputs.length >= 1, 'Profile filter rows should exist');
+    await act(async () => {
+      fireEvent.change(filterKeyInputs[0]!, { target: { value: 'market-cap' } });
+    });
+    await act(async () => {
+      fireEvent.change(filterValueInputs[0]!, { target: { value: 'over-1B' } });
+    });
+    const removeButtons = within(profileSection).queryAllByRole('button', { name: '删除' });
+    if (removeButtons.length >= 2) {
+      await act(async () => {
+        fireEvent.click(removeButtons[1]!);
+      });
+    }
+    await act(async () => {
+      fireEvent.click(within(profileSection).getByRole('button', { name: '添加过滤条件' }));
+    });
+    const newKeyInputs = within(profileSection).getAllByPlaceholderText('键');
+    const newValueInputs = within(profileSection).getAllByPlaceholderText('值');
+    await act(async () => {
+      fireEvent.change(newKeyInputs[newKeyInputs.length - 1]!, { target: { value: 'sector' } });
+    });
+    await act(async () => {
+      fireEvent.change(newValueInputs[newValueInputs.length - 1]!, { target: { value: 'technology' } });
+    });
+    await act(async () => {
+      fireEvent.click(within(profileSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      within(profileSection).getByText('保存成功');
+    });
+    within(profileSection).getByText('FUT');
+    within(profileSection).getByText('GLOBEX');
+    within(profileSection).getByText('HOT_BY_VOLUME');
+    within(profileSection).getByText('25');
+    within(profileSection).getByText('market-cap');
+    within(profileSection).getByText('sector');
+    let profileState = store.getState() as RootState;
+    assert(
+      profileState.strategies.scannerProfileStatus[strategyId] === 'succeeded',
+      'Profile save should mark status as succeeded'
+    );
+    const profileDetail = profileState.strategies.details[strategyId]?.scannerProfile as
+      | Record<string, unknown>
+      | undefined;
+    assert(profileDetail?.instrument === 'FUT', 'Profile detail should record updated instrument');
+    assert(profileDetail?.location_code === 'GLOBEX', 'Profile detail should record updated location');
+    const profileFiltersRecord = profileDetail?.filters as Record<string, unknown> | undefined;
+    const marketCapFilter = profileFiltersRecord?.['market-cap'] as string | undefined;
+    const sectorFilter = profileFiltersRecord?.sector as string | undefined;
+    assert(marketCapFilter === 'over-1B', 'Profile filters should include new key');
+    assert(sectorFilter === 'technology', 'Profile filters should include new sector key');
+    await act(async () => {
+      fireEvent.click(within(profileSection).getByRole('button', { name: '编辑' }));
+    });
+    await act(async () => {
+      fireEvent.click(within(profileSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      within(profileSection).getByText('保存订阅配置失败');
+    });
+    profileState = store.getState() as RootState;
+    assert(
+      profileState.strategies.scannerProfileStatus[strategyId] === 'failed',
+      'Profile failure should mark status as failed'
+    );
+    assert(
+      profileState.strategies.scannerProfileError[strategyId] === '保存订阅配置失败',
+      'Profile failure should record error message'
+    );
+    await act(async () => {
+      fireEvent.click(within(profileSection).getByRole('button', { name: '取消' }));
+    });
+
+    const childCard = panel.getByText('子策略模板').closest('section');
+    assert(childCard, 'Child config card should exist');
+    const childSection = childCard as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(childSection).getByRole('button', { name: '编辑' }));
+    });
+    await act(async () => {
+      fireEvent.change(within(childSection).getByLabelText('模板标识'), {
+        target: { value: 'momentum-child' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(childSection).getByLabelText('最大子策略数'), {
+        target: { value: '5' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(within(childSection).getByLabelText('选择阈值'), {
+        target: { value: '10' }
+      });
+    });
+    const parameterKeyInputs = within(childSection).getAllByPlaceholderText('参数名');
+    const parameterValueInputs = within(childSection).getAllByPlaceholderText('参数值');
+    assert(parameterKeyInputs.length >= 1 && parameterValueInputs.length >= 1, 'Child parameter rows should exist');
+    await act(async () => {
+      fireEvent.change(parameterValueInputs[0]!, { target: { value: '0.75' } });
+    });
+    const parameterRemoveButtons = within(childSection).queryAllByRole('button', { name: '删除' });
+    if (parameterRemoveButtons.length >= 2) {
+      await act(async () => {
+        fireEvent.click(parameterRemoveButtons[1]!);
+      });
+    }
+    await act(async () => {
+      fireEvent.click(within(childSection).getByRole('button', { name: '添加参数' }));
+    });
+    const newParameterKeyInputs = within(childSection).getAllByPlaceholderText('参数名');
+    const newParameterValueInputs = within(childSection).getAllByPlaceholderText('参数值');
+    await act(async () => {
+      fireEvent.change(newParameterKeyInputs[newParameterKeyInputs.length - 1]!, {
+        target: { value: 'timeframe' }
+      });
+    });
+    await act(async () => {
+      fireEvent.change(newParameterValueInputs[newParameterValueInputs.length - 1]!, {
+        target: { value: '1d' }
+      });
+    });
+    await act(async () => {
+      fireEvent.click(within(childSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      within(childSection).getByText('保存成功');
+    });
+    within(childSection).getByText('momentum-child');
+    within(childSection).getByText('5');
+    within(childSection).getByText('10');
+    within(childSection).getByText('threshold');
+    within(childSection).getByText('0.75');
+    within(childSection).getByText('timeframe');
+    within(childSection).getByText('1d');
+    let childState = store.getState() as RootState;
+    assert(
+      childState.strategies.scannerChildStatus[strategyId] === 'succeeded',
+      'Child config save should mark status as succeeded'
+    );
+    const childDetail = childState.strategies.details[strategyId];
+    assert(childDetail?.childStrategyType === 'momentum-child', 'Child detail should record strategy type');
+    assert(childDetail?.maxChildren === 5, 'Child detail should record max children');
+    assert(childDetail?.selectionLimit === 10, 'Child detail should record selection limit');
+    const childParameters = childDetail?.childParameters as Record<string, unknown> | undefined;
+    const thresholdParam = childParameters?.threshold as string | undefined;
+    const timeframeParam = childParameters?.timeframe as string | undefined;
+    assert(thresholdParam === '0.75', 'Child detail should record updated threshold parameter');
+    assert(timeframeParam === '1d', 'Child detail should record new timeframe parameter');
+    await act(async () => {
+      fireEvent.click(within(childSection).getByRole('button', { name: '编辑' }));
+    });
+    await act(async () => {
+      fireEvent.click(within(childSection).getByRole('button', { name: '保存' }));
+    });
+    await waitFor(() => {
+      within(childSection).getByText('保存子策略模板失败');
+    });
+    childState = store.getState() as RootState;
+    assert(
+      childState.strategies.scannerChildStatus[strategyId] === 'failed',
+      'Child config failure should mark status as failed'
+    );
+    assert(
+      childState.strategies.scannerChildError[strategyId] === '保存子策略模板失败',
+      'Child config failure should record error message'
+    );
+    await act(async () => {
+      fireEvent.click(within(childSection).getByRole('button', { name: '取消' }));
+    });
     panel.getByText('AAPL');
     const disabledHint = panel.getByText('启动策略后可手动触发扫描。');
     assert(Boolean(disabledHint), 'Scanner summary should show disabled hint when strategy is stopped');
@@ -747,6 +1331,31 @@ const dependenciesFactory = () => {
     assert(
       scannerOverrideSubmitCount === 1,
       'Submit overrides thunk should be dispatched exactly once'
+    );
+    const savedSchedulePayload = schedulePayloads[0] as
+      | ScannerScheduleUpdatePayload
+      | undefined;
+    assert(
+      savedSchedulePayload?.frequency === 'weekly' &&
+        savedSchedulePayload?.timeOfDay === '08:45' &&
+        savedSchedulePayload?.timezone === 'America/Chicago' &&
+        savedSchedulePayload?.offsetSeconds === 30 &&
+        Array.isArray(savedSchedulePayload?.weekdays) &&
+        (savedSchedulePayload.weekdays as unknown[]).includes(0) &&
+        (savedSchedulePayload.weekdays as unknown[]).includes(4),
+      'Schedule save payload should include updated cadence fields'
+    );
+    assert(
+      scannerScheduleSaveCount === 2,
+      'Schedule save thunk should be dispatched for success and failure flows'
+    );
+    assert(
+      scannerProfileSaveCount === 2,
+      'Profile save thunk should be dispatched for success and failure flows'
+    );
+    assert(
+      scannerChildSaveCount === 2,
+      'Child config save thunk should be dispatched for success and failure flows'
     );
     console.log('Strategy detail panel scanner integration test passed');
 
