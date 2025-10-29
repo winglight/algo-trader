@@ -1,19 +1,17 @@
-import React from 'react';
-import { JSDOM } from 'jsdom';
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { JSDOM } from 'jsdom';
 import ScannerSummarySection from './ScannerSummarySection';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
   ScannerScheduleUpdatePayload
 } from '@services/strategyApi';
-import type {
-  ScannerRuntimeState,
-  StrategyDetailSummary,
-  StrategyItem,
-  StrategyTemplateItem
-} from '@features/dashboard/types';
+import type { ScannerRuntimeState, StrategyDetailSummary, StrategyItem } from '@features/dashboard/types';
+import strategiesReducer from '@store/slices/strategiesSlice';
+import authReducer from '@store/slices/authSlice';
 
 type Assertion = (condition: unknown, message: string) => asserts condition;
 
@@ -88,47 +86,32 @@ const baseRuntime: ScannerRuntimeState = {
   schedule_timezone: 'America/New_York'
 };
 
-const baseTemplates: StrategyTemplateItem[] = [
-  {
-    id: 'swing-child',
-    name: 'Swing Child',
-    description: 'Swing child template',
-    parameters: [
-      { name: 'threshold', label: 'Threshold', type: 'number', value: 0.5, defaultValue: 0.5 },
-      { name: 'leverage', label: 'Leverage', type: 'number', value: 2, defaultValue: 2 }
-    ]
+const baseStrategiesState = strategiesReducer(undefined, { type: '@@INIT' } as never);
+const metadataReadyState = {
+  scannerMetadata: {
+    instruments: ['FUT', 'STK'],
+    locations: ['GLOBEX', 'NASDAQ'],
+    scanCodes: ['HOT_BY_VOLUME', 'TOP_PERC_GAIN']
   },
-  {
-    id: 'momentum-child',
-    name: 'Momentum Child',
-    description: 'Momentum child template',
-    parameters: [
-      { name: 'window', label: 'Window', type: 'number', value: 5, defaultValue: 5 }
-    ]
-  },
-  {
-    id: 'scanner_internal',
-    name: 'Scanner Internal',
-    description: 'Internal template',
-    parameters: [
-      { name: 'internalFlag', label: 'Internal Flag', type: 'string', value: 'yes', defaultValue: 'yes' }
-    ]
-  },
-  {
-    id: 'custom_child',
-    name: '自定义 Child',
-    description: '自定义 模板',
-    parameters: [
-      { name: 'customParam', label: 'Custom', type: 'string', value: '1', defaultValue: '1' }
-    ]
-  }
-];
+  scannerMetadataStatus: 'succeeded' as const,
+  scannerMetadataError: undefined
+};
+
+const renderWithStore = (ui: React.ReactElement) => {
+  const store = configureStore({
+    reducer: { strategies: strategiesReducer, auth: authReducer },
+    preloadedState: {
+      strategies: { ...baseStrategiesState, ...metadataReadyState }
+    }
+  });
+  return render(<Provider store={store}>{ui}</Provider>);
+};
 
  (async () => {
   const runCalls: number[] = [];
   const toggleCalls: boolean[] = [];
 
-  const { container } = render(
+  const { container } = renderWithStore(
     <ScannerSummarySection
       strategy={baseStrategy}
       summary={baseSummary}
@@ -156,11 +139,19 @@ const baseTemplates: StrategyTemplateItem[] = [
   try {
     const view = within(container);
     assert(view.getByText('Scanner 调度'), 'should render schedule card header');
-    assert(view.getByText('DAILY'), 'should render schedule frequency');
+    assert(view.getByText('每天'), 'should render schedule frequency label');
     assert(view.getByText('09:30'), 'should render schedule time of day');
     assert(view.getByText('America/New_York'), 'should render schedule timezone');
-    assert(view.getByText('周二、周四、周六'), 'should render weekdays');
-    assert(view.getByText('每月 15 日'), 'should render day-of-month copy');
+    const scheduleCard = view.getByText('Scanner 调度').closest('section');
+    assert(scheduleCard, 'schedule card should exist');
+    const weekdayRow = within(scheduleCard as HTMLElement)
+      .getByText('工作日')
+      .parentElement?.querySelector('dd');
+    assert(weekdayRow?.textContent?.trim() === '—', 'should render weekday placeholder');
+    const dayRow = within(scheduleCard as HTMLElement)
+      .getByText('月度日')
+      .parentElement?.querySelector('dd');
+    assert(dayRow?.textContent?.trim() === '—', 'should render day-of-month placeholder');
 
     assert(view.getByText('IB 订阅参数'), 'should render profile card header');
     assert(view.getByText('STK'), 'should render instrument value');
@@ -201,7 +192,7 @@ await (async () => {
     name: 'Scheduler'
   };
 
-  const { container } = render(
+  const { container } = renderWithStore(
     <ScannerSummarySection
       strategy={baseStrategy}
       summary={minimalSummary}
@@ -231,21 +222,13 @@ await (async () => {
 
     fireEvent.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => {
-      within(scheduleCard!).getByPlaceholderText('例如：daily');
+      within(scheduleCard!).getByRole('combobox', { name: '执行频率' });
     });
 
-    fireEvent.change(within(scheduleCard!).getByPlaceholderText('例如：daily'), { target: { value: 'weekly' } });
+    const selectElements = within(scheduleCard!).getAllByRole('combobox');
+    await user.selectOptions(selectElements[0]!, 'weekly');
     fireEvent.change(within(scheduleCard!).getByLabelText('触发时间'), { target: { value: '08:45' } });
-    fireEvent.change(within(scheduleCard!).getByPlaceholderText('例如：America/New_York'), {
-      target: { value: 'America/Chicago' }
-    });
-    fireEvent.change(within(scheduleCard!).getByLabelText('偏移（秒）'), { target: { value: '30' } });
-    fireEvent.change(within(scheduleCard!).getByLabelText('月度日'), { target: { value: '12' } });
-
-    const weekdayCheckboxes = within(scheduleCard!).getAllByRole('checkbox');
-    await user.click(weekdayCheckboxes[0]!);
-    await user.click(weekdayCheckboxes[4]!);
-
+    await user.selectOptions(selectElements[1]!, 'Etc/GMT+6');
     await user.click(within(scheduleCard!).getByRole('button', { name: '保存' }));
 
     const savedSchedule = await scheduleSaved;
@@ -255,10 +238,10 @@ await (async () => {
         JSON.stringify({
           frequency: 'weekly',
           timeOfDay: '08:45',
-          timezone: 'America/Chicago',
-          offsetSeconds: 30,
-          weekdays: [0, 4],
-          dayOfMonth: 12
+          timezone: 'Etc/GMT+6',
+          offsetSeconds: null,
+          weekdays: null,
+          dayOfMonth: null
         }),
       'schedule payload should match expected values'
     );
@@ -275,7 +258,7 @@ await (async () => {
     resolveProfile = resolve;
   });
 
-  const { container } = render(
+  const { container } = renderWithStore(
     <ScannerSummarySection
       strategy={baseStrategy}
       summary={baseSummary}
@@ -309,15 +292,33 @@ await (async () => {
     });
     const editingProfileCard = profileCard as HTMLElement;
 
-    const instrumentInput = within(editingProfileCard!).getByRole('textbox', { name: 'Instrument' });
-    await user.clear(instrumentInput);
-    await user.type(instrumentInput, 'FUT');
-    const locationInput = within(editingProfileCard!).getByRole('textbox', { name: 'Location' });
-    await user.clear(locationInput);
-    await user.type(locationInput, 'GLOBEX');
-    const scanCodeInput = within(editingProfileCard!).getByRole('textbox', { name: 'Scan Code' });
-    await user.clear(scanCodeInput);
-    await user.type(scanCodeInput, 'HOT_BY_VOLUME');
+    const instrumentSelect = within(editingProfileCard!).getByRole('combobox', { name: 'Instrument' });
+    const instrumentOptions = within(instrumentSelect)
+      .getAllByRole('option')
+      .map((option) => option.textContent ?? '');
+    assert(
+      instrumentOptions.includes('FUT') && instrumentOptions.includes('STK'),
+      'instrument dropdown should include metadata options'
+    );
+    await user.selectOptions(instrumentSelect, 'FUT');
+    const locationSelect = within(editingProfileCard!).getByRole('combobox', { name: 'Location' });
+    const locationOptions = within(locationSelect)
+      .getAllByRole('option')
+      .map((option) => option.textContent ?? '');
+    assert(
+      locationOptions.includes('GLOBEX') && locationOptions.includes('NASDAQ'),
+      'location dropdown should include metadata options'
+    );
+    await user.selectOptions(locationSelect, 'GLOBEX');
+    const scanCodeSelect = within(editingProfileCard!).getByRole('combobox', { name: 'Scan Code' });
+    const scanCodeOptions = within(scanCodeSelect)
+      .getAllByRole('option')
+      .map((option) => option.textContent ?? '');
+    assert(
+      scanCodeOptions.includes('HOT_BY_VOLUME') && scanCodeOptions.includes('TOP_PERC_GAIN'),
+      'scan code dropdown should include metadata options'
+    );
+    await user.selectOptions(scanCodeSelect, 'HOT_BY_VOLUME');
     const rowsInput = within(editingProfileCard!).getByRole('spinbutton', { name: 'Number of Rows' });
     await user.clear(rowsInput);
     await user.type(rowsInput, '25');
@@ -695,7 +696,7 @@ await (async () => {
     fireEvent.change(scheduleDay, { target: { value: '12' } });
     await user.click(within(scheduleCard!).getByRole('button', { name: '取消' }));
     await waitFor(() => within(scheduleCard!).getByRole('button', { name: '编辑' }));
-    view.getByText('DAILY');
+    view.getByText('每天');
     view.getByText('09:30');
     view.getByText('America/New_York');
     await user.click(within(scheduleCard!).getByRole('button', { name: '编辑' }));
