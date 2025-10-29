@@ -50,6 +50,10 @@ class StrategyConfigModel(BaseModel):
         None,
         description="Scheduling metadata for scanner strategies",
     )
+    scanner_filter_definitions: dict[str, Any] | None = Field(
+        None,
+        description="Metadata describing configurable scanner filters",
+    )
     child_strategy_type: str | None = Field(
         None,
         description="Template identifier used when spawning child strategies",
@@ -163,6 +167,8 @@ class StrategyRegistry:
 
         if config.file_path:
             setattr(strategy, "file_path", config.file_path)
+        if config.scanner_filter_definitions:
+            strategy.set_scanner_filter_definitions(config.scanner_filter_definitions)
         if config.parameters:
             parameters = dict(config.parameters)
             definitions = strategy.get_parameter_definitions()
