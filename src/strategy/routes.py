@@ -32,7 +32,11 @@ from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistra
 from .resources import StrategyServiceResources
 from .scanner.controller import ChildStrategyController
 from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
-from .scanner.models import ScannerSelection, ScannerSubscriptionSpec
+from .scanner.models import (
+    ScannerScheduleConfig,
+    ScannerSelection,
+    ScannerSubscriptionSpec,
+)
 from .types import normalize_strategy_identifier
 from ..risk.strategy_manager import StrategyRiskConfig
 from ..server.market_data import (
@@ -542,6 +546,61 @@ class ScannerProfileUpdatePayload(BaseModel):
     filters: dict[str, Any] | None = Field(
         default=None,
         description="Optional filter overrides applied to the scanner request",
+    )
+
+
+class ScannerScheduleUpdatePayload(BaseModel):
+    """Payload accepted when updating the scanner execution schedule."""
+
+    model_config = ConfigDict(extra="allow")
+
+    frequency: str | None = Field(
+        default=None, description="Schedule frequency (daily, weekly, monthly)",
+    )
+    time_of_day: str | None = Field(
+        default=None, description="Time of day when the scanner should run",
+    )
+    timezone: str | None = Field(
+        default=None, description="Timezone identifier associated with the schedule",
+    )
+    weekdays: list[int | str] | None = Field(
+        default=None,
+        description="Weekday values applied when the schedule runs weekly",
+    )
+    day_of_month: int | None = Field(
+        default=None, description="Day of month used for monthly schedules",
+    )
+    offset_seconds: int | None = Field(
+        default=None,
+        description="Offset in seconds applied to the scheduled trigger",
+    )
+
+    def to_updates(self) -> dict[str, Any]:
+        payload = self.model_dump(exclude_unset=True)
+        extra = getattr(self, "model_extra", None) or {}
+        if extra:
+            payload.update(extra)
+        return payload
+
+
+class ScannerTemplateUpdatePayload(BaseModel):
+    """Payload accepted when mutating scanner child template configuration."""
+
+    child_strategy_type: str | None = Field(
+        default=None,
+        description="Template identifier applied when spawning child strategies",
+    )
+    child_parameters: dict[str, Any] | None = Field(
+        default=None,
+        description="Partial parameter overrides applied to child strategies",
+    )
+    max_children: int | None = Field(
+        default=None,
+        description="Maximum number of concurrently running child strategies",
+    )
+    selection_limit: int | None = Field(
+        default=None,
+        description="Limit on the number of selections activated per scan",
     )
 def _isoformat(value: datetime | None) -> str | None:
     if value is None:
@@ -2048,6 +2107,262 @@ async def get_scanner_summary(
         refreshed_at=refreshed_at,
         scanner=scanner_state,
     )
+
+
+@router.patch(
+    "/{strategy_id:int}/scanner/schedule",
+    summary="Update scanner execution schedule",
+)
+async def update_scanner_schedule(
+    strategy_id: int, request: Request, payload: ScannerScheduleUpdatePayload
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    registry = _resolve_registry(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    try:
+        strategy = manager.get(record.name)
+    except StrategyRegistrationError:
+        strategy = None
+
+    base_schedule: dict[str, Any] = {}
+    if record.scanner_schedule:
+        base_schedule.update(record.scanner_schedule)
+    elif strategy is not None:
+        snapshot = _snapshot_scanner_schedule(strategy)
+        if snapshot:
+            base_schedule.update(snapshot)
+
+    updates = payload.to_updates()
+    normalised: dict[str, Any] = {}
+    for key, value in updates.items():
+        if value is None:
+            normalised[key] = None
+            continue
+        if key == "weekdays":
+            if not isinstance(value, (list, tuple)):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="weekdays must be provided as a list",
+                )
+            normalised[key] = list(value)
+            continue
+        if key in {"day_of_month", "offset_seconds"}:
+            try:
+                coerced = int(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{key} must be an integer value",
+                ) from exc
+            normalised[key] = coerced
+            continue
+        if key in {"frequency", "time_of_day", "timezone"}:
+            normalised[key] = str(value)
+            continue
+        normalised[key] = value
+
+    merged = dict(base_schedule)
+    for key, value in normalised.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+
+    schedule_payload: dict[str, Any] | None = None
+    schedule_model: ScannerScheduleConfig | None = None
+    if merged:
+        try:
+            schedule_model = ScannerScheduleConfig.from_mapping(merged)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        schedule_payload = schedule_model.describe()
+
+    if strategy is not None:
+        try:
+            setattr(strategy, "schedule", schedule_model)
+        except Exception:  # pragma: no cover - defensive bridge
+            LOGGER.debug(
+                "Failed to apply updated scanner schedule to runtime strategy",
+                exc_info=True,
+            )
+        try:
+            setattr(strategy, "scanner_schedule", schedule_payload)
+        except Exception:  # pragma: no cover - defensive bridge
+            LOGGER.debug(
+                "Failed to assign scanner_schedule on runtime strategy",
+                exc_info=True,
+            )
+
+    config = record.to_config()
+    config.scanner_schedule = schedule_payload
+
+    updated_record = record
+    if repository is not None:
+        updated_record = await repository.save(config)
+
+    response: dict[str, Any] = {
+        "message": f"Scanner schedule updated for strategy '{updated_record.name}'",
+        "scanner_schedule": schedule_payload,
+    }
+    if repository is not None:
+        response["config"] = _serialize_strategy_config(
+            updated_record.to_config(), registry
+        )
+    return response
+
+
+@router.patch(
+    "/{strategy_id:int}/scanner/template",
+    summary="Update scanner child template configuration",
+)
+async def update_scanner_template(
+    strategy_id: int, request: Request, payload: ScannerTemplateUpdatePayload
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    registry = _resolve_registry(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    try:
+        strategy = manager.get(record.name)
+    except StrategyRegistrationError:
+        strategy = None
+
+    config = record.to_config()
+
+    if "child_strategy_type" in payload.model_fields_set:
+        strategy_type_value = payload.child_strategy_type
+        if strategy_type_value is None:
+            config.child_strategy_type = None
+        else:
+            text = str(strategy_type_value).strip()
+            config.child_strategy_type = text or None
+        if strategy is not None:
+            try:
+                setattr(strategy, "child_strategy_type", config.child_strategy_type)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to update child_strategy_type on runtime strategy",
+                    exc_info=True,
+                )
+
+    if "child_parameters" in payload.model_fields_set:
+        params_value = payload.child_parameters
+        if params_value is None:
+            config.child_parameters = {}
+        else:
+            if not isinstance(params_value, Mapping):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="child_parameters must be provided as a mapping",
+                )
+            merged_params = dict(config.child_parameters or {})
+            if not merged_params and strategy is not None:
+                runtime_params = getattr(strategy, "child_parameters", None)
+                if isinstance(runtime_params, Mapping):
+                    merged_params.update(dict(runtime_params))
+            merged_params.update(dict(params_value))
+            config.child_parameters = merged_params
+        if strategy is not None:
+            try:
+                setattr(
+                    strategy,
+                    "child_parameters",
+                    dict(config.child_parameters or {}),
+                )
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to update child_parameters on runtime strategy",
+                    exc_info=True,
+                )
+
+    if "max_children" in payload.model_fields_set:
+        max_children_value = payload.max_children
+        if max_children_value is None:
+            config.max_children = None
+        else:
+            try:
+                numeric = int(max_children_value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="max_children must be an integer",
+                ) from exc
+            if numeric < 1:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="max_children must be greater than zero",
+                )
+            config.max_children = numeric
+        if strategy is not None:
+            try:
+                setattr(strategy, "max_children", config.max_children)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to update max_children on runtime strategy",
+                    exc_info=True,
+                )
+
+    if "selection_limit" in payload.model_fields_set:
+        selection_limit_value = payload.selection_limit
+        if selection_limit_value is None:
+            config.selection_limit = None
+        else:
+            try:
+                numeric = int(selection_limit_value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="selection_limit must be an integer",
+                ) from exc
+            if numeric < 1:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="selection_limit must be greater than zero",
+                )
+            config.selection_limit = numeric
+        if strategy is not None:
+            try:
+                setattr(strategy, "selection_limit", config.selection_limit)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to update selection_limit on runtime strategy",
+                    exc_info=True,
+                )
+
+    if (
+        config.selection_limit is not None
+        and config.max_children is not None
+        and config.selection_limit > config.max_children
+    ):
+        config.selection_limit = config.max_children
+        if strategy is not None:
+            try:
+                setattr(strategy, "selection_limit", config.selection_limit)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to clamp selection_limit on runtime strategy",
+                    exc_info=True,
+                )
+
+    updated_record = record
+    if repository is not None:
+        updated_record = await repository.save(config)
+
+    response: dict[str, Any] = {
+        "message": f"Scanner template updated for strategy '{updated_record.name}'",
+        "child_strategy_type": config.child_strategy_type,
+        "child_parameters": dict(config.child_parameters or {}),
+        "max_children": config.max_children,
+        "selection_limit": config.selection_limit,
+    }
+    if repository is not None:
+        response["config"] = _serialize_strategy_config(
+            updated_record.to_config(), registry
+        )
+    return response
 
 
 @router.patch(

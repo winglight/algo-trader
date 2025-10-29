@@ -213,6 +213,105 @@ def test_create_scanner_strategy_without_symbol(strategy_settings_factory):
     asyncio.run(app.state.strategy_engine.dispose())
 
 
+def test_update_scanner_schedule_and_template(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    with client:
+        payload = {
+            "strategy_type": "scanner_high_demand_low_supply",
+            "title": "Scanner Template Test",
+            "enabled": True,
+            "parameters": {},
+            "auto_start": False,
+            "ignore_schedule": True,
+        }
+
+        created = client.post("/strategies", json=payload)
+        assert created.status_code == status.HTTP_201_CREATED
+        created_payload = created.json()["strategy"]
+        strategy_id = created_payload["id"]
+        runtime_name = created_payload["name"]
+
+        schedule_patch = {
+            "frequency": "weekly",
+            "time_of_day": "15:30:00",
+            "timezone": "Europe/London",
+            "weekdays": [1, "fri"],
+            "offset_seconds": 90,
+        }
+        schedule_response = client.patch(
+            f"/strategies/{strategy_id}/scanner/schedule", json=schedule_patch
+        )
+        assert schedule_response.status_code == status.HTTP_200_OK
+        schedule_payload = schedule_response.json()
+        updated_schedule = schedule_payload["scanner_schedule"]
+        assert updated_schedule["frequency"] == "weekly"
+        assert updated_schedule["timezone"] == "Europe/London"
+        assert set(updated_schedule["weekdays"]) == {1, 4}
+
+        runtime_strategy = resources.manager.get(runtime_name)
+        runtime_schedule = getattr(runtime_strategy, "schedule", None)
+        assert runtime_schedule is not None
+        described_schedule = runtime_schedule.describe()
+        assert described_schedule["frequency"] == "weekly"
+        assert described_schedule["timezone"] == "Europe/London"
+        assert set(described_schedule.get("weekdays", [])) == {1, 4}
+
+        invalid_schedule = client.patch(
+            f"/strategies/{strategy_id}/scanner/schedule",
+            json={"frequency": "monthly", "day_of_month": 0},
+        )
+        assert invalid_schedule.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+        invalid_weekdays = client.patch(
+            f"/strategies/{strategy_id}/scanner/schedule",
+            json={"weekdays": "mon"},
+        )
+        assert invalid_weekdays.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+        template_patch = {
+            "child_strategy_type": "dom_momentum",
+            "child_parameters": {"order_quantity": 3},
+            "max_children": 7,
+            "selection_limit": 4,
+        }
+        template_response = client.patch(
+            f"/strategies/{strategy_id}/scanner/template", json=template_patch
+        )
+        assert template_response.status_code == status.HTTP_200_OK
+        template_payload = template_response.json()
+        merged_parameters = template_payload["child_parameters"]
+        assert merged_parameters["order_quantity"] == 3
+        assert "symbol" in merged_parameters
+        assert template_payload["max_children"] == 7
+        assert template_payload["selection_limit"] == 4
+
+        runtime_parameters = getattr(runtime_strategy, "child_parameters", {})
+        assert runtime_parameters["order_quantity"] == 3
+        assert getattr(runtime_strategy, "max_children") == 7
+        assert getattr(runtime_strategy, "selection_limit") == 4
+
+        invalid_template = client.patch(
+            f"/strategies/{strategy_id}/scanner/template",
+            json={"selection_limit": 0},
+        )
+        assert invalid_template.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+        detail_response = client.get(f"/strategies/{strategy_id}")
+        assert detail_response.status_code == status.HTTP_200_OK
+        config_payload = detail_response.json()["config"]
+        assert config_payload["scanner_schedule"]["frequency"] == "weekly"
+        assert set(config_payload["scanner_schedule"]["weekdays"]) == {1, 4}
+        assert config_payload["child_parameters"]["order_quantity"] == 3
+        assert config_payload["selection_limit"] == 4
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
 def test_create_strategy_infers_description_from_file(strategy_settings_factory):
     settings = strategy_settings_factory({"publish_status_events": False})
     client, resources, app = _create_app(settings)
