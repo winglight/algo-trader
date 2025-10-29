@@ -44,6 +44,7 @@ import {
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
+export type ScannerUpdateStatus = 'idle' | 'pending' | 'success' | 'error';
 
 interface StrategyCandlesRequestState {
   interval: string;
@@ -113,11 +114,11 @@ interface StrategiesState {
   parameterError: Record<string, string | undefined>;
   scannerChildren: Record<string, ScannerChildrenSliceEntry>;
   scannerSelections: Record<string, ScannerSelectionsSliceEntry>;
-  scannerScheduleStatus: Record<string, RequestStatus>;
+  scannerScheduleStatus: Record<string, ScannerUpdateStatus>;
   scannerScheduleError: Record<string, string | undefined>;
-  scannerProfileStatus: Record<string, RequestStatus>;
+  scannerProfileStatus: Record<string, ScannerUpdateStatus>;
   scannerProfileError: Record<string, string | undefined>;
-  scannerChildStatus: Record<string, RequestStatus>;
+  scannerChildStatus: Record<string, ScannerUpdateStatus>;
   scannerChildError: Record<string, string | undefined>;
 }
 
@@ -188,6 +189,16 @@ const updateStrategyItemFromDetail = (
     triggerCount: detail.triggerCount ?? state.items[index].triggerCount ?? null,
     lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null
   });
+};
+
+const mergeStrategyDetailSummary = (
+  existing: StrategyDetailSummary | null | undefined,
+  incoming: StrategyDetailSummary
+): StrategyDetailSummary => {
+  if (!existing) {
+    return incoming;
+  }
+  return { ...existing, ...incoming };
 };
 
 const initialState: StrategiesState = {
@@ -848,59 +859,62 @@ const strategiesSlice = createSlice({
       })
       .addCase(saveScannerSchedule.pending, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerScheduleStatus[id] = 'loading';
+        state.scannerScheduleStatus[id] = 'pending';
         state.scannerScheduleError[id] = undefined;
       })
       .addCase(saveScannerSchedule.fulfilled, (state, action) => {
         const { id, detail } = action.payload;
-        state.scannerScheduleStatus[id] = 'succeeded';
+        state.scannerScheduleStatus[id] = 'success';
         state.scannerScheduleError[id] = undefined;
-        state.details[id] = detail;
+        const mergedDetail = mergeStrategyDetailSummary(state.details[id], detail);
+        state.details[id] = mergedDetail;
         state.detailStatus[id] = 'succeeded';
         state.detailError[id] = undefined;
-        updateStrategyItemFromDetail(state, id, detail);
+        updateStrategyItemFromDetail(state, id, mergedDetail);
       })
       .addCase(saveScannerSchedule.rejected, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerScheduleStatus[id] = 'failed';
+        state.scannerScheduleStatus[id] = 'error';
         state.scannerScheduleError[id] = action.error.message ?? '保存扫描调度失败';
       })
       .addCase(saveScannerProfile.pending, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerProfileStatus[id] = 'loading';
+        state.scannerProfileStatus[id] = 'pending';
         state.scannerProfileError[id] = undefined;
       })
       .addCase(saveScannerProfile.fulfilled, (state, action) => {
         const { id, detail } = action.payload;
-        state.scannerProfileStatus[id] = 'succeeded';
+        state.scannerProfileStatus[id] = 'success';
         state.scannerProfileError[id] = undefined;
-        state.details[id] = detail;
+        const mergedDetail = mergeStrategyDetailSummary(state.details[id], detail);
+        state.details[id] = mergedDetail;
         state.detailStatus[id] = 'succeeded';
         state.detailError[id] = undefined;
-        updateStrategyItemFromDetail(state, id, detail);
+        updateStrategyItemFromDetail(state, id, mergedDetail);
       })
       .addCase(saveScannerProfile.rejected, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerProfileStatus[id] = 'failed';
+        state.scannerProfileStatus[id] = 'error';
         state.scannerProfileError[id] = action.error.message ?? '保存 IB 订阅配置失败';
       })
       .addCase(saveScannerChildConfig.pending, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerChildStatus[id] = 'loading';
+        state.scannerChildStatus[id] = 'pending';
         state.scannerChildError[id] = undefined;
       })
       .addCase(saveScannerChildConfig.fulfilled, (state, action) => {
         const { id, detail } = action.payload;
-        state.scannerChildStatus[id] = 'succeeded';
+        state.scannerChildStatus[id] = 'success';
         state.scannerChildError[id] = undefined;
-        state.details[id] = detail;
+        const mergedDetail = mergeStrategyDetailSummary(state.details[id], detail);
+        state.details[id] = mergedDetail;
         state.detailStatus[id] = 'succeeded';
         state.detailError[id] = undefined;
-        updateStrategyItemFromDetail(state, id, detail);
+        updateStrategyItemFromDetail(state, id, mergedDetail);
       })
       .addCase(saveScannerChildConfig.rejected, (state, action) => {
         const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerChildStatus[id] = 'failed';
+        state.scannerChildStatus[id] = 'error';
         state.scannerChildError[id] = action.error.message ?? '保存子策略模板失败';
       })
       .addCase(updateStrategyParameters.pending, (state, action) => {

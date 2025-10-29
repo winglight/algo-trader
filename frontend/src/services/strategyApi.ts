@@ -2818,7 +2818,7 @@ export const updateScannerSchedule = async (
     `/strategy/${strategyKey}/scanner/schedule`,
     token,
     {
-      method: 'PATCH',
+      method: 'PUT',
       body: JSON.stringify(body)
     }
   );
@@ -2843,7 +2843,7 @@ export const updateScannerProfile = async (
     `/strategy/${strategyKey}/scanner/profile`,
     token,
     {
-      method: 'PATCH',
+      method: 'PUT',
       body: JSON.stringify(body)
     }
   );
@@ -2864,10 +2864,10 @@ export const updateScannerChildConfig = async (
   const strategyKey = ensureStrategyId(params.strategyId);
   const body = toScannerChildBody(params.child);
   const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${strategyKey}/scanner/template`,
+    `/strategy/${strategyKey}/scanner/child-config`,
     token,
     {
-      method: 'PATCH',
+      method: 'PUT',
       body: JSON.stringify(body)
     }
   );
