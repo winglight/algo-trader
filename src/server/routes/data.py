@@ -179,6 +179,10 @@ async def enqueue_backfill(
         payload.end,
         metadata=payload.metadata,
     )
+    has_queue = getattr(manager, "has_queue", False)
+    if not has_queue:
+        client = _get_market_data_client(request)
+        job = await manager.run_backfill_job_with_service(job.id, client=client)
     return job.to_dict()
 
 
