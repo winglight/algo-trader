@@ -31,7 +31,7 @@ Scanner 策略被设计为一种编排型父策略，通过独立的调度器周
 
 ### 2.2 模型与调度模块（`src/strategy/scanner/`）
 - `models.py`
-  - `ScannerScheduleConfig`: 周期类型（`daily` / `weekly` / `monthly`）、触发时间、时区、偏移策略。
+  - `ScannerScheduleConfig`: 周期类型（`hourly` / `daily` / `weekly` / `monthly`）、触发时间、时区、偏移策略（小时/日频有效）。
   - `ScannerSubscriptionSpec`: 对应 IB `ScannerSubscription` 字段以及扩展过滤（例如最小成交量、合约类型）。
   - `ScannerSelection`: 记录符号、排名、附加指标（涨幅、成交量、合约 ID 等）。
 

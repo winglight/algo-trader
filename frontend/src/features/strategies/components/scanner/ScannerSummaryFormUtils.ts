@@ -1,4 +1,4 @@
-import type { StrategyDetailSummary } from '@features/dashboard/types';
+import type { StrategyDetailSummary, StrategyTemplateItem } from '@features/dashboard/types';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
@@ -7,6 +7,57 @@ import type {
 
 export const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 export const DEFAULT_TIMEZONE = 'UTC';
+
+const FREQUENCY_ALIASES: Record<string, string> = {
+  hourly: 'hourly',
+  hour: 'hourly',
+  '1h': 'hourly',
+  daily: 'daily',
+  day: 'daily',
+  '24h': 'daily',
+  weekly: 'weekly',
+  week: 'weekly',
+  monthly: 'monthly',
+  month: 'monthly'
+};
+
+const ALLOWED_FREQUENCIES = new Set(['hourly', 'daily', 'weekly', 'monthly']);
+
+const shouldShowOffset = (frequency: string) => frequency === 'hourly' || frequency === 'daily';
+const shouldShowWeekdays = (frequency: string) => frequency === 'weekly';
+const shouldShowDayOfMonth = (frequency: string) => frequency === 'monthly';
+
+export const normalizeFrequencyValue = (value: string): string => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return '';
+  }
+  return FREQUENCY_ALIASES[normalized] ?? normalized;
+};
+
+const FREQUENCY_LABELS: Record<string, string> = {
+  hourly: '每小时',
+  daily: '每天',
+  weekly: '每周',
+  monthly: '每月'
+};
+
+const formatTimezoneLabel = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return DEFAULT_TIMEZONE;
+  }
+  if (trimmed === 'UTC') {
+    return 'UTC±00:00';
+  }
+  const match = trimmed.match(/^Etc\/GMT([+-])(\d{1,2})$/);
+  if (match) {
+    const sign = match[1] === '-' ? '+' : '-';
+    const hours = match[2].padStart(2, '0');
+    return `UTC${sign}${hours}:00`;
+  }
+  return trimmed;
+};
 
 export type ScheduleFormState = {
   frequency: string;
@@ -130,14 +181,16 @@ export const buildScheduleFormState = (
 ): ScheduleFormState => {
   const schedule = summary?.scannerSchedule ?? null;
   const record = schedule && typeof schedule === 'object' ? (schedule as Record<string, unknown>) : {};
-  const frequency = typeof record.frequency === 'string' ? record.frequency : '';
+  const frequencyRaw = typeof record.frequency === 'string' ? record.frequency : '';
+  const frequency = normalizeFrequencyValue(frequencyRaw);
   const rawTime =
     typeof record.time_of_day === 'string'
       ? record.time_of_day
       : typeof (record as { timeOfDay?: unknown }).timeOfDay === 'string'
         ? ((record as { timeOfDay?: string }).timeOfDay as string)
         : '';
-  const timezone = typeof record.timezone === 'string' ? record.timezone : '';
+  const timezone =
+    typeof record.timezone === 'string' && record.timezone.trim() ? record.timezone : DEFAULT_TIMEZONE;
   const offsetValueRaw =
     typeof record.offset_seconds === 'number'
       ? String(record.offset_seconds)
@@ -164,13 +217,14 @@ export const buildScheduleFormState = (
           : typeof (record as { dayOfMonth?: unknown }).dayOfMonth === 'string'
             ? ((record as { dayOfMonth?: string }).dayOfMonth as string)
             : '';
+  const parsedWeekdays = parseWeekdays(weekdaysSource);
   return {
     frequency,
     timeOfDay: toTimeInputValue(rawTime),
     timezone,
-    offsetSeconds: offsetValueRaw,
-    weekdays: parseWeekdays(weekdaysSource),
-    dayOfMonth: dayOfMonthValue
+    offsetSeconds: shouldShowOffset(frequency) ? offsetValueRaw.trim() : '',
+    weekdays: shouldShowWeekdays(frequency) ? parsedWeekdays : [],
+    dayOfMonth: shouldShowDayOfMonth(frequency) ? dayOfMonthValue.trim() : ''
   };
 };
 
@@ -272,19 +326,65 @@ export const buildChildFormState = (
   return { childStrategyType, maxChildren, selectionLimit, parameters };
 };
 
+export const buildChildParametersFromTemplate = (
+  template: StrategyTemplateItem | null | undefined
+): ChildParameterRow[] => {
+  if (!template || !Array.isArray(template.parameters) || !template.parameters.length) {
+    return [];
+  }
+  const rows: ChildParameterRow[] = [];
+  for (const parameter of template.parameters) {
+    if (!parameter || typeof parameter !== 'object') {
+      continue;
+    }
+    const key = typeof parameter.name === 'string' ? parameter.name.trim() : '';
+    if (!key) {
+      continue;
+    }
+    const defaultCandidate =
+      parameter.defaultValue !== undefined && parameter.defaultValue !== null
+        ? parameter.defaultValue
+        : parameter.value;
+    if (defaultCandidate === undefined || defaultCandidate === null) {
+      continue;
+    }
+    const value = stringifyValue(defaultCandidate);
+    if (!value.trim()) {
+      continue;
+    }
+    rows.push({ id: createRowId(), key, value });
+  }
+  return rows;
+};
+
 export const buildSchedulePayload = (draft: ScheduleFormState): ScannerScheduleUpdatePayload => {
+  const frequency = normalizeFrequencyValue(draft.frequency);
   const payload: ScannerScheduleUpdatePayload = {
-    frequency: draft.frequency.trim()
+    frequency
   };
   const timeValue = draft.timeOfDay.trim();
   payload.timeOfDay = timeValue ? timeValue : null;
   const timezoneValue = draft.timezone.trim();
   payload.timezone = timezoneValue || DEFAULT_TIMEZONE;
   const offsetValue = draft.offsetSeconds.trim();
-  payload.offsetSeconds = offsetValue ? Number(offsetValue) : null;
-  payload.weekdays = draft.weekdays.length ? [...draft.weekdays].sort((a, b) => a - b) : null;
+  if (shouldShowOffset(frequency) && offsetValue) {
+    const parsedOffset = Number(offsetValue);
+    payload.offsetSeconds = Number.isFinite(parsedOffset) ? parsedOffset : null;
+  } else {
+    payload.offsetSeconds = null;
+  }
+  if (shouldShowWeekdays(frequency) && draft.weekdays.length) {
+    payload.weekdays = [...new Set(draft.weekdays)].sort((a, b) => a - b);
+  } else {
+    payload.weekdays = null;
+  }
   const dayValue = draft.dayOfMonth.trim();
-  payload.dayOfMonth = dayValue ? Number(dayValue) : null;
+  if (shouldShowDayOfMonth(frequency) && dayValue) {
+    const parsedDay = Number(dayValue);
+    payload.dayOfMonth = Number.isInteger(parsedDay) ? parsedDay : null;
+  } else {
+    payload.dayOfMonth = null;
+  }
   return payload;
 };
 
@@ -326,20 +426,30 @@ export const buildChildPayload = (draft: ChildFormState): ScannerChildConfigUpda
 };
 
 export const validateSchedule = (draft: ScheduleFormState): string | null => {
-  if (!draft.frequency.trim()) {
-    return '请填写执行频率';
+  const frequency = normalizeFrequencyValue(draft.frequency);
+  if (!frequency || !ALLOWED_FREQUENCIES.has(frequency)) {
+    return '请选择合法的执行频率';
   }
-  if (draft.timeOfDay.trim() && !/^\d{2}:\d{2}$/.test(draft.timeOfDay.trim())) {
+  const timeValue = draft.timeOfDay.trim();
+  if (timeValue && !/^\d{2}:\d{2}$/.test(timeValue)) {
     return '时间格式应为 HH:MM';
   }
   if (!draft.timezone.trim()) {
-    return '请填写时区';
+    return '请选择时区';
   }
-  if (draft.offsetSeconds.trim() && !/^-?\d+$/.test(draft.offsetSeconds.trim())) {
+  const offsetValue = draft.offsetSeconds.trim();
+  if (shouldShowOffset(frequency) && offsetValue && !/^-?\d+$/.test(offsetValue)) {
     return '偏移需为整数';
   }
-  if (draft.dayOfMonth.trim()) {
-    const day = Number(draft.dayOfMonth.trim());
+  if (shouldShowWeekdays(frequency) && !draft.weekdays.length) {
+    return '请至少选择一个工作日';
+  }
+  if (shouldShowDayOfMonth(frequency)) {
+    const dayValue = draft.dayOfMonth.trim();
+    if (!dayValue) {
+      return '请填写月度日';
+    }
+    const day = Number(dayValue);
     if (!Number.isInteger(day) || day < 1 || day > 31) {
       return '月度日需在 1~31 之间';
     }
@@ -375,7 +485,7 @@ export const validateProfile = (draft: ProfileFormState): string | null => {
 
 export const validateChild = (draft: ChildFormState): string | null => {
   if (!draft.childStrategyType.trim()) {
-    return '子策略模板标识必填';
+    return '子策略必选';
   }
   if (draft.maxChildren.trim()) {
     const value = Number(draft.maxChildren.trim());
@@ -399,14 +509,21 @@ export const validateChild = (draft: ChildFormState): string | null => {
   return null;
 };
 
-export const normalizeScheduleDraft = (draft: ScheduleFormState): ScheduleFormState => ({
-  frequency: draft.frequency.trim(),
-  timeOfDay: toTimeInputValue(draft.timeOfDay.trim()),
-  timezone: draft.timezone.trim(),
-  offsetSeconds: draft.offsetSeconds.trim(),
-  weekdays: [...draft.weekdays].sort((a, b) => a - b),
-  dayOfMonth: draft.dayOfMonth.trim()
-});
+export const normalizeScheduleDraft = (draft: ScheduleFormState): ScheduleFormState => {
+  const frequency = normalizeFrequencyValue(draft.frequency);
+  const timezone = draft.timezone.trim() || DEFAULT_TIMEZONE;
+  const normalizedWeekdays = shouldShowWeekdays(frequency)
+    ? [...new Set(draft.weekdays)].sort((a, b) => a - b)
+    : [];
+  return {
+    frequency,
+    timeOfDay: toTimeInputValue(draft.timeOfDay.trim()),
+    timezone,
+    offsetSeconds: shouldShowOffset(frequency) ? draft.offsetSeconds.trim() : '',
+    weekdays: normalizedWeekdays,
+    dayOfMonth: shouldShowDayOfMonth(frequency) ? draft.dayOfMonth.trim() : ''
+  };
+};
 
 export const normalizeProfileDraft = (draft: ProfileFormState): ProfileFormState => ({
   instrument: draft.instrument.trim(),
@@ -470,16 +587,35 @@ export const formatValue = (value: unknown): string => {
 };
 
 export const buildScheduleDisplay = (state: ScheduleFormState) => {
-  const weekdayLabel = state.weekdays.length
-    ? state.weekdays.map((index) => WEEKDAY_LABELS[index] ?? `周${index + 1}`).join('、')
-    : '默认工作日';
+  const frequency = normalizeFrequencyValue(state.frequency);
+  const frequencyLabel = frequency
+    ? FREQUENCY_LABELS[frequency] ?? frequency.toUpperCase()
+    : '未配置';
+  const timezoneLabel = formatTimezoneLabel(state.timezone || DEFAULT_TIMEZONE);
+  const offsetLabel = (() => {
+    if (!shouldShowOffset(frequency) || !state.offsetSeconds.trim()) {
+      return '—';
+    }
+    const parsed = Number(state.offsetSeconds);
+    return Number.isFinite(parsed) ? formatNumber(parsed) : state.offsetSeconds;
+  })();
+  const weekdayLabel = shouldShowWeekdays(frequency)
+    ? state.weekdays.length
+      ? state.weekdays.map((index) => WEEKDAY_LABELS[index] ?? `周${index + 1}`).join('、')
+      : '未配置'
+    : '—';
+  const dayOfMonthLabel = shouldShowDayOfMonth(frequency)
+    ? state.dayOfMonth
+      ? `每月 ${state.dayOfMonth} 日`
+      : '未配置'
+    : '—';
   return {
-    frequency: state.frequency ? state.frequency.toUpperCase() : '未配置',
+    frequency: frequencyLabel,
     timeOfDay: state.timeOfDay || '未配置',
-    timezone: state.timezone || DEFAULT_TIMEZONE,
-    offset: state.offsetSeconds ? formatNumber(Number(state.offsetSeconds)) : '—',
+    timezone: timezoneLabel,
+    offset: offsetLabel,
     weekdays: weekdayLabel,
-    dayOfMonth: state.dayOfMonth ? `每月 ${state.dayOfMonth} 日` : '—'
+    dayOfMonth: dayOfMonthLabel
   };
 };
 
