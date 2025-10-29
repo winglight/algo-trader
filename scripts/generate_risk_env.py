@@ -75,14 +75,6 @@ def _default_content() -> str:
             "MARIADB_POOL_SIZE",
             "MARIADB_MAX_OVERFLOW",
             "MARIADB_POOL_RECYCLE",
-            "IB_GATEWAY_HOST",
-            "IB_GATEWAY_PORT",
-            "IB_CLIENT_ID",
-            "IB_CONNECT_TIMEOUT",
-            "IB_READ_ONLY",
-            "IB_ACCOUNT",
-            "IB_MARKET_DATA_DEPTH_ROWS",
-            "IB_MARKET_DATA_QUEUE_SIZE",
         ),
         keep_quotes=True,
         prefer_env=False,
@@ -128,6 +120,11 @@ def _default_content() -> str:
         "RISK_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
         "RISK_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
         "RISK_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": service_settings.service_registry_registration_attempts,
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": service_settings.market_data_channel_prefix
+        or "",
+        "MARKET_DATA_REDIS_DOM_CHANNEL": service_settings.market_data_dom_channel or "",
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": service_settings.market_data_ticker_channel or "",
+        "MARKET_DATA_REDIS_BAR_CHANNEL": service_settings.market_data_bar_channel or "",
         "MARIADB_ECHO": mariadb_echo_normalised,
     }
 
