@@ -1,8 +1,8 @@
-# Strategy 服务 IB 配置与环境生成说明
+# Strategy 服务环境生成说明
 
 ## 1. 背景
 - Strategy 服务在运行时需要一组环境变量来驱动 FastAPI 元数据、Redis 推送频道以及策略指标调度参数。
-- 为与 Account / Orders / Market Data / Risk 服务保持一致，仓库提供自动化脚本生成 `.env.strategy` 模板，避免重复维护 Redis、IB 连接配置。
+- 为与 Account / Orders / Market Data / Risk 服务保持一致，仓库提供自动化脚本生成 `.env.strategy` 模板，避免重复维护 Redis 与市场数据集成配置。
 - 模板与 `config/strategy_service.env.example` 内容保持同步，可通过脚本快速生成后根据部署环境调整。
 
 ## 2. 生成脚本
@@ -21,7 +21,7 @@
 - **Market Data REST 超时**：`STRATEGY_MARKET_DATA_TIMEOUT` 用于配置与行情 REST 服务交互时的请求超时，默认值已从 5 秒提升至 20 秒。该字段既可以填写浮点值，也可以使用 `httpx.Timeout(...)` 的细粒度设置以满足延迟较高或需要分离连接/读取超时的部署场景。
 - **指标调度**：`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 决定实时指标刷新频率与聚合周期列表，可按部署需求调低或扩展。
 - **服务注册与发现**：`STRATEGY_SERVICE_REGISTRY_*` 字段决定 Strategy 服务在 Redis 注册表中的呈现方式，默认会以 `strategy` 名称写入 `services:registry` 哈希，并每 30 秒刷新一次心跳；当部署环境提供外部路由或反向代理时可改写 `HOST`/`PORT` 或直接提供 `URL`。若其他组件需要通过注册表解析依赖，可开启 `STRATEGY_SERVICE_DISCOVERY_ENABLED` 并指定 `STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY`，同时保留 `STRATEGY_ORDERS_SERVICE_NAME`、`STRATEGY_RISK_SERVICE_NAME` 与 `STRATEGY_MARKET_DATA_SERVICE_NAME` 便于下游以约定名称查询 REST 入口。【F:config/strategy_service.env.example†L47-L60】
-- **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在策略需要直接访问 IB 网关时复用连接。详细含义参见《IB Connection Manager 指引》与《IB 服务客户端模板说明》。
+- **共享配置**：`REDIS_URL` 指向消息总线；生成脚本会复用根目录 `.env` 中的日志、数据库等默认值，确保多服务之间保持一致的基础连接信息。
 
 ## 4. 部署建议
 - 生成模板后，可根据策略运行规模调整推送频道前缀（如 `prod.strategy.status`）以隔离多环境消息。
@@ -29,21 +29,18 @@
 - 建议将最终 `.env.strategy` 纳入部署管道（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与 IB 连接参数一致。
 - 当新增策略指标或自定义统计周期时，同步更新 `STRATEGY_PERFORMANCE_PERIODS`，减少前端/服务端字段不一致的风险。
 
-## 5. IB 凭据注入与热更新
-- IB Gateway 的登录凭据建议由 Kubernetes Secret、HashiCorp Vault 或云厂商的密钥管理服务统一托管，再以环境变量形式注入容器。例如在 Secret 中维护 `IB_GATEWAY_USERNAME` / `IB_GATEWAY_PASSWORD`，并通过启动脚本写入 Gateway 容器需要的配置文件。
-- Strategy 服务自身仅依赖 `IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID` 等连接参数，不会持久化账号密码。更新凭据时的推荐流程为：
-  1. 更新 Secret 或外部密钥；
-  2. 重启 IB Gateway 容器或执行其支持的热加载命令；
-  3. 调用平台管理接口 `POST /services/strategy/restart`（或执行 `systemctl restart strategy-service`）使 Strategy 服务重新建立到 Gateway 的会话。
-- 若采用 systemd，请确保 `EnvironmentFile=` 指向的文件不包含明文密码，所有敏感字段通过 `Environment=` 或 `LoadCredential=` 引用 Secret，避免被意外写入日志。
+## 5. 市场数据集成与凭据管理
+- Strategy 服务不再维护独立的 IB 连接字段，改为依赖 Market Data 服务统一管理行情订阅与底层网关会话。`.env.strategy` 中只保留市场数据的 REST / Redis 入口以及调度参数，减少重复配置。
+- 若部署仍需要直接访问 IB（例如历史测试工具或遗留的扫描器），请在根目录 `.env` 中维护共享的 `IB_GATEWAY_*` 字段，由 Market Data 服务或专用 Gateway 组件读取。Strategy 服务会在检测到这些共享变量且市场数据辅助组件可用时自动复用，无需在策略专用环境中重复声明。
+- 建议使用 Kubernetes Secret、HashiCorp Vault 或云密钥管理服务托管 IB 凭据，并由负责连接的服务（通常是 Market Data 或独立 Gateway）在启动时注入。Strategy 服务无需持有账号密码，只需保证能够发现 Market Data 服务即可。
 
 ## 6. 调度与回收监控指标
 - Strategy 服务会在运行时构建 `StrategyServiceMonitor`，聚合以下指标并写入结构化日志：
   - `scanner.scheduler.tick`：记录调度触发原因、耗时与是否成功，可据此计算调度成功率；
-  - `ib.api.call`：统计 `IBScannerClient.fetch_once` 与后续扩展操作的平均/最大延迟；
+  - `ib.api.call`：仅在启用了 `IBScannerClient` 时记录扫描调用的平均/最大延迟，用于兼容仍依赖 IB 的部署；
   - `scanner.child.reclaim`：跟踪子策略回收耗时及失败原因。
 - 指标快照可以通过 `app.state.strategy_monitor.snapshot()` 直接在 FastAPI 应用内部获取，返回 `scheduler`、`ib_calls`、`child_reclaims` 三类数据的总次数、失败次数、平均值与最大值。
 - 建议在日志采集或 APM 平台中订阅上述事件，配置告警规则：
   - 5 分钟内 `scanner.scheduler.tick` 失败率 > 5% 触发调度异常告警；
-  - `ib.api.call` P95 超过 2 秒时提示 IB API 响应缓慢；
+  - 如启用 IB 扫描器，`ib.api.call` P95 超过 2 秒时提示底层 API 响应缓慢；
   - `scanner.child.reclaim` 单次耗时超过 30 秒或连续失败，提示回收线程卡死。
