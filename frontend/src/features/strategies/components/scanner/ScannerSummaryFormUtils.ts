@@ -78,6 +78,12 @@ export type ProfileFormState = {
   filters: ProfileFilterRow[];
 };
 
+export type ScannerProfileOptions = {
+  instruments: readonly string[];
+  locations: readonly string[];
+  scanCodes: readonly string[];
+};
+
 export type ChildParameterRow = { id: string; key: string; value: string };
 
 export type ChildFormState = {
@@ -388,7 +394,20 @@ export const buildSchedulePayload = (draft: ScheduleFormState): ScannerScheduleU
   return payload;
 };
 
-export const buildProfilePayload = (draft: ProfileFormState): ScannerProfileUpdatePayload => {
+const ensureAllowedValue = (value: string, allowed: readonly string[] | undefined): string => {
+  if (!value) {
+    return '';
+  }
+  if (!allowed || !allowed.length) {
+    return value;
+  }
+  return allowed.includes(value) ? value : '';
+};
+
+export const buildProfilePayload = (
+  draft: ProfileFormState,
+  allowed?: ScannerProfileOptions
+): ScannerProfileUpdatePayload => {
   const filters: Record<string, unknown> = {};
   for (const row of draft.filters) {
     const key = row.key.trim();
@@ -398,10 +417,13 @@ export const buildProfilePayload = (draft: ProfileFormState): ScannerProfileUpda
     }
     filters[key] = value;
   }
+  const instrument = ensureAllowedValue(draft.instrument.trim(), allowed?.instruments);
+  const location = ensureAllowedValue(draft.location.trim(), allowed?.locations);
+  const scanCode = ensureAllowedValue(draft.scanCode.trim(), allowed?.scanCodes);
   return {
-    instrument: draft.instrument.trim(),
-    location: draft.location.trim(),
-    scanCode: draft.scanCode.trim(),
+    instrument,
+    location,
+    scanCode,
     numberOfRows: draft.numberOfRows.trim() ? Number(draft.numberOfRows.trim()) : null,
     filters: Object.keys(filters).length ? filters : null
   };
@@ -457,15 +479,30 @@ export const validateSchedule = (draft: ScheduleFormState): string | null => {
   return null;
 };
 
-export const validateProfile = (draft: ProfileFormState): string | null => {
-  if (!draft.instrument.trim()) {
+export const validateProfile = (
+  draft: ProfileFormState,
+  allowed?: ScannerProfileOptions
+): string | null => {
+  const instrument = draft.instrument.trim();
+  if (!instrument) {
     return 'Instrument 字段必填';
   }
-  if (!draft.location.trim()) {
+  if (allowed?.instruments?.length && !allowed.instruments.includes(instrument)) {
+    return '请选择合法的 Instrument 选项';
+  }
+  const location = draft.location.trim();
+  if (!location) {
     return 'Location 字段必填';
   }
-  if (!draft.scanCode.trim()) {
+  if (allowed?.locations?.length && !allowed.locations.includes(location)) {
+    return '请选择合法的 Location 选项';
+  }
+  const scanCode = draft.scanCode.trim();
+  if (!scanCode) {
     return 'Scan Code 字段必填';
+  }
+  if (allowed?.scanCodes?.length && !allowed.scanCodes.includes(scanCode)) {
+    return '请选择合法的 Scan Code 选项';
   }
   if (draft.numberOfRows.trim()) {
     const rows = Number(draft.numberOfRows.trim());

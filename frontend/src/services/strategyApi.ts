@@ -196,6 +196,18 @@ export interface ScannerSummaryResponsePayload {
   scanner?: Record<string, unknown> | null;
 }
 
+export interface ScannerMetadataResponsePayload {
+  instruments?: string[] | null;
+  locations?: string[] | null;
+  scanCodes?: string[] | null;
+}
+
+export interface ScannerMetadataPayload {
+  instruments: string[];
+  locations: string[];
+  scanCodes: string[];
+}
+
 export interface ScannerScheduleUpdatePayload {
   frequency: string;
   timeOfDay?: string | null;
@@ -2722,6 +2734,28 @@ export const fetchScannerSummary = async (
     `/strategy/${strategyKey}/scanner/summary`,
     token
   );
+};
+
+export const fetchScannerMetadata = async (
+  token: string
+): Promise<ScannerMetadataPayload> => {
+  const payload = await requestJson<ScannerMetadataResponsePayload>(
+    '/strategy/scanner/metadata',
+    token
+  );
+  const normalize = (values: string[] | null | undefined) =>
+    Array.isArray(values)
+      ? values
+          .map((value) => (typeof value === 'string' ? value.trim() : ''))
+          .filter((value) => !!value)
+      : [];
+  const instruments = normalize(payload.instruments);
+  const locations = normalize(payload.locations);
+  const scanCodes = normalize(payload.scanCodes);
+  instruments.sort();
+  locations.sort();
+  scanCodes.sort();
+  return { instruments, locations, scanCodes };
 };
 
 const toScannerScheduleBody = (schedule: ScannerScheduleUpdatePayload) => {

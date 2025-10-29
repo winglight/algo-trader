@@ -40,7 +40,8 @@ import {
   loadStrategyRiskLogs,
   saveScannerSchedule,
   saveScannerProfile,
-  saveScannerChildConfig
+  saveScannerChildConfig,
+  loadScannerMetadata
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -120,6 +121,13 @@ interface StrategiesState {
   scannerProfileError: Record<string, string | undefined>;
   scannerChildStatus: Record<string, ScannerUpdateStatus>;
   scannerChildError: Record<string, string | undefined>;
+  scannerMetadata: {
+    instruments: string[];
+    locations: string[];
+    scanCodes: string[];
+  } | null;
+  scannerMetadataStatus: RequestStatus;
+  scannerMetadataError?: string;
 }
 
 const createStrategyItem = (
@@ -244,7 +252,10 @@ const initialState: StrategiesState = {
   scannerProfileStatus: {},
   scannerProfileError: {},
   scannerChildStatus: {},
-  scannerChildError: {}
+  scannerChildError: {},
+  scannerMetadata: null,
+  scannerMetadataStatus: 'idle',
+  scannerMetadataError: undefined
 };
 
 const strategiesSlice = createSlice({
@@ -561,6 +572,19 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.riskLogsStatus[id] = 'failed';
         state.riskLogsError[id] = action.error.message;
+      })
+      .addCase(loadScannerMetadata.pending, (state) => {
+        state.scannerMetadataStatus = 'loading';
+        state.scannerMetadataError = undefined;
+      })
+      .addCase(loadScannerMetadata.fulfilled, (state, action) => {
+        state.scannerMetadataStatus = 'succeeded';
+        state.scannerMetadata = action.payload;
+        state.scannerMetadataError = undefined;
+      })
+      .addCase(loadScannerMetadata.rejected, (state, action) => {
+        state.scannerMetadataStatus = 'failed';
+        state.scannerMetadataError = action.error.message;
       })
       .addCase(loadStrategyRuntime.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
