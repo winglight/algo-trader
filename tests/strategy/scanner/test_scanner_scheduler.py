@@ -1,5 +1,8 @@
 import asyncio
 from collections import deque
+from datetime import datetime
+
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -58,3 +61,17 @@ async def test_scheduler_run_now_requires_registration() -> None:
     scheduler = ScannerScheduler()
     with pytest.raises(KeyError):
         await scheduler.run_now("missing")
+
+
+def test_hourly_schedule_next_run_rolls_forward() -> None:
+    tz = ZoneInfo("UTC")
+    schedule = ScannerScheduleConfig(frequency="hourly", time_of_day="00:15", timezone="UTC")
+
+    first = datetime(2024, 1, 1, 0, 10, tzinfo=tz)
+    assert schedule.next_run(after=first) == datetime(2024, 1, 1, 0, 15, tzinfo=tz)
+
+    later_same_day = datetime(2024, 1, 1, 0, 16, tzinfo=tz)
+    assert schedule.next_run(after=later_same_day) == datetime(2024, 1, 1, 1, 15, tzinfo=tz)
+
+    near_midnight = datetime(2024, 1, 1, 23, 50, tzinfo=tz)
+    assert schedule.next_run(after=near_midnight) == datetime(2024, 1, 2, 0, 15, tzinfo=tz)

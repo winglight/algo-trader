@@ -99,8 +99,8 @@ class ScannerScheduleConfig:
 
     def __post_init__(self) -> None:
         frequency = self.frequency.lower().strip()
-        if frequency not in {"daily", "weekly", "monthly"}:
-            raise ValueError("frequency must be one of 'daily', 'weekly' or 'monthly'")
+        if frequency not in {"hourly", "daily", "weekly", "monthly"}:
+            raise ValueError("frequency must be one of 'hourly', 'daily', 'weekly' or 'monthly'")
         object.__setattr__(self, "frequency", frequency)
         object.__setattr__(self, "time_of_day", _coerce_time(self.time_of_day))
         tzinfo = _coerce_timezone(self.timezone)
@@ -149,6 +149,13 @@ class ScannerScheduleConfig:
         candidate = datetime.combine(after.date(), self.time_of_day, tzinfo=tz)
         if self.offset_seconds:
             candidate += timedelta(seconds=self.offset_seconds)
+
+        if self.frequency == "hourly":
+            if candidate <= after:
+                delta_seconds = (after - candidate).total_seconds()
+                hours_to_add = math.floor(delta_seconds / 3600) + 1
+                candidate += timedelta(hours=hours_to_add)
+            return candidate
 
         if self.frequency == "daily":
             if candidate <= after:
