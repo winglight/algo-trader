@@ -404,10 +404,10 @@ const baseRuntime: ScannerRuntimeState = {
       streamingEnabled={false}
       controlsDisabled={false}
       controlsDisabledReason={null}
-      scheduleStatus="succeeded"
-      profileStatus="failed"
+      scheduleStatus="success"
+      profileStatus="error"
       profileError="配置错误"
-      childStatus="failed"
+      childStatus="error"
       childError="模板错误"
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
