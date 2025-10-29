@@ -1,6 +1,6 @@
 import asyncio
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -205,6 +205,73 @@ async def test_submit_order_rejects_unsupported_type_without_calling_ib(
     assert ib_client.stock_requests == []
     total = await repository.count(OrderQuery(symbol="AAPL"))
     assert total == 0
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_reassignment_does_not_transfer_trade_metrics(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    existing_executed_at = (
+        datetime.now(timezone.utc) - timedelta(minutes=5)
+    ).replace(microsecond=0)
+    existing_order = OrderRecord(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=10,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        ib_order_id=str(ib_client.stock_result.order_id),
+        filled_quantity=5.0,
+        remaining_quantity=5.0,
+        avg_fill_price=123.45,
+        fill_price=123.45,
+        executed_at=existing_executed_at,
+        commission=1.23,
+        pnl=9.87,
+        realized_pnl=4.32,
+        unrealized_pnl=5.55,
+    )
+    seeded = await repository.create(existing_order)
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=10,
+        order_type=OrderType.MARKET,
+    )
+
+    updated = await service.submit_order(submission)
+    assert updated.id is not None
+    assert updated.ib_order_id == str(ib_client.stock_result.order_id)
+    assert updated.filled_quantity == pytest.approx(existing_order.filled_quantity or 0.0)
+    assert updated.remaining_quantity == pytest.approx(
+        existing_order.remaining_quantity or 0.0
+    )
+    assert updated.avg_fill_price == pytest.approx(existing_order.avg_fill_price or 0.0)
+    assert updated.fill_price == pytest.approx(existing_order.fill_price or 0.0)
+    assert updated.executed_at == existing_executed_at.replace(tzinfo=None)
+
+    assert updated.commission in (None, 0.0)
+    assert updated.pnl in (None, 0.0)
+    assert updated.realized_pnl in (None, 0.0)
+    assert updated.unrealized_pnl in (None, 0.0)
+
+    reassigned_source = await repository.get_by_id(seeded.id)
+    assert reassigned_source is not None
+    assert reassigned_source.ib_order_id is None
 
     await service.shutdown()
     await engine.dispose()
