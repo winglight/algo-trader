@@ -14,18 +14,16 @@ Scanner 策略被设计为一种编排型父策略，通过独立的调度器周
 ## 2. 后端架构
 ### 2.1 配置与资源初始化
 - **`src/strategy/config/settings.py`**
-  - `StrategyServiceSettings` 新增字段：
-    - `ib_gateway: IBGatewaySettings`
-    - `scanner_defaults: ScannerDefaults`（包含 `max_children`, `scan_code`, `location_code`, `instrument`, `selection_limit` 等）。
-  - `.env.example` 与 `config/strategy_service.yaml` 同步添加 `STRATEGY_IB_HOST`, `STRATEGY_IB_PORT`, `STRATEGY_SCANNER_MAX_CHILDREN` 等变量。
+  - `StrategyServiceSettings` 保留 `scanner_defaults: ScannerDefaults`（包含 `max_children`, `scan_code`, `location_code`, `instrument`, `selection_limit` 等）等运行参数，并通过共享环境变量解析 Market Data 相关配置。
+  - `.env.example` 与 `config/strategy_service.yaml` 仅保留 `STRATEGY_SCANNER_MAX_CHILDREN` 等 Scanner 字段，IB 连接参数由根目录 `.env` 中的共享 `IB_GATEWAY_*` 配置统一管理。
 
 - **`src/strategy/services/resources.py`**
   - `StrategyServiceResources.initialise()` 创建并注入：
-    - `ib_scanner_client: IBScannerClient`
+    - `ib_scanner_client: IBScannerClient`（若检测到共享 IB 配置与 Market Data 辅助组件）
     - `scanner_scheduler: ScannerScheduler`
     - `child_controller: ChildStrategyController`
     - `strategy_hierarchy: StrategyHierarchy`
-  - 生命周期钩子在 `application.create_app()` 中启动 / 关闭调度器与 IB 连接。
+  - 生命周期钩子在 `application.create_app()` 中启动 / 关闭调度器与可用的扫描器客户端。
 
 - **共享依赖注入**：`StrategyServiceResources.shared_dependencies` 增加 `scanner_scheduler`, `ib_scanner_client`, `child_controller`, `strategy_hierarchy`，以便 `ScannerStrategy` 与其他组件访问。
 
@@ -116,7 +114,7 @@ Scanner 策略被设计为一种编排型父策略，通过独立的调度器周
   - 在策略运行态广播频道中加入 `scanner_children` 和 `scanner_results` 事件，实时推送子策略增删与筛选列表。
 
 ### 2.6 运行流程
-1. 服务启动 → `StrategyServiceResources` 初始化调度器、IB 客户端与控制器。
+1. 服务启动 → `StrategyServiceResources` 初始化调度器、（可选的）IB 客户端与控制器。
 2. 启动 Scanner 策略 → `on_start` 注册周期任务。
 3. 调度到期 → 事件 `scanner.tick` → `ScannerStrategy.run_scan()`：
    - 拉取 IB Scanner 数据 → 选取前 N 个符号 → 同步子策略运行。
