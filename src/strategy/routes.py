@@ -2324,10 +2324,15 @@ async def update_scanner_template(
                     exc_info=True,
                 )
 
-    if "max_children" in payload.model_fields_set:
+    max_children_provided = "max_children" in payload.model_fields_set
+    selection_limit_provided = "selection_limit" in payload.model_fields_set
+    selection_limit_changed = False
+
+    if max_children_provided:
         max_children_value = payload.max_children
         if max_children_value is None:
-            config.max_children = None
+            if config.max_children is not None:
+                config.max_children = None
         else:
             try:
                 numeric = int(max_children_value)
@@ -2341,7 +2346,8 @@ async def update_scanner_template(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="max_children must be greater than zero",
                 )
-            config.max_children = numeric
+            if config.max_children != numeric:
+                config.max_children = numeric
         if strategy is not None:
             try:
                 setattr(strategy, "max_children", config.max_children)
@@ -2351,10 +2357,12 @@ async def update_scanner_template(
                     exc_info=True,
                 )
 
-    if "selection_limit" in payload.model_fields_set:
+    if selection_limit_provided:
         selection_limit_value = payload.selection_limit
         if selection_limit_value is None:
-            config.selection_limit = None
+            if config.selection_limit is not None:
+                config.selection_limit = None
+                selection_limit_changed = True
         else:
             try:
                 numeric = int(selection_limit_value)
@@ -2368,15 +2376,14 @@ async def update_scanner_template(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="selection_limit must be greater than zero",
                 )
-            config.selection_limit = numeric
-        if strategy is not None:
-            try:
-                setattr(strategy, "selection_limit", config.selection_limit)
-            except Exception:  # pragma: no cover - defensive bridge
-                LOGGER.debug(
-                    "Failed to update selection_limit on runtime strategy",
-                    exc_info=True,
-                )
+            if config.selection_limit != numeric:
+                config.selection_limit = numeric
+                selection_limit_changed = True
+
+    if max_children_provided or not selection_limit_provided:
+        if config.selection_limit != config.max_children:
+            config.selection_limit = config.max_children
+            selection_limit_changed = True
 
     if (
         config.selection_limit is not None
@@ -2384,14 +2391,16 @@ async def update_scanner_template(
         and config.selection_limit > config.max_children
     ):
         config.selection_limit = config.max_children
-        if strategy is not None:
-            try:
-                setattr(strategy, "selection_limit", config.selection_limit)
-            except Exception:  # pragma: no cover - defensive bridge
-                LOGGER.debug(
-                    "Failed to clamp selection_limit on runtime strategy",
-                    exc_info=True,
-                )
+        selection_limit_changed = True
+
+    if strategy is not None and selection_limit_changed:
+        try:
+            setattr(strategy, "selection_limit", config.selection_limit)
+        except Exception:  # pragma: no cover - defensive bridge
+            LOGGER.debug(
+                "Failed to update selection_limit on runtime strategy",
+                exc_info=True,
+            )
 
     updated_record = record
     if repository is not None:
