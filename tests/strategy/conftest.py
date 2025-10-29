@@ -42,6 +42,8 @@ _FIELD_TO_ENV_KEY = {
     "market_data_dom_throttle_seconds": "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS",
     "market_data_ticker_throttle_seconds": "STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS",
     "market_data_bar_throttle_seconds": "STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS",
+    "account_service_base_url": "STRATEGY_ACCOUNT_BASE_URL",
+    "account_service_timeout": "STRATEGY_ACCOUNT_TIMEOUT",
     "orders_service_base_url": "STRATEGY_ORDERS_BASE_URL",
     "orders_service_timeout": "STRATEGY_ORDERS_TIMEOUT",
     "orders_channel_prefix": "STRATEGY_ORDERS_CHANNEL_PREFIX",

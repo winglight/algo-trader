@@ -113,6 +113,8 @@ class StrategyServiceSettings:
     orders_channel_prefix: str | None = None
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
+    account_service_base_url: str | None = None
+    account_service_timeout: float = 30.0
     account_channel_prefix: str | None = None
     account_positions_channel: str | None = "account.positions"
     service_registry_enabled: bool = True
@@ -322,6 +324,8 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_MARKET_DATA_RETRY_INTERVAL": (
             defaults.market_data_retry_interval_seconds
         ),
+        "STRATEGY_ACCOUNT_BASE_URL": defaults.account_service_base_url or "",
+        "STRATEGY_ACCOUNT_TIMEOUT": defaults.account_service_timeout,
         "STRATEGY_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "STRATEGY_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "STRATEGY_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
@@ -594,6 +598,31 @@ def load_strategy_service_settings(
     if not orders_fill_channel:
         orders_fill_channel = defaults.orders_fill_channel
     
+    account_service_base_url_raw = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ACCOUNT_BASE_URL",
+            "ACCOUNT_BASE_URL",
+        )
+    )
+    if account_service_base_url_raw is None:
+        account_service_base_url_raw = defaults.account_service_base_url
+    account_service_base_url = (
+        account_service_base_url_raw.rstrip("/")
+        if account_service_base_url_raw
+        else None
+    )
+    account_service_timeout = _coerce_optional_float(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ACCOUNT_TIMEOUT",
+            "ACCOUNT_TIMEOUT",
+        ),
+        default=defaults.account_service_timeout,
+    )
+    if account_service_timeout is None or account_service_timeout <= 0:
+        account_service_timeout = defaults.account_service_timeout
+
     # Account channel configuration
     account_channel_prefix = _coerce_optional_str(
         _select_env_value(
@@ -781,6 +810,8 @@ def load_strategy_service_settings(
         orders_channel_prefix=orders_channel_prefix,
         orders_status_channel=orders_status_channel,
         orders_fill_channel=orders_fill_channel,
+        account_service_base_url=account_service_base_url,
+        account_service_timeout=account_service_timeout,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         service_registry_enabled=service_registry_enabled,
