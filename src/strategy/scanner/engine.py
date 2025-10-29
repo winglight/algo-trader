@@ -170,7 +170,12 @@ class IBScannerClient:
             ib = await self._ensure_connected()
             xml_payload = await self._request_scanner_parameters(ib)
             metadata = self._parse_scanner_parameters(xml_payload)
-            _SCANNER_METADATA_CACHE = metadata
+            if any(metadata.values()):
+                _SCANNER_METADATA_CACHE = metadata
+            else:
+                self._logger.warning(
+                    "Scanner metadata payload returned no results; skipping cache update"
+                )
             return {key: list(values) for key, values in metadata.items()}
 
     # ------------------------------------------------------------------
