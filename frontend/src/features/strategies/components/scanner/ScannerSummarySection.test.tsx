@@ -8,7 +8,12 @@ import type {
   ScannerProfileUpdatePayload,
   ScannerScheduleUpdatePayload
 } from '@services/strategyApi';
-import type { ScannerRuntimeState, StrategyDetailSummary, StrategyItem } from '@features/dashboard/types';
+import type {
+  ScannerRuntimeState,
+  StrategyDetailSummary,
+  StrategyItem,
+  StrategyTemplateItem
+} from '@features/dashboard/types';
 
 type Assertion = (condition: unknown, message: string) => asserts condition;
 
@@ -83,6 +88,42 @@ const baseRuntime: ScannerRuntimeState = {
   schedule_timezone: 'America/New_York'
 };
 
+const baseTemplates: StrategyTemplateItem[] = [
+  {
+    id: 'swing-child',
+    name: 'Swing Child',
+    description: 'Swing child template',
+    parameters: [
+      { name: 'threshold', label: 'Threshold', type: 'number', value: 0.5, defaultValue: 0.5 },
+      { name: 'leverage', label: 'Leverage', type: 'number', value: 2, defaultValue: 2 }
+    ]
+  },
+  {
+    id: 'momentum-child',
+    name: 'Momentum Child',
+    description: 'Momentum child template',
+    parameters: [
+      { name: 'window', label: 'Window', type: 'number', value: 5, defaultValue: 5 }
+    ]
+  },
+  {
+    id: 'scanner_internal',
+    name: 'Scanner Internal',
+    description: 'Internal template',
+    parameters: [
+      { name: 'internalFlag', label: 'Internal Flag', type: 'string', value: 'yes', defaultValue: 'yes' }
+    ]
+  },
+  {
+    id: 'custom_child',
+    name: '自定义 Child',
+    description: '自定义 模板',
+    parameters: [
+      { name: 'customParam', label: 'Custom', type: 'string', value: '1', defaultValue: '1' }
+    ]
+  }
+];
+
  (async () => {
   const runCalls: number[] = [];
   const toggleCalls: boolean[] = [];
@@ -99,6 +140,7 @@ const baseRuntime: ScannerRuntimeState = {
       scheduleStatus="idle"
       profileStatus="idle"
       childStatus="idle"
+      templates={baseTemplates}
       onRunScan={() => {
         runCalls.push(Date.now());
       }}
@@ -124,8 +166,8 @@ const baseRuntime: ScannerRuntimeState = {
     assert(view.getByText('STK'), 'should render instrument value');
     assert(view.getByText('NASDAQ'), 'should render location value');
 
-    assert(view.getByText('子策略模板'), 'should render child template header');
-    assert(view.getByText('swing-child'), 'should render child strategy type');
+    assert(view.getByText('子策略'), 'should render child template header');
+    assert(view.getByText('Swing Child'), 'should render child strategy type label');
 
     fireEvent.click(view.getByRole('button', { name: 'Run Scan' }));
     await waitFor(() => {
@@ -171,6 +213,7 @@ await (async () => {
       scheduleStatus="idle"
       profileStatus="idle"
       childStatus="idle"
+      templates={baseTemplates}
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
       onSaveSchedule={async (payload) => {
@@ -244,6 +287,7 @@ await (async () => {
       scheduleStatus="idle"
       profileStatus="idle"
       childStatus="idle"
+      templates={baseTemplates}
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
       onSaveSchedule={async () => {}}
@@ -338,6 +382,7 @@ await (async () => {
       scheduleStatus="idle"
       profileStatus="idle"
       childStatus="idle"
+      templates={baseTemplates}
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
       onSaveSchedule={async () => {}}
@@ -350,7 +395,7 @@ await (async () => {
 
   try {
     const view = within(container);
-    const childCard = view.getByText('子策略模板').closest('section');
+    const childCard = view.getByText('子策略').closest('section');
     assert(childCard, 'child card should exist');
 
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
@@ -358,21 +403,21 @@ await (async () => {
       within(childCard!).getByRole('button', { name: '保存' });
     });
 
-    const templateInput = within(childCard!).getByRole('textbox', { name: '模板标识' });
-    await user.clear(templateInput);
-    await user.type(templateInput, 'momentum-child');
+    const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' });
+    await user.selectOptions(templateSelect, 'momentum-child');
 
     const numberInputs = within(childCard!).getAllByRole('spinbutton');
     fireEvent.change(numberInputs[0]!, { target: { value: '5' } });
     fireEvent.change(numberInputs[1]!, { target: { value: '10' } });
 
+    const parameterKeyInputs = within(childCard!).getAllByPlaceholderText('参数名');
     const parameterValueInputs = within(childCard!).getAllByPlaceholderText('参数值');
-    await user.clear(parameterValueInputs[0]!);
-    await user.type(parameterValueInputs[0]!, '0.75');
-    const deleteButtons = within(childCard!).getAllByRole('button', { name: '删除' });
-    if (deleteButtons.length > 1) {
-      await user.click(deleteButtons[1]!);
-    }
+    const firstKeyInput = parameterKeyInputs[0] as HTMLInputElement;
+    const firstValueInput = parameterValueInputs[0] as HTMLInputElement;
+    assert(firstKeyInput.value === 'window', 'prefilled parameter key should be window');
+    assert(firstValueInput.value === '5', 'prefilled parameter value should match template default');
+    await user.clear(firstValueInput);
+    await user.type(firstValueInput, '8');
 
     await user.click(within(childCard!).getByRole('button', { name: '添加参数' }));
     const newParamKeys = within(childCard!).getAllByPlaceholderText('参数名');
@@ -392,10 +437,57 @@ await (async () => {
           childStrategyType: 'momentum-child',
           maxChildren: 5,
           selectionLimit: 10,
-          parameters: { threshold: '0.75', timeframe: '1d' }
+          parameters: { window: '8', timeframe: '1d' }
         }),
       'child payload should match expected values'
     );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+await (async () => {
+  const user = userEvent.setup({ document: window.document });
+
+  const { container } = render(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      templates={baseTemplates}
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+    const childCard = view.getByText('子策略').closest('section');
+    assert(childCard, 'child card should exist when verifying template options');
+
+    await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
+    await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
+
+    const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' }) as HTMLSelectElement;
+    const optionLabels = Array.from(templateSelect.querySelectorAll('option')).map((option) =>
+      option.textContent?.trim()
+    );
+    assert(optionLabels.includes('请选择子策略'), 'dropdown should include placeholder option');
+    assert(optionLabels.includes('Swing Child'), 'dropdown should include swing template');
+    assert(optionLabels.includes('Momentum Child'), 'dropdown should include momentum template');
+    assert(!optionLabels.some((label) => label === 'Scanner Internal'), 'internal templates should be filtered');
+    assert(!optionLabels.some((label) => label?.includes('自定义')), 'custom templates should be filtered');
   } finally {
     cleanup();
     container.remove();
@@ -420,6 +512,7 @@ await (async () => {
       scheduleStatus="idle"
       profileStatus="idle"
       childStatus="idle"
+      templates={baseTemplates}
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
       onSaveSchedule={async () => {
@@ -520,19 +613,19 @@ await (async () => {
       assert(profileCalls === 1, 'profile save should occur once validation passes');
     });
 
-    const childCard = view.getByText('子策略模板').closest('section');
+    const childCard = view.getByText('子策略').closest('section');
     assert(childCard, 'child card should exist for validation checks');
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
-    const templateInput = within(childCard!).getByRole('textbox', { name: '模板标识' });
-    await user.clear(templateInput);
+    const templateSelect = within(childCard!).getByRole('combobox', { name: '子策略' });
+    await user.selectOptions(templateSelect, '');
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
-      within(childCard!).getByText('子策略模板标识必填');
+      within(childCard!).getByText('子策略必选');
     });
     assert(childCalls === 0, 'child config save should not occur without template identifier');
 
-    await user.type(templateInput, 'momentum-child');
+    await user.selectOptions(templateSelect, 'momentum-child');
     const selectionInput = within(childCard!).getByLabelText('选择阈值');
     fireEvent.change(selectionInput, { target: { value: '0' } });
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
@@ -542,9 +635,7 @@ await (async () => {
     assert(childCalls === 0, 'child config save should not occur when selection limit invalid');
 
     fireEvent.change(selectionInput, { target: { value: '10' } });
-    const parameterKeys = within(childCard!).getAllByPlaceholderText('参数名');
     const parameterValues = within(childCard!).getAllByPlaceholderText('参数值');
-    fireEvent.change(parameterKeys[0]!, { target: { value: 'threshold' } });
     await user.clear(parameterValues[0]!);
     await user.click(within(childCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -578,6 +669,7 @@ await (async () => {
       scheduleStatus="idle"
       profileStatus="idle"
       childStatus="idle"
+      templates={baseTemplates}
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
       onSaveSchedule={async () => {}}
@@ -649,27 +741,24 @@ await (async () => {
     );
     await user.click(within(profileCard!).getByRole('button', { name: '取消' }));
 
-    const childCard = view.getByText('子策略模板').closest('section');
+    const childCard = view.getByText('子策略').closest('section');
     assert(childCard, 'child card should exist when testing cancel resets');
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
-    const childTemplate = within(childCard!).getByRole('textbox', { name: '模板标识' }) as HTMLInputElement;
-    await user.clear(childTemplate);
-    await user.type(childTemplate, 'momentum-child');
+    const childTemplate = within(childCard!).getByRole('combobox', { name: '子策略' }) as HTMLSelectElement;
+    await user.selectOptions(childTemplate, 'momentum-child');
     const childMax = within(childCard!).getByLabelText('最大子策略数') as HTMLInputElement;
     fireEvent.change(childMax, { target: { value: '10' } });
-    const childParamKeys = within(childCard!).getAllByPlaceholderText('参数名');
     const childParamValues = within(childCard!).getAllByPlaceholderText('参数值');
-    fireEvent.change(childParamKeys[0]!, { target: { value: 'threshold' } });
     fireEvent.change(childParamValues[0]!, { target: { value: '0.8' } });
     await user.click(within(childCard!).getByRole('button', { name: '取消' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '编辑' }));
-    view.getByText('swing-child');
+    view.getByText('Swing Child');
     view.getByText('8');
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
     assert(
-      (within(childCard!).getByRole('textbox', { name: '模板标识' }) as HTMLInputElement).value === 'swing-child',
+      (within(childCard!).getByRole('combobox', { name: '子策略' }) as HTMLSelectElement).value === 'swing-child',
       'child template identifier should reset after cancel'
     );
     assert(
@@ -698,6 +787,7 @@ await (async () => {
       profileError="配置错误"
       childStatus="error"
       childError="模板错误"
+      templates={baseTemplates}
       onRunScan={() => {}}
       onToggleStreaming={() => {}}
       onSaveSchedule={async () => {}}
@@ -725,6 +815,7 @@ await (async () => {
         scheduleError="保存扫描调度失败"
         profileStatus="success"
         childStatus="success"
+        templates={baseTemplates}
         onRunScan={() => {}}
         onToggleStreaming={() => {}}
         onSaveSchedule={async () => {}}
@@ -754,6 +845,7 @@ await (async () => {
         scheduleStatus="pending"
         profileStatus="idle"
         childStatus="idle"
+        templates={baseTemplates}
         onRunScan={() => {}}
         onToggleStreaming={() => {}}
         onSaveSchedule={async () => {}}
@@ -777,10 +869,11 @@ await (async () => {
         streamingEnabled={false}
         controlsDisabled={false}
         controlsDisabledReason={null}
-        scheduleStatus="idle"
-        profileStatus="pending"
-        childStatus="idle"
-        onRunScan={() => {}}
+      scheduleStatus="idle"
+      profileStatus="pending"
+      childStatus="idle"
+      templates={baseTemplates}
+      onRunScan={() => {}}
         onToggleStreaming={() => {}}
         onSaveSchedule={async () => {}}
         onSaveProfile={async () => {}}
@@ -805,6 +898,7 @@ await (async () => {
         scheduleStatus="idle"
         profileStatus="pending"
         childStatus="idle"
+        templates={baseTemplates}
         onRunScan={() => {}}
         onToggleStreaming={() => {}}
         onSaveSchedule={async () => {}}
@@ -831,6 +925,7 @@ await (async () => {
         scheduleStatus="idle"
         profileStatus="idle"
         childStatus="pending"
+        templates={baseTemplates}
         onRunScan={() => {}}
         onToggleStreaming={() => {}}
         onSaveSchedule={async () => {}}
@@ -839,7 +934,7 @@ await (async () => {
       />
     );
 
-    const childCard = view.getByText('子策略模板').closest('section');
+    const childCard = view.getByText('子策略').closest('section');
     assert(childCard, 'child card should exist when checking pending states');
     await user.click(within(childCard!).getByRole('button', { name: '编辑' }));
     await waitFor(() => within(childCard!).getByRole('button', { name: '保存' }));
@@ -856,6 +951,7 @@ await (async () => {
         scheduleStatus="idle"
         profileStatus="idle"
         childStatus="pending"
+        templates={baseTemplates}
         onRunScan={() => {}}
         onToggleStreaming={() => {}}
         onSaveSchedule={async () => {}}

@@ -21,6 +21,31 @@ interface ScannerScheduleCardProps {
   onSave: (payload: ScannerScheduleUpdatePayload) => Promise<void>;
 }
 
+const FREQUENCY_OPTIONS = [
+  { value: 'hourly', label: '每小时' },
+  { value: 'daily', label: '每天' },
+  { value: 'weekly', label: '每周' },
+  { value: 'monthly', label: '每月' }
+];
+
+const buildTimezoneOptions = () => {
+  const offsets: Array<{ value: string; label: string }> = [];
+  for (let hour = -12; hour <= 14; hour += 1) {
+    if (hour === 0) {
+      offsets.push({ value: 'UTC', label: 'UTC±00:00' });
+      continue;
+    }
+    const sign = hour > 0 ? '+' : '-';
+    const absolute = Math.abs(hour).toString().padStart(2, '0');
+    const label = `UTC${sign}${absolute}:00`;
+    const value = hour > 0 ? `Etc/GMT-${absolute.replace(/^0/, '')}` : `Etc/GMT+${absolute.replace(/^0/, '')}`;
+    offsets.push({ value, label });
+  }
+  return offsets;
+};
+
+const TIMEZONE_OPTIONS = buildTimezoneOptions();
+
 const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerScheduleCardProps) => {
   const [editing, setEditing] = useState(false);
   const [savedState, setSavedState] = useState<ScheduleFormState>(() => cloneScheduleState(initial));
@@ -37,6 +62,24 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
 
   const scheduleSaving = status === 'pending';
   const scheduleDisplay = useMemo(() => buildScheduleDisplay(savedState), [savedState]);
+  const frequencyOptions = useMemo(() => {
+    if (draft.frequency && !FREQUENCY_OPTIONS.some((option) => option.value === draft.frequency)) {
+      return [...FREQUENCY_OPTIONS, { value: draft.frequency, label: draft.frequency }];
+    }
+    return FREQUENCY_OPTIONS;
+  }, [draft.frequency]);
+
+  const timezoneOptions = useMemo(() => {
+    const trimmed = draft.timezone.trim();
+    if (trimmed && !TIMEZONE_OPTIONS.some((option) => option.value === trimmed)) {
+      return [...TIMEZONE_OPTIONS, { value: trimmed, label: trimmed }];
+    }
+    return TIMEZONE_OPTIONS;
+  }, [draft.timezone]);
+
+  const showOffset = draft.frequency === 'hourly' || draft.frequency === 'daily';
+  const showWeekdays = draft.frequency === 'weekly';
+  const showDayOfMonth = draft.frequency === 'monthly';
 
   const toggleWeekday = (weekday: number) => {
     setDraft((previous) => {
@@ -130,15 +173,34 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
         <div className={styles.formGrid}>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>执行频率</span>
-            <input
+            <select
               className={styles.fieldInput}
               value={draft.frequency}
-              onChange={(event) =>
-                setDraft((previous) => ({ ...previous, frequency: event.target.value }))
-              }
+              onChange={(event) => {
+                const nextFrequency = event.target.value;
+                setDraft((previous) => {
+                  const nextState = { ...previous, frequency: nextFrequency };
+                  if (nextFrequency !== 'weekly' && previous.weekdays.length) {
+                    nextState.weekdays = [];
+                  }
+                  if (nextFrequency !== 'monthly' && previous.dayOfMonth) {
+                    nextState.dayOfMonth = '';
+                  }
+                  if (nextFrequency !== 'hourly' && nextFrequency !== 'daily' && previous.offsetSeconds) {
+                    nextState.offsetSeconds = '';
+                  }
+                  return nextState;
+                });
+              }}
               disabled={scheduleSaving}
-              placeholder="例如：daily"
-            />
+            >
+              <option value="">请选择频率</option>
+              {frequencyOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
           </label>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>触发时间</span>
@@ -155,58 +217,70 @@ const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerSchedule
           </label>
           <label className={styles.formField}>
             <span className={styles.fieldLabel}>时区</span>
-            <input
+            <select
               className={styles.fieldInput}
               value={draft.timezone}
               onChange={(event) =>
                 setDraft((previous) => ({ ...previous, timezone: event.target.value }))
               }
               disabled={scheduleSaving}
-              placeholder="例如：America/New_York"
-            />
-          </label>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>偏移（秒）</span>
-            <input
-              className={styles.fieldInput}
-              type="number"
-              value={draft.offsetSeconds}
-              onChange={(event) =>
-                setDraft((previous) => ({ ...previous, offsetSeconds: event.target.value }))
-              }
-              disabled={scheduleSaving}
-            />
-          </label>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>工作日</span>
-            <div className={styles.weekdayOptions}>
-              {WEEKDAY_LABELS.map((label, index) => (
-                <label key={label} className={styles.weekdayOption}>
-                  <input
-                    type="checkbox"
-                    checked={draft.weekdays.includes(index)}
-                    onChange={() => toggleWeekday(index)}
-                    disabled={scheduleSaving}
-                  />
-                  <span>{label}</span>
-                </label>
+            >
+              <option value="">请选择时区</option>
+              {timezoneOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
               ))}
-            </div>
-          </div>
-          <label className={styles.formField}>
-            <span className={styles.fieldLabel}>月度日</span>
-            <input
-              className={styles.fieldInput}
-              type="number"
-              min={1}
-              max={31}
-              value={draft.dayOfMonth}
-              onChange={(event) =>
-                setDraft((previous) => ({ ...previous, dayOfMonth: event.target.value }))
-              }
-              disabled={scheduleSaving}
-            />
+            </select>
           </label>
+          {showOffset ? (
+            <label className={styles.formField}>
+              <span className={styles.fieldLabel}>偏移（秒）</span>
+              <input
+                className={styles.fieldInput}
+                type="number"
+                value={draft.offsetSeconds}
+                onChange={(event) =>
+                  setDraft((previous) => ({ ...previous, offsetSeconds: event.target.value }))
+                }
+                disabled={scheduleSaving}
+              />
+            </label>
+          ) : null}
+          {showWeekdays ? (
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>工作日</span>
+              <div className={styles.weekdayOptions}>
+                {WEEKDAY_LABELS.map((label, index) => (
+                  <label key={label} className={styles.weekdayOption}>
+                    <input
+                      type="checkbox"
+                      checked={draft.weekdays.includes(index)}
+                      onChange={() => toggleWeekday(index)}
+                      disabled={scheduleSaving}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {showDayOfMonth ? (
+            <label className={styles.formField}>
+              <span className={styles.fieldLabel}>月度日</span>
+              <input
+                className={styles.fieldInput}
+                type="number"
+                min={1}
+                max={31}
+                value={draft.dayOfMonth}
+                onChange={(event) =>
+                  setDraft((previous) => ({ ...previous, dayOfMonth: event.target.value }))
+                }
+                disabled={scheduleSaving}
+              />
+            </label>
+          ) : null}
         </div>
       ) : (
         <dl className={styles.definitionList}>
