@@ -150,6 +150,11 @@ def _default_content() -> str:
         "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY": (
             service_settings.service_discovery_registry_key
         ),
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": service_settings.market_data_channel_prefix
+        or "",
+        "MARKET_DATA_REDIS_DOM_CHANNEL": service_settings.market_data_dom_channel or "",
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": service_settings.market_data_ticker_channel or "",
+        "MARKET_DATA_REDIS_BAR_CHANNEL": service_settings.market_data_bar_channel or "",
         "STRATEGY_ORDERS_BASE_URL": service_settings.orders_service_base_url or "http://127.0.0.1:8101",
         "STRATEGY_ORDERS_STATUS_CHANNEL": service_settings.orders_status_channel or "orders.status",
         "STRATEGY_ORDERS_FILL_CHANNEL": service_settings.orders_fill_channel or "orders.fill",
