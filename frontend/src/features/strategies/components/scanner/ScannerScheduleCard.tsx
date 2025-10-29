@@ -1,0 +1,243 @@
+import { useEffect, useMemo, useState } from 'react';
+import clsx from 'clsx';
+import type { ScannerScheduleUpdatePayload } from '@services/strategyApi';
+import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
+import {
+  WEEKDAY_LABELS,
+  ScheduleFormState,
+  buildSchedulePayload,
+  buildScheduleDisplay,
+  cloneScheduleState,
+  normalizeScheduleDraft,
+  validateSchedule
+} from './ScannerSummaryFormUtils';
+import panelStyles from '../StrategyDetailPanel.module.css';
+import styles from './ScannerSummarySection.module.css';
+
+interface ScannerScheduleCardProps {
+  initial: ScheduleFormState;
+  status: ScannerUpdateStatus;
+  error?: string;
+  onSave: (payload: ScannerScheduleUpdatePayload) => Promise<void>;
+}
+
+const ScannerScheduleCard = ({ initial, status, error, onSave }: ScannerScheduleCardProps) => {
+  const [editing, setEditing] = useState(false);
+  const [savedState, setSavedState] = useState<ScheduleFormState>(() => cloneScheduleState(initial));
+  const [draft, setDraft] = useState<ScheduleFormState>(() => cloneScheduleState(initial));
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSavedState(cloneScheduleState(initial));
+    if (!editing) {
+      setDraft(cloneScheduleState(initial));
+      setFormError(null);
+    }
+  }, [initial, editing]);
+
+  const scheduleSaving = status === 'pending';
+  const scheduleDisplay = useMemo(() => buildScheduleDisplay(savedState), [savedState]);
+
+  const toggleWeekday = (weekday: number) => {
+    setDraft((previous) => {
+      const exists = previous.weekdays.includes(weekday);
+      const nextWeekdays = exists
+        ? previous.weekdays.filter((value) => value !== weekday)
+        : [...previous.weekdays, weekday];
+      nextWeekdays.sort((a, b) => a - b);
+      return { ...previous, weekdays: nextWeekdays };
+    });
+  };
+
+  const handleEdit = () => {
+    setDraft(cloneScheduleState(savedState));
+    setFormError(null);
+    setEditing(true);
+  };
+
+  const handleCancel = () => {
+    setDraft(cloneScheduleState(savedState));
+    setFormError(null);
+    setEditing(false);
+  };
+
+  const handleSave = async () => {
+    const validationMessage = validateSchedule(draft);
+    if (validationMessage) {
+      setFormError(validationMessage);
+      return;
+    }
+    setFormError(null);
+    try {
+      await onSave(buildSchedulePayload(draft));
+      const normalized = normalizeScheduleDraft(draft);
+      setSavedState(cloneScheduleState(normalized));
+      setDraft(cloneScheduleState(normalized));
+      setEditing(false);
+    } catch (saveError) {
+      setFormError(saveError instanceof Error ? saveError.message : String(saveError));
+    }
+  };
+
+  return (
+    <section className={clsx(panelStyles.sectionCard, styles.scannerCard)}>
+      <div className={styles.cardHeader}>
+        <div className={panelStyles.sectionHeader}>Scanner 调度</div>
+        <div className={styles.actionGroup}>
+          {editing ? (
+            <>
+              <button
+                type="button"
+                className={clsx(styles.actionButton, styles.primaryAction)}
+                onClick={handleSave}
+                disabled={scheduleSaving}
+              >
+                {scheduleSaving ? '保存中…' : '保存'}
+              </button>
+              <button
+                type="button"
+                className={clsx(styles.actionButton, styles.secondaryAction)}
+                onClick={handleCancel}
+                disabled={scheduleSaving}
+              >
+                取消
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className={clsx(styles.actionButton, styles.secondaryAction)}
+              onClick={handleEdit}
+              disabled={scheduleSaving}
+            >
+              编辑
+            </button>
+          )}
+        </div>
+      </div>
+      {formError ? (
+        <div className={styles.statusError} role="alert">
+          {formError}
+        </div>
+      ) : null}
+      {!editing && status === 'success' ? <div className={styles.statusSuccess}>保存成功</div> : null}
+      {!editing && status === 'error' && error ? (
+        <div className={styles.statusError} role="alert">
+          {error}
+        </div>
+      ) : null}
+      {editing ? (
+        <div className={styles.formGrid}>
+          <label className={styles.formField}>
+            <span className={styles.fieldLabel}>执行频率</span>
+            <input
+              className={styles.fieldInput}
+              value={draft.frequency}
+              onChange={(event) =>
+                setDraft((previous) => ({ ...previous, frequency: event.target.value }))
+              }
+              disabled={scheduleSaving}
+              placeholder="例如：daily"
+            />
+          </label>
+          <label className={styles.formField}>
+            <span className={styles.fieldLabel}>触发时间</span>
+            <input
+              className={styles.fieldInput}
+              type="time"
+              step={60}
+              value={draft.timeOfDay}
+              onChange={(event) =>
+                setDraft((previous) => ({ ...previous, timeOfDay: event.target.value }))
+              }
+              disabled={scheduleSaving}
+            />
+          </label>
+          <label className={styles.formField}>
+            <span className={styles.fieldLabel}>时区</span>
+            <input
+              className={styles.fieldInput}
+              value={draft.timezone}
+              onChange={(event) =>
+                setDraft((previous) => ({ ...previous, timezone: event.target.value }))
+              }
+              disabled={scheduleSaving}
+              placeholder="例如：America/New_York"
+            />
+          </label>
+          <label className={styles.formField}>
+            <span className={styles.fieldLabel}>偏移（秒）</span>
+            <input
+              className={styles.fieldInput}
+              type="number"
+              value={draft.offsetSeconds}
+              onChange={(event) =>
+                setDraft((previous) => ({ ...previous, offsetSeconds: event.target.value }))
+              }
+              disabled={scheduleSaving}
+            />
+          </label>
+          <div className={styles.formField}>
+            <span className={styles.fieldLabel}>工作日</span>
+            <div className={styles.weekdayOptions}>
+              {WEEKDAY_LABELS.map((label, index) => (
+                <label key={label} className={styles.weekdayOption}>
+                  <input
+                    type="checkbox"
+                    checked={draft.weekdays.includes(index)}
+                    onChange={() => toggleWeekday(index)}
+                    disabled={scheduleSaving}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <label className={styles.formField}>
+            <span className={styles.fieldLabel}>月度日</span>
+            <input
+              className={styles.fieldInput}
+              type="number"
+              min={1}
+              max={31}
+              value={draft.dayOfMonth}
+              onChange={(event) =>
+                setDraft((previous) => ({ ...previous, dayOfMonth: event.target.value }))
+              }
+              disabled={scheduleSaving}
+            />
+          </label>
+        </div>
+      ) : (
+        <dl className={styles.definitionList}>
+          <div>
+            <dt>执行频率</dt>
+            <dd>{scheduleDisplay.frequency}</dd>
+          </div>
+          <div>
+            <dt>触发时间</dt>
+            <dd>{scheduleDisplay.timeOfDay}</dd>
+          </div>
+          <div>
+            <dt>时区</dt>
+            <dd>{scheduleDisplay.timezone}</dd>
+          </div>
+          <div>
+            <dt>偏移（秒）</dt>
+            <dd>{scheduleDisplay.offset}</dd>
+          </div>
+          <div>
+            <dt>工作日</dt>
+            <dd>{scheduleDisplay.weekdays}</dd>
+          </div>
+          <div>
+            <dt>月度日</dt>
+            <dd>{scheduleDisplay.dayOfMonth}</dd>
+          </div>
+        </dl>
+      )}
+    </section>
+  );
+};
+
+export default ScannerScheduleCard;
