@@ -143,6 +143,25 @@ export interface StrategyParameterConfig {
   step?: number | null;
 }
 
+export interface ScannerFilterOption {
+  value: string | number | boolean;
+  label?: string | null;
+}
+
+export interface ScannerFilterDefinition {
+  key: string;
+  label?: string | null;
+  type?: string | null;
+  description?: string | null;
+  defaultValue?: unknown;
+  placeholder?: string | null;
+  options?: ScannerFilterOption[] | null;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  required?: boolean | null;
+}
+
 export interface StrategyTemplateItem {
   id: string;
   name: string;
@@ -439,6 +458,7 @@ export interface StrategyDetailSummary {
   filePath?: string | null;
   scannerProfile?: Record<string, unknown> | null;
   scannerSchedule?: Record<string, unknown> | null;
+  scannerFilterDefinitions?: ScannerFilterDefinition[] | null;
   childStrategyType?: string | null;
   childParameters?: Record<string, unknown> | null;
   maxChildren?: number | null;

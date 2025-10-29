@@ -1,4 +1,8 @@
-import type { StrategyDetailSummary, StrategyTemplateItem } from '@features/dashboard/types';
+import type {
+  ScannerFilterDefinition,
+  StrategyDetailSummary,
+  StrategyTemplateItem
+} from '@features/dashboard/types';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
@@ -70,11 +74,14 @@ export type ScheduleFormState = {
 
 export type ProfileFilterRow = { id: string; key: string; value: string };
 
+export type ProfileStructuredFilterState = { key: string; value: string };
+
 export type ProfileFormState = {
   instrument: string;
   location: string;
   scanCode: string;
   numberOfRows: string;
+  structuredFilters: ProfileStructuredFilterState[];
   filters: ProfileFilterRow[];
 };
 
@@ -171,6 +178,7 @@ export const cloneProfileState = (state: ProfileFormState): ProfileFormState => 
   location: state.location,
   scanCode: state.scanCode,
   numberOfRows: state.numberOfRows,
+  structuredFilters: state.structuredFilters.map((entry) => ({ ...entry })),
   filters: state.filters.map((row) => ({ ...row }))
 });
 
@@ -232,12 +240,111 @@ export const buildScheduleFormState = (
   };
 };
 
+const normalizeFilterDefinitions = (
+  ...sources: Array<ScannerFilterDefinition[] | null | undefined>
+): ScannerFilterDefinition[] => {
+  const order: string[] = [];
+  const registry = new Map<string, ScannerFilterDefinition>();
+  for (const source of sources) {
+    if (!source) {
+      continue;
+    }
+    for (const definition of source) {
+      if (!definition || typeof definition !== 'object') {
+        continue;
+      }
+      const key = typeof definition.key === 'string' ? definition.key.trim() : '';
+      if (!key) {
+        continue;
+      }
+      const existing = registry.get(key) ?? null;
+      const merged = {
+        ...(existing ?? {}),
+        ...definition,
+        key
+      } as ScannerFilterDefinition;
+      if (!existing) {
+        order.push(key);
+      }
+      registry.set(key, merged);
+    }
+  }
+  return order.map((key) => registry.get(key)!).filter((entry): entry is ScannerFilterDefinition => Boolean(entry));
+};
+
+const parseBooleanInput = (value: string): boolean | undefined => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  if (['true', '1', 'yes', 'on'].includes(normalized)) {
+    return true;
+  }
+  if (['false', '0', 'no', 'off'].includes(normalized)) {
+    return false;
+  }
+  return undefined;
+};
+
+const matchOptionValue = (value: string, definition: ScannerFilterDefinition): unknown => {
+  if (!definition.options?.length) {
+    return undefined;
+  }
+  for (const option of definition.options) {
+    const normalizedLabel = option.label?.trim();
+    if (String(option.value) === value || (normalizedLabel && normalizedLabel === value)) {
+      return option.value;
+    }
+  }
+  return undefined;
+};
+
+const parseStructuredFilterValue = (
+  value: string,
+  definition: ScannerFilterDefinition
+): unknown | undefined => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const type = (definition.type ?? '').toLowerCase();
+  if (['boolean', 'bool'].includes(type)) {
+    return parseBooleanInput(trimmed);
+  }
+  if (['number', 'float', 'double', 'decimal', 'range', 'slider', 'integer', 'int'].includes(type)) {
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      return undefined;
+    }
+    if (['integer', 'int'].includes(type)) {
+      return Math.round(parsed);
+    }
+    return parsed;
+  }
+  const optionMatch = matchOptionValue(trimmed, definition);
+  if (optionMatch !== undefined) {
+    return optionMatch;
+  }
+  return trimmed;
+};
+
 export const buildProfileFormState = (
-  summary: StrategyDetailSummary | null | undefined
+  summary: StrategyDetailSummary | null | undefined,
+  definitions?: ScannerFilterDefinition[] | null
 ): ProfileFormState => {
   const profile = summary?.scannerProfile ?? null;
   if (!profile || typeof profile !== 'object') {
-    return { instrument: '', location: '', scanCode: '', numberOfRows: '', filters: [] };
+    return {
+      instrument: '',
+      location: '',
+      scanCode: '',
+      numberOfRows: '',
+      structuredFilters: normalizeFilterDefinitions(definitions).map((definition) => ({
+        key: definition.key,
+        value: stringifyValue(definition.defaultValue)
+      })),
+      filters: []
+    };
   }
   const record = profile as Record<string, unknown>;
   const instrument =
@@ -271,12 +378,28 @@ export const buildProfileFormState = (
             ? ((record as { numberOfRows?: string }).numberOfRows as string)
             : '';
   const filters: ProfileFilterRow[] = [];
+  const structuredDefinitions = normalizeFilterDefinitions(definitions, summary?.scannerFilterDefinitions);
+  const structured: ProfileStructuredFilterState[] = [];
   const filtersRecord =
     record.filters && typeof record.filters === 'object' && !Array.isArray(record.filters)
       ? (record.filters as Record<string, unknown>)
       : null;
-  if (filtersRecord) {
-    for (const [key, value] of Object.entries(filtersRecord)) {
+  const filterEntries = filtersRecord ? new Map(Object.entries(filtersRecord)) : new Map();
+  if (structuredDefinitions.length) {
+    for (const definition of structuredDefinitions) {
+      const filterKey = definition.key;
+      let resolvedValue: unknown = null;
+      if (filterEntries.has(filterKey)) {
+        resolvedValue = filterEntries.get(filterKey);
+        filterEntries.delete(filterKey);
+      } else if (definition.defaultValue !== undefined) {
+        resolvedValue = definition.defaultValue;
+      }
+      structured.push({ key: filterKey, value: stringifyValue(resolvedValue) });
+    }
+  }
+  if (filterEntries.size) {
+    for (const [key, value] of filterEntries.entries()) {
       filters.push({ id: createRowId(), key, value: stringifyValue(value) });
     }
   }
@@ -298,7 +421,7 @@ export const buildProfileFormState = (
     }
     filters.push({ id: createRowId(), key, value: stringifyValue(value) });
   }
-  return { instrument, location, scanCode, numberOfRows, filters };
+  return { instrument, location, scanCode, numberOfRows, structuredFilters: structured, filters };
 };
 
 export const buildChildFormState = (
@@ -398,9 +521,27 @@ const ensureAllowedValue = (value: string, allowed: readonly string[] | undefine
 
 export const buildProfilePayload = (
   draft: ProfileFormState,
-  allowed?: ScannerProfileOptions
+  allowed?: ScannerProfileOptions,
+  definitions?: ScannerFilterDefinition[] | null
 ): ScannerProfileUpdatePayload => {
   const filters: Record<string, unknown> = {};
+  const definitionMap = new Map<string, ScannerFilterDefinition>();
+  const definitionList = normalizeFilterDefinitions(definitions);
+  for (const definition of definitionList) {
+    definitionMap.set(definition.key, definition);
+  }
+  for (const entry of draft.structuredFilters) {
+    const key = entry.key;
+    if (!key) {
+      continue;
+    }
+    const definition = definitionMap.get(key);
+    const value = entry.value;
+    const resolved = definition ? parseStructuredFilterValue(value, definition) : value.trim();
+    if (resolved !== undefined) {
+      filters[key] = resolved;
+    }
+  }
   for (const row of draft.filters) {
     const key = row.key.trim();
     const value = row.value.trim();
@@ -475,7 +616,8 @@ export const validateSchedule = (draft: ScheduleFormState): string | null => {
 
 export const validateProfile = (
   draft: ProfileFormState,
-  allowed?: ScannerProfileOptions
+  allowed?: ScannerProfileOptions,
+  definitions?: ScannerFilterDefinition[] | null
 ): string | null => {
   const instrument = draft.instrument.trim();
   if (!instrument) {
@@ -509,6 +651,60 @@ export const validateProfile = (
     const hasValue = !!row.value.trim();
     if (hasKey !== hasValue) {
       return '过滤条件需同时填写键和值';
+    }
+  }
+  const definitionMap = new Map<string, ScannerFilterDefinition>();
+  for (const definition of normalizeFilterDefinitions(definitions)) {
+    definitionMap.set(definition.key, definition);
+  }
+  for (const entry of draft.structuredFilters) {
+    const definition = definitionMap.get(entry.key);
+    if (!definition) {
+      continue;
+    }
+    const label = definition.label ?? definition.key;
+    const rawValue = entry.value;
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      if (definition.required) {
+        return `${label} 字段必填`;
+      }
+      continue;
+    }
+    const normalizedType = (definition.type ?? '').toLowerCase();
+    if (['boolean', 'bool'].includes(normalizedType)) {
+      const lowered = trimmed.toLowerCase();
+      if (!['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'].includes(lowered)) {
+        return `${label} 需为布尔值`;
+      }
+      continue;
+    }
+    if (['number', 'float', 'double', 'decimal', 'range', 'slider', 'integer', 'int'].includes(normalizedType)) {
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) {
+        return `${label} 需为数值`;
+      }
+      if (['integer', 'int'].includes(normalizedType) && !Number.isInteger(parsed)) {
+        return `${label} 需为整数`;
+      }
+      if (definition.min != null && parsed < definition.min) {
+        return `${label} 不能小于 ${definition.min}`;
+      }
+      if (definition.max != null && parsed > definition.max) {
+        return `${label} 不能大于 ${definition.max}`;
+      }
+      continue;
+    }
+    if (definition.options?.length) {
+      const matched = definition.options.some((option) => {
+        const optionLabel = option.label ?? String(option.value);
+        return (
+          String(option.value) === trimmed || optionLabel === trimmed || optionLabel?.trim() === trimmed
+        );
+      });
+      if (!matched) {
+        return `请选择合法的 ${label}`;
+      }
     }
   }
   return null;
@@ -555,6 +751,10 @@ export const normalizeProfileDraft = (draft: ProfileFormState): ProfileFormState
   location: draft.location.trim(),
   scanCode: draft.scanCode.trim(),
   numberOfRows: draft.numberOfRows.trim(),
+  structuredFilters: draft.structuredFilters.map((entry) => ({
+    key: entry.key,
+    value: entry.value.trim()
+  })),
   filters: draft.filters
     .map((row) => ({ ...row, key: row.key.trim(), value: row.value.trim() }))
     .filter((row) => row.key || row.value)
