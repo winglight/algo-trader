@@ -85,6 +85,22 @@ def test_risk_settings_follow_market_data_env_defaults(
     monkeypatch.setattr(md_config, "_MARKET_DATA_ENV_PATH", market_env)
     monkeypatch.setattr(risk_config, "_RISK_ENV_PATH", risk_env)
 
+    def fake_shared_env(
+        keys: tuple[str, ...] | None = None,
+        *,
+        keep_quotes: bool = False,
+        prefer_env: bool = True,
+    ) -> dict[str, str]:
+        del keep_quotes, prefer_env
+        overrides = {"MARKET_DATA_REDIS_DOM_CHANNEL": "qa.market.dom"}
+        if keys is None:
+            return overrides
+        return {key: overrides.get(key, "") for key in keys}
+
+    monkeypatch.setattr(
+        "scripts.pubsub_channels.load_shared_env_values", fake_shared_env
+    )
+
     try:
         settings = load_risk_service_settings({})
         assert settings.market_data_dom_channel == "qa.market.dom"
