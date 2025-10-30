@@ -22,9 +22,11 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
     from src.market_data.storage import HistoricalDataProvider as HistoricalDataProviderType
+    from src.redis_client.pubsub import PubSubChannel as PubSubChannelType
 else:  # pragma: no cover - avoid importing heavy dependency eagerly
     HistoricalDataProviderType = Any
     WebSocketHub = Any  # type: ignore[assignment]
+    PubSubChannelType = Any  # type: ignore[assignment]
 
 try:  # pragma: no cover - optional dependency at runtime
     from market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider
@@ -542,12 +544,14 @@ class BackfillManager:
         *,
         catalog: MarketDataCatalog | None = None,
         websocket_hub: WebSocketHub | None = None,
+        publisher: "PubSubChannelType | None" = None,
     ) -> None:
         self._queue: TaskQueue | None = queue
         self._catalog: MarketDataCatalog | None = catalog
         self._jobs: dict[str, BackfillJob] = {}
         self._lock = asyncio.Lock()
         self._websocket_hub: WebSocketHub | None = websocket_hub
+        self._publisher: "PubSubChannelType | None" = publisher
 
     @property
     def has_queue(self) -> bool:
@@ -559,6 +563,11 @@ class BackfillManager:
         """Attach ``hub`` for broadcasting job lifecycle events."""
 
         self._websocket_hub = hub
+
+    def set_publisher(self, publisher: "PubSubChannelType | None") -> None:
+        """Attach ``publisher`` for emitting Redis backfill events."""
+
+        self._publisher = publisher
 
     async def enqueue_backfill(
         self,
@@ -847,7 +856,8 @@ class BackfillManager:
         progress: Mapping[str, Any] | None = None,
     ) -> None:
         hub = self._websocket_hub
-        if hub is None:
+        publisher = self._publisher
+        if hub is None and publisher is None:
             return
         from .websocket import MARKET_DATA_BACKFILL_TOPIC_PREFIX
 
@@ -861,10 +871,14 @@ class BackfillManager:
             "job": job_payload,
             "progress": dict(progress) if progress is not None else None,
         }
-        await hub.broadcast(
-            f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job.id}",
-            event_payload,
-        )
+        channel = f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job.id}"
+        tasks: list[Awaitable[Any]] = []
+        if hub is not None:
+            tasks.append(hub.broadcast(channel, event_payload))
+        if publisher is not None:
+            tasks.append(publisher.publish(channel, event_payload))
+        if tasks:
+            await asyncio.gather(*tasks)
 
 
 def _ensure_utc(value: datetime) -> datetime:
