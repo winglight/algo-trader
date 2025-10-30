@@ -30,6 +30,7 @@ class FlakyBootstrapper:
         self.ensure_calls: int = 0
         self._subscriptions: dict[tuple[str, str | None], str] = {}
         self._stream_sets: dict[tuple[str, str | None], frozenset[str]] = {}
+        self.release_calls: int = 0
 
     def set_base_url_resolver(self, resolver):  # pragma: no cover - test helper hook
         self._resolver = resolver  # type: ignore[attr-defined]
@@ -42,6 +43,7 @@ class FlakyBootstrapper:
         throttles,
         *,
         streams,
+        channels=None,
         metadata=None,
     ) -> SubscriptionEnsureResult:
         self.ensure_calls += 1
@@ -71,7 +73,9 @@ class FlakyBootstrapper:
         *,
         streams=None,
         throttles=None,
+        channels=None,
     ) -> SubscriptionReleaseResult:
+        self.release_calls += 1
         subscription_id = self._subscriptions.get((symbol, timeframe))
         stream_set = self._stream_sets.get((symbol, timeframe), frozenset())
         return SubscriptionReleaseResult(True, subscription_id, 1, enabled_streams=stream_set)
@@ -151,6 +155,7 @@ async def test_strategy_service_recovers_after_market_data_outage(anyio_backend)
     settings = StrategyServiceSettings(
         service_discovery_enabled=False,
         service_registry_enabled=False,
+        orders_service_base_url="http://orders.test",
     )
     app = create_strategy_app(settings=settings, resources=resources)
 
@@ -161,5 +166,9 @@ async def test_strategy_service_recovers_after_market_data_outage(anyio_backend)
         bootstrapper.available = True
         await wait_for(lambda: coordinator._subscription_counts != {})
         key = ("ES", "bar_1m")
-        assert coordinator._subscription_counts.get(key) == 1
+        state = coordinator._subscription_counts.get(key)
+        assert state is not None
+        assert state.total == 1
         assert bootstrapper.ensure_calls >= 2
+
+    assert bootstrapper.release_calls >= 1
