@@ -254,6 +254,7 @@ class ScannerSubscriptionSpec:
     scan_code: str
     number_of_rows: int = 50
     filters: Mapping[str, Any] = field(default_factory=dict)
+    options: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.instrument:
@@ -266,6 +267,8 @@ class ScannerSubscriptionSpec:
             raise ValueError("number_of_rows must be positive")
         if not isinstance(self.filters, Mapping):
             raise TypeError("filters must be a mapping of scanner filter options")
+        if not isinstance(self.options, Mapping):
+            raise TypeError("options must be a mapping of scanner subscription options")
         object.__setattr__(self, "instrument", self.instrument.upper())
         object.__setattr__(self, "location_code", self.location_code)
         object.__setattr__(self, "scan_code", self.scan_code)
@@ -285,8 +288,16 @@ class ScannerSubscriptionSpec:
     def from_mapping(cls, payload: Mapping[str, Any]) -> "ScannerSubscriptionSpec":
         data = dict(payload)
         filters = dict(data.get("filters", {}))
+        options = dict(data.get("options", {}))
         for key in list(data.keys()):
-            if key in {"instrument", "location_code", "scan_code", "number_of_rows", "filters"}:
+            if key in {
+                "instrument",
+                "location_code",
+                "scan_code",
+                "number_of_rows",
+                "filters",
+                "options",
+            }:
                 continue
             filters.setdefault(key, data[key])
         return cls(
@@ -295,6 +306,7 @@ class ScannerSubscriptionSpec:
             scan_code=data.get("scan_code") or data.get("scanCode") or "TOP_PERC_GAIN",
             number_of_rows=int(data.get("number_of_rows") or data.get("numberOfRows") or 50),
             filters=filters,
+            options=options,
         )
 
 
