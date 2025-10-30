@@ -75,7 +75,17 @@ class DummyRedisManager:
 
 
 class UnavailableRedisClient(DummyRedisClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self._attempts: dict[str, int] = {}
+
     async def publish(self, channel: str, payload: str) -> int:  # pragma: no cover - simple stub
+        attempts = self._attempts.get(channel, 0)
+        self._attempts[channel] = attempts + 1
+        if channel.endswith("account.snapshots"):
+            if attempts == 0:
+                raise ConnectionError("redis unavailable")
+            return 1
         raise ConnectionError("redis unavailable")
 
 
@@ -731,10 +741,25 @@ async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler(
 @pytest.mark.anyio("asyncio")
 async def test_subscribe_endpoint_degrades_when_redis_publish_fails(
     account_settings_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     account_id = "DU999999"
     redis_manager = FailingRedisManager()
     ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+
+    monkeypatch.setattr(
+        "src.redis_client.pubsub.redis_exceptions",
+        type(
+            "_RedisExceptions",
+            (),
+            {
+                "ConnectionError": ConnectionError,
+                "RedisError": ConnectionError,
+                "TimeoutError": asyncio.TimeoutError,
+            },
+        ),
+        raising=False,
+    )
 
     resources = AccountServiceResources(
         redis_manager=redis_manager,
@@ -763,11 +788,11 @@ async def test_subscribe_endpoint_degrades_when_redis_publish_fails(
         assert payload["subscriptions"] == 1
         assert duration < 0.5
 
-        assert redis_manager.calls == baseline_calls + 1
+        assert redis_manager.calls == baseline_calls + 4
         assert service._pubsub is None
 
         await service.publish_once()
-        assert redis_manager.calls == baseline_calls + 1
+        assert redis_manager.calls == baseline_calls + 4
 
         unsubscribe = client.post("/account/unsubscribe")
         assert unsubscribe.status_code == 200
