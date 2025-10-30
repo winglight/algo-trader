@@ -144,7 +144,10 @@
   - `train`：读取 `--model`，合并 `config/models/<model>.yaml` 与 CLI 参数，构造 API payload。
   - `ensemble`：读取 `--ensemble-config`，调用组合引擎。
   - `self-check`：调用环境自检与数据验证。
-- 输出：训练完成后生成 `training_summary_<job_id>.json`，包含版本号、指标、artifact 路径。
+- 交付物：
+  - `training_summary_<job_id>.json`（版本号、指标、artifact 路径、耗时统计）。
+  - `logs/training/<job_id>.log`，采用统一模板（头部记录 CLI 参数、Git 提交、数据快照；主体记录阶段耗时、异常堆栈）。
+  - `docs/runbooks/train_trend_model.md`，包含脚本简介、参数说明、示例命令、常见报错处理与日志定位方法，随每次脚本参数调整更新。
 
 ### 5.2 自动化流水线
 - 新建 `scripts/run_model_pipeline.py`：
@@ -155,6 +158,11 @@
   - 参数：`--version`, `--target-env`, `--dry-run`。
   - 调用内部 API 更新上线模型；成功后记录到 `logs/deployments.log`。
 - 新建 `scripts/rollback_model.py`：根据版本号从 registry 恢复。
+- 交付物：
+  - `pipeline_runs/<timestamp>_<pipeline>.json`，记录每一步状态、耗时、输出产物路径。
+  - `logs/pipeline/<timestamp>.log` 日志模板，包含执行节点、命令、返回码、错误摘要。
+  - `docs/runbooks/pipeline_operations.md`，拆分章节（执行前检查、运行指引、异常处理、验收 checklist），记录 YAML 结构与扩展方法；季度审阅更新。
+  - `docs/runbooks/deploy_registry_version.md` 与 `docs/runbooks/rollback_model.md`，分别描述部署/回滚脚本的参数、示例、权限要求、验证步骤、回滚验证表；如 API 或目标环境变更需同步更新。
 
 ### 5.3 配置与模板
 - 在 `config/models/` 添加默认 YAML。
@@ -185,12 +193,14 @@
   - `minute_model_playbook.md`：环境搭建、数据准备、模型训练、评估、上线步骤。
   - `troubleshooting_minute_models.md`：常见错误与解决方案。
   - 更新 `README.md` 增加分钟级模型章节链接。
+  - `docs/runbooks/README.md`：汇总运维脚本文档位置、内容结构（概述、前提条件、操作流程、日志/产物、回滚策略）、更新频率（季度评审或脚本改动时更新），并给出贡献指南。
 
 ## 阶段 7：验收与迭代
 - 验收标准：
   - 所有模型可在分钟级数据上完成训练与评估。
   - Registry metadata 完整记录依赖与奖励配置。
   - 自动化脚本可一键执行从安装到上线模拟。
+  - 阶段 5 交付的 `training_summary`、流水线运行记录与运维 runbook 齐备，并通过运维演练验收。
 - 迭代策略：
   - 每个迭代结束进行回顾，调整模型组合权重。
   - 建立周度再训练计划，调用 `run_model_pipeline.py` 批量运行。
