@@ -50,6 +50,9 @@ interface CachedDatasetSplit {
   createdAt: string;
   rows: number;
   featureCount: number;
+  startAt?: string;
+  endAt?: string;
+  features?: string[];
 }
 
 interface CachedDatasetSplitResponse {
@@ -251,19 +254,47 @@ function JobCreationWizard() {
       return;
     }
 
+    const datasetSplit =
+      selectedDatasetSplit ?? datasetSplits.find((split) => split.id === datasetId) ?? datasetSplits[0] ?? null;
+
+    if (!datasetSplit) {
+      setSubmitMessage('Select a cached dataset split to launch a job.');
+      setSubmitting(false);
+      return;
+    }
+
+    if (!datasetSplit.startAt || !datasetSplit.endAt) {
+      setSubmitMessage('The selected dataset split is missing start or end timestamps. Regenerate the split.');
+      setSubmitting(false);
+      return;
+    }
+
+    const features = datasetSplit.features ?? [];
+    if (features.length === 0) {
+      setSubmitMessage('The selected dataset split is missing feature metadata. Regenerate the split.');
+      setSubmitting(false);
+      return;
+    }
+
     try {
-      const payload = {
-        name,
-        datasetId,
-        templateId: selectedTemplateId,
-        useSyntheticRows,
-        syntheticRows: useSyntheticRows
-          ? {
-              maxRows: syntheticRowLimit,
-              noiseLevel: syntheticNoise
-            }
-          : null
+      const trimmedName = name.trim();
+      const resolvedDatasetId = datasetSplit.id;
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        datasetId: resolvedDatasetId,
+        symbol: datasetSplit.symbol,
+        timeframe: datasetSplit.interval,
+        start_at: datasetSplit.startAt,
+        end_at: datasetSplit.endAt,
+        features,
+        resource_template: selectedTemplateId,
+        fusion: {}
       };
+
+      if (useSyntheticRows) {
+        payload.synthetic_rows = syntheticRowLimit;
+      }
+
       await modelOpsClient.post(endpoint, payload);
       setSubmitMessage('Job submitted successfully. Track its progress from the experiments dashboard.');
       setIsNameTouched(false);

@@ -120,6 +120,9 @@ class CachedDatasetSplit(BaseModel):
     rows: int
     feature_count: int = Field(alias="featureCount")
     created_at: datetime = Field(alias="createdAt")
+    start_at: datetime | None = Field(default=None, alias="startAt")
+    end_at: datetime | None = Field(default=None, alias="endAt")
+    features: Sequence[str] = Field(default_factory=tuple)
     model_config = ConfigDict(populate_by_name=True)
 
 
@@ -363,6 +366,9 @@ def _write_split_metadata(
     rows: int,
     feature_count: int,
     created_at: datetime,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+    features: Sequence[str] | None = None,
 ) -> None:
     payload = {
         "id": cache_path.stem,
@@ -373,6 +379,12 @@ def _write_split_metadata(
         "featureCount": feature_count,
         "createdAt": created_at.isoformat(),
     }
+    if start_at is not None:
+        payload["startAt"] = start_at.isoformat()
+    if end_at is not None:
+        payload["endAt"] = end_at.isoformat()
+    if features is not None:
+        payload["features"] = [feature for feature in features]
     try:
         with _metadata_path(cache_path).open("w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, indent=2)
@@ -404,6 +416,53 @@ def _load_cached_split_records(path: Path) -> Sequence[Mapping[str, Any]]:
         for item in payload
         if isinstance(item, Mapping)
     )
+
+
+def _normalise_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def _infer_time_bounds(
+    records: Sequence[Mapping[str, Any]]
+) -> tuple[datetime | None, datetime | None]:
+    timestamps: list[datetime] = []
+    for entry in records:
+        ts_value = entry.get("timestamp")
+        ts = _normalise_timestamp(ts_value)
+        if ts is not None:
+            timestamps.append(ts)
+    if not timestamps:
+        return None, None
+    timestamps.sort()
+    return timestamps[0], timestamps[-1]
+
+
+def _extract_feature_names(records: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    if not records:
+        return tuple()
+    feature_keys: set[str] = set()
+    for entry in records:
+        for key in entry.keys():
+            if isinstance(key, str):
+                feature_keys.add(key)
+    excluded = {"symbol", "interval", "timestamp"}
+    filtered = sorted(key for key in feature_keys if key not in excluded)
+    return tuple(filtered)
 
 
 def _compute_statistics(records: Sequence[Mapping[str, Any]]) -> Sequence[DatasetSplitFeatureStatistic]:
@@ -866,6 +925,19 @@ async def list_dataset_splits(
             if metadata:
                 metadata = dict(metadata)
                 metadata.setdefault("interval", manager.default_interval)
+                raw_features = metadata.get("features")
+                if isinstance(raw_features, Sequence) and not isinstance(
+                    raw_features, (str, bytes)
+                ):
+                    metadata["features"] = [
+                        str(feature) for feature in raw_features if isinstance(feature, str)
+                    ]
+                else:
+                    metadata["features"] = []
+                for key in ("startAt", "endAt"):
+                    value = metadata.get(key)
+                    if isinstance(value, datetime):
+                        metadata[key] = value.isoformat()
                 try:
                     entry = CachedDatasetSplit.model_validate(metadata)
                 except ValueError:
@@ -880,12 +952,14 @@ async def list_dataset_splits(
                 continue
 
             rows = len(records)
-            feature_count = len(records[0]) if records else 0
+            feature_names = _extract_feature_names(records)
+            feature_count = len(feature_names)
             symbol = str(records[0].get("symbol", "")) if records else ""
             interval = str(records[0].get("interval", manager.default_interval)) if records else manager.default_interval
             stat_result = path.stat()
             created_at = datetime.fromtimestamp(stat_result.st_mtime, tz=timezone.utc)
             lookback_window = f"{rows} rows"
+            start_at, end_at = _infer_time_bounds(records)
             splits.append(
                 CachedDatasetSplit(
                     id=path.stem,
@@ -895,6 +969,9 @@ async def list_dataset_splits(
                     rows=rows,
                     feature_count=feature_count,
                     created_at=created_at,
+                    start_at=start_at,
+                    end_at=end_at,
+                    features=feature_names,
                 )
             )
 
@@ -1136,7 +1213,9 @@ async def generate_dataset_split(
     dataset = manager.get_split(payload.split)
     created_at = datetime.now(timezone.utc)
     rows = len(dataset)
-    feature_count = len(dataset[0]) if dataset else 0
+    feature_names = _extract_feature_names(dataset)
+    feature_count = len(feature_names)
+    start_at, end_at = _infer_time_bounds(dataset)
     _write_split_metadata(
         cache_path,
         symbol=payload.symbol,
@@ -1145,6 +1224,9 @@ async def generate_dataset_split(
         rows=rows,
         feature_count=feature_count,
         created_at=created_at,
+        start_at=start_at,
+        end_at=end_at,
+        features=feature_names,
     )
 
     return CachedDatasetSplit(
@@ -1155,6 +1237,9 @@ async def generate_dataset_split(
         rows=rows,
         feature_count=feature_count,
         created_at=created_at,
+        start_at=start_at,
+        end_at=end_at,
+        features=feature_names,
     )
 
 
