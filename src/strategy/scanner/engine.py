@@ -666,7 +666,22 @@ class IBScannerClient:
                 "field",
                 "identifier",
                 "code",
+                "id",
+                "param",
+                "parameter",
             )
+            if not key_source:
+                key_source = find_attribute(
+                    element,
+                    "name",
+                    "key",
+                    "field",
+                    "identifier",
+                    "code",
+                    "id",
+                    "param",
+                    "parameter",
+                )
             key = key_source.strip() if key_source else ""
             if not key:
                 return None
