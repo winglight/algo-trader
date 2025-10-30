@@ -666,7 +666,22 @@ class IBScannerClient:
                 "field",
                 "identifier",
                 "code",
+                "id",
+                "param",
+                "parameter",
             )
+            if not key_source:
+                key_source = find_attribute(
+                    element,
+                    "name",
+                    "key",
+                    "field",
+                    "identifier",
+                    "code",
+                    "id",
+                    "param",
+                    "parameter",
+                )
             key = key_source.strip() if key_source else ""
             if not key:
                 return None
@@ -763,7 +778,16 @@ class IBScannerClient:
             if tag == "instrument":
                 append_unique(
                     instruments,
-                    find_attribute(
+                    find_text(
+                        node,
+                        "name",
+                        "type",
+                        "value",
+                        "sectype",
+                        "securitytype",
+                        "id",
+                    )
+                    or find_attribute(
                         node,
                         "name",
                         "type",
@@ -778,7 +802,15 @@ class IBScannerClient:
             if tag == "location":
                 append_unique(
                     locations,
-                    find_attribute(
+                    find_text(
+                        node,
+                        "code",
+                        "locationcode",
+                        "id",
+                        "value",
+                        "name",
+                    )
+                    or find_attribute(
                         node,
                         "code",
                         "locationcode",
@@ -792,7 +824,15 @@ class IBScannerClient:
             if tag in {"scantype", "scancode"}:
                 append_unique(
                     scan_codes,
-                    find_attribute(
+                    find_text(
+                        node,
+                        "scancode",
+                        "code",
+                        "name",
+                        "id",
+                        "value",
+                    )
+                    or find_attribute(
                         node,
                         "scancode",
                         "code",

@@ -59,7 +59,7 @@ _MAX_RISK_LOG_PAGE_SIZE = 100
 _RISK_EVENT_NAMES = {"strategy.order.blocked", "strategy.risk.evaluated"}
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
-SCANNER_METADATA_FALLBACK: dict[str, list[str]] = {
+SCANNER_METADATA_FALLBACK: dict[str, Any] = {
     "instruments": [
         "STK",
         "FUT",
@@ -87,6 +87,7 @@ SCANNER_METADATA_FALLBACK: dict[str, list[str]] = {
         "HIGH_OPEN_GAP",
         "LOW_OPEN_GAP",
     ],
+    "filterDefinitions": [],
 }
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
@@ -334,7 +335,7 @@ async def get_scanner_metadata(request: Request) -> dict[str, Any]:
             detail="Scanner client unavailable",
         )
 
-    cached_payload: dict[str, list[str]] | None = None
+    cached_payload: dict[str, Any] | None = None
     getter = getattr(client, "get_cached_scanner_metadata", None)
     if callable(getter):
         try:
@@ -343,10 +344,21 @@ async def get_scanner_metadata(request: Request) -> dict[str, Any]:
             LOGGER.debug("Failed to obtain cached scanner metadata", exc_info=True)
         else:
             if isinstance(cached_value, Mapping):
+                filter_definitions: list[Any] = []
+                raw_filters = cached_value.get("filterDefinitions", [])
+                if isinstance(raw_filters, Mapping):
+                    filter_definitions = [
+                        entry for entry in raw_filters.values() if isinstance(entry, Mapping)
+                    ]
+                elif isinstance(raw_filters, Iterable) and not isinstance(raw_filters, (str, bytes)):
+                    filter_definitions = [
+                        entry for entry in raw_filters if isinstance(entry, Mapping)
+                    ]
                 cached_payload = {
                     "instruments": list(cached_value.get("instruments", [])),
                     "locations": list(cached_value.get("locations", [])),
                     "scanCodes": list(cached_value.get("scanCodes", [])),
+                    "filterDefinitions": filter_definitions,
                 }
 
     fallback_payload: Mapping[str, Any] = cached_payload or SCANNER_METADATA_FALLBACK

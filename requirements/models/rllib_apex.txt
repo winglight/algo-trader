@@ -1,0 +1,4 @@
+ray[rllib]
+gymnasium
+numpy
+pandas

@@ -56,6 +56,7 @@ from server.market_data import (
 )
 from server.orders import OrderRecordPayload, OrderServiceClient
 from server.optimizer import OptimizerServiceClient, OptimizerServiceResponseError
+from server.documentation import ServiceDocResult, summarise_openapi_spec
 from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
@@ -103,6 +104,8 @@ class _StubMarketDataClient:
         timeframe: str | None = None,
         start: datetime | None = None,
         end: datetime | None = None,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         start_dt = start or datetime(2024, 1, 1, tzinfo=timezone.utc)
         bars = [
@@ -215,6 +218,8 @@ class _DelayedMarketDataClient(_StubMarketDataClient):
         timeframe: str | None = None,
         start: datetime | None = None,
         end: datetime | None = None,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         await self._gate.wait()
         return await super().fetch_historical(
@@ -222,6 +227,8 @@ class _DelayedMarketDataClient(_StubMarketDataClient):
             timeframe=timeframe,
             start=start,
             end=end,
+            source=source,
+            force_ib=force_ib,
         )
 
 
@@ -516,7 +523,7 @@ def market_app() -> Iterator[TestClient]:
         yield test_client
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_subscription_methods() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -654,7 +661,7 @@ async def test_market_data_client_subscription_methods() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_ignores_price_scale_metadata() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -715,7 +722,7 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_handles_no_data_snapshots() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -1248,10 +1255,41 @@ def slow_strategy_app() -> Iterator[TestClient]:
         "parameters": [],
     }
 
+    performance_payload = {
+        "summary": {"trade_count": 1, "total_pnl": 42.0},
+        "orders": {
+            "items": [
+                {
+                    "strategy_id": "slow-1",
+                    "name": "slow-strategy",
+                    "timestamp": "2024-05-01T10:00:00+00:00",
+                    "quantity": 1,
+                    "price": 123.45,
+                    "side": "BUY",
+                    "pnl": 42.0,
+                }
+            ],
+            "total": 1,
+            "page": 1,
+            "page_size": 50,
+            "has_next": False,
+        },
+        "realtime": {"pnl": 42.0, "drawdown": -1.0},
+    }
+
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/strategies" and request.method == "POST":
             await anyio.sleep(0.05)
             return httpx.Response(201, json={"strategy": strategy_payload})
+        if (
+            request.url.path == "/strategies/slow-1/performance"
+            and request.method == "GET"
+        ):
+            await anyio.sleep(0.05)
+            params = request.url.params
+            if params.get("period"):
+                assert params["period"] == "day"
+            return httpx.Response(200, json=performance_payload)
         raise AssertionError(f"unexpected request path: {request.url.path}")
 
     transport = httpx.MockTransport(handler)
@@ -2225,6 +2263,25 @@ def test_strategy_create_allows_long_running_request(
     assert payload["strategy"]["id"] == "slow-1"
 
 
+def test_strategy_performance_allows_long_running_request(
+    slow_strategy_app: TestClient,
+) -> None:
+    client = slow_strategy_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get(
+        "/strategy/slow-1/performance",
+        params={"period": "day"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["summary"]["total_pnl"] == 42.0
+    assert payload["orders"]["items"][0]["name"] == "slow-strategy"
+
+
 def test_optimizer_proxy_routes(
     optimizer_app: tuple[TestClient, list[dict[str, Any]]]
 ) -> None:
@@ -2984,6 +3041,55 @@ def test_docs_aggregate_uses_cached_results_when_service_unavailable(
         assert cached_entry["openapi"]["info"]["title"] == "Orders API"
         assert "downstream offline" in (cached_entry["error"] or "")
         assert cached_entry["fetched_at"] == orders_entry["fetched_at"]
+
+
+def test_docs_aggregate_marks_cached_entries_stale_when_downstream_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cached_spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Orders API"},
+        "paths": {"/orders": {"get": {"summary": "List orders"}}},
+    }
+    cached_summary = summarise_openapi_spec(cached_spec)
+    cached_timestamp = "2024-06-01T12:00:00+00:00"
+
+    def failing_urlopen(request: Request, timeout: float) -> None:
+        raise URLError("downstream timeout")
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", failing_urlopen)
+
+    settings = AppSettings(
+        service_docs=(
+            ServiceDocConfig(name="orders", openapi_url="http://orders/openapi.json"),
+        ),
+        docs_request_timeout=0.1,
+    )
+    application = create_app(settings=settings, resources=AppResources())
+    application.state._cached_service_docs = {
+        "orders": ServiceDocResult(
+            name="orders",
+            url="http://orders/openapi.json",
+            status="online",
+            openapi=cached_spec,
+            summary=cached_summary,
+            fetched_at=cached_timestamp,
+        ),
+    }
+
+    with TestClient(application) as client:
+        response = client.get("/system/docs/aggregate")
+
+    assert response.status_code == 200
+    payload = response.json()
+    orders = [item for item in payload["services"] if item["name"] == "orders"]
+    assert orders, payload
+    entry = orders[0]
+    assert entry["status"] == "stale"
+    assert entry["openapi"] == cached_spec
+    assert entry["summary"] == cached_summary
+    assert entry["fetched_at"] == cached_timestamp
+    assert "downstream timeout" in (entry["error"] or "")
 
 def test_account_settings_websocket_defaults() -> None:
     settings = AppSettings(account_service_url="http://account-service/api")
@@ -3785,7 +3891,7 @@ def test_account_proxy_routes() -> None:
         assert captured[7]["path"].endswith("/unsubscribe")
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_account_client_strips_account_suffix() -> None:
     summary_payload = {
         "account": "DU123",
@@ -4051,9 +4157,13 @@ def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -
         created: list["DummyAccountClient"] = []
 
         def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
-            self.base_url = base_url
+            self.base_url = self.normalize_base_url(base_url)
             self.timeout = timeout
             DummyAccountClient.created.append(self)
+
+        @staticmethod
+        def normalize_base_url(base_url: str) -> str:
+            return AccountServiceClient.normalize_base_url(base_url)
 
         async def fetch_summary(
             self, *, refresh: bool = False

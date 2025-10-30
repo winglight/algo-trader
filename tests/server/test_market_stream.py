@@ -35,6 +35,11 @@ class DummyCoordinator:
         self.snapshots[subscription_id] = dict(snapshots)
 
 
+@pytest.fixture
+def ensure_asyncio_backend(anyio_backend: str) -> None:
+    assert anyio_backend == "asyncio"
+
+
 class DummyClient:
     def __init__(self) -> None:
         self.calls = defaultdict(int)
@@ -131,12 +136,10 @@ class DummyClient:
         self.freeze_bar = True
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_stream_manager_polls_and_broadcasts_active_topics(
-    anyio_backend: str,
+    ensure_asyncio_backend: None,
 ) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("MarketSubscriptionStreamManager requires the asyncio backend")
     hub = DummyHub()
     coordinator = DummyCoordinator()
     client = DummyClient()
@@ -190,10 +193,10 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
     assert coordinator.snapshots["ES-1M"]["bars"]["subscription_id"] == "ES-1M"
 
 
-@pytest.mark.anyio()
-async def test_stream_manager_stops_when_topics_removed(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("MarketSubscriptionStreamManager requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_stream_manager_stops_when_topics_removed(
+    ensure_asyncio_backend: None,
+) -> None:
     hub = DummyHub()
     coordinator = DummyCoordinator()
     client = DummyClient()
@@ -242,10 +245,10 @@ async def test_stream_manager_stops_when_topics_removed(anyio_backend: str) -> N
     await asyncio.sleep(0.01)
 
 
-@pytest.mark.anyio()
-async def test_stream_manager_adapts_poll_interval(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("MarketSubscriptionStreamManager requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_stream_manager_adapts_poll_interval(
+    ensure_asyncio_backend: None,
+) -> None:
     hub = DummyHub()
     coordinator = DummyCoordinator()
     client = DummyClient()

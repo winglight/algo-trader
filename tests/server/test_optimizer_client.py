@@ -11,7 +11,7 @@ from server.optimizer import (
 )
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_get_metadata_validates_response() -> None:
     payload = {
         "base_metrics": ["sharpe"],
@@ -39,7 +39,7 @@ async def test_optimizer_client_get_metadata_validates_response() -> None:
     assert metadata.defaults == {"algorithm": "grid"}
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_get_metadata_invalid_payload_raises() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"algorithms": "invalid"})
@@ -56,7 +56,7 @@ async def test_optimizer_client_get_metadata_invalid_payload_raises() -> None:
         await client.aclose()
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_get_plan_data_range_returns_bounds() -> None:
     payload = {"start_date": "2024-05-20", "end_date": "2024-05-21"}
 
@@ -80,7 +80,7 @@ async def test_optimizer_client_get_plan_data_range_returns_bounds() -> None:
     assert response.end_date == "2024-05-21"
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_get_plan_data_range_not_found() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/optimize/plans/data-range"
@@ -100,7 +100,7 @@ async def test_optimizer_client_get_plan_data_range_not_found() -> None:
     assert excinfo.value.status_code == 404
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_list_parameter_groups_validates_response() -> None:
     payload = {
         "groups": {
@@ -156,7 +156,7 @@ async def test_optimizer_client_list_parameter_groups_validates_response() -> No
     assert entry.rankings.max_drawdown == 3
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_list_parameter_groups_invalid_payload_raises() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/optimize/parameter-groups"
@@ -174,7 +174,7 @@ async def test_optimizer_client_list_parameter_groups_invalid_payload_raises() -
         await client.aclose()
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_delete_job_returns_boolean() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "DELETE"
@@ -194,7 +194,7 @@ async def test_optimizer_client_delete_job_returns_boolean() -> None:
     assert deleted is True
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_optimizer_client_delete_job_invalid_payload_raises() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"deleted": "maybe"})
