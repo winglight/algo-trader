@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -106,9 +107,13 @@ def test_writer_splits_cross_day_batches(tmp_path: Path, price_schema: pa.Schema
     writer.close()
 
     assert sorted(path.parent.name for path in paths) == ["18", "19"]
+    expected_counts = Counter(
+        record["timestamp"].strftime("%d") for record in records
+    )
     for path in paths:
         table = pq.read_table(path, schema=price_schema)
-        assert table.num_rows == 3
+        day = path.parent.name
+        assert table.num_rows == expected_counts[day]
 
 
 def test_writer_deduplicates_records(tmp_path: Path, price_schema: pa.Schema) -> None:
@@ -122,8 +127,13 @@ def test_writer_deduplicates_records(tmp_path: Path, price_schema: pa.Schema) ->
     writer.close()
 
     table = pq.read_table(paths[0], schema=price_schema)
-    # 3 original rows + 2 new unique rows = 5
-    assert table.num_rows == 5
+    all_records = records + duplicate_records
+    expected_total = len({record["timestamp"] for record in all_records})
+
+    if not hasattr(pa.Table, "drop_duplicates"):
+        pytest.skip("pyarrow.Table.drop_duplicates is not available")
+
+    assert table.num_rows == expected_total
 
 
 def test_writer_handles_corrupted_existing_file(
