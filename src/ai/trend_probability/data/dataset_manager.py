@@ -6,20 +6,21 @@ import json
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import (
-    Callable,
-    Iterable,
-    List,
-    Mapping,
-    MutableMapping,
-    Optional,
-    Sequence,
-)
+from typing import Any, Callable, Iterable, List, Mapping, MutableMapping, Optional, Sequence
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
-from src.ai_model_ops import schemas
+from src.ai_model_ops.schemas import FusionConfig
 
-from .feature_extractor import FeatureExtractor
+from .feature_extractor import (
+    FeatureExtractor,
+    LOBEncodedDataset,
+    PatchDataset,
+    TFTFeatureSet,
+)
 
 
 class DatasetSplit(str, Enum):
@@ -28,6 +29,15 @@ class DatasetSplit(str, Enum):
     TRAIN = "train"
     VALIDATION = "validation"
     TEST = "test"
+
+
+class DatasetOutputMode(str, Enum):
+    """Supported output encodings for prepared datasets."""
+
+    TABLE = "table"
+    PATCH = "patch"
+    LOB = "lob"
+    TFT = "tft"
 
 
 @dataclass
@@ -79,7 +89,7 @@ class DatasetManager:
         default_interval: str,
         sequence_length: int,
         feature_extractor: Optional[FeatureExtractor] = None,
-        fusion_defaults: Optional[schemas.FusionConfig] = None,
+        fusion_defaults: Optional[FusionConfig] = None,
         news_signal_cache: Optional[Mapping[int, Sequence[Mapping[str, object]]]] = None,
         news_signal_provider: Optional[
             Callable[[str, str, Optional[int]], Sequence[Mapping[str, object]]]
@@ -95,7 +105,7 @@ class DatasetManager:
             fusion_defaults=fusion_defaults,
             news_signal_provider=news_signal_provider,
         )
-        self._datasets: MutableMapping[str, List[Mapping[str, object]]] = {}
+        self._datasets: MutableMapping[str, Any] = {}
         self._news_signal_cache = dict(news_signal_cache or {})
 
         self._cache_path.mkdir(parents=True, exist_ok=True)
@@ -128,7 +138,7 @@ class DatasetManager:
             default_interval=data_settings.default_interval,
             sequence_length=data_settings.sequence_length,
             feature_extractor=feature_extractor,
-            fusion_defaults=schemas.FusionConfig(
+            fusion_defaults=FusionConfig(
                 enable_news_features=fusion_defaults.enabled,
                 strategy=fusion_defaults.strategy,
                 confidence_threshold=fusion_defaults.confidence_threshold,
@@ -166,29 +176,45 @@ class DatasetManager:
         *,
         symbol: Optional[str] = None,
         interval: Optional[str] = None,
-        fusion: Optional[schemas.FusionConfig | Mapping[str, object]] = None,
-    ) -> Sequence[Mapping[str, object]]:
+        fusion: Optional[FusionConfig | Mapping[str, object]] = None,
+        output_mode: DatasetOutputMode = DatasetOutputMode.TABLE,
+        patch_params: Optional[Mapping[str, object]] = None,
+        lob_records: Optional[Sequence[Mapping[str, object]]] = None,
+        lob_depth: int = 10,
+        lob_time_steps: Optional[int] = None,
+        calendar_tz: str = "UTC",
+    ) -> Any:
         """Extract features for a dataset split and cache the result in memory."""
 
         target_symbol = symbol or self._default_symbol
         target_interval = interval or self._default_interval
+        mode_value = output_mode.value if isinstance(output_mode, DatasetOutputMode) else str(output_mode)
+
         features = self._feature_extractor.transform(
             raw_records,
             symbol=target_symbol,
             interval=target_interval,
             fusion=fusion,
             news_signals=self._news_signal_cache,
+            output_mode=mode_value,
+            patch_params=patch_params,
+            lob_records=lob_records,
+            lob_depth_levels=lob_depth,
+            lob_time_steps=lob_time_steps,
+            calendar_tz=calendar_tz,
         )
-        self._datasets[split.value] = list(features)
-        return tuple(features)
+        self._datasets[split.value] = features
+        return features
 
-    def get_split(self, split: DatasetSplit) -> Sequence[Mapping[str, object]]:
+    def get_split(self, split: DatasetSplit) -> Any:
         """Retrieve a prepared dataset split."""
 
         data = self._datasets.get(split.value)
         if data is None:
             raise KeyError(f"split '{split.value}' has not been prepared")
-        return tuple(data)
+        if isinstance(data, list):
+            return tuple(data)
+        return data
 
     def list_splits(self) -> Sequence[DatasetSplit]:
         """Return a tuple of available splits."""
@@ -204,23 +230,140 @@ class DatasetManager:
 
         target_dir = self._artifact_base_path / job_id / "datasets"
         target_dir.mkdir(parents=True, exist_ok=True)
-        target_path = target_dir / f"{split.value}.json"
-        with target_path.open("w", encoding="utf-8") as stream:
-            json.dump(dataset, stream, ensure_ascii=False, indent=2)
-        return DatasetArtifact(split=split, path=target_path)
 
-    def cache_split(self, split: DatasetSplit) -> Path:
+        if isinstance(dataset, (PatchDataset, LOBEncodedDataset, TFTFeatureSet)) or hasattr(
+            dataset, "tensor"
+        ):
+            export_format = "npz"
+        else:
+            export_format = "json"
+
+        path = self.export_split(job_id, split, export_format, target_dir)
+        return DatasetArtifact(split=split, path=path)
+
+    def cache_split(self, split: DatasetSplit, *, format: str = "json") -> Path:
         """Persist a prepared split into the dataset cache."""
 
         dataset = self._datasets.get(split.value)
         if dataset is None:
             raise KeyError(f"split '{split.value}' has not been prepared")
 
-        target_path = self._cache_path / f"{split.value}.json"
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        with target_path.open("w", encoding="utf-8") as stream:
-            json.dump(dataset, stream, ensure_ascii=False, indent=2)
+        fmt = format.lower()
+        if fmt not in {"json", "parquet", "npz"}:
+            raise ValueError(f"unsupported cache format: {format}")
+
+        return self.export_split("cache", split, fmt, self._cache_path)
+
+    def cache_tensor_split(
+        self,
+        job_id: str,
+        split: DatasetSplit,
+        tensor: np.ndarray,
+        *,
+        kind: str,
+    ) -> Path:
+        """Persist an arbitrary tensor representation associated with a split."""
+
+        if not isinstance(tensor, np.ndarray):
+            raise TypeError("tensor must be a numpy.ndarray instance")
+
+        suffix = f"_{kind}" if kind else ""
+        target_dir = self._cache_path / job_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_path = target_dir / f"{split.value}{suffix}.npz"
+        np.savez_compressed(target_path, tensor=tensor)
         return target_path
+
+    def export_split(
+        self,
+        job_id: str,
+        split: DatasetSplit,
+        format: str,
+        output_path: Path,
+    ) -> Path:
+        """Export a prepared split in the desired format to the given path."""
+
+        dataset = self._datasets.get(split.value)
+        if dataset is None:
+            raise KeyError(f"split '{split.value}' has not been prepared")
+
+        fmt = format.lower()
+        if fmt not in {"json", "parquet", "npz"}:
+            raise ValueError(f"unsupported export format: {format}")
+
+        if output_path.is_dir() or output_path.suffix == "":
+            target_dir = output_path if output_path.is_dir() else output_path
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target_path = target_dir / f"{split.value}.{fmt}"
+        else:
+            target_path = output_path
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if fmt in {"json", "parquet"}:
+            if not isinstance(dataset, Sequence):
+                raise TypeError(
+                    "tabular exports require the dataset to be a sequence of mappings"
+                )
+            tabular_rows: list[Mapping[str, object]] = []
+            for row in dataset:
+                if not isinstance(row, Mapping):
+                    raise TypeError(
+                        "tabular exports require items to be mapping-compatible"
+                    )
+                tabular_rows.append(dict(row))
+
+            if fmt == "json":
+                with target_path.open("w", encoding="utf-8") as stream:
+                    json.dump(tabular_rows, stream, ensure_ascii=False, indent=2)
+            else:  # parquet
+                table = pa.Table.from_pylist(tabular_rows)
+                pq.write_table(table, target_path)
+            return target_path
+
+        # NPZ export handling
+        if isinstance(dataset, PatchDataset):
+            np.savez_compressed(
+                target_path,
+                tensor=dataset.tensor,
+                feature_names=np.asarray(dataset.feature_names, dtype=object),
+                patch_length=dataset.patch_length,
+                stride=dataset.stride,
+                job_id=job_id,
+            )
+            return target_path
+
+        if isinstance(dataset, LOBEncodedDataset):
+            np.savez_compressed(
+                target_path,
+                tensor=dataset.tensor,
+                depth_levels=dataset.depth_levels,
+                time_steps=dataset.time_steps,
+                job_id=job_id,
+            )
+            return target_path
+
+        if isinstance(dataset, TFTFeatureSet):
+            np.savez_compressed(
+                target_path,
+                observations=dataset.observations,
+                targets=dataset.targets,
+                static=json.dumps(dataset.static_features),
+                temporal=json.dumps(list(dataset.temporal_features)),
+                job_id=job_id,
+            )
+            return target_path
+
+        if isinstance(dataset, np.ndarray):
+            np.savez_compressed(target_path, tensor=dataset, job_id=job_id)
+            return target_path
+
+        if hasattr(dataset, "tensor") and isinstance(dataset.tensor, np.ndarray):
+            np.savez_compressed(target_path, tensor=dataset.tensor, job_id=job_id)
+            return target_path
+
+        raise TypeError(
+            "npz export requires a dataset with a tensor attribute or numpy.ndarray"
+        )
 
     def load_cached_split(self, split: DatasetSplit) -> Sequence[Mapping[str, object]]:
         """Load a split from the on-disk cache into memory."""
@@ -237,5 +380,18 @@ class DatasetManager:
     def iter_cached_splits(self) -> Iterable[DatasetSplit]:
         """Iterate over cached splits available on disk."""
 
-        for path in sorted(self._cache_path.glob("*.json")):
-            yield DatasetSplit(path.stem)
+        seen: set[str] = set()
+        for path in sorted(self._cache_path.glob("*")):
+            if not path.is_file():
+                continue
+            if path.suffix not in {".json", ".parquet", ".npz"}:
+                continue
+            stem = path.stem.split("_")[0]
+            try:
+                split = DatasetSplit(stem)
+            except ValueError:
+                continue
+            if split.value in seen:
+                continue
+            seen.add(split.value)
+            yield split
