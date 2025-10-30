@@ -315,7 +315,11 @@ async def list_orders(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
-    order_status: list[str] = Query(default_factory=list, description="Filter by status"),
+    order_status: list[str] = Query(
+        default_factory=list,
+        description="Filter by status",
+        alias="status",
+    ),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
     order_source: str | None = Query(
         None,
