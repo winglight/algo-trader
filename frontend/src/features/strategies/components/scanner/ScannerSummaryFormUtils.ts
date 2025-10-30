@@ -383,6 +383,23 @@ export const buildProfileFormState = (
   structuredDefinitions.forEach((definition) => {
     definitionMap.set(definition.key, definition);
   });
+  const structuredKeySet = new Set(structuredDefinitions.map((definition) => definition.key));
+  const remainingEntries = new Map(Object.entries(record));
+  remainingEntries.delete('filters');
+  const reservedKeys = new Set([
+    'instrument',
+    'sec_type',
+    'secType',
+    'location_code',
+    'locationCode',
+    'scan_code',
+    'scanCode',
+    'number_of_rows',
+    'numberOfRows'
+  ]);
+  reservedKeys.forEach((key) => {
+    remainingEntries.delete(key);
+  });
   const structured: ProfileStructuredFilterState[] = [];
   const filtersRecord =
     record.filters && typeof record.filters === 'object' && !Array.isArray(record.filters)
@@ -392,14 +409,30 @@ export const buildProfileFormState = (
   if (structuredDefinitions.length) {
     for (const definition of structuredDefinitions) {
       const filterKey = definition.key;
-      let resolvedValue: unknown = null;
+      let resolvedValue: unknown;
+      let hasResolvedValue = false;
       if (filterEntries.has(filterKey)) {
         resolvedValue = filterEntries.get(filterKey);
         filterEntries.delete(filterKey);
-      } else if (definition.defaultValue !== undefined) {
-        resolvedValue = definition.defaultValue;
+        hasResolvedValue = true;
+      } else if (remainingEntries.has(filterKey)) {
+        resolvedValue = remainingEntries.get(filterKey);
+        remainingEntries.delete(filterKey);
+        hasResolvedValue = true;
+      } else {
+        const definitionValue = (definition as ScannerFilterDefinition & { value?: unknown }).value;
+        if (definitionValue !== undefined) {
+          resolvedValue = definitionValue;
+          hasResolvedValue = true;
+        } else if (definition.defaultValue !== undefined) {
+          resolvedValue = definition.defaultValue;
+          hasResolvedValue = true;
+        }
       }
-      structured.push({ key: filterKey, value: stringifyValue(resolvedValue) });
+      structured.push({
+        key: filterKey,
+        value: stringifyValue(hasResolvedValue ? resolvedValue : undefined)
+      });
     }
   }
   if (filterEntries.size) {
@@ -412,28 +445,18 @@ export const buildProfileFormState = (
       });
     }
   }
-  const reservedKeys = new Set([
-    'instrument',
-    'sec_type',
-    'secType',
-    'location_code',
-    'locationCode',
-    'scan_code',
-    'scanCode',
-    'number_of_rows',
-    'numberOfRows',
-    'filters'
-  ]);
-  for (const [key, value] of Object.entries(record)) {
-    if (reservedKeys.has(key)) {
-      continue;
+  if (remainingEntries.size) {
+    for (const [key, value] of remainingEntries.entries()) {
+      if (structuredKeySet.has(key)) {
+        continue;
+      }
+      filters.push({
+        id: createRowId(),
+        key,
+        definitionKey: definitionMap.has(key) ? key : '',
+        value: stringifyValue(value)
+      });
     }
-    filters.push({
-      id: createRowId(),
-      key,
-      definitionKey: definitionMap.has(key) ? key : '',
-      value: stringifyValue(value)
-    });
   }
   return { instrument, location, scanCode, numberOfRows, structuredFilters: structured, filters };
 };
