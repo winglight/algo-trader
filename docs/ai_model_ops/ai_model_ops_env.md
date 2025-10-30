@@ -119,6 +119,20 @@ The command writes `config/ai_model_ops_service.env` next to the template. Use
 `--output` to place it elsewhere and `--overwrite` when regenerating an existing
 file.
 
+To validate the runtime environment at the same time, append `--check`. This
+collects system information (CPU, memory, GPU/CUDA), checks Redis/MariaDB/AI
+Model Ops registry endpoints defined in `config/models/dependencies.yaml`,
+verifies Python imports for each model family and writes a structured report to
+`config/env_check_report.json` (override with `--output-report`):
+
+```bash
+python scripts/generate_ai_model_ops_env.py --check --overwrite --models tft patchtst
+```
+
+The JSON report feeds into `scripts/bootstrap_models.sh`, which highlights
+missing drivers or Python packages after installing the per-model requirement
+files in `requirements/models/`.
+
 To override values during generation, set them in the project `.env` file or
 export them in the shell before running the script:
 
