@@ -2587,8 +2587,9 @@ async def update_scanner_template(
     return response
 
 
-@router.patch(
+@router.api_route(
     "/{strategy_id:int}/scanner/profile",
+    methods=["PATCH", "PUT"],
     summary="Update scanner subscription profile",
 )
 async def update_scanner_profile(

@@ -896,8 +896,9 @@ async def get_scanner_summary(
         raise _handle_response_error(exc) from exc
 
 
-@router.patch(
+@router.api_route(
     "/{strategy_id}/scanner/profile",
+    methods=["PATCH", "PUT"],
     summary="Update scanner subscription profile",
 )
 async def update_scanner_profile(
@@ -1417,7 +1418,10 @@ async def legacy_get_scanner_summary(
     )
 
 
-@legacy_router.patch("/{strategy_id}/scanner/profile")
+@legacy_router.api_route(
+    "/{strategy_id}/scanner/profile",
+    methods=["PATCH", "PUT"],
+)
 async def legacy_update_scanner_profile(
     strategy_id: str,
     request: Request,
