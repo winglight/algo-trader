@@ -500,8 +500,12 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     token
   ]);
 
-  const renderStatsCard = (title: string, stats: MarketDataCoverageStats | null) => (
-    <div className={styles.statCard}>
+  const renderStatsCard = (
+    title: string,
+    stats: MarketDataCoverageStats | null,
+    keyName: 'bars' | 'dom'
+  ) => (
+    <div className={styles.statCard} data-testid={`market-data-stat-${keyName}`}>
       <div className={styles.statHeader}>
         <div className={styles.statTitle}>{title}</div>
         <div className={styles.statSubtitle}>{describeDataTypes(stats)}</div>
@@ -515,19 +519,39 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         </div>
         <div className={styles.statRow}>
           <span className={styles.statLabel}>文件总数</span>
-          <span className={styles.statValue}>{formatNumber(stats?.fileCount)}</span>
+          <span
+            className={styles.statValue}
+            data-testid={`market-data-stat-${keyName}-file-count`}
+          >
+            {formatNumber(stats?.fileCount)}
+          </span>
         </div>
         <div className={styles.statRow}>
           <span className={styles.statLabel}>累计体积</span>
-          <span className={styles.statValue}>{formatBytes(stats?.totalSize)}</span>
+          <span
+            className={styles.statValue}
+            data-testid={`market-data-stat-${keyName}-total-size`}
+          >
+            {formatBytes(stats?.totalSize)}
+          </span>
         </div>
         <div className={styles.statRow}>
           <span className={styles.statLabel}>记录条数</span>
-          <span className={styles.statValue}>{formatNumber(stats?.recordCount ?? null)}</span>
+          <span
+            className={styles.statValue}
+            data-testid={`market-data-stat-${keyName}-record-count`}
+          >
+            {formatNumber(stats?.recordCount ?? null)}
+          </span>
         </div>
         <div className={styles.statRow}>
           <span className={styles.statLabel}>成交量</span>
-          <span className={styles.statValue}>{formatNumber(stats?.totalVolume ?? null)}</span>
+          <span
+            className={styles.statValue}
+            data-testid={`market-data-stat-${keyName}-total-volume`}
+          >
+            {formatNumber(stats?.totalVolume ?? null)}
+          </span>
         </div>
       </div>
     </div>
@@ -586,49 +610,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           <span className={styles.refreshValue}>{lastRefreshedText}</span>
         </div>
         <div className={styles.statsGrid}>
-          {renderStatsCard('K 线数据', coverage?.bars ?? null)}
-          {renderStatsCard('DOM 数据', coverage?.dom ?? null)}
-        </div>
-        <div className={styles.catalogSection}>
-          <div className={styles.catalogHeader}>缓存文件</div>
-          {coverage?.entries?.length ? (
-            <table className={styles.catalogTable} data-testid="market-data-catalog">
-              <thead>
-                <tr>
-                  <th>数据类型</th>
-                  <th>开始时间</th>
-                  <th>结束时间</th>
-                  <th>文件大小</th>
-                  <th>记录数</th>
-                  <th>更新时间</th>
-                  <th>路径</th>
-                </tr>
-              </thead>
-              <tbody>
-                {coverage.entries.map((entry, index) => (
-                  <tr key={`${entry.dataType}-${entry.start ?? 'null'}-${index}`} data-testid="catalog-entry-row">
-                    <td>{entry.dataType}</td>
-                    <td>{formatTimestamp(entry.start)}</td>
-                    <td>{formatTimestamp(entry.end)}</td>
-                    <td>{formatBytes(entry.sizeBytes)}</td>
-                    <td>{formatNumber(entry.recordCount ?? null)}</td>
-                    <td>{formatTimestamp(entry.updatedAt)}</td>
-                    <td>
-                      {entry.path ? (
-                        <span className={styles.catalogPath} title={entry.path}>
-                          {entry.path}
-                        </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <div className={styles.catalogEmpty}>暂无缓存文件</div>
-          )}
+          {renderStatsCard('K 线数据', coverage?.bars ?? null, 'bars')}
+          {renderStatsCard('DOM 数据', coverage?.dom ?? null, 'dom')}
         </div>
         <div className={styles.footer}>
           <div className={styles.windowHint}>{recommendedWindowHint}</div>
