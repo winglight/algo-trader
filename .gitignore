@@ -226,6 +226,6 @@ frontend-model-ops/vite.config.js
 
 *.pids
 logs/*
-data/market-data/
 data/optimizer/
 data/cache/
+*.tmp

@@ -87,7 +87,7 @@ class MarketDataBackfillWorker:
         job_id = str(payload.get("job_id") or message.id)
 
         try:
-            LOGGER.info(
+            LOGGER.warning(
                 "Backfill worker starting job %s for %s %s from %s to %s",
                 job_id,
                 payload.get("symbol"),
@@ -130,7 +130,7 @@ class MarketDataBackfillWorker:
                 job.id,
                 "Backfill worker completed job with status %s" % job.status,
             )
-            LOGGER.info(
+            LOGGER.warning(
                 "Backfill worker finished job %s for %s %s from %s to %s with status %s",
                 job.id,
                 job.symbol,
