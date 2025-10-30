@@ -2892,6 +2892,128 @@ async def get_strategy_runtime(
             detail=f"Strategy '{runtime_name}' is not currently running",
         )
 
+    if refresh and strategy is not None:
+        run_scan_callable = getattr(strategy, "run_scan", None)
+        scanner_spec = getattr(strategy, "scanner_spec", None)
+        is_active = bool(getattr(strategy, "active", False))
+        can_trigger_scan = (
+            is_active
+            and scanner_spec is not None
+            and callable(run_scan_callable)
+        )
+
+        def _schedule_awaitable(awaitable: object, *, source: str) -> bool:
+            if not inspect.isawaitable(awaitable):
+                LOGGER.warning(
+                    "Manual scanner refresh via %s for strategy '%s' returned a non-awaitable",
+                    source,
+                    runtime_name,
+                )
+                return False
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                LOGGER.warning(
+                    "Unable to schedule manual scanner refresh for strategy '%s': event loop unavailable",
+                    runtime_name,
+                )
+                return False
+
+            async def _runner() -> None:
+                try:
+                    await awaitable  # type: ignore[func-returns-value]
+                except Exception:
+                    LOGGER.exception(
+                        "Manual scanner refresh via %s failed for strategy '%s'",
+                        source,
+                        runtime_name,
+                    )
+
+            loop.create_task(_runner())
+            return True
+
+        manual_scan_dispatched = False
+        if can_trigger_scan:
+            scheduler = getattr(request.app.state, "scanner_scheduler", None)
+            if scheduler is None:
+                resources = _get_resources(request)
+                if resources is not None:
+                    scheduler = getattr(resources, "scanner_scheduler", None)
+                    if scheduler is None:
+                        shared_dependencies = getattr(resources, "shared_dependencies", {})
+                        scheduler = shared_dependencies.get("scanner_scheduler")
+
+            if scheduler is not None and hasattr(scheduler, "run_now"):
+                def _candidate_keys() -> Iterable[str]:
+                    seen: set[str] = set()
+                    raw_candidates: list[Any] = [
+                        getattr(strategy, "identifier", None),
+                        getattr(strategy, "name", None),
+                        runtime_name,
+                        runtime_data.get("id"),
+                        strategy_id,
+                    ]
+                    for value in raw_candidates:
+                        if value is None:
+                            continue
+                        text = None
+                        if isinstance(value, str):
+                            text = value.strip()
+                        elif isinstance(value, int):
+                            text = str(value)
+                        else:
+                            coerced = str(value).strip()
+                            text = coerced or None
+                        if text:
+                            normalised = normalize_strategy_identifier(text)
+                            for candidate in (text, normalised):
+                                if candidate is None:
+                                    continue
+                                candidate_text = str(candidate)
+                                if candidate_text and candidate_text not in seen:
+                                    seen.add(candidate_text)
+                                    yield candidate_text
+
+                for candidate in _candidate_keys():
+                    try:
+                        awaitable = scheduler.run_now(candidate, reason="manual")
+                    except KeyError:
+                        continue
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to dispatch manual scanner refresh via scheduler for strategy '%s' using key '%s'",
+                            runtime_name,
+                            candidate,
+                        )
+                        break
+                    else:
+                        manual_scan_dispatched = _schedule_awaitable(
+                            awaitable,
+                            source=f"scheduler[{candidate}]",
+                        )
+                        if manual_scan_dispatched:
+                            break
+
+            if not manual_scan_dispatched and callable(run_scan_callable):
+                try:
+                    awaitable = run_scan_callable(reason="manual")
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to initiate manual scanner refresh via run_scan for strategy '%s'",
+                        runtime_name,
+                    )
+                else:
+                    manual_scan_dispatched = _schedule_awaitable(
+                        awaitable,
+                        source="strategy.run_scan",
+                    )
+
+            if not manual_scan_dispatched:
+                LOGGER.warning(
+                    "Manual scanner refresh request for strategy '%s' could not be dispatched",
+                    runtime_name,
+                )
+
     telemetry_service = _get_runtime_telemetry(request)
     if telemetry_service:
         try:
