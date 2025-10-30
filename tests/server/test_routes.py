@@ -1067,6 +1067,11 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "max_children": 5,
         "selection_limit": 5,
     }
+    scanner_metadata_payload = {
+        "instruments": ["FUT", "STK"],
+        "locations": ["STK.US.MAJOR", "STK.US.MINOR"],
+        "scanCodes": ["HOT_BY_VOLUME", "TOP_PERC_GAIN"],
+    }
 
     captured: list[dict[str, Any]] = []
 
@@ -1164,6 +1169,8 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
                 "selection_limit": scanner_template_state.get("selection_limit"),
             }
             return httpx.Response(200, json=response_payload)
+        if request.url.path == "/strategy/scanner/metadata" and request.method == "GET":
+            return httpx.Response(200, json=scanner_metadata_payload)
         if request.url.path == "/strategies/101/runtime":
             params = entry["params"]
             if params.get("refresh") == "true":
@@ -1979,6 +1986,24 @@ def test_strategy_proxy_routes(
     assert scanner_template_payload["max_children"] == 7
     assert scanner_template_payload["selection_limit"] == 4
 
+    metadata_response = client.get(
+        "/strategy/scanner/metadata",
+        headers=headers,
+    )
+    assert metadata_response.status_code == 200
+    metadata_payload = metadata_response.json()
+    assert metadata_payload["instruments"] == ["FUT", "STK"]
+    assert metadata_payload["locations"] == ["STK.US.MAJOR", "STK.US.MINOR"]
+    assert metadata_payload["scanCodes"] == ["HOT_BY_VOLUME", "TOP_PERC_GAIN"]
+
+    legacy_metadata = client.get("/strategies/scanner/metadata", headers=headers)
+    assert legacy_metadata.status_code == 200
+    assert legacy_metadata.json()["scanCodes"] == ["HOT_BY_VOLUME", "TOP_PERC_GAIN"]
+
+    compat_metadata = client.get("/api/strategy/scanner/metadata", headers=headers)
+    assert compat_metadata.status_code == 200
+    assert compat_metadata.json()["instruments"] == ["FUT", "STK"]
+
     runtime_response = client.get(
         "/strategy/101/runtime",
         params={"refresh": True},
@@ -2128,7 +2153,12 @@ def test_strategy_proxy_routes(
     assert len(template_entries) == 1
     assert template_entries[0]["json"] == scanner_template_patch
 
-    assert len(captured) == 29
+    metadata_entries = [
+        entry for entry in captured if entry["path"] == "/strategy/scanner/metadata"
+    ]
+    assert len(metadata_entries) == 3
+
+    assert len(captured) == 32
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
