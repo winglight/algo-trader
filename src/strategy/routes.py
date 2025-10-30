@@ -1034,9 +1034,13 @@ def _serialize_child_context(
     context: StrategyOwnerContext, manager: StrategyManager
 ) -> ScannerChildStatusPayload:
     metadata = _child_metadata(context)
-    strategy_id = normalize_strategy_identifier(context.strategy_id)
-    parent_id = normalize_strategy_identifier(context.parent_id)
-    metrics_owner_id = normalize_strategy_identifier(context.metrics_owner_id)
+    # Coerce identifiers to strings for Pydantic schema compatibility
+    _strategy_id = normalize_strategy_identifier(context.strategy_id)
+    _parent_id = normalize_strategy_identifier(context.parent_id)
+    _metrics_owner_id = normalize_strategy_identifier(context.metrics_owner_id)
+    strategy_id: str | None = None if _strategy_id is None else str(_strategy_id)
+    parent_id: str | None = None if _parent_id is None else str(_parent_id)
+    metrics_owner_id: str | None = None if _metrics_owner_id is None else str(_metrics_owner_id)
     status: dict[str, Any] | None = None
     name: str | None = None
     title: str | None = None
@@ -1059,9 +1063,9 @@ def _serialize_child_context(
     else:
         status = {"active": False, "enabled": False}
     payload = {
-        "key": context.key,
+        "key": str(context.key),
         "strategy_id": strategy_id,
-        "parent_key": context.parent_key,
+        "parent_key": None if context.parent_key is None else str(context.parent_key),
         "parent_id": parent_id,
         "symbol": context.symbol,
         "name": name,
@@ -1077,7 +1081,7 @@ def _build_children_response(
     *,
     manager: StrategyManager,
     hierarchy: StrategyHierarchy,
-    performance: StrategyPerformanceService,
+    performance: StrategyPerformanceService | None,
     record: StrategyRecord,
     strategy: BaseStrategy | None,
 ) -> ScannerChildrenResponse:
@@ -1414,8 +1418,14 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
     )
 
 
-def _current_time_iso(service: StrategyPerformanceService) -> str:
-    return _isoformat(service.current_time()) or datetime.now(timezone.utc).isoformat()
+def _current_time_iso(service: StrategyPerformanceService | None = None) -> str:
+    dt = None
+    try:
+        if service is not None:
+            dt = service.current_time()
+    except Exception:
+        dt = None
+    return _isoformat(dt) or datetime.now(timezone.utc).isoformat()
 
 def _get_manager(request: Request) -> StrategyManager:
     manager = getattr(request.app.state, "strategy_manager", None)
@@ -1474,10 +1484,14 @@ def _get_runner(request: Request) -> StrategyRunner:
     return runner
 
 
-def _get_performance(request: Request) -> StrategyPerformanceService:
+def _get_performance(
+    request: Request, *, required: bool = True
+) -> StrategyPerformanceService | None:
     service = getattr(request.app.state, "strategy_performance", None)
-    if service is None:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Performance service unavailable")
+    if service is None and required:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "Performance service unavailable"
+        )
     return service
 
 
@@ -2402,7 +2416,7 @@ async def get_scanner_children(strategy_id: int, request: Request) -> ScannerChi
     manager = _get_manager(request)
     repository = _get_repository(request)
     hierarchy = _get_hierarchy(request, required=True)
-    performance = _get_performance(request)
+    performance = _get_performance(request, required=False)
 
     record = await _require_strategy_record(repository, strategy_id)
     try:
@@ -2433,7 +2447,7 @@ async def sync_scanner_children(
     repository = _get_repository(request)
     controller = _get_child_controller(request, required=True)
     hierarchy = _get_hierarchy(request, required=True)
-    performance = _get_performance(request)
+    performance = _get_performance(request, required=False)
 
     record = await _require_strategy_record(repository, strategy_id)
     try:

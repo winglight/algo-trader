@@ -100,14 +100,45 @@ class ChildStrategyController:
         unique: dict[str, ScannerSelection] = {}
         ordered: list[ScannerSelection] = []
         for selection in selections:
-            symbol = selection.symbol.strip().upper()
-            if not symbol or symbol in unique:
+            raw_symbol = selection.symbol
+            symbol = raw_symbol.strip().upper()
+            # Skip placeholders like UNKNOWN_* to avoid invalid subscriptions
+            if not symbol or symbol.startswith("UNKNOWN_"):
+                try:
+                    payload = selection.serialize()
+                except Exception:
+                    payload = {"serialize_error": True}
+                self._logger.warning(
+                    "Skipping invalid scanner selection: symbol=%r reason=%s payload=%s",
+                    raw_symbol,
+                    "empty" if not symbol else "unknown_placeholder",
+                    payload,
+                )
+                continue
+            if symbol in unique:
+                self._logger.debug("Duplicate symbol in scan results skipped: %s", symbol)
                 continue
             unique[symbol] = selection
             ordered.append(selection)
             if limit is not None and len(ordered) >= limit:
+                self._logger.debug(
+                    "Selection limit reached (%s); remaining symbols will be ignored",
+                    limit,
+                )
                 break
         desired_symbols = [selection.symbol.strip().upper() for selection in ordered]
+        try:
+            self._logger.info(
+                "Scanner sync prepared: parent=%s total=%d valid=%d skipped=%d limit=%s",
+                parent_id,
+                len(selections),
+                len(desired_symbols),
+                len(selections) - len(desired_symbols),
+                limit,
+            )
+        except Exception:
+            # Defensive logging path; don't block sync on logger formatting errors
+            self._logger.debug("Scanner sync summary logging failed", exc_info=True)
         await self._reconcile_children(parent, parent_id, desired_symbols, unique)
         await self._emit_children_event(parent, parent_id)
 
