@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import re
-from typing import Any
+from typing import Any, Awaitable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -179,7 +180,24 @@ async def enqueue_backfill(
         payload.end,
         metadata=payload.metadata,
     )
-    return job.to_dict()
+    job_dict = job.to_dict()
+    executed = False
+
+    has_queue = getattr(manager, "has_queue", None)
+    if isinstance(has_queue, bool):
+        queue_configured = has_queue
+    else:
+        queue_configured = getattr(manager, "_queue", None) is not None
+
+    if not queue_configured:
+        client = _get_market_data_client(request)
+
+        async def _run_job() -> None:
+            await manager.run_backfill_job_with_service(job.id, client=client)
+
+        _schedule_background_task(request, _run_job())
+
+    return {"job": job_dict, "executed": executed}
 
 
 _DERIVATIVE_SECURITY_TYPES = {"FUT", "FOP", "OPT", "IOPT"}
@@ -240,13 +258,33 @@ async def enqueue_history_backfill(
 
     if not queue_configured:
         client = _get_market_data_client(request)
-        job = await manager.run_backfill_job_with_service(job.id, client=client)
-        executed = True
-        job_dict = job.to_dict()
-        status_code_value = status.HTTP_200_OK
+
+        async def _run_job() -> None:
+            await manager.run_backfill_job_with_service(job.id, client=client)
+
+        _schedule_background_task(request, _run_job())
 
     response_payload = {"job": job_dict, "executed": executed}
     return JSONResponse(status_code=status_code_value, content=response_payload)
+
+
+def _schedule_background_task(request: Request, coro: Awaitable[Any]) -> asyncio.Task[Any]:
+    background_tasks = getattr(request.app.state, "background_tasks", None)
+    if background_tasks is None:
+        background_tasks = []
+        request.app.state.background_tasks = background_tasks
+
+    task = asyncio.create_task(coro)
+    background_tasks.append(task)
+
+    def _cleanup(completed: asyncio.Task[Any]) -> None:
+        try:
+            background_tasks.remove(completed)
+        except ValueError:  # pragma: no cover - defensive cleanup
+            pass
+
+    task.add_done_callback(_cleanup)
+    return task
 
 
 @router.get("/backfill", summary="List market data backfill jobs")
