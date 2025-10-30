@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Tuple
+from typing import Any, Iterator, Sequence, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
@@ -66,6 +66,8 @@ class StubModelOpsClient:
         synthetic_enabled: bool = False,
         fusion_defaults_payload: Any | None = None,
         resource_templates_payload: Any | None = None,
+        experiment_progress_payload: Any | None = None,
+        experiment_event_chunks: Sequence[bytes | str] | None = None,
     ) -> None:
         self.jobs_payload = jobs_payload
         self.registry_payload = registry_payload
@@ -82,6 +84,12 @@ class StubModelOpsClient:
             resource_templates_payload if resource_templates_payload is not None else {}
         )
         self.resource_templates_calls = 0
+        self.experiment_progress_payload = (
+            experiment_progress_payload if experiment_progress_payload is not None else {}
+        )
+        self.experiment_progress_calls = 0
+        self.experiment_event_chunks = list(experiment_event_chunks or [])
+        self.experiment_event_stream_calls = 0
 
     async def list_jobs(self) -> Any:
         self.jobs_calls += 1
@@ -108,6 +116,19 @@ class StubModelOpsClient:
         self.resource_templates_calls += 1
         return self.resource_templates_payload
 
+    async def list_experiment_progress(self) -> Any:
+        self.experiment_progress_calls += 1
+        return self.experiment_progress_payload
+
+    async def stream_experiment_events(self):
+        self.experiment_event_stream_calls += 1
+
+        async def iterator():
+            for chunk in self.experiment_event_chunks:
+                yield chunk.encode() if isinstance(chunk, str) else chunk
+
+        return iterator()
+
     async def aclose(self) -> None:  # pragma: no cover - simple stub cleanup
         return None
 
@@ -129,6 +150,58 @@ def test_list_jobs_proxy(
     assert compat_response.status_code == 200
     assert compat_response.json() == payload
     assert stub.jobs_calls == 2
+
+
+def test_list_experiment_progress_proxy(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    payload = {
+        "experiments": [
+                {
+                    "experimentId": "exp-1",
+                    "jobId": "job-1",
+                    "status": "running",
+                    "createdAt": "2024-01-01T00:00:00Z",
+                    "updatedAt": "2024-01-01T01:00:00Z",
+                    "stages": [
+                        {
+                            "stage": "training",
+                            "status": "running",
+                            "startedAt": "2024-01-01T00:00:00Z",
+                            "completedAt": None,
+                            "message": None,
+                            "metrics": [
+                                {
+                                    "name": "accuracy",
+                                    "value": 0.95,
+                                    "formattedValue": "95%",
+                                    "timestamp": None,
+                                }
+                            ],
+                        }
+                    ],
+                    "metadata": {"tag": "alpha"},
+                }
+            ],
+        "nextCursor": "cursor-1",
+    }
+    stub = StubModelOpsClient(
+        jobs_payload={},
+        registry_payload={},
+        experiment_progress_payload=payload,
+    )
+    client.app.state.ai_model_ops_client = stub
+
+    response = client.get("/ai-model-ops/experiments/progress")
+    assert response.status_code == 200
+    assert response.json() == payload
+    assert stub.experiment_progress_calls == 1
+
+    compat_response = client.get("/api/ai-model-ops/experiments/progress")
+    assert compat_response.status_code == 200
+    assert compat_response.json() == payload
+    assert stub.experiment_progress_calls == 2
 
 
 def test_get_registry_proxy(
@@ -211,6 +284,37 @@ def test_list_resource_templates_proxy(
     assert compat_response.status_code == 200
     assert compat_response.json() == payload
     assert stub.resource_templates_calls == 2
+
+
+def test_stream_experiment_events_proxy(
+    ai_model_ops_app: Tuple[TestClient, DatasetManager, JobEventStore, Path]
+) -> None:
+    client, _manager, _store, _market_data_dir = ai_model_ops_app
+    events = ["data: event-1\n\n", "data: event-2\n\n"]
+    stub = StubModelOpsClient(
+        jobs_payload={},
+        registry_payload={},
+        experiment_event_chunks=events,
+    )
+    client.app.state.ai_model_ops_client = stub
+
+    with client.stream("GET", "/ai-model-ops/experiments/events") as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        payload = b"".join(response.iter_bytes())
+    assert payload == b"".join(chunk.encode() for chunk in events)
+    assert stub.experiment_event_stream_calls == 1
+
+    with client.stream(
+        "GET", "/api/ai-model-ops/experiments/events"
+    ) as compat_response:
+        assert compat_response.status_code == 200
+        assert compat_response.headers["content-type"].startswith(
+            "text/event-stream"
+        )
+        compat_payload = b"".join(compat_response.iter_bytes())
+    assert compat_payload == payload
+    assert stub.experiment_event_stream_calls == 2
 
 
 def test_job_event_history_pagination(

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
 
 from ..ai_model_ops import (
@@ -33,6 +33,7 @@ from ..ai_model_ops import (
     NewsModelListResponse,
     NewsModelRegistrationRequest,
     NewsModelRegistrationResponse,
+    ExperimentProgressListResponse,
     OptimizeJobRequestPayload,
     TrainingJobRequestPayload,
 )
@@ -599,6 +600,72 @@ async def list_jobs_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
     return await list_jobs(request, user)
+
+
+@router.get(
+    "/experiments/progress",
+    response_model=ExperimentProgressListResponse,
+    summary="List experiment progress",
+)
+async def list_experiment_progress(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ExperimentProgressListResponse:
+    client = _get_client(request)
+    try:
+        return await client.list_experiment_progress()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get(
+    "/experiments/progress",
+    response_model=ExperimentProgressListResponse,
+    include_in_schema=False,
+)
+async def list_experiment_progress_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ExperimentProgressListResponse:
+    return await list_experiment_progress(request, user)
+
+
+@router.get(
+    "/experiments/events",
+    summary="Stream experiment events",
+    response_class=StreamingResponse,
+)
+async def stream_experiment_events(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    client = _get_client(request)
+    try:
+        stream = await client.stream_experiment_events()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+    return StreamingResponse(stream, media_type="text/event-stream")
+
+
+@compat_router.get(
+    "/experiments/events",
+    include_in_schema=False,
+    response_class=StreamingResponse,
+)
+async def stream_experiment_events_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    return await stream_experiment_events(request, user)
 
 
 @router.get(
