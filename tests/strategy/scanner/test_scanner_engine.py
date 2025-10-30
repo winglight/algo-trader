@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ class AsyncFakeIB:
     def __init__(self) -> None:
         self._connected = False
         self.parameters_calls = 0
+        self.parameter_threads: list[int] = []
         self.requests: list[tuple[object, int, list[object]]] = []
         self.parameters_payload = """<?xml version='1.0' encoding='UTF-8'?>
 <Parameters>
@@ -51,6 +53,7 @@ class AsyncFakeIB:
 
     async def reqScannerParametersAsync(self) -> None:  # noqa: N802 - mimic IB API
         self.parameters_calls += 1
+        self.parameter_threads.append(threading.get_ident())
         return self.parameters_payload
 
     async def reqScannerDataAsync(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
@@ -141,6 +144,25 @@ async def test_fetch_once_uses_async_ib_request(monkeypatch: pytest.MonkeyPatch)
     _, rows_requested, tag_values = fake_ib.requests[0]
     assert rows_requested == spec.number_of_rows
     assert {tag.tag: tag.value for tag in tag_values} == {"foo": "1,2"}
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_request_scanner_parameters_awaits_async_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_ib = AsyncFakeIB()
+    monkeypatch.setattr(engine, "IB", object())
+
+    client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
+
+    payload = await client._request_scanner_parameters(fake_ib)
+
+    assert payload == fake_ib.parameters_payload
+    assert fake_ib.parameters_calls == 1
+    assert fake_ib.parameter_threads
+    assert fake_ib.parameter_threads[0] == threading.get_ident()
 
     await client.close()
 
