@@ -1,3 +1,5 @@
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -190,6 +192,27 @@ async def test_fetch_scanner_metadata_caches(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.asyncio
+async def test_fetch_scanner_metadata_timeout_raises_custom_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_ib = AsyncFakeIB()
+    monkeypatch.setattr(engine, "IB", object())
+    engine._SCANNER_METADATA_CACHE = None
+
+    client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
+
+    async def _timeout(_: object) -> str:
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(client, "_request_scanner_parameters", _timeout)
+
+    with pytest.raises(engine.ScannerMetadataUnavailable):
+        await client.fetch_scanner_metadata()
+
+    await client.close()
+
+
+@pytest.mark.asyncio
 async def test_fetch_once_uses_sync_ib_request(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_ib = SyncFakeIB()
     monkeypatch.setattr(engine, "IB", object())
@@ -210,5 +233,33 @@ async def test_fetch_once_uses_sync_ib_request(monkeypatch: pytest.MonkeyPatch) 
     assert len(fake_ib.requests) == 1
     _, rows_requested, _ = fake_ib.requests[0]
     assert rows_requested == spec.number_of_rows
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_get_cached_scanner_metadata_uses_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_ib = AsyncFakeIB()
+    monkeypatch.setattr(engine, "IB", object())
+    engine._SCANNER_METADATA_CACHE = None
+
+    cache_path = tmp_path / "metadata.json"
+
+    client = IBScannerClient(
+        ib_factory=lambda: fake_ib,
+        min_interval=0.0,
+        max_retries=1,
+        metadata_cache_path=cache_path,
+    )
+
+    metadata = await client.fetch_scanner_metadata()
+    assert cache_path.exists()
+
+    engine._SCANNER_METADATA_CACHE = None
+
+    cached = client.get_cached_scanner_metadata()
+    assert cached == metadata
 
     await client.close()
