@@ -300,14 +300,17 @@ class IBScannerClient:
         return False
 
     async def _ensure_parameters(self, ib: Any) -> None:
-        fetch = getattr(ib, "reqScannerParametersAsync", None)
-        if fetch is None:
-            fetch = getattr(ib, "reqScannerParameters", None)
-            if fetch is None:
-                return
-            await asyncio.get_running_loop().run_in_executor(None, fetch)
+        fetch_async = getattr(ib, "reqScannerParametersAsync", None)
+        if fetch_async is not None:
+            result = fetch_async()
+            if inspect.isawaitable(result):
+                await result
             return
-        await fetch()
+
+        fetch = getattr(ib, "reqScannerParameters", None)
+        if fetch is None:
+            return
+        await asyncio.get_running_loop().run_in_executor(None, fetch)
 
     async def _request_scanner_data(
         self,
@@ -382,9 +385,13 @@ class IBScannerClient:
         return IB()
 
     async def _request_scanner_parameters(self, ib: Any) -> str:
-        fetch = getattr(ib, "reqScannerParametersAsync", None)
-        if fetch is not None and inspect.iscoroutinefunction(fetch):
-            payload = await fetch()
+        fetch_async = getattr(ib, "reqScannerParametersAsync", None)
+        if fetch_async is not None:
+            result = fetch_async()
+            if inspect.isawaitable(result):
+                payload = await result
+            else:
+                payload = result
             return self._normalise_metadata_payload(payload)
 
         fetch = getattr(ib, "reqScannerParameters", None)
