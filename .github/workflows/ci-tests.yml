@@ -27,6 +27,52 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Prepare minute pipeline datasets
+        run: |
+          python - <<'PY'
+import json
+from pathlib import Path
+
+def build_dataset(target: Path, *, drift_up: float, drift_down: float) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    base_ts = 1_700_000_000
+    for split in ("train", "validation"):
+        rows = []
+        price = 100.0
+        length = 48 if split == "train" else 32
+        for minute in range(length):
+            drift = drift_up if minute % 2 == 0 else -drift_down
+            open_price = price
+            close_price = price + drift
+            rows.append(
+                {
+                    "open": round(open_price, 6),
+                    "high": round(max(open_price, close_price) + 0.15, 6),
+                    "low": round(min(open_price, close_price) - 0.15, 6),
+                    "close": round(close_price, 6),
+                    "volume": round(1000 + minute * 4, 6),
+                    "timestamp": base_ts + minute * 60,
+                }
+            )
+            price = close_price
+        (target / f"{split}.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+
+build_dataset(Path("data/trend/baseline"), drift_up=0.12, drift_down=0.06)
+build_dataset(Path("data/trend/candidate"), drift_up=0.118, drift_down=0.058)
+PY
+
+      - name: AI Model Ops environment self-check
+        run: |
+          python scripts/generate_ai_model_ops_env.py --check --output-report config/env_check_report.json
+
+      - name: Validate minute datasets
+        run: |
+          python scripts/validate_trend_datasets.py --baseline data/trend/baseline --candidate data/trend/candidate --mode table --interval 1m --report-path validation_report.json
+
+      - name: Run targeted minute model tests
+        run: |
+          pytest -k minute_models
+
       - name: Run pytest
         run: |
           mkdir -p test-results/python
