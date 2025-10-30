@@ -153,7 +153,7 @@ async def test_risk_service_disables_rules_when_position_flat(
         settings=risk_settings_factory(),
         repository=risk_repository,
     )
-    await service.upsert_rule(
+    stored_rule = await service.upsert_rule(
         RiskRule(
             id="flat-disable",
             symbol="MNQ",
@@ -170,7 +170,11 @@ async def test_risk_service_disables_rules_when_position_flat(
     events = await service.evaluate_position(context)
 
     assert events == ()
-    stored = await service.get_rule("flat-disable")
+    lookup_id = stored_rule.id
+    if stored_rule.db_id is not None:
+        lookup_id = str(stored_rule.db_id)
+
+    stored = await service.get_rule(lookup_id)
     assert stored is not None
     assert not stored.enabled
 
