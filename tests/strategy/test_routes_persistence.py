@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any, Mapping
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
@@ -9,6 +10,7 @@ from src.database.settings import DatabaseSettings
 from src.orders.models import OrderSide
 from src.risk.strategy_manager import StrategyOrderRequest
 from src.server.market_data import MarketDataServiceUnavailable
+from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.repository import (
@@ -20,6 +22,37 @@ from src.strategy.repository import (
 from src.strategy.routes import include_routes
 
 from tests.orders.schema import orders_schema_sql
+
+
+class _ManualScannerStrategy(BaseStrategy):
+    def __init__(self, name: str, identifier: str) -> None:
+        super().__init__(
+            name=name,
+            description=name,
+            enabled=True,
+            active=True,
+            identifier=identifier,
+        )
+        self.scanner_spec = {"instrument": "STK"}
+        self._run_scan = AsyncMock()
+
+    async def run_scan(
+        self,
+        *,
+        reason: str | None = None,
+        triggered_at: object | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        await self._run_scan(
+            reason=reason,
+            triggered_at=triggered_at,
+            metadata=metadata,
+        )
+
+    def describe(self) -> dict[str, Any]:
+        payload = super().describe()
+        payload.setdefault("scanner", {"status": "ok"})
+        return payload
 
 
 def test_strategy_routes_persist_configuration() -> None:
@@ -271,6 +304,75 @@ def test_strategy_routes_persist_configuration() -> None:
         delete = client.delete(f"/strategies/{record_id}")
         assert delete.status_code == 200
         assert asyncio.run(repository.get_record(record_id)) is None
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(engine.dispose())
+
+
+def test_get_runtime_refresh_triggers_manual_scan() -> None:
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+    session_factory = create_session_factory(engine)
+
+    async def _prepare() -> None:
+        async with session_factory() as session:
+            await session.execute(STRATEGIES_SCHEMA)
+
+    asyncio.run(_prepare())
+
+    repository = StrategyRepository(session_factory)
+    resources = StrategyServiceResources(repository=repository)
+    resources.initialise()
+    runner = resources.create_runner()
+
+    class _Scheduler:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        async def run_now(self, strategy_id: str, *, reason: str = "manual") -> None:
+            self.calls.append((strategy_id, reason))
+
+    scheduler = _Scheduler()
+    strategy = _ManualScannerStrategy("Manual Scanner", "scanner-refresh")
+    resources.manager.register(strategy)
+    strategy.set_dependencies(scanner_scheduler=scheduler)
+    strategy.start()
+
+    config = StrategyConfigModel(
+        strategy_type="manual_scanner",
+        title=strategy.name,
+        enabled=True,
+        parameters={},
+    )
+
+    record = asyncio.run(repository.save(config))
+    resources.record_strategy_identity(strategy.name, record.id, config=record.to_config())
+
+    app = FastAPI()
+    include_routes(app)
+
+    app.state.strategy_manager = resources.manager
+    app.state.strategy_registry = resources.registry
+    app.state.strategy_runner = runner
+    app.state.strategy_performance = resources.performance_service
+    app.state.strategy_metrics_scheduler = resources.metrics_scheduler
+    app.state.strategy_repository = repository
+    app.state.strategy_resources = resources
+    app.state.scanner_scheduler = scheduler
+    app.state.strategy_runner_status = {"ready": True}
+
+    client = TestClient(app)
+
+    with client:
+        response = client.get(
+            f"/strategies/{record.id}/runtime",
+            params={"refresh": "true"},
+        )
+        assert response.status_code == 200
+
+    assert scheduler.calls == [(str(record.id), "manual")]
+    assert strategy._run_scan.await_count == 0
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
