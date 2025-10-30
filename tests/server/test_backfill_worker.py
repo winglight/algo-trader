@@ -33,6 +33,8 @@ class _StubMarketDataClient:
         timeframe: str,
         start: datetime,
         end: datetime,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         bars = [
             MarketDataBarPayload(

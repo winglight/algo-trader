@@ -90,6 +90,15 @@ def _build_historical_response(
     start: datetime | None,
     end: datetime | None,
 ) -> dict[str, object]:
+    timestamps: list[datetime] = []
+    for record in items:
+        parsed = _parse_record_timestamp(record)
+        if parsed is not None:
+            timestamps.append(parsed)
+    if timestamps:
+        timestamps.sort()
+        start = timestamps[0]
+        end = timestamps[-1]
     return {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -260,6 +269,7 @@ async def get_historical(
     timeframe: str | None = Query(None, description="Timeframe identifier (e.g. bar_1s)"),
     start: datetime | None = Query(None, description="Inclusive start timestamp"),
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
+    source: str | None = Query(None, description="Preferred data source (e.g. ib)"),
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> dict[str, object]:
@@ -270,6 +280,22 @@ async def get_historical(
         )
 
     timeframe_value = timeframe or default_timeframe
+    source_value = (source or "").strip().lower() or None
+    if source_value == "ib":
+        items = await _fetch_ib_bars(
+            request,
+            symbol=symbol,
+            timeframe=timeframe_value,
+            start=start,
+            end=end,
+        )
+        return _build_historical_response(
+            symbol=symbol,
+            timeframe=timeframe_value,
+            items=items,
+            start=start,
+            end=end,
+        )
     try:
         items = await service.fetch_range(
             symbol,

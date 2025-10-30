@@ -104,6 +104,8 @@ class _StubMarketDataClient:
         timeframe: str | None = None,
         start: datetime | None = None,
         end: datetime | None = None,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         start_dt = start or datetime(2024, 1, 1, tzinfo=timezone.utc)
         bars = [
@@ -216,6 +218,8 @@ class _DelayedMarketDataClient(_StubMarketDataClient):
         timeframe: str | None = None,
         start: datetime | None = None,
         end: datetime | None = None,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         await self._gate.wait()
         return await super().fetch_historical(
@@ -223,6 +227,8 @@ class _DelayedMarketDataClient(_StubMarketDataClient):
             timeframe=timeframe,
             start=start,
             end=end,
+            source=source,
+            force_ib=force_ib,
         )
 
 
