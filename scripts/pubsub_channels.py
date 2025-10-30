@@ -53,7 +53,7 @@ def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[s
 
     shared_overrides = load_shared_env_values(MARKET_CHANNEL_ENV_VARS, prefer_env=False)
     for key, value in shared_overrides.items():
-        if value and not merged_env.get(key):
+        if value:
             merged_env[key] = value
 
     settings = load_market_data_settings(merged_env)
