@@ -770,6 +770,8 @@ async def test_subscribe_endpoint_degrades_when_redis_publish_fails(
             "ACCOUNT_CORS_ENABLED": False,
             "ACCOUNT_PUBLISH_ON_STARTUP": False,
             "ACCOUNT_REDIS_CHANNEL_PREFIX": "test:",
+            "ACCOUNT_SERVICE_REGISTRY_ENABLED": False,
+            "ACCOUNT_SERVICE_DISCOVERY_ENABLED": False,
         }
     )
 
