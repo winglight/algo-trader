@@ -1,0 +1,8 @@
+strategy: weighted_sum
+weights:
+  tft: 0.5
+  informer: 0.3
+  lightgbm: 0.2
+metadata:
+  description: Example minute-level ensemble combining TFT, Informer and LightGBM outputs.
+  created_by: cli
