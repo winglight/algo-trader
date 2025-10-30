@@ -72,6 +72,8 @@ def test_create_training_job_accepts_request() -> None:
         "start_at": start_at.isoformat(),
         "end_at": end_at.isoformat(),
         "features": ["ohlcv", "technical"],
+        "resource_template": "balanced",
+        "synthetic_rows": 500,
     }
 
     response = client.post("/ai-model-ops/train_jobs", json=payload)
@@ -473,6 +475,10 @@ def test_dataset_endpoints_manage_state() -> None:
     created_split = create_response.json()
     assert created_split["symbol"] == "BTC-USDT"
     assert created_split["interval"] == creation_payload["interval"]
+    assert created_split["startAt"]
+    assert created_split["endAt"]
+    assert isinstance(created_split["features"], list)
+    assert created_split["features"]
 
     listing = client.get("/ai-model-ops/datasets/splits")
     assert listing.status_code == 200
@@ -480,6 +486,7 @@ def test_dataset_endpoints_manage_state() -> None:
     assert any(split["id"] == created_split["id"] for split in payload["splits"])
     assert payload["defaults"]["defaultInterval"]
     assert payload["splits"][0]["interval"]
+    assert payload["splits"][0]["features"]
 
     features = client.get(f"/ai-model-ops/datasets/splits/{created_split['id']}/features")
     assert features.status_code == 200

@@ -358,6 +358,10 @@ def test_generate_dataset_split_from_local_cache(
     assert split_payload["featureCount"] > 0
     assert split_payload["lookbackWindow"] == "3 bars"
     assert split_payload["interval"] == "1h"
+    assert split_payload["startAt"]
+    assert split_payload["endAt"]
+    assert isinstance(split_payload["features"], list)
+    assert split_payload["features"]
 
     listing = client.get("/ai-model-ops/datasets/splits")
     assert listing.status_code == 200
@@ -367,7 +371,8 @@ def test_generate_dataset_split_from_local_cache(
     listed_split = listing_payload["splits"][0]
     assert listed_split["symbol"] == "BTC-USDT"
     assert listed_split["rows"] == 3
-    assert listed_split["interval"] == manager.default_interval
+    assert listed_split["interval"] == "1h"
+    assert listed_split["features"]
     assert listing_payload["defaults"]["sequenceLength"] > 0
     assert stub.synthetic_status_calls >= 1
 
