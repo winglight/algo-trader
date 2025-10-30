@@ -4101,9 +4101,13 @@ def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -
         created: list["DummyAccountClient"] = []
 
         def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
-            self.base_url = base_url
+            self.base_url = self.normalize_base_url(base_url)
             self.timeout = timeout
             DummyAccountClient.created.append(self)
+
+        @staticmethod
+        def normalize_base_url(base_url: str) -> str:
+            return AccountServiceClient.normalize_base_url(base_url)
 
         async def fetch_summary(
             self, *, refresh: bool = False
