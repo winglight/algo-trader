@@ -1412,9 +1412,17 @@ const mapScannerFilterDefinitionEntry = (entry: unknown): ScannerFilterDefinitio
 const mapScannerFilterDefinitionsFromConfig = (
   payload: StrategyConfigResponsePayload
 ): ScannerFilterDefinition[] | null => {
-  const entries = Array.isArray(payload.scanner_filter_definitions)
-    ? payload.scanner_filter_definitions
-    : null;
+  const rawEntries = payload.scanner_filter_definitions;
+  const entries: unknown[] | null = Array.isArray(rawEntries)
+    ? rawEntries
+    : rawEntries && typeof rawEntries === 'object'
+      ? Object.entries(rawEntries).map(([key, meta]) => {
+          if (meta && typeof meta === 'object') {
+            return { key, ...(meta as Record<string, unknown>) };
+          }
+          return { key, value: meta };
+        })
+      : null;
   if (!entries?.length) {
     return null;
   }

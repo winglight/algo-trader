@@ -20,6 +20,7 @@ import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './ScannerSummarySection.module.css';
 import { FieldHelp } from '@components/FieldHelp';
 import { createScannerFieldHelpRegistry, getScannerHelpText } from './scannerFieldHelp';
+import FilterDefinitionSelector from './FilterDefinitionSelector';
 
 interface ScannerProfileCardProps {
   initial: ProfileFormState;
@@ -184,6 +185,7 @@ const ScannerProfileCard = ({
     () => definitions.map((definition) => ({ ...definition, key: definition.key.trim() })),
     [definitions]
   );
+  const useComboboxSelector = true;
   const definitionRegistry = useMemo(() => {
     const entries = new Map<string, ScannerFilterDefinition>();
     resolvedDefinitions.forEach((definition) => {
@@ -770,27 +772,27 @@ const ScannerProfileCard = ({
                     })
                   : rawKeyLabel
                     ? `字段 ${rawKeyLabel} 暂不受支持，请重新选择。`
-                    : '请选择过滤字段后填写值。';
+                    : useComboboxSelector
+                      ? '请输入至少 3 个字符检索过滤字段。'
+                      : '请选择过滤字段后填写值。';
                 const helpClass = definition || !rawKeyLabel ? styles.filterHelpText : styles.filterHelpError;
                 const valueControl = renderFilterValueControl(row, definition, valueId, helpId);
                 return (
                   <div key={row.id} className={styles.filterEditorRow}>
-                    <select
+                    <FilterDefinitionSelector
                       id={selectId}
                       className={styles.fieldInput}
+                      definitions={resolvedDefinitions}
                       value={selectedKey}
-                      onChange={(event) => handleFilterDefinitionChange(row.id, event.target.value)}
+                      onChange={(nextKey) => handleFilterDefinitionChange(row.id, nextKey)}
                       disabled={profileSaving}
                       aria-label="过滤字段"
                       aria-describedby={helpId}
-                    >
-                      <option value="">选择过滤字段</option>
-                      {resolvedDefinitions.map((definitionOption) => (
-                        <option key={`filter-${definitionOption.key}`} value={definitionOption.key}>
-                          {definitionOption.label ?? definitionOption.key}
-                        </option>
-                      ))}
-                    </select>
+                      forceCombobox
+                      placeholder={
+                        useComboboxSelector ? '输入至少 3 个字符检索过滤字段' : '选择过滤字段'
+                      }
+                    />
                     <div className={styles.filterValueCell}>{valueControl}</div>
                     <button
                       type="button"

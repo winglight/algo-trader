@@ -496,13 +496,16 @@ await (async () => {
     assert(!(primaryCheckbox as HTMLInputElement).checked, 'structured checkbox should toggle off');
 
     const filterEditor = within(editingProfileCard!).getByRole('group', { name: '过滤条件' });
-    const filterSelects = within(filterEditor).getAllByLabelText('过滤字段');
-    const firstFilterOptions = within(filterSelects[0]!)
-      .getAllByRole('option')
-      .map((option) => option.textContent ?? '');
+    const filterInputs = within(filterEditor).getAllByLabelText('过滤字段') as HTMLInputElement[];
+    const firstFilterInput = filterInputs[0]!;
+    const datalistId = firstFilterInput.getAttribute('list');
+    assert(datalistId, 'filter combobox should expose datalist options');
+    await user.clear(firstFilterInput);
+    await user.type(firstFilterInput, 'sector');
+    const datalist = editingProfileCard.querySelector(`#${datalistId}`);
     assert(
-      firstFilterOptions.includes('行业分类'),
-      'filter key dropdown should include merged definition labels'
+      datalist?.querySelector('option[value="sector"]'),
+      'filter combobox should surface matching definition entries'
     );
     assert(
       within(filterEditor).getByText('字段 marketCap 暂不受支持，请重新选择。'),
@@ -512,7 +515,8 @@ await (async () => {
       within(filterEditor).getByText('字段 ranking 暂不受支持，请重新选择。'),
       'unsupported ranking key should render inline guidance'
     );
-    await user.selectOptions(filterSelects[0]!, 'sector');
+    await user.clear(firstFilterInput);
+    await user.type(firstFilterInput, 'sector');
     const sectorValueSelects = within(filterEditor).getAllByRole('combobox', { name: '行业分类 选项' });
     const sectorValueSelect = sectorValueSelects[sectorValueSelects.length - 1]!;
     await user.selectOptions(sectorValueSelect, 'technology');
@@ -526,8 +530,8 @@ await (async () => {
     }
     await user.click(within(filterEditor).getByRole('button', { name: '添加过滤条件' }));
     assert(
-      within(filterEditor).getByText('请选择过滤字段后填写值。'),
-      'new ad-hoc filter row should prompt for selection before entry'
+      within(filterEditor).getByText('请输入至少 3 个字符检索过滤字段。'),
+      'new ad-hoc filter row should prompt for combobox search guidance'
     );
 
     await user.click(within(editingProfileCard!).getByRole('button', { name: '保存' }));
@@ -893,12 +897,13 @@ await (async () => {
 
     fireEvent.change(rowsInput, { target: { value: '25' } });
     const profileFilterEditor = within(profileCard!).getByRole('group', { name: '过滤条件' });
-    const profileFilterSelects = within(profileFilterEditor).getAllByLabelText('过滤字段');
+    const profileFilterInputs = within(profileFilterEditor).getAllByLabelText('过滤字段') as HTMLInputElement[];
     const profileFilterRemoveButtons = within(profileFilterEditor).getAllByRole('button', { name: '删除' });
     if (profileFilterRemoveButtons.length > 1) {
       await user.click(profileFilterRemoveButtons[profileFilterRemoveButtons.length - 1]!);
     }
-    await user.selectOptions(profileFilterSelects[0]!, 'sector');
+    await user.clear(profileFilterInputs[0]!);
+    await user.type(profileFilterInputs[0]!, 'sector');
     const profileSectorSelect = within(profileFilterEditor).getByRole('combobox', { name: '行业分类 选项' });
     await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
