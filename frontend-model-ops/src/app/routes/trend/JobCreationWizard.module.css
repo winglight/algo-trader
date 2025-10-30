@@ -99,6 +99,11 @@
   margin-bottom: 0.75rem;
 }
 
+.adaptationHint {
+  margin-bottom: 0.75rem;
+  font-size: 0.8rem;
+}
+
 .manageTemplatesLink {
   font-size: 0.85rem;
   font-weight: 600;
@@ -123,6 +128,36 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 1rem;
+}
+
+.templateMatrix {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.matrixGroup {
+  display: grid;
+  gap: 0.75rem;
+  border: 1px solid var(--neutral-200, #dde2eb);
+  border-radius: 0.85rem;
+  padding: 1rem;
+  background-color: rgba(31, 111, 229, 0.02);
+}
+
+.matrixHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.recommendationBadge {
+  background: rgba(31, 111, 229, 0.12);
+  color: var(--accent-600, #1f6fe5);
+  border-radius: 1rem;
+  padding: 0.15rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .emptyState {
@@ -167,6 +202,12 @@
   gap: 0.5rem;
 }
 
+.templateActions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .favouriteButton {
   border: none;
   background: none;
@@ -184,6 +225,17 @@
 
 .favouriteActive {
   color: #f7b500;
+}
+
+.copyTemplateLink {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent-600, #1f6fe5);
+}
+
+.copyTemplateLink:hover,
+.copyTemplateLink:focus-visible {
+  text-decoration: underline;
 }
 
 .primaryButton {
@@ -223,4 +275,152 @@
   background-color: rgba(31, 111, 229, 0.05);
   padding: 0.75rem;
   border-radius: 0.75rem;
+}
+
+.modelSummaryGrid {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.metricList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.metricList li {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85rem;
+}
+
+.metricList strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.metadataList {
+  margin: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.metadataList div {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.metadataList dt {
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+.metadataList dd {
+  margin: 0;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
+.datasetPreview {
+  display: grid;
+  gap: 1rem;
+}
+
+.datasetHeadline {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.datasetHeadline > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem;
+  border-radius: 0.75rem;
+  background-color: rgba(79, 93, 109, 0.06);
+}
+
+.featureGrid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+.featureCard {
+  border: 1px solid var(--neutral-200, #dde2eb);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.criticalText {
+  color: var(--critical-600, #d64545);
+}
+
+.warningList {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--critical-600, #d64545);
+}
+
+.passList {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.85rem;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.estimateGrid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.estimateHighlight {
+  border-radius: 0.85rem;
+  background: rgba(31, 111, 229, 0.08);
+  padding: 1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.75rem;
+  border-radius: 1rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin: 0.25rem 0;
+  background: rgba(79, 93, 109, 0.1);
+  color: var(--neutral-700, #3c4654);
+}
+
+.statusBadge.ready {
+  background: rgba(46, 170, 76, 0.15);
+  color: #276736;
+}
+
+.statusBadge.warning {
+  background: rgba(255, 153, 0, 0.18);
+  color: #8a4b00;
+}
+
+.statusBadge.blocked {
+  background: rgba(214, 69, 69, 0.18);
+  color: #8a1f1f;
+}
+
+.statusBadge.pending {
+  background: rgba(79, 93, 109, 0.12);
+  color: var(--neutral-700, #3c4654);
 }
