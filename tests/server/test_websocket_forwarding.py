@@ -12,6 +12,11 @@ from starlette.websockets import WebSocketState
 from src.server.websocket import WebSocketHub, forward_redis_events
 
 
+@pytest.fixture
+def ensure_asyncio_backend(anyio_backend: str) -> None:
+    assert anyio_backend == "asyncio"
+
+
 class DummyWebSocket:
     """Minimal WebSocket stand-in used for capturing broadcast payloads."""
 
@@ -82,10 +87,10 @@ class FakeRedisManager:
         return self._client
 
 
-@pytest.mark.anyio
-async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("forward_redis_events tests require the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_forward_redis_events_maps_and_broadcasts(
+    ensure_asyncio_backend: None,
+) -> None:
     hub = WebSocketHub()
     client = DummyWebSocket()
     await hub.register_client("client-1", client)
@@ -151,10 +156,10 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
     assert pubsub.closed is True
 
 
-@pytest.mark.anyio
-async def test_forward_redis_events_strips_explicit_price_scale(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("forward_redis_events tests require the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_forward_redis_events_strips_explicit_price_scale(
+    ensure_asyncio_backend: None,
+) -> None:
 
     hub = WebSocketHub()
     client = DummyWebSocket()
@@ -217,10 +222,10 @@ async def test_forward_redis_events_strips_explicit_price_scale(anyio_backend: s
     await asyncio.wait_for(task, 1.0)
 
 
-@pytest.mark.anyio
-async def test_forward_redis_events_passes_through_prices(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("forward_redis_events tests require the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_forward_redis_events_passes_through_prices(
+    ensure_asyncio_backend: None,
+) -> None:
 
     hub = WebSocketHub()
     client = DummyWebSocket()
@@ -281,10 +286,10 @@ async def test_forward_redis_events_passes_through_prices(anyio_backend: str) ->
     await asyncio.wait_for(task, 1.0)
 
 
-@pytest.mark.anyio
-async def test_forward_redis_events_broadcasts_backfill_updates(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("forward_redis_events tests require the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_forward_redis_events_broadcasts_backfill_updates(
+    ensure_asyncio_backend: None,
+) -> None:
 
     hub = WebSocketHub()
     client = DummyWebSocket()
