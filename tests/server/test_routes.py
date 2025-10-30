@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ pytest.importorskip("anyio")
 import anyio
 from fastapi import Request
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketState
 
 from server import (
     AppResources,
@@ -201,9 +203,44 @@ class _StubBackfillManager(BackfillManager):
         )
 
 
+class _DelayedMarketDataClient(_StubMarketDataClient):
+    def __init__(self, gate: asyncio.Event) -> None:
+        super().__init__()
+        self._gate = gate
+
+    async def fetch_historical(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> MarketDataRangeResponse:
+        await self._gate.wait()
+        return await super().fetch_historical(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+
+
 class _StubPublisher:
     def __init__(self) -> None:
         self.publish = AsyncMock(return_value=1)
+
+
+class _StubWebSocketConnection:
+    def __init__(self) -> None:
+        self.client_state = WebSocketState.CONNECTED
+        self.application_state = WebSocketState.CONNECTED
+        self.sent: list[Mapping[str, Any]] = []
+
+    async def send_json(self, message: Mapping[str, Any]) -> None:
+        self.sent.append(dict(message))
+
+    async def close(self, code: int = 1000) -> None:  # pragma: no cover - defensive stub
+        return
 
 
 @pytest.fixture()
@@ -3421,7 +3458,9 @@ def test_backfill_job_lifecycle(
 
     create = client.post("/data/market/backfill", json=payload, headers=headers)
     assert create.status_code == 202
-    job = create.json()
+    create_payload = create.json()
+    assert create_payload["executed"] is False
+    job = create_payload["job"]
     assert job["status"] == "pending"
     assert queue.size() == 1
 
@@ -3477,17 +3516,18 @@ def test_backfill_history_enqueues_when_queue_present(
     assert payload["progress"]["status"] == "pending"
 
 
-def test_backfill_history_executes_immediately_without_queue(tmp_path) -> None:
+def test_backfill_history_runs_in_background_without_queue(tmp_path) -> None:
     market_root = tmp_path / "market-data"
     catalog = MarketDataCatalog(base_path=market_root)
     storage = _StubHistoricalStorage(market_root)
     hub = WebSocketHub()
-    hub.broadcast = AsyncMock()
     manager = _StubBackfillManager(None, catalog, storage, websocket_hub=hub)
+    gate = asyncio.Event()
+    delayed_client = _DelayedMarketDataClient(gate)
     resources = AppResources(
         market_data_catalog=catalog,
         backfill_manager=manager,
-        market_data_client=_StubMarketDataClient(),
+        market_data_client=delayed_client,
         websocket_hub=hub,
     )
     settings = AppSettings(market_data_path=str(market_root))
@@ -3502,27 +3542,51 @@ def test_backfill_history_executes_immediately_without_queue(tmp_path) -> None:
             headers=headers,
         )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["executed"] is True
-    job = payload["job"]
-    assert job["status"] == "completed"
-    assert job["metadata"]["record_count"] == 3
-    assert job["metadata"]["source"] == "ui-history"
-    start = datetime.fromisoformat(job["start"])
-    end = datetime.fromisoformat(job["end"])
-    assert timedelta(days=3649) <= (end - start) <= timedelta(days=3651)
-    now = datetime.now(timezone.utc)
-    assert abs((end - now).total_seconds()) < 10
-    topics = [call.args[0] for call in hub.broadcast.await_args_list]
-    assert f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job['id']}" in topics
-    completed_event = next(
-        event_payload
-        for _, event_payload in (call.args[:2] for call in hub.broadcast.await_args_list)
-        if event_payload["job"]["status"] == "completed"
-    )
-    assert completed_event["job"]["executed"] is True
-    assert completed_event["progress"]["status"] == "completed"
+        assert response.status_code == 202
+        payload = response.json()
+        assert payload["executed"] is False
+        job = payload["job"]
+
+        background_tasks = list(getattr(client.app.state, "background_tasks", []))
+        assert background_tasks, "Expected a background task to be scheduled"
+
+        topic = f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job['id']}"
+        connection = _StubWebSocketConnection()
+
+        async def _register_subscriber() -> None:
+            await hub.register_client("client-1", connection)
+            await hub.subscribe("client-1", [topic])
+
+        anyio.from_thread.run(_register_subscriber)
+
+        async def _release_gate() -> None:
+            gate.set()
+
+        anyio.from_thread.run(_release_gate)
+
+        async def _await_background_tasks() -> None:
+            await asyncio.gather(*background_tasks)
+
+        anyio.from_thread.run(_await_background_tasks)
+
+        messages = connection.sent
+        assert messages, "Expected websocket messages to be delivered"
+        statuses = [
+            message["payload"]["progress"]["status"]
+            for message in messages
+            if message.get("payload", {}).get("progress")
+        ]
+        assert "info" in statuses
+        assert "completed" in statuses
+
+        async def _fetch_job() -> BackfillJob:
+            return await manager.get_job(job["id"])
+
+        completed_job = anyio.from_thread.run(_fetch_job)
+
+    assert completed_job.status == "completed"
+    assert completed_job.metadata.get("record_count") == 3
+    assert completed_job.metadata.get("source") == "ui-history"
 
 
 def test_run_backfill_job_with_service_emits_progress(tmp_path) -> None:
