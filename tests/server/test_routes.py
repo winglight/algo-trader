@@ -177,8 +177,14 @@ class _StubBackfillManager(BackfillManager):
         catalog: MarketDataCatalog,
         storage: _StubHistoricalStorage,
         websocket_hub: WebSocketHub | None = None,
+        publisher: Any | None = None,
     ) -> None:
-        super().__init__(queue, catalog=catalog, websocket_hub=websocket_hub)
+        super().__init__(
+            queue,
+            catalog=catalog,
+            websocket_hub=websocket_hub,
+            publisher=publisher,
+        )
         self._storage = storage
 
     async def run_backfill_job_with_service(
@@ -193,6 +199,11 @@ class _StubBackfillManager(BackfillManager):
             client=client,
             storage=self._storage,
         )
+
+
+class _StubPublisher:
+    def __init__(self) -> None:
+        self.publish = AsyncMock(return_value=1)
 
 
 @pytest.fixture()
@@ -3551,6 +3562,50 @@ def test_run_backfill_job_with_service_emits_progress(tmp_path) -> None:
     final_payload = hub.broadcast.await_args_list[-1].args[1]
     assert final_payload["job"]["status"] == "completed"
     assert final_payload["job"]["executed"] is True
+
+
+def test_backfill_events_publish_to_redis(tmp_path) -> None:
+    market_root = tmp_path / "market-data"
+    catalog = MarketDataCatalog(base_path=market_root)
+    storage = _StubHistoricalStorage(market_root)
+    hub = WebSocketHub()
+    hub.broadcast = AsyncMock()
+    publisher = _StubPublisher()
+    manager = _StubBackfillManager(
+        None,
+        catalog,
+        storage,
+        websocket_hub=hub,
+        publisher=publisher,
+    )
+    client = _StubMarketDataClient()
+
+    async def _execute() -> None:
+        job = await manager.enqueue_backfill(
+            "ES",
+            "bar_1m",
+            HISTORICAL_START,
+            HISTORICAL_END,
+            metadata={"source": "test"},
+        )
+        results["job"] = job
+        await manager.run_backfill_job_with_service(job.id, client=client)
+
+    results: dict[str, BackfillJob] = {}
+    anyio.run(_execute, backend="asyncio")
+    job = results["job"]
+
+    assert publisher.publish.await_count == hub.broadcast.await_count
+    assert publisher.publish.await_count > 0
+    expected_channel = f"{MARKET_DATA_BACKFILL_TOPIC_PREFIX}.{job.id}"
+    for publish_call in publisher.publish.await_args_list:
+        assert publish_call.args[0] == expected_channel
+
+    for publish_call, hub_call in zip(
+        publisher.publish.await_args_list,
+        hub.broadcast.await_args_list,
+    ):
+        assert publish_call.args[1] == hub_call.args[1]
 def test_account_proxy_routes() -> None:
     summary_payload = {
         "account": "DU123",
