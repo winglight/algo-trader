@@ -5,16 +5,18 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import json
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from xml.etree import ElementTree
 
 from .models import ScannerSelection, ScannerSubscriptionSpec
 
-__all__ = ["IBScannerClient", "IBScannerError"]
+__all__ = ["IBScannerClient", "IBScannerError", "ScannerMetadataUnavailable"]
 
 try:  # pragma: no cover - prefer real library when available
     from ib_async import IB, ScannerSubscription, TagValue  # type: ignore
@@ -42,6 +44,10 @@ class IBScannerError(RuntimeError):
     """Raised when scanner requests fail even after retries."""
 
 
+class ScannerMetadataUnavailable(RuntimeError):
+    """Raised when scanner metadata could not be retrieved from IB."""
+
+
 class IBScannerClient:
     """Thin asynchronous wrapper around :class:`ib_async.IB` scanner APIs."""
 
@@ -59,6 +65,7 @@ class IBScannerClient:
         min_interval: float = 1.0,
         ib_factory: Callable[[], Any] | None = None,
         monitor: Any | None = None,
+        metadata_cache_path: str | Path | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -75,6 +82,9 @@ class IBScannerClient:
         self._throttle_lock = asyncio.Lock()
         self._last_request: float = 0.0
         self._monitor = monitor
+        self._metadata_cache_path = (
+            Path(metadata_cache_path).expanduser() if metadata_cache_path else None
+        )
 
     # ------------------------------------------------------------------
     async def fetch_once(self, spec: ScannerSubscriptionSpec) -> list[ScannerSelection]:
@@ -157,27 +167,54 @@ class IBScannerClient:
     async def fetch_scanner_metadata(self) -> dict[str, list[str]]:
         """Fetch and cache IB scanner enumerations."""
 
+        cached = self.get_cached_scanner_metadata()
+        if cached is not None:
+            return copy.deepcopy(cached)
+
+        async with _SCANNER_METADATA_LOCK:
+            cached = self.get_cached_scanner_metadata()
+            if cached is not None:
+                return copy.deepcopy(cached)
+
+            try:
+                ib = await self._ensure_connected()
+                xml_payload = await self._request_scanner_parameters(ib)
+            except asyncio.TimeoutError as exc:
+                raise ScannerMetadataUnavailable(
+                    "Timed out while fetching scanner metadata"
+                ) from exc
+            except TimeoutError as exc:
+                raise ScannerMetadataUnavailable(
+                    "Timed out while fetching scanner metadata"
+                ) from exc
+
+            metadata = self._parse_scanner_parameters(xml_payload)
+            if any(metadata.values()):
+                global _SCANNER_METADATA_CACHE
+                _SCANNER_METADATA_CACHE = copy.deepcopy(metadata)
+                self._persist_metadata_snapshot(metadata)
+            else:
+                self._logger.warning(
+                    "Scanner metadata payload returned no results; skipping cache update"
+                )
+            return copy.deepcopy(metadata)
+
+    # ------------------------------------------------------------------
+    def get_cached_scanner_metadata(self) -> dict[str, Any] | None:
+        """Return cached metadata from memory or disk, if available."""
+
         global _SCANNER_METADATA_CACHE
 
         cached = _SCANNER_METADATA_CACHE
         if cached is not None:
             return copy.deepcopy(cached)
 
-        async with _SCANNER_METADATA_LOCK:
-            cached = _SCANNER_METADATA_CACHE
-            if cached is not None:
-                return copy.deepcopy(cached)
+        snapshot = self._load_metadata_snapshot()
+        if snapshot is None:
+            return None
 
-            ib = await self._ensure_connected()
-            xml_payload = await self._request_scanner_parameters(ib)
-            metadata = self._parse_scanner_parameters(xml_payload)
-            if any(metadata.values()):
-                _SCANNER_METADATA_CACHE = copy.deepcopy(metadata)
-            else:
-                self._logger.warning(
-                    "Scanner metadata payload returned no results; skipping cache update"
-                )
-            return copy.deepcopy(metadata)
+        _SCANNER_METADATA_CACHE = copy.deepcopy(snapshot)
+        return copy.deepcopy(snapshot)
 
     # ------------------------------------------------------------------
     async def _call_with_retries(self, func: Callable[[], Awaitable[list[ScannerSelection]]]) -> list[ScannerSelection]:
@@ -357,6 +394,83 @@ class IBScannerClient:
         loop = asyncio.get_running_loop()
         payload = await loop.run_in_executor(None, fetch)
         return self._normalise_metadata_payload(payload)
+
+    def _load_metadata_snapshot(self) -> dict[str, Any] | None:
+        path = self._metadata_cache_path
+        if path is None:
+            return None
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            self._logger.debug("Failed to read scanner metadata snapshot", exc_info=True)
+            return None
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            self._logger.debug("Invalid JSON in scanner metadata snapshot", exc_info=True)
+            return None
+        return self._validate_metadata_snapshot(payload)
+
+    def _persist_metadata_snapshot(self, metadata: Mapping[str, Any]) -> None:
+        path = self._metadata_cache_path
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+            tmp_path.write_text(json.dumps(metadata, sort_keys=True), encoding="utf-8")
+            tmp_path.replace(path)
+        except OSError:
+            self._logger.debug("Failed to persist scanner metadata snapshot", exc_info=True)
+
+    def _validate_metadata_snapshot(self, payload: Any) -> dict[str, Any] | None:
+        if not isinstance(payload, Mapping):
+            return None
+
+        instruments = self._ensure_string_list(payload.get("instruments"))
+        locations = self._ensure_string_list(payload.get("locations"))
+        scan_codes = self._ensure_string_list(payload.get("scanCodes"))
+        filters = self._ensure_filter_definitions(payload.get("filterDefinitions"))
+
+        if not any((instruments, locations, scan_codes, filters)):
+            return None
+
+        return {
+            "instruments": instruments,
+            "locations": locations,
+            "scanCodes": scan_codes,
+            "filterDefinitions": filters,
+        }
+
+    def _ensure_string_list(self, values: Any) -> list[str]:
+        if isinstance(values, str) or values is None:
+            return []
+        result: list[str] = []
+        try:
+            iterator = iter(values)
+        except TypeError:
+            return []
+        for value in iterator:
+            if isinstance(value, str):
+                text = value.strip()
+                if text:
+                    result.append(text)
+        return result
+
+    def _ensure_filter_definitions(self, values: Any) -> list[dict[str, Any]]:
+        if values is None:
+            return []
+        result: list[dict[str, Any]] = []
+        try:
+            iterator = iter(values)
+        except TypeError:
+            return []
+        for value in iterator:
+            if isinstance(value, Mapping):
+                result.append(dict(value))
+        return result
 
     def _normalise_metadata_payload(self, payload: Any) -> str:
         if isinstance(payload, bytes):
