@@ -1,0 +1,151 @@
+# 分钟级模型集成总体方案
+
+## 1. 平台现状与改造目标
+- **训练架构**：`TrainingRunner` 负责串联阶段、事件广播（WebSocket/Celery）与检查点落盘；默认阶段序列由 `Trainer.build_stage_definitions()` 返回的数据→BNN→RL→评估。每个阶段在 `artifacts/checkpoints/<job_id>/` 产生日志与模型权重。
+- **配置入口**：全局配置集中在 `AiModelOpsSettings`。当前默认粒度为 1 小时、窗口长度 256。目标是通过 `.env` 或 API 覆盖 `data.default_interval="1m"` 与 `data.sequence_length>=1440`，并允许针对单个训练任务追加自定义窗口。
+- **数据管线**：`DatasetManager.prepare_split()` 调用 `FeatureExtractor.transform()`，输出 K 线字段、新闻信号与 `return_rate`。需扩展静态特征、补丁化输入、LOB 张量、多分辨率聚合，满足所有候选模型的输入需求。
+- **强化学习阶段**：`RLAgent.improve_policy()` 接收 `probabilities` 与 `return_rate` 计算奖励。计划保留统一接口，新增 FinRL、APEX-DQN、ElegantRL 实现，并支持自定义奖励配置。
+- **评估注册**：`Evaluator.persist_report()` 写入 `TrendModelRegistry`，生成版本 JSON（指标、策略得分、artifact 路径）。集成新模型时需扩展指标 schema、记录依赖版本与奖励函数。
+
+## 2. 通用基础设施设计
+1. **环境自检**
+   - 在 `scripts/generate_ai_model_ops_env.py` 中新增 `--check` 选项，检测 Python、CUDA、GPU 显存、磁盘容量、Redis/Kafka 服务连通性，并验证模型依赖。
+   - 输出 `env_check_report.json`（包含结果与建议），失败时自动生成安装命令。
+2. **依赖安装模板**
+   - 新增 `scripts/bootstrap_models.sh` 根据 YAML 清单安装各模型依赖（含系统库、pip 包）。支持 `--models tft,patchtst` 参数组合安装。
+3. **分钟级数据扩展**
+   - `FeatureExtractor` 新增：`transform_static_features()`、`transform_patch_tensor()`、`transform_lob_tensor()`、`generate_calendar_features()`。
+   - `DatasetManager` 增强：缓存 npz/Parquet、多模式导出（表格、补丁、LOB 张量），并在 `prepare_split` 中提供 `output_mode` 参数。
+4. **训练阶段插件化**
+   - 抽象 `PredictiveModelStage` 基类，统一加载数据、训练、写入 `TrainerArtifacts`。`Trainer.build_stage_definitions()` 根据 payload 配置动态组合阶段链。
+   - 引入 `CombinationEngine`，在评估前对多模型输出执行 stacking/加权。
+5. **评估与注册统一化**
+   - `Evaluator` 新增 `evaluate_timeseries()`、`evaluate_classification()`、`evaluate_rl()`，汇总指标并映射到统一 schema。
+   - `TrendModelRegistry` 记录 `model_family`、`dependency_versions`、`reward_config`、`ensemble_weights` 等 metadata。
+6. **自动化脚本**
+   - `scripts/train_trend_model.py` 增加 `--model`、`--config`、`--self-check`、`--ensemble-config`。执行顺序：环境自检→数据校验→训练→评估→输出报告。
+   - `scripts/run_model_pipeline.py`：读取 YAML（安装→数据转换→训练→评估→注册→上线模拟），支持批量执行。
+   - `scripts/deploy_registry_version.py`：推送选定版本到线上推理/回测服务，支持回滚。
+
+## 3. 模块设计概览
+| 模块 | 新增/修改内容 | 目标模型 |
+| --- | --- | --- |
+| `src/ai/data/feature_extractor.py` | 静态/日历特征、补丁化、LOB 张量、技术指标 | 全部 |
+| `src/ai/data/dataset_manager.py` | 多格式缓存与导出、模式路由 | 全部 |
+| `src/ai/training/trainer.py` | 插件化阶段、预测缓存、组合引擎 | 全部 |
+| `src/ai/evaluation/evaluator.py` | 指标适配、metadata 扩展 | 全部 |
+| `src/ai/registry/trend_model_registry.py` | 版本依赖记录、组合信息 | 全部 |
+| `src/ai/timeseries/` | `tft.py`, `patchtst.py`, `nhits.py` | 时序预测 |
+| `src/ai/finance_models/` | `deeplob.py`, `informer.py`, `autoformer.py`, `lightgbm_model.py` | 金融预测 |
+| `src/ai/rl_agents/` | `finrl_adapter.py`, `rllib_apex.py`, `elegantrl_sac.py` | 强化学习 |
+| `scripts/` | 安装/训练/部署脚本、数据验证增强 | 全部 |
+| `docs/` | 方案、计划、操作手册 | 全部 |
+
+## 4. 模型专项方案
+
+### 4.1 Temporal Fusion Transformer (TFT)
+- **总体特点**：结合 LSTM、注意力与静态/动态特征选择，适合分钟级多变量序列，具备可解释性。
+- **安装流程**：
+  1. 执行 `scripts/bootstrap_models.sh --models tft`。
+  2. 若 GPU 可用，验证 CUDA ≥11.8，安装 `torch==2.1.*` 与 `pytorch-lightning>=2.1`。
+  3. 安装 `pytorch-forecasting`, `optuna`（超参搜索可选）。
+- **配置文件**：在 `config/models/tft.yaml` 定义 `hidden_size`, `lstm_layers`, `attention_head_size`, `dropout`, `static_categoricals` 等。
+- **数据转换**：
+  - `FeatureExtractor.transform_static_features()` 生成交易对、交易所、行业等分类特征。
+  - `generate_calendar_features()` 输出时间编码（分钟索引、节假日、会话标记）。
+  - `DatasetManager.prepare_split(..., output_mode="tft")` 产出 `time_idx`, `group_id`, `target`, `known_covariates`。
+- **训练流程**：
+  1. `TFTStage` 读取配置，构造 Lightning `Trainer`（梯度裁剪、混合精度）。
+  2. 在 `TrainerArtifacts.prediction_cache['tft']` 写入预测及置信区间。
+  3. 将 `interpretation`（变量重要性、注意力）保存到 `artifacts/tft/<job_id>/interpretation.json`。
+- **评估与上线**：
+  - `Evaluator.evaluate_timeseries()` 计算 MAE、RMSE、MAPE、coverage。
+  - metadata 写入 `static_features`, `attention_summary`, `training_epochs`。
+  - 上线时可将预测作为先验供 RL 使用，或与其他模型组合。
+- **优化策略**：
+  - 与 Informer/Autoformer 互蒸馏（教师→学生）。
+  - 置信区间驱动 RL 奖励中的风险惩罚。
+  - Hyper-parameter tuning via Optuna，自动写回最佳配置。
+
+### 4.2 PatchTST
+- **特点**：基于补丁的 Transformer，有效处理长序列与高维特征。
+- **安装**：`bootstrap_models.sh --models patchtst` 安装 `einops`, `tst`, `torchmetrics`。
+- **配置**：`config/models/patchtst.yaml` 定义 `patch_len`, `stride`, `d_model`, `n_heads`, `target_length`。
+- **数据转换**：`transform_patch_tensor()` 生成 `[batch, num_patches, patch_len, feature_dim]` 张量，支持资产/特征多路组合。
+- **训练**：`PatchTSTStage` 构建 DataLoader，支持多步预测；将输出 `prediction`, `uncertainty` 写入 artifacts。
+- **评估**：计算 sMAPE、Directional Accuracy、Prediction Variance；metadata 记录补丁参数。
+- **优化**：
+  - 与 BNN/LightGBM stacking，训练线性/GBM 二层模型。
+  - 不确定度作为 RL 奖励惩罚项（风险暴露控制）。
+
+### 4.3 N-HiTS
+- **特点**：多分辨率残差架构，捕捉短期与长期周期。
+- **安装**：`bootstrap_models.sh --models nhits` 安装 `gluonts`, `pytorch-forecasting`, `ujson`。
+- **配置**：`config/models/nhits.yaml` 包含 `stack_types`, `pooling_kernel_sizes`, `n_blocks`, `n_layers`。
+- **数据转换**：`FeatureExtractor.generate_multiresolution_series()` 输出日/周/小时特征；`DatasetManager` 缓存多尺度输入。
+- **训练**：`NHitsStage` 对每个尺度训练 block，保存趋势/季节/残差。
+- **评估**：统计每个分量的 MAPE、Energy Score；metadata 记录周期贡献。
+- **优化**：周期分量作为 LightGBM 特征，或与 TFT 加权组合。
+
+### 4.4 DeepLOB
+- **特点**：CNN+Inception 结构，适用于 LOB 或高频 K 线聚合数据。
+- **安装**：`bootstrap_models.sh --models deeplob` 安装 `numba`, `pyarrow`, `torchvision`。
+- **配置**：`config/models/deeplob.yaml` 含 `depth_levels`, `time_steps`, `channels`, `conv_blocks`。
+- **数据转换**：实现 `LOBBuilder` 将盘口/成交聚合成 `[channels, depth, time]` 张量；支持缺省情况下用分钟 K 线构造伪 LOB。
+- **训练**：`DeepLOBStage` 输出买/卖/平概率；保存模型权重 (`state_dict.pt`) 与特征缩放参数。
+- **评估**：Precision/Recall、F1、ROC-AUC、混淆矩阵；metadata 记录深度、滑动窗口。
+- **优化**：与 LightGBM stacking；概率纳入 RL 状态；知识蒸馏给 PatchTST。
+
+### 4.5 Informer / Autoformer
+- **特点**：ProbSparse 注意力与趋势分解，适合长序列多资产预测。
+- **安装**：`bootstrap_models.sh --models informer` 安装 `informer-pytorch`, `autoformer`, `torchdata`, `pytorch-lightning`。
+- **配置**：`config/models/informer.yaml` 与 `autoformer.yaml` 定义 `seq_len`, `label_len`, `pred_len`, `factor`, `d_model`。
+- **数据转换**：`FeatureExtractor.generate_multi_asset_matrix()` 输出多资产矩阵，结合 `FusionConfig` 注入新闻/宏观外生变量。
+- **训练**：`InformerStage`/`AutoformerStage` 训练多步预测，保存 attention score heatmap。
+- **评估**：MASE、Max Drawdown、Hit Rate、风险调整收益；metadata 记录 ProbSparse 采样率、趋势分量。
+- **优化**：与 TFT 做知识蒸馏；attention 得分供 LightGBM 风险判别。
+
+### 4.6 LightGBM 因子模型
+- **特点**：结构化特征、训练快、易解释。
+- **安装**：`bootstrap_models.sh --models lightgbm` 安装 `lightgbm`, `pandas`, `scikit-learn`。
+- **配置**：`config/models/lightgbm.yaml` 包含 `num_leaves`, `learning_rate`, `feature_fraction`, `device`。
+- **数据转换**：`FeatureExtractor` 输出技术指标/统计因子，`DatasetManager.export_split(..., format="parquet")` 供 LightGBM 训练。
+- **训练**：`LightGBMStage` 使用 Dataset 字典（train/valid）训练 Booster，保存 `model.txt`、特征重要性。
+- **评估**：AUC、KS、Top-K Recall、Feature Importance；metadata 记录阈值策略。
+- **优化**：与深度模型 stacking；自动化特征选择、阈值校准。
+
+### 4.7 FinRL (PPO/A2C)
+- **特点**：成熟金融 RL 框架，支持分钟级策略学习。
+- **安装**：`bootstrap_models.sh --models finrl` 安装 `FinRL`, `stable-baselines3`, `gymnasium`, `torch`。
+- **环境构建**：`src/ai/rl_agents/finrl_adapter.py` 定义 `FinRLEnvironment`，状态包含价格、指标、模型组合概率；奖励 `r_t = pnl_t - fee_t - lambda * risk_t`。
+- **训练流程**：`FinRLStage` 在 RL 阶段执行 PPO/A2C，保存策略参数（zip）与净值曲线。
+- **评估与上线**：Sharpe、Max Drawdown、Calmar、Hit Rate；metadata 记录策略参数、奖励配置；上线脚本部署策略服务。
+- **优化**：多策略集成（PPO+A2C），权重由回测表现决定。
+
+### 4.8 RLlib APEX-DQN
+- **特点**：分布式 DQN，适合离散动作高频交易。
+- **安装**：`bootstrap_models.sh --models rllib_apex` 安装 `ray[rllib]`, `redis`, `pyarrow`。
+- **环境构建**：`ApexDQNEnvironment` 兼容 Gymnasium，状态包含模型概率、LOB 特征、风险指标。
+- **训练流程**：`ApexDQNStage` 在独立进程/集群运行，使用 Redis 经验回放；检查点保存在 `artifacts/apex/<job_id>/`。
+- **评估**：Average Q-value、Reward、Policy Stability；metadata 记录优先级重放配置。
+- **优化**：自适应探索率、目标网络软更新；与 FinRL 策略投票。
+
+### 4.9 ElegantRL SAC
+- **特点**：连续动作策略（仓位比例/杠杆），适合分钟级风险控制。
+- **安装**：`bootstrap_models.sh --models elegantrl` 安装 `elegantrl`, `torch`, `numpy`。
+- **环境构建**：`SACEnvironment` 状态包含收益、波动率、情绪指标；奖励 `r_t = pnl_t - lambda_vol * volatility_t - lambda_var * VaR_t`。
+- **训练流程**：`ElegantRLStage` 训练 SAC，保存 actor/critic 参数与行动轨迹。
+- **评估**：Sortino、Omega Ratio、平均仓位；metadata 记录风险参数。
+- **优化**：与基线 RLAgent 组合；引入风险预估模型调整 lambda。
+
+## 5. 组合与持续迭代策略
+- **组合模型**：`CombinationEngine` 支持 stacking（线性/LGBM）、加权平均、投票；权重配置放在 `config/ensembles/*.yaml`。组合输出写入 RL 阶段输入，metadata 记录权重与训练数据范围。
+- **自动化流程**：`run_model_pipeline.py` 解析 YAML，按顺序执行安装→数据校验→训练→评估→注册→上线模拟，输出 HTML 报告。
+- **监控与回滚**：扩展训练事件为 Prometheus 指标，新增 `deploy_registry_version.py` 和 `rollback_model.py`。失败时通过 checkpoint 恢复。
+- **文档与知识库**：在 `docs/` 新增操作手册（环境搭建、数据准备、模型训练、上线、回滚、常见问题）。
+
+## 6. 风险与保障措施
+- **数据质量风险**：引入分钟级统计对比、异常报警；任何指标超阈值自动阻断训练。
+- **资源瓶颈**：环境自检评估显存与 CPU，自动调整批量或退化到 CPU；对 Ray/Redis 失败提供重试策略。
+- **上线安全**：Registry 元数据记录依赖版本与 Git commit，实现快速回滚；上线前执行回测验证脚本。
+- **持续迭代**：建立周度评估（回测、线上指标）流程，按指标调整组合权重或触发再训练。
