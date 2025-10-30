@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..security import AuthenticatedUser, get_current_user
 from ..strategy import (
     ScannerChildrenResponse,
+    ScannerMetadataResponse,
     ScannerSummaryResponse,
     StrategyDetailResponse,
     StrategyFileList,
@@ -547,6 +548,27 @@ async def list_strategy_files(
     if not remote_listing.files:
         return local_listing
     return _merge_strategy_files(remote_listing, local_listing)
+
+
+@router.get(
+    "/scanner/metadata",
+    response_model=ScannerMetadataResponse,
+    summary="Fetch available scanner enumerations",
+)
+async def get_scanner_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerMetadataResponse:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_scanner_metadata()
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.get(
@@ -1150,6 +1172,14 @@ async def legacy_list_strategy_files(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyFileList:
     return await list_strategy_files(request=request, user=user)
+
+
+@legacy_router.get("/scanner/metadata")
+async def legacy_get_scanner_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerMetadataResponse:
+    return await get_scanner_metadata(request=request, user=user)
 
 
 @legacy_router.get("", response_model=StrategyListResponse)
