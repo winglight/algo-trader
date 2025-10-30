@@ -816,7 +816,9 @@ async def test_upsert_subscription_adds_new_owner_without_restart(
     async def fake_start(self: service_module._SubscriptionHandle) -> None:
         start_calls.append(self.config.subscription_id)
 
-    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+    async def fake_stop(
+        self: service_module._SubscriptionHandle, reason: str | None = None
+    ) -> None:
         stop_calls.append(self.config.subscription_id)
 
     async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
@@ -879,7 +881,9 @@ async def test_upsert_subscription_upgrades_features_in_place(
     async def fake_start(self: service_module._SubscriptionHandle) -> None:
         start_calls.append(self.config.subscription_id)
 
-    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+    async def fake_stop(
+        self: service_module._SubscriptionHandle, reason: str | None = None
+    ) -> None:
         stop_calls.append(self.config.subscription_id)
 
     async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
@@ -946,7 +950,9 @@ async def test_remove_subscription_only_stops_on_last_owner(
     async def fake_start(self: service_module._SubscriptionHandle) -> None:
         start_calls.append(self.config.subscription_id)
 
-    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+    async def fake_stop(
+        self: service_module._SubscriptionHandle, reason: str | None = None
+    ) -> None:
         stop_calls.append(self.config.subscription_id)
 
     async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
@@ -1009,7 +1015,9 @@ async def test_repeated_start_stop_balances_reference_counts(
     async def fake_start(self: service_module._SubscriptionHandle) -> None:
         start_calls.append(self.config.subscription_id)
 
-    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+    async def fake_stop(
+        self: service_module._SubscriptionHandle, reason: str | None = None
+    ) -> None:
         stop_calls.append(self.config.subscription_id)
 
     async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
