@@ -119,6 +119,51 @@ describe('JobCreationWizard', () => {
     });
   });
 
+  test('applies synthetic control bounds from defaults', async () => {
+    mockGet.mockImplementation((path: string) => {
+      if (path === 'fusion/defaults') {
+        return Promise.resolve({
+          defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
+          synthetic: { maxRows: 512, noiseLevel: 0.05 }
+        });
+      }
+      if (path === 'resources/templates') {
+        return Promise.resolve({ templates: [] });
+      }
+      if (path === 'datasets/splits') {
+        return Promise.resolve({ splits: [] });
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    const store = createStore();
+    store.dispatch(
+      setRegistry([
+        { id: 'trend', name: 'trend_probability', version: 'v1', owner: 'quant', status: 'active' }
+      ])
+    );
+
+    render(
+      <MemoryRouter>
+        <Provider store={store}>
+          <JobCreationWizard />
+        </Provider>
+      </MemoryRouter>
+    );
+
+    const rowsInput = await screen.findByLabelText(/Maximum synthetic rows/i, {
+      selector: 'input'
+    });
+    expect(rowsInput).toHaveAttribute('max', '512');
+    expect(rowsInput).toHaveAttribute('step', '1');
+    expect(rowsInput).toHaveValue(512);
+
+    const noiseInput = screen.getByLabelText(/Noise level/i, { selector: 'input' });
+    expect(noiseInput).toHaveAttribute('max', '1');
+    expect(noiseInput).toHaveAttribute('step', '0.01');
+    expect(noiseInput).toHaveValue(0.05);
+  });
+
   test('preserves custom display name when dataset selection changes', async () => {
     const latestSplit = {
       id: 'btc-usdt-1h-train-256-999',
