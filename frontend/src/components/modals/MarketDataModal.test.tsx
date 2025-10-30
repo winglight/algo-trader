@@ -210,25 +210,6 @@ const assert: Assertion = (condition, message) => {
   }
 };
 
-const extractRecordCounts = (rows: NodeListOf<Element>): number[] => {
-  return Array.from(rows).map((row) => {
-    const cells = row.querySelectorAll('td');
-    const cell = cells.item(4);
-    if (!cell) {
-      throw new Error('Record count cell missing');
-    }
-    const text = cell.textContent?.trim() ?? '';
-    if (!text || text === '—') {
-      throw new Error('Record count should render numeric value');
-    }
-    const numeric = Number(text.replace(/[^\d]/g, ''));
-    if (!Number.isFinite(numeric)) {
-      throw new Error(`Record count should be numeric, received ${text}`);
-    }
-    return numeric;
-  });
-};
-
 const store = configureStore({
   reducer: {
     auth: () => ({ token: 'test-token' }),
@@ -296,25 +277,37 @@ await (async () => {
   });
 
   await waitFor(() => {
-    const rows = document.querySelectorAll('[data-testid="catalog-entry-row"]');
-    if (rows.length !== 2) {
-      throw new Error('Catalog should render initial entries');
+    const barRecord = document.querySelector(
+      '[data-testid="market-data-stat-bars-record-count"]'
+    ) as HTMLElement | null;
+    const domRecord = document.querySelector(
+      '[data-testid="market-data-stat-dom-record-count"]'
+    ) as HTMLElement | null;
+    if (!barRecord || !barRecord.textContent || barRecord.textContent.trim() === '—') {
+      throw new Error('Bar record count should render numeric value');
     }
-    const sortedCounts = extractRecordCounts(rows).sort((a, b) => a - b);
-    if (sortedCounts[0] !== 300 || sortedCounts[1] !== 600) {
-      throw new Error('Initial record counts should match payload values');
+    if (!domRecord || !domRecord.textContent || domRecord.textContent.trim() === '—') {
+      throw new Error('DOM record count should render numeric value');
     }
+    const parseNumeric = (text: string) => {
+      const digits = text.replace(/[^\d]/g, '');
+      return digits ? Number(digits) : NaN;
+    };
+    if (parseNumeric(barRecord.textContent) !== 600) {
+      throw new Error('Initial bar record count should match payload value');
+    }
+    if (parseNumeric(domRecord.textContent) !== 300) {
+      throw new Error('Initial DOM record count should match payload value');
+    }
+  });
+
+  await waitFor(() => {
     const refreshValue = document.querySelector('.refreshValue') as HTMLElement | null;
     if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === '—') {
-      throw new Error('Catalog refresh timestamp should be visible');
+      throw new Error('Coverage refresh timestamp should be visible');
     }
     initialLastRefreshedText = refreshValue.textContent.trim();
   });
-
-  const initialCatalog = document.querySelector('[data-testid="market-data-catalog"]');
-  if (!initialCatalog?.textContent?.includes('/cache/dom/ES/20230101T010000Z-20230101T013000Z.parquet')) {
-    throw new Error('Initial catalog entries should include DOM cache path');
-  }
 
   const backfillButton = Array.from(document.querySelectorAll('button')).find((element) =>
     element.textContent?.includes('补录')
@@ -462,27 +455,34 @@ await (async () => {
   });
 
   await waitFor(() => {
-    const rows = document.querySelectorAll('[data-testid="catalog-entry-row"]');
-    if (rows.length !== 2) {
-      throw new Error('Catalog should keep two entries after refresh');
+    const barRecord = document.querySelector(
+      '[data-testid="market-data-stat-bars-record-count"]'
+    ) as HTMLElement | null;
+    const domRecord = document.querySelector(
+      '[data-testid="market-data-stat-dom-record-count"]'
+    ) as HTMLElement | null;
+    if (!barRecord || !domRecord) {
+      throw new Error('Coverage stats should remain visible after refresh');
     }
-    const sortedCounts = extractRecordCounts(rows).sort((a, b) => a - b);
-    if (sortedCounts[0] !== 600 || sortedCounts[1] !== 1_200) {
-      throw new Error('Refreshed record counts should update to new values');
+    const parseNumeric = (text: string | null | undefined) => {
+      if (!text) {
+        return NaN;
+      }
+      const digits = text.replace(/[^\d]/g, '');
+      return digits ? Number(digits) : NaN;
+    };
+    if (parseNumeric(barRecord.textContent) !== 1_200) {
+      throw new Error('Bar record count should update to refreshed value');
     }
-  });
-
-  await waitFor(() => {
-    const updatedCatalog = document.querySelector('[data-testid="market-data-catalog"]');
-    if (!updatedCatalog?.textContent?.includes('/cache/dom/ES/20230101T020000Z-20230101T023000Z.parquet')) {
-      throw new Error('Catalog entries should update after refresh response');
+    if (parseNumeric(domRecord.textContent) !== 600) {
+      throw new Error('DOM record count should update to refreshed value');
     }
   });
 
   await waitFor(() => {
     const refreshValue = document.querySelector('.refreshValue');
     if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === initialLastRefreshedText) {
-      throw new Error('Catalog refresh timestamp should update after refresh');
+      throw new Error('Coverage refresh timestamp should update after refresh');
     }
   });
 
