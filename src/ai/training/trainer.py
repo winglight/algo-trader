@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import (
     Callable,
     Dict,
@@ -14,6 +15,9 @@ from typing import (
     Tuple,
 )
 
+from src.ai.rl_agents.finrl_adapter import FinRLTradingEnv, JSONPolicyPersistence
+from src.ai.rl_agents.rllib_apex import ApexTrainer
+from src.ai.rl_agents.elegantrl_sac import ElegantRLSACTrainer
 from src.ai_model_ops.runtime.training_runner import StageDefinition
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 
@@ -97,6 +101,7 @@ class Trainer:
         data_stage: Optional[Callable[[str, Mapping[str, object], CheckpointManager], Mapping[str, object]]] = None,
         rl_stage: Optional[Callable[[str, Mapping[str, object], CheckpointManager], Mapping[str, object]]] = None,
         evaluation_stage: Optional[Callable[[str, Mapping[str, object], CheckpointManager], Mapping[str, object]]] = None,
+        rl_artifacts_dir: Path | str = Path("artifacts/rl"),
     ) -> None:
         self._predictive_stage_factories = dict(predictive_stage_factories)
         self._combination_engine = combination_engine
@@ -105,6 +110,7 @@ class Trainer:
         self._evaluation_stage = evaluation_stage or self._default_evaluation_stage
         self.prediction_cache: MutableMapping[str, PredictionResult] = {}
         self._artifacts: MutableMapping[str, object] = {}
+        self._rl_artifacts_dir = Path(rl_artifacts_dir)
 
     # ------------------------------------------------------------------
     # Stage lifecycle helpers
@@ -227,7 +233,64 @@ class Trainer:
         payload: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
-        return {"status": "skipped"}
+        combination = self._artifacts.get("combination")
+        if not isinstance(combination, CombinationStageResult):
+            return {"status": "skipped", "reason": "missing_combination"}
+
+        rl_config = payload.get("rl") or {}
+        if not isinstance(rl_config, Mapping):
+            rl_config = {}
+        algorithm = str(rl_config.get("algorithm", "apex")).lower()
+        default_episodes = max(1, len(combination.predictions))
+        try:
+            episodes = int(rl_config.get("episodes", default_episodes))
+        except (TypeError, ValueError):
+            episodes = default_episodes
+        try:
+            initial_balance = float(rl_config.get("initial_balance", 1.0))
+        except (TypeError, ValueError):
+            initial_balance = 1.0
+
+        risk_metrics = self._extract_risk_metrics(payload)
+        environment = FinRLTradingEnv(
+            combination.predictions,
+            risk_metrics,
+            confidence=combination.confidence,
+            initial_balance=initial_balance,
+        )
+        persistence = JSONPolicyPersistence(self._rl_artifacts_dir)
+
+        if algorithm in {"apex", "rllib_apex"}:
+            trainer = ApexTrainer(persistence=persistence)
+            rl_result = trainer.train(job_id, environment, episodes=episodes)
+        elif algorithm in {"sac", "elegantrl_sac"}:
+            trainer = ElegantRLSACTrainer(persistence=persistence)
+            rl_result = trainer.train(job_id, environment, episodes=episodes)
+        else:
+            raise ValueError(f"Unsupported RL algorithm '{algorithm}'")
+
+        result_payload = dict(rl_result)
+        result_payload["environment"] = environment.describe()
+        self._artifacts["rl"] = result_payload
+        return result_payload
+
+    @staticmethod
+    def _extract_risk_metrics(payload: Mapping[str, object]) -> Mapping[str, float]:
+        risk_section = payload.get("risk") or payload.get("risk_metrics") or {}
+        if isinstance(risk_section, Mapping):
+            metrics_candidate = risk_section.get("metrics")  # type: ignore[assignment]
+            if isinstance(metrics_candidate, Mapping):
+                risk_section = metrics_candidate
+        if not isinstance(risk_section, Mapping):
+            return {}
+
+        metrics: Dict[str, float] = {}
+        for key, value in risk_section.items():
+            try:
+                metrics[str(key)] = float(value)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                continue
+        return metrics
 
     def _default_evaluation_stage(
         self,
