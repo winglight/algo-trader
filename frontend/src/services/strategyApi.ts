@@ -1352,7 +1352,13 @@ const mapScannerFilterDefinitionEntry = (entry: unknown): ScannerFilterDefinitio
   if (!key) {
     return null;
   }
-  const typeSource = record.type ?? record.input_type ?? record.kind ?? record.value_type;
+  const typeSource =
+    record.type ??
+    record.dataType ??
+    record.data_type ??
+    record.input_type ??
+    record.kind ??
+    record.value_type;
   const descriptionSource = record.description ?? record.help ?? record.hint ?? null;
   const placeholderSource = record.placeholder ?? record.placeholder_text ?? null;
   const defaultSource =
