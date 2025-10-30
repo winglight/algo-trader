@@ -72,7 +72,7 @@ describe('JobCreationWizard', () => {
       features: ['open', 'close', 'volume']
     };
 
-    mockGet.mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string, options?: Record<string, unknown>) => {
       if (path === 'fusion/defaults') {
         return Promise.resolve({
           defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
@@ -94,6 +94,48 @@ describe('JobCreationWizard', () => {
       if (path === 'datasets/splits') {
         return Promise.resolve({ splits: [olderSplit, latestSplit] });
       }
+      if (path.startsWith('datasets/splits/') && path.endsWith('/features')) {
+        return Promise.resolve({
+          statistics: [
+            { feature: 'close', mean: 1, std: 0.1, min: 0.8, max: 1.2, missingRatio: 0.01 }
+          ],
+          warnings: []
+        });
+      }
+      if (path === 'models') {
+        return Promise.resolve({
+          models: [
+            {
+              name: 'trend_probability',
+              displayName: 'Trend Probability',
+              latestVersion: '1.2.0',
+              latestVersionMetadata: {
+                version: '1.2.0',
+                metrics: { accuracy: 0.7821 },
+                metadata: { training_window: '30d', features: ['open', 'close'] }
+              }
+            }
+          ]
+        });
+      }
+      if (path === 'training/monitor') {
+        expect(options?.query).toEqual({ model_key: 'trend_probability' });
+        return Promise.resolve({
+          modelKey: 'trend_probability',
+          activeJob: null,
+          history: [
+            {
+              jobId: 'job-1',
+              modelKey: 'trend_probability',
+              datasetId: latestSplit.id,
+              status: 'succeeded',
+              finishedAt: new Date('2024-05-09T08:00:00Z').toISOString(),
+              metrics: { accuracy: 0.7821 },
+              summary: 'accuracy 0.7821'
+            }
+          ]
+        });
+      }
       throw new Error(`Unexpected path: ${path}`);
     });
     mockPost.mockResolvedValue({});
@@ -114,6 +156,11 @@ describe('JobCreationWizard', () => {
     );
 
     await waitFor(() => expect(mockGet).toHaveBeenCalledWith('datasets/splits'));
+    await waitFor(() =>
+      expect(mockGet).toHaveBeenCalledWith(
+        `datasets/splits/${encodeURIComponent(latestSplit.id)}/features`
+      )
+    );
 
     const datasetSelect = await screen.findByLabelText(/Dataset ID/i);
     expect(datasetSelect).toHaveValue(latestSplit.id);
@@ -123,10 +170,20 @@ describe('JobCreationWizard', () => {
     await waitFor(() => {
       expect(displayNameInput.value).toBe('Trend Probability • BTC-USDT (1h)');
     });
+
+    expect(screen.getByText('Model summary')).toBeInTheDocument();
+    await screen.findByText(/关键指标/);
+    expect(screen.getByText('0.7821')).toBeInTheDocument();
+    await screen.findByText(/Registry metadata/);
+    expect(screen.getByText(/training_window/)).toBeInTheDocument();
+    await screen.findByText(/数据规模预览/);
+    expect(screen.getByText('256')).toBeInTheDocument();
+    await screen.findByText(/训练时间估算/);
+    expect(screen.getByText(/预计耗时/)).toBeInTheDocument();
   });
 
   test('applies synthetic control bounds from defaults', async () => {
-    mockGet.mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string, options?: Record<string, unknown>) => {
       if (path === 'fusion/defaults') {
         return Promise.resolve({
           defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
@@ -138,6 +195,13 @@ describe('JobCreationWizard', () => {
       }
       if (path === 'datasets/splits') {
         return Promise.resolve({ splits: [] });
+      }
+      if (path === 'models') {
+        return Promise.resolve({ models: [] });
+      }
+      if (path === 'training/monitor') {
+        expect(options?.query).toEqual({ model_key: 'trend_probability' });
+        return Promise.resolve({ modelKey: 'trend_probability', activeJob: null, history: [] });
       }
       throw new Error(`Unexpected path: ${path}`);
     });
@@ -196,7 +260,7 @@ describe('JobCreationWizard', () => {
       features: ['open', 'close', 'volume']
     };
 
-    mockGet.mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string, options?: Record<string, unknown>) => {
       if (path === 'fusion/defaults') {
         return Promise.resolve({
           defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
@@ -208,6 +272,16 @@ describe('JobCreationWizard', () => {
       }
       if (path === 'datasets/splits') {
         return Promise.resolve({ splits: [olderSplit, latestSplit] });
+      }
+      if (path.startsWith('datasets/splits/') && path.endsWith('/features')) {
+        return Promise.resolve({ statistics: [], warnings: [] });
+      }
+      if (path === 'models') {
+        return Promise.resolve({ models: [] });
+      }
+      if (path === 'training/monitor') {
+        expect(options?.query).toEqual({ model_key: 'trend_probability' });
+        return Promise.resolve({ modelKey: 'trend_probability', activeJob: null, history: [] });
       }
       throw new Error(`Unexpected path: ${path}`);
     });
@@ -262,7 +336,7 @@ describe('JobCreationWizard', () => {
     ];
     let templateIndex = 0;
 
-    mockGet.mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string, options?: Record<string, unknown>) => {
       if (path === 'fusion/defaults') {
         return Promise.resolve({
           defaults: { horizon: '24h', lookback: '256 rows', fusionStrategy: 'late', window: '1h × 4' },
@@ -276,6 +350,13 @@ describe('JobCreationWizard', () => {
       }
       if (path === 'datasets/splits') {
         return Promise.resolve({ splits: [] });
+      }
+      if (path === 'models') {
+        return Promise.resolve({ models: [] });
+      }
+      if (path === 'training/monitor') {
+        expect(options?.query).toEqual({ model_key: 'trend_probability' });
+        return Promise.resolve({ modelKey: 'trend_probability', activeJob: null, history: [] });
       }
       throw new Error(`Unexpected path: ${path}`);
     });
