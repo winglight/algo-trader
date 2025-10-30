@@ -30,6 +30,15 @@ const baseDefinitions: ScannerFilterDefinition[] = [
     label: '仅主交易所',
     type: 'boolean',
     defaultValue: true
+  },
+  {
+    key: 'sector',
+    label: '行业分类',
+    type: 'enum',
+    options: [
+      { label: '科技', value: 'technology' },
+      { label: '金融', value: 'finance' }
+    ]
   }
 ];
 
@@ -79,8 +88,7 @@ await (async () => {
 
 await (async () => {
   const rows: ProfileFilterRow[] = [
-    { id: 'k1', key: 'sector', value: 'technology' },
-    { id: 'k2', key: 'ranking', value: 'volume' }
+    { id: 'k1', key: 'sector', definitionKey: 'sector', value: 'technology' }
   ];
   const draft = createFormState({
     numberOfRows: '25',
@@ -95,7 +103,18 @@ await (async () => {
   assert(payload.numberOfRows === 25, 'numberOfRows should be converted to number');
   assert(
     JSON.stringify(payload.filters) ===
-      JSON.stringify({ minVolume: 4800, onlyPrimary: false, sector: 'technology', ranking: 'volume' }),
+      JSON.stringify({ minVolume: 4800, onlyPrimary: false, sector: 'technology' }),
     'structured filters should merge into payload map with typed values'
+  );
+})();
+
+await (async () => {
+  const draft = createFormState({
+    filters: [{ id: 'invalid', key: 'ranking', definitionKey: '', value: 'volume' }]
+  });
+  const validation = validateProfile(draft, undefined, baseDefinitions);
+  assert(
+    validation === '过滤字段 ranking 不受支持',
+    'validation should reject unsupported dropdown keys'
   );
 })();
