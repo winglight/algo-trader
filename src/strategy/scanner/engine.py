@@ -320,27 +320,69 @@ class IBScannerClient:
         subscription: Any,
         spec: ScannerSubscriptionSpec,
     ) -> Sequence[Any]:
+        number_of_rows = getattr(subscription, "numberOfRows", None)
+        if number_of_rows is None:
+            number_of_rows = spec.number_of_rows
+            setattr(subscription, "numberOfRows", number_of_rows)
+
+        options = self._build_tag_values(spec.filters)
+        filter_options = None
+
         request = getattr(ib, "reqScannerDataAsync", None)
         if request is not None:
-            return await request(
-                subscription,
-                numberOfRows=spec.number_of_rows,
-                scannerSubscriptionOptions=self._build_tag_values(spec.filters),
-                scannerSubscriptionFilterOptions=None,
-            )
+            try:
+                return await request(
+                    subscription,
+                    scannerSubscriptionOptions=options,
+                    scannerSubscriptionFilterOptions=filter_options,
+                )
+            except TypeError as exc:  # pragma: no cover - compatibility path
+                if "numberOfRows" not in str(exc):
+                    raise
+                return await request(
+                    subscription,
+                    numberOfRows=number_of_rows,
+                    scannerSubscriptionOptions=options,
+                    scannerSubscriptionFilterOptions=filter_options,
+                )
         request = getattr(ib, "reqScannerData", None)
         if request is None:
             raise RuntimeError("IB client does not provide reqScannerData API")
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             None,
-            lambda: request(
+            lambda: self._call_sync_scanner_request(
+                request,
                 subscription,
-                numberOfRows=spec.number_of_rows,
-                scannerSubscriptionOptions=self._build_tag_values(spec.filters),
-                scannerSubscriptionFilterOptions=None,
+                number_of_rows,
+                options,
+                filter_options,
             ),
         )
+
+    def _call_sync_scanner_request(
+        self,
+        request: Callable[..., Sequence[Any]],
+        subscription: Any,
+        number_of_rows: int,
+        options: Sequence[Any],
+        filter_options: Any,
+    ) -> Sequence[Any]:
+        try:
+            return request(
+                subscription,
+                scannerSubscriptionOptions=options,
+                scannerSubscriptionFilterOptions=filter_options,
+            )
+        except TypeError as exc:  # pragma: no cover - compatibility path
+            if "numberOfRows" not in str(exc):
+                raise
+            return request(
+                subscription,
+                numberOfRows=number_of_rows,
+                scannerSubscriptionOptions=options,
+                scannerSubscriptionFilterOptions=filter_options,
+            )
 
     async def _throttle(self) -> None:
         if self._min_interval <= 0:
