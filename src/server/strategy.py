@@ -30,6 +30,8 @@ __all__ = [
     "StrategyMetricsPayload",
     "ScannerChildStatusPayload",
     "ScannerChildrenResponse",
+    "ScannerFilterDefinition",
+    "ScannerFilterOption",
     "ScannerMetadataResponse",
     "ScannerSummaryResponse",
     "StrategyServiceClient",
@@ -345,6 +347,63 @@ class ScannerChildrenResponse(BaseModel):
     total: int = Field(0, description="Total number of tracked child strategies")
 
 
+class ScannerFilterOption(BaseModel):
+    """Enumeration option presented for a scanner filter definition."""
+
+    value: str | int | float | bool = Field(
+        ..., description="Concrete value that can be supplied for the option"
+    )
+    label: str | None = Field(
+        default=None, description="Human readable label describing the option"
+    )
+
+
+class ScannerFilterDefinition(BaseModel):
+    """Structured description of a configurable scanner filter."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    key: str = Field(..., description="Unique identifier of the filter definition")
+    label: str | None = Field(
+        default=None, description="Optional human readable filter label"
+    )
+    type: str | None = Field(
+        default=None,
+        description=(
+            "Datatype of the filter value as provided by the upstream IB metadata"
+        ),
+    )
+    description: str | None = Field(
+        default=None, description="Optional help text describing the filter"
+    )
+    placeholder: str | None = Field(
+        default=None, description="Placeholder text suggested by the metadata"
+    )
+    default_value: Any | None = Field(
+        default=None,
+        alias="defaultValue",
+        description="Default value recommended for the filter, if any",
+    )
+    options: list[ScannerFilterOption] | None = Field(
+        default=None,
+        description="Enumerated option set when the filter is constrained to choices",
+    )
+    min: float | None = Field(
+        default=None, description="Lower bound for numeric filter values, if provided"
+    )
+    max: float | None = Field(
+        default=None, description="Upper bound for numeric filter values, if provided"
+    )
+    step: float | None = Field(
+        default=None,
+        description="Increment step recommended for numeric filter adjustments",
+    )
+    required: bool | None = Field(
+        default=None,
+        description="Whether the filter is required when submitting scanner requests",
+    )
+
+
 class ScannerMetadataResponse(BaseModel):
     """Enumeration payload describing available scanner options."""
 
@@ -359,6 +418,10 @@ class ScannerMetadataResponse(BaseModel):
     scanCodes: list[str] = Field(
         default_factory=list,
         description="Available scan codes that can be requested from the scanner",
+    )
+    filterDefinitions: list[ScannerFilterDefinition] = Field(
+        default_factory=list,
+        description="Structured filter definitions supported by the scanner",
     )
 
 
