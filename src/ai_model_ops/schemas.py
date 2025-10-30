@@ -705,6 +705,20 @@ class CachedDatasetSplit(BaseModel):
     feature_count: int = Field(
         ..., serialization_alias="featureCount", description="Number of features in the split."
     )
+    start_at: Optional[datetime] = Field(
+        default=None,
+        serialization_alias="startAt",
+        description="Start timestamp for the cached dataset window.",
+    )
+    end_at: Optional[datetime] = Field(
+        default=None,
+        serialization_alias="endAt",
+        description="End timestamp for the cached dataset window.",
+    )
+    features: List[str] = Field(
+        default_factory=list,
+        description="Features engineered for the cached dataset split.",
+    )
 
 
 class CachedDatasetSplitResponse(BaseModel):

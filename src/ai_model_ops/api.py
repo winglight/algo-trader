@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import OrderedDict, defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
@@ -52,11 +52,28 @@ def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
         return
 
     now = datetime.now(UTC)
+    default_features = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "base_return_rate",
+        "return_rate",
+        "news_sentiment",
+        "news_signal",
+        "news_confidence",
+        "news_weight_applied",
+        "news_enabled",
+        "fusion_strategy",
+        "news_model_version",
+    ]
     split_id = (
         f"{settings.data.default_symbol.lower()}-"
         f"{settings.data.default_interval}-"
         f"{settings.data.sequence_length}"
     )
+    start_at = now - timedelta(minutes=settings.data.sequence_length)
     summary = schemas.CachedDatasetSplit(
         id=split_id,
         symbol=settings.data.default_symbol,
@@ -64,7 +81,10 @@ def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
         lookback_window=f"{settings.data.sequence_length} rows",
         created_at=now,
         rows=settings.data.sequence_length,
-        feature_count=max(8, settings.data.sequence_length // 4),
+        feature_count=len(default_features),
+        start_at=start_at,
+        end_at=now,
+        features=default_features,
     )
     _DATASET_SPLITS[summary.id] = summary
     _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(summary.rows)
@@ -106,6 +126,23 @@ def _register_dataset_split(
     """Record metadata for a generated dataset split."""
 
     created_at = datetime.now(UTC)
+    start_at = created_at - timedelta(minutes=payload.lookback)
+    default_features = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "base_return_rate",
+        "return_rate",
+        "news_sentiment",
+        "news_signal",
+        "news_confidence",
+        "news_weight_applied",
+        "news_enabled",
+        "fusion_strategy",
+        "news_model_version",
+    ]
     identifier = (
         f"{payload.symbol.lower()}-"
         f"{payload.interval}-"
@@ -119,7 +156,10 @@ def _register_dataset_split(
         lookback_window=f"{payload.lookback} rows",
         created_at=created_at,
         rows=payload.lookback,
-        feature_count=max(8, payload.lookback // 5),
+        feature_count=len(default_features),
+        start_at=start_at,
+        end_at=created_at,
+        features=default_features,
     )
     _DATASET_SPLITS[summary.id] = summary
     _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(payload.lookback)
