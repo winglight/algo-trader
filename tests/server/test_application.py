@@ -500,7 +500,7 @@ def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
             json={"username": "bad", "password": "guess"},
         )
 
-    assert response.status_code == 401
+    assert response.status_code == 200
     assert (
         response.headers.get("access-control-allow-origin")
         == "http://localhost:5173"

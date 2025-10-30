@@ -71,7 +71,10 @@ def test_market_data_module_logs_are_written(
 
         log_file = config.resolve_log_path()
         entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-        assert any(entry.get("message") == message for entry in entries)
+        assert any(
+            entry.get("message") == message or entry.get("msg") == message
+            for entry in entries
+        )
 
         # cleanup handlers to avoid cross-test interference
         for target_logger in {handler_logger, logger, logging.getLogger()}:

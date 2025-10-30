@@ -15,6 +15,7 @@ def tmp_env_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the shared helpers to a temporary directory for the test."""
 
     monkeypatch.delenv("MARIADB_URL", raising=False)
+    monkeypatch.delenv("LOG_DIR", raising=False)
     monkeypatch.delenv("SERVICE_REGISTRY_URL", raising=False)
     monkeypatch.delenv("SERVICE_REGISTRY_SHARED_SETTINGS_NAME", raising=False)
     monkeypatch.delenv("SERVICE_REGISTRY_SHARED_SETTINGS_KEY", raising=False)

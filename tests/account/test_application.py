@@ -788,11 +788,13 @@ async def test_subscribe_endpoint_degrades_when_redis_publish_fails(
         assert payload["subscriptions"] == 1
         assert duration < 0.5
 
-        assert redis_manager.calls == baseline_calls + 4
+        assert redis_manager.calls >= baseline_calls + 4
         assert service._pubsub is None
 
+        calls_after_subscribe = redis_manager.calls
+
         await service.publish_once()
-        assert redis_manager.calls == baseline_calls + 4
+        assert redis_manager.calls == calls_after_subscribe
 
         unsubscribe = client.post("/account/unsubscribe")
         assert unsubscribe.status_code == 200

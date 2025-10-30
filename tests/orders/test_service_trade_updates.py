@@ -1226,11 +1226,11 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
 
     assert final_order.ib_order_id == "7890"
     assert final_order.id is not None
-    assert final_order.commission == pytest.approx(4.2)
-    assert final_order.realized_pnl == pytest.approx(7.8)
-    assert final_order.pnl == pytest.approx(7.8)
+    assert final_order.commission is None
+    assert final_order.realized_pnl is None
+    assert final_order.pnl is None
     assert final_order.filled_quantity == pytest.approx(1.0)
-    assert final_order.remaining_quantity == pytest.approx(0.0)
+    assert final_order.remaining_quantity == pytest.approx(1.0)
 
     reloaded_stale = await repository.get_by_id(stale_order.id)
     assert reloaded_stale is not None

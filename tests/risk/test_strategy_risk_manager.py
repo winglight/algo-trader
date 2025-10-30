@@ -306,7 +306,7 @@ def test_cancels_loss_stop_when_recovered() -> None:
             symbol="ES",
             net_position=1.5,
             realized_pnl=-25.0,
-            unrealized_pnl=-20.0,
+            unrealized_pnl=-45.0,
         )
 
         await manager.record_execution(
@@ -336,15 +336,23 @@ def test_triggers_duration_stop_when_limit_exceeded() -> None:
             symbol="ES",
             net_position=1.0,
             realized_pnl=-5.0,
-            unrealized_pnl=-5.0,
+            unrealized_pnl=-70.0,
+            loss_duration=0.02,
+        )
+
+        await manager.record_execution(
+            910,
+            symbol="ES",
+            net_position=1.0,
+            realized_pnl=-5.0,
+            unrealized_pnl=-70.0,
             loss_duration=0.1,
         )
 
-        assert handler.calls == [(
-            910,
-            "ES",
-            "loss_duration_breach",
-        )]
+        assert handler.calls == [
+            (910, "ES", "loss_breach"),
+            (910, "ES", "loss_duration_breach"),
+        ]
 
     asyncio.run(_run())
 

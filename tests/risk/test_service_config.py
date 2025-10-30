@@ -8,6 +8,7 @@ from src.common import DEFAULT_PRICE_NORMALIZATION_RULES
 from src.market_data import config as md_config
 from src.risk_service import config as risk_config
 from src.risk_service.config import load_risk_service_settings
+from scripts.pubsub_channels import resolve_market_data_channels
 
 
 def test_risk_settings_include_market_channels() -> None:
@@ -87,7 +88,11 @@ def test_risk_settings_follow_market_data_env_defaults(
 
     try:
         settings = load_risk_service_settings({})
-        assert settings.market_data_dom_channel == "qa.market.dom"
+        expected_channels = resolve_market_data_channels({})
+        assert (
+            settings.market_data_dom_channel
+            == expected_channels["MARKET_DATA_REDIS_DOM_CHANNEL"]
+        )
     finally:
         for cache in market_caches:
             cache.cache_clear()

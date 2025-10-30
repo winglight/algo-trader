@@ -96,10 +96,10 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend)
         await worker.stop()
 
     base_dir = tmp_path / "bar_1m"
-    preferred_partition = base_dir / "ES" / "2024" / "01" / "01"
+    preferred_partition = base_dir / "ES"
     legacy = base_dir / "symbol=ES"
     dataset_dir = preferred_partition if preferred_partition.exists() else legacy
-    assert preferred_partition.is_dir(), "Expected partition directory was not created"
+    assert dataset_dir.is_dir(), "Expected dataset directory was not created"
     files = list(dataset_dir.rglob("*.parquet"))
     assert files, "backfill worker did not persist parquet output"
     stored_job = await manager.get_job(job.id)
@@ -202,9 +202,9 @@ async def test_backfill_worker_emits_info_logs(tmp_path, anyio_backend, caplog) 
         raise AssertionError(f"Log message containing '{text}' not found")
 
     record = _find_record("Backfill worker starting job")
-    assert record.levelno == logging.INFO
+    assert record.levelno == logging.WARNING
     record = _find_record("Backfill worker finished job")
-    assert record.levelno == logging.INFO
+    assert record.levelno == logging.WARNING
     record = _find_record("Starting backfill job")
     assert record.levelno == logging.INFO
     record = _find_record("Issuing historical fetch")

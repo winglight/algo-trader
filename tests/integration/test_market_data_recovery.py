@@ -91,6 +91,11 @@ class DummyStrategy(BaseStrategy):
     interval: str = "1m"
 
 
+class _StubOrderExecutor:
+    async def handle_orders(self, *args, **kwargs) -> None:  # pragma: no cover - simple stub
+        return None
+
+
 async def wait_for(predicate, *, timeout: float = 2.0) -> None:
     async def _poll():
         while True:
@@ -136,6 +141,7 @@ async def test_strategy_service_recovers_after_market_data_outage(anyio_backend)
         pytest.skip("Strategy service recovery test requires asyncio backend")
     bootstrapper = FlakyBootstrapper(failure_mode="result")
     resources = StrategyServiceResources(market_data_bootstrapper=bootstrapper)
+    resources.order_executor = _StubOrderExecutor()
     resources.market_data_throttles = {"dom": 0.1}
 
     strategy = DummyStrategy(name="alpha")

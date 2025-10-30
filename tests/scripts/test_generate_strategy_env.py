@@ -33,8 +33,10 @@ def test_strategy_env_omits_cross_service_defaults(
 
     content = generated.read_text(encoding="utf-8")
 
-    assert "STRATEGY_ORDERS_BASE_URL" not in content
-    assert "STRATEGY_ORDERS_TIMEOUT" not in content
-    assert "STRATEGY_ORDERS_CHANNEL_PREFIX" not in content
-    assert "STRATEGY_ORDERS_STATUS_CHANNEL" not in content
-    assert "STRATEGY_ORDERS_FILL_CHANNEL" not in content
+    assert "ORDERS_SERVICE_URL" not in content
+    assert "ORDERS_REDIS_CHANNEL_PREFIX" not in content
+    assert "ORDERS_REDIS_STATUS_CHANNEL" not in content
+    assert "ORDERS_REDIS_FILL_CHANNEL" not in content
+    assert "STRATEGY_ORDERS_BASE_URL" in content
+    assert "STRATEGY_ORDERS_STATUS_CHANNEL" in content
+    assert "STRATEGY_ORDERS_FILL_CHANNEL" in content
