@@ -230,7 +230,7 @@ async def test_parquet_worker_falls_back_when_writer_lacks_date_partition_suppor
     stub_module.ensure_schema = ensure_schema
     stub_module.schema = schema_module
 
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.INFO, logger="src.market_data.persistence")
 
     monkeypatch.setitem(sys.modules, "parquet_io", stub_module)
     monkeypatch.setitem(sys.modules, "parquet_io.schema", schema_module)
