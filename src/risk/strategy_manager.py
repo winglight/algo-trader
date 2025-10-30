@@ -586,12 +586,14 @@ class StrategyRiskManager:
 
             if abs(state.net_position) < 1e-9:
                 state.position_stop_requested = False
+                state.loss_duration = 0.0
                 self._reset_loss_state(state)
                 return None
 
             max_loss = config.max_unrealized_loss
             if max_loss is not None:
-                if state.unrealized_pnl <= -abs(max_loss) - 1e-9:
+                combined_loss = state.unrealized_pnl + (state.realized_pnl or 0.0)
+                if combined_loss <= -abs(max_loss) - 1e-9:
                     loss_trigger = self._schedule_loss_stop_locked(
                         key,
                         config,
@@ -605,7 +607,9 @@ class StrategyRiskManager:
                 else:
                     self._reset_loss_state(state)
             else:
-                self._reset_loss_state(state)
+                state.cancel_stop()
+                state.loss_stop_requested = False
+                state.loss_breach_started_at = None
 
             duration_limit = config.stop_timeout
             if duration_limit is not None and duration_limit > 0:
@@ -820,7 +824,6 @@ class StrategyRiskManager:
         state.loss_stop_requested = False
         state.duration_stop_requested = False
         state.loss_breach_started_at = None
-        state.loss_duration = 0.0
 
     def current_state(
         self, strategy_id: StrategyIdentifier
