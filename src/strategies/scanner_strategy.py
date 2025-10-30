@@ -44,7 +44,6 @@ def _default_scanner_spec() -> ScannerSubscriptionSpec:
         filters={
             "volumeAbove": 500_000,
             "avgVolumeAbove": 300_000,
-            "percentChangeAbove": 5,
             "priceAbove": 1,
             "priceBelow": 10,
             "floatSharesBelow": 10_000_000,
@@ -118,7 +117,7 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
 
         self.summary_points = [
             "订阅美股主要市场股票扫描，限定价格在 1-10 美元区间",
-            "要求当日/平均成交量放大且涨幅超过 5%，优先小流通股",
+            "要求当日/平均成交量放大，优先锁定流通股较少的标的",
             "将候选列表交给 DOM Momentum 子策略批量执行",
         ]
 
@@ -139,14 +138,6 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
                     "default": spec.filters.get("avgVolumeAbove", 300_000),
                     "min": 0,
                     "max": 50_000_000,
-                },
-                "percentChangeAbove": {
-                    "type": "float",
-                    "label": "Percent Change Above",
-                    "description": "筛选当日涨幅超过指定百分比的股票。",
-                    "default": spec.filters.get("percentChangeAbove", 5.0),
-                    "min": -100.0,
-                    "max": 1000.0,
                 },
                 "priceAbove": {
                     "type": "float",
