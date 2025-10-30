@@ -33,6 +33,40 @@
     - 因子模型（LightGBM）→ `FactorTableComposer`。
     - 强化学习策略（FinRL、ElegantRL SAC）可选 `CalendarFeatureAugmentor` + `FactorTableComposer`，若引入深度预测概率则允许添加 `PatchTensorBuilder` 结果作为外生特征。
   - 当模型不支持某转换器时将其设为禁用并显示提示（例如“DeepLOB 不支持 FactorTableComposer”）。
+- **模型标签页（Models 标签页）**：
+  - 结构：采用左右分栏布局，左侧为模型分组导航（`时间序列预测`、`补丁 Transformer`、`LOB/高频`、`强化学习`、`因子/树模型` 等），右侧显示所选分组内的模型卡片列表。
+  - 模型卡片包含：名称、版本、状态徽章（可用/维护中/下线）、核心能力标签、所需数据粒度、默认数据转换器以及最近一次训练摘要（时间、主要指标）。
+  - 卡片内嵌“开始训练”“查看详情”“设为默认”操作按钮，并展示当前部署环境的兼容性检查状态（与环境自检结果联动）。
+  - 标签页顶部提供“Choose model（选择模型）”下拉框与“模型说明”侧边信息栏；信息栏根据所选模型动态展示适配数据集、推荐参数模板、风险提示。
+
+#### Choose model 下拉框 & 模型说明文案联动
+- **数据来源**：
+  - 下拉框的可选项由后端 `ModelCatalogService.list_supported_models()` 返回的 `supported_models` 列表驱动；该列表从 `AiModelOpsSettings.supported_model_families` 与注册中心元数据合并而来，自动过滤被标记为 `deprecated` 的模型。
+  - 每个选项包含 `model_key`、`display_name`、`family`、`capabilities`、`default_dataset_requirements`，并缓存于前端 `modelCatalogStore`，供 UI 与 Telemetry 共用。
+- **加载与刷新策略**：
+  - 首次进入页面时发起 `GET /api/model-catalog?supported=true` 请求填充；用户切换工作区或手动点击“刷新列表”时重新拉取，并在加载期间显示骨架屏。
+  - 如果 `supported_models` 为空或接口失败，展示空状态与重试按钮，并记录 `model_catalog_fetch_failed` 事件。
+- **上下文文案联动**：
+  - 用户选择下拉框某项后触发 `modelCatalogStore.selectModel(model_key)`，该动作会：
+    1. 将所选模型记录在训练配置表单的 `selected_model` 字段，并广播 `model_selection_changed` 事件。
+    2. 拉取 `GET /api/models/{model_key}/contextual-copy`（或读取预置 JSON）获取说明内容，包含“适用场景”“所需数据特征”“推荐训练参数”“上线提示”。
+    3. 将文案渲染至侧边信息栏，同时更新“开始训练”按钮的默认参数、默认数据集过滤条件与转换器推荐提示。
+  - 当切换到与当前数据集不兼容的模型时，文案区域顶部显示警示条，说明需补齐的字段或粒度；同时禁用训练按钮并提示“查看兼容性详情”。
+
+#### 模型训练进度与结果 Telemetry 要求
+- **UI 元素**：
+  - 标签页右上方提供“训练监控”抽屉入口，选定模型后显示实时进度组件。
+  - 抽屉内包含：
+    - `ProgressBar`：根据训练任务阶段（数据校验→特征生成→模型训练→评估→注册）动态更新百分比。
+    - `LatestJobStatus` 卡片：展示任务 ID、当前阶段、已耗时、GPU 使用率/显存、最近 3 条日志摘要。
+    - `HistoryTimeline`：列出最近 10 次同模型训练记录，包含启动者、耗时、关键指标（例如 MAE/Sharpe）、最终状态（成功/失败/取消）。
+- **Telemetry/事件要求**：
+  - 记录 `training_progress_update`（阶段、百分比、耗时、错误码）、`training_stage_completed`（阶段、耗时、artifact 链接）、`training_job_completed`（结果、指标摘要）三类核心事件，均需带上 `model_key`、`dataset_id`、`job_id`。
+  - UI 侧在接收事件后写入 `TelemetryBuffer`，用于告警、仪表盘与历史记录；当用户主动刷新或切换模型时提交 `model_training_monitor_viewed` 事件以统计使用频次。
+  - 若训练失败，生成 `training_job_failed` 事件并自动附带 `failure_stage`、`stacktrace_hash`；UI 在进度条上标记失败阶段并提供重试入口。
+- **跨页面联动**：
+  - 训练完成（成功或失败）后推送通知中心消息，同时在 Models 标签页卡片上更新“最近训练”摘要。
+  - 历史记录支持按模型家族、数据集、时间范围筛选，且可深链至 `TrendModelRegistry` 查看完整评估报告。
 
 ## 2. 通用基础设施设计
 1. **环境自检**

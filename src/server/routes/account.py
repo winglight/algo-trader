@@ -88,6 +88,22 @@ async def _resolve_account_service_url(
         normalized = AccountServiceClient.normalize_base_url(base_url)
         return normalized, timeout, None
 
+    client = getattr(state, "account_client", None)
+    if client is not None:
+        cached_url = getattr(client, "base_url", None)
+        if cached_url:
+            cached_timeout = getattr(state, "account_client_timeout", None)
+            if cached_timeout is None:
+                cached_timeout = getattr(client, "_timeout", timeout)
+            LOGGER.info(
+                "Using existing account service client",
+                extra={
+                    "account_service.url": cached_url,
+                    "account_service.timeout": cached_timeout,
+                },
+            )
+            return cached_url, cached_timeout or timeout, None
+
     discovery, instance, warning = await _resolve_account_service(request)
     if instance is None or not getattr(instance, "url", None):
         fallback_warning = warning or "Account service endpoint is not registered"

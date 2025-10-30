@@ -4,6 +4,8 @@ pytest.importorskip("anyio")
 pytest.importorskip("fastapi")
 
 from datetime import datetime, timezone
+
+import pytest
 from fastapi import status
 from starlette.websockets import WebSocketState
 
@@ -42,7 +44,7 @@ class FailingSendWebSocket(DummyWebSocket):
         raise RuntimeError("close message has been sent")
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_unregister_client_ignores_repeated_disconnect(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("WARNING", logger="server.websocket")
     hub = WebSocketHub()
@@ -59,7 +61,7 @@ async def test_unregister_client_ignores_repeated_disconnect(caplog: pytest.LogC
     assert websocket.close_codes == [status.WS_1000_NORMAL_CLOSURE]
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_safe_send_swallows_runtime_error() -> None:
     hub = WebSocketHub()
     websocket = FailingSendWebSocket()
@@ -72,7 +74,7 @@ async def test_safe_send_swallows_runtime_error() -> None:
     assert websocket.sent_messages == []
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_safe_send_serializes_datetime() -> None:
     hub = WebSocketHub()
     websocket = DummyWebSocket()
@@ -94,7 +96,7 @@ async def test_safe_send_serializes_datetime() -> None:
     ]
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_route_message_allows_dynamic_backfill_topic() -> None:
     hub = WebSocketHub(allowed_topics=["market_data.backfill", "risk.alert"])
     websocket = DummyWebSocket()

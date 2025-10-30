@@ -29,6 +29,7 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 - Python 3.10+
 - 可选：Redis（用于实际运行消息总线）、MariaDB（生产环境持久化），开发阶段默认可使用内建内存实现或 SQLite。
 - 若使用 Parquet 读写功能需额外安装 `pyarrow`。
+- GPU/深度学习环境建议运行 `python scripts/generate_ai_model_ops_env.py --check` 收集硬件、服务与依赖状态，并根据报告补齐缺失模块或驱动。
 
 ## 快速开始
 1. 克隆仓库并切换目录：
@@ -45,8 +46,14 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
    ```bash
    pip install -r requirements.txt
    ```
-4. 初始化配置：复制 `.env.example` 为 `.env`，按需修改管理员账号、JWT 密钥、Redis/MariaDB 等连接参数。
-5.（可选）准备本地数据：可以直接使用 `demo/db.sql` 在 SQLite/MariaDB 中初始化基础表结构，并按需创建 `data/` 与 `logs/` 目录存放持久化文件。
+4. （可选）安装模型依赖与环境检查：
+   ```bash
+   ./scripts/bootstrap_models.sh --models tft,patchtst
+   python scripts/generate_ai_model_ops_env.py --check --overwrite
+   ```
+   `bootstrap_models.sh` 会按模型读取 `requirements/models/*.txt` 执行安装，并结合 `config/env_check_report.json` 提示缺失组件；`--check` 会在生成 `.env` 的同时输出 `env_check_report.json`。
+5. 初始化配置：复制 `.env.example` 为 `.env`，按需修改管理员账号、JWT 密钥、Redis/MariaDB 等连接参数。
+6.（可选）准备本地数据：可以直接使用 `demo/db.sql` 在 SQLite/MariaDB 中初始化基础表结构，并按需创建 `data/` 与 `logs/` 目录存放持久化文件。
 
 ### Account 服务配置
 
@@ -103,11 +110,11 @@ python scripts/generate_market_data_env.py
 2. 执行脚本并指定行情服务地址、标的、时间范围等参数：
    ```bash
    python scripts/run_backfill.py \
-     --service-url http://127.0.0.1:9000 \
-     --symbol ES \
+     --service-url http://127.0.0.1:8102 \
+     --symbol MNQ \
      --timeframe bar_1m \
-     --start 2024-01-01T00:00:00Z \
-     --end 2024-01-01T00:15:00Z \
+     --start 2025-01-01T00:00:00Z \
+     --end 2025-11-01T00:15:00Z \
      --output-dir data/market-data
    ```
 

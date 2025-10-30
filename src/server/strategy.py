@@ -639,6 +639,7 @@ class StrategyServiceClient:
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/performance",
             params=params,
+            timeout=self._long_request_timeout,
         )
         return StrategyPerformancePayload.model_validate(payload)
 

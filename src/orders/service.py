@@ -738,7 +738,17 @@ class OrderExecutionService:
                     try:
                         await self._repository.update_fields(
                             existing_order.id,
-                            {"ib_order_id": None},
+                            {
+                                "ib_order_id": None,
+                                "filled_quantity": None,
+                                "remaining_quantity": None,
+                                "avg_fill_price": None,
+                                "fill_price": None,
+                                "commission": None,
+                                "pnl": None,
+                                "realized_pnl": None,
+                                "unrealized_pnl": None,
+                            },
                         )
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
@@ -771,13 +781,6 @@ class OrderExecutionService:
                         ):
                             updates.pop(metric, None)
                         self._merge_reassigned_trade_metrics(updates, snapshot)
-                        for metric in (
-                            "commission",
-                            "pnl",
-                            "realized_pnl",
-                            "unrealized_pnl",
-                        ):
-                            updates.pop(metric, None)
                         updates["ib_order_id"] = ib_order_id
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
@@ -814,38 +817,42 @@ class OrderExecutionService:
             updates["filled_quantity"] = order.filled_quantity
 
         if remaining is not None:
-            existing_remaining = order.remaining_quantity
-            try:
-                existing_remaining_value = (
-                    float(existing_remaining) if existing_remaining is not None else None
-                )
-            except (TypeError, ValueError):
-                existing_remaining_value = None
+            def _to_float(value: Any) -> float | None:
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    return None
+
             merged_remaining = updates.get("remaining_quantity")
-            try:
-                merged_remaining_value = (
-                    float(merged_remaining) if merged_remaining is not None else None
-                )
-            except (TypeError, ValueError):
-                merged_remaining_value = None
+            best = merged_remaining if merged_remaining is not None else order.remaining_quantity
+            best_value = _to_float(best)
+            remaining_value = _to_float(remaining)
 
-            candidate_remaining = remaining
-            if (
-                existing_remaining_value is not None
-                and remaining > existing_remaining_value
-            ):
-                candidate_remaining = existing_remaining_value
+            if best_value is None and best is None and order.remaining_quantity is not None:
+                best = order.remaining_quantity
+                best_value = _to_float(best)
 
-            if (
-                merged_remaining_value is not None
-                and (
-                    candidate_remaining is None
-                    or merged_remaining_value > candidate_remaining + 1e-9
-                )
-            ):
-                updates["remaining_quantity"] = merged_remaining
-            else:
-                updates["remaining_quantity"] = candidate_remaining
+            best_filled = updates.get("filled_quantity")
+            if best_filled is None:
+                best_filled = order.filled_quantity
+            best_filled_value = _to_float(best_filled)
+            result_filled_value = _to_float(filled)
+
+            if remaining_value is not None:
+                should_override = best_value is None or remaining_value < best_value - 1e-9
+                if (
+                    should_override
+                    and best_value is not None
+                    and result_filled_value is not None
+                    and best_filled_value is not None
+                ):
+                    should_override = result_filled_value > best_filled_value + 1e-9
+                if should_override:
+                    best = remaining
+            elif best is None:
+                best = remaining
+
+            updates["remaining_quantity"] = best
         elif order.remaining_quantity is not None:
             updates["remaining_quantity"] = order.remaining_quantity
         if avg_fill_price is not None:
@@ -896,16 +903,15 @@ class OrderExecutionService:
     ) -> None:
         """Inherit fill tracking details recorded under a stale order."""
 
-        source_timestamp = getattr(source, "updated_at", None)
-        if isinstance(source_timestamp, datetime):
-            if source_timestamp.tzinfo is None:
-                source_timestamp = source_timestamp.replace(tzinfo=timezone.utc)
-            is_recent = datetime.now(timezone.utc) - source_timestamp <= timedelta(seconds=30)
+        reference_timestamp = getattr(source, "executed_at", None)
+        if not isinstance(reference_timestamp, datetime):
+            reference_timestamp = getattr(source, "updated_at", None)
+        if isinstance(reference_timestamp, datetime):
+            if reference_timestamp.tzinfo is None:
+                reference_timestamp = reference_timestamp.replace(tzinfo=timezone.utc)
+            pnl_is_recent = datetime.now(timezone.utc) - reference_timestamp <= timedelta(seconds=30)
         else:
-            is_recent = True
-
-        if not is_recent:
-            return
+            pnl_is_recent = True
 
         def _coerce_float(value: Any) -> float | None:
             try:
@@ -935,13 +941,18 @@ class OrderExecutionService:
             current_float = _coerce_float(current)
             source_float = _coerce_float(source_remaining)
             if source_float is not None and (
-                current_float is None or source_float > current_float + 1e-9
+                current_float is None or source_float < current_float - 1e-9
             ):
                 updates["remaining_quantity"] = source_remaining
 
         _prefer_absent("avg_fill_price", source.avg_fill_price)
         _prefer_absent("fill_price", source.fill_price)
         _prefer_absent("executed_at", source.executed_at)
+        if pnl_is_recent:
+            _prefer_absent("commission", getattr(source, "commission", None))
+            _prefer_absent("pnl", getattr(source, "pnl", None))
+            _prefer_absent("realized_pnl", getattr(source, "realized_pnl", None))
+            _prefer_absent("unrealized_pnl", getattr(source, "unrealized_pnl", None))
 
     async def _mark_submission_failed(
         self,

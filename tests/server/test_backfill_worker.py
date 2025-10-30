@@ -8,6 +8,11 @@ import pytest
 
 pytest.importorskip("pyarrow")
 
+
+@pytest.fixture
+def ensure_asyncio_backend(anyio_backend: str) -> None:
+    assert anyio_backend == "asyncio"
+
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
 
@@ -28,6 +33,8 @@ class _StubMarketDataClient:
         timeframe: str,
         start: datetime,
         end: datetime,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         bars = [
             MarketDataBarPayload(
@@ -60,10 +67,10 @@ class _FailingStorage:
         raise self._error
 
 
-@pytest.mark.anyio()
-async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Backfill worker requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_backfill_worker_persists_downloaded_bars(
+    tmp_path, ensure_asyncio_backend: None
+) -> None:
     catalog = MarketDataCatalog(base_path=tmp_path)
     queue = TaskQueue(QueueSettings(name="backfill-test"))
     manager = BackfillManager(queue, catalog=catalog)
@@ -95,21 +102,18 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend)
     finally:
         await worker.stop()
 
-    base_dir = tmp_path / "bar_1m"
-    preferred_partition = base_dir / "ES" / "2024" / "01" / "01"
-    legacy = base_dir / "symbol=ES"
-    dataset_dir = preferred_partition if preferred_partition.exists() else legacy
-    assert preferred_partition.is_dir(), "Expected partition directory was not created"
+    dataset_dir = tmp_path / "bar_1m" / "ES"
+    assert dataset_dir.is_dir(), "Expected dataset directory was not created"
     files = list(dataset_dir.rglob("*.parquet"))
     assert files, "backfill worker did not persist parquet output"
     stored_job = await manager.get_job(job.id)
     assert stored_job.metadata["record_count"] == 3
 
 
-@pytest.mark.anyio()
-async def test_backfill_worker_marks_job_failed_on_runtime_error(tmp_path, anyio_backend) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Backfill worker requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_backfill_worker_marks_job_failed_on_runtime_error(
+    tmp_path, ensure_asyncio_backend: None
+) -> None:
 
     catalog = MarketDataCatalog(base_path=tmp_path)
     queue = TaskQueue(QueueSettings(name="backfill-failure-test"))
@@ -157,10 +161,10 @@ async def test_backfill_worker_marks_job_failed_on_runtime_error(tmp_path, anyio
     assert not queue.dead_letters
 
 
-@pytest.mark.anyio()
-async def test_backfill_worker_emits_info_logs(tmp_path, anyio_backend, caplog) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Backfill worker requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_backfill_worker_emits_info_logs(
+    tmp_path, ensure_asyncio_backend: None, caplog
+) -> None:
 
     caplog.set_level(logging.INFO)
 

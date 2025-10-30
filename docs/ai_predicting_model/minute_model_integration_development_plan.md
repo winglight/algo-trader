@@ -214,6 +214,10 @@
 - 验收目标：CLI 支持三种子命令并生成结构化的训练总结，包含指标、版本、artifact。
 - 验证方法：执行 `python scripts/train_trend_model.py train --model tft --dry-run`（如有）和 `ensemble`、`self-check` 命令，检查输出文件内容；在 CI 中运行针对 CLI 的单元或冒烟测试。
 - 责任角色与成功判据：自动化工具开发者确认三种子命令执行成功且生成的 `training_summary` 字段完整后完成验收。
+- 交付物：
+  - `training_summary_<job_id>.json`（版本号、指标、artifact 路径、耗时统计）。
+  - `logs/training/<job_id>.log`，采用统一模板（头部记录 CLI 参数、Git 提交、数据快照；主体记录阶段耗时、异常堆栈）。
+  - `docs/runbooks/train_trend_model.md`，包含脚本简介、参数说明、示例命令、常见报错处理与日志定位方法，随每次脚本参数调整更新。
 
 ### 5.2 自动化流水线
 - 新建 `scripts/run_model_pipeline.py`：
@@ -228,6 +232,11 @@
 - 验收目标：流水线脚本可根据 YAML 配置串联执行全流程，支持干跑与实际部署，同时记录部署日志。
 - 验证方法：运行 `python scripts/run_model_pipeline.py --config pipelines/minute_models.yaml --dry-run` 验证流程顺序，再在沙箱环境执行真实部署并检查 `logs/deployments.log`；通过回滚脚本恢复指定版本。
 - 责任角色与成功判据：发布经理确认干跑与真实执行均成功、日志记录完整且回滚脚本有效后完成验收。
+- 交付物：
+  - `pipeline_runs/<timestamp>_<pipeline>.json`，记录每一步状态、耗时、输出产物路径。
+  - `logs/pipeline/<timestamp>.log` 日志模板，包含执行节点、命令、返回码、错误摘要。
+  - `docs/runbooks/pipeline_operations.md`，拆分章节（执行前检查、运行指引、异常处理、验收 checklist），记录 YAML 结构与扩展方法；季度审阅更新。
+  - `docs/runbooks/deploy_registry_version.md` 与 `docs/runbooks/rollback_model.md`，分别描述部署/回滚脚本的参数、示例、权限要求、验证步骤、回滚验证表；如 API 或目标环境变更需同步更新。
 
 ### 5.3 配置与模板
 - 在 `config/models/` 添加默认 YAML。
@@ -278,12 +287,14 @@
 - 验收目标：交付文档覆盖搭建、训练、评估、上线及故障处理流程，并与代码保持一致。
 - 验证方法：文档评审会议中由跨职能团队逐章审阅；确认 README 链接可访问。
 - 责任角色与成功判据：技术写作负责人收集团队审批记录并确认文档发布到知识库后验收。
+  - `docs/runbooks/README.md`：汇总运维脚本文档位置、内容结构（概述、前提条件、操作流程、日志/产物、回滚策略）、更新频率（季度评审或脚本改动时更新），并给出贡献指南。
 
 ## 阶段 7：验收与迭代
 - 验收标准：
   - 所有模型可在分钟级数据上完成训练与评估。
   - Registry metadata 完整记录依赖与奖励配置。
   - 自动化脚本可一键执行从安装到上线模拟。
+  - 阶段 5 交付的 `training_summary`、流水线运行记录与运维 runbook 齐备，并通过运维演练验收。
 - 迭代策略：
   - 每个迭代结束进行回顾，调整模型组合权重。
   - 建立周度再训练计划，调用 `run_model_pipeline.py` 批量运行。

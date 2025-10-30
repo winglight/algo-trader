@@ -1,0 +1,4 @@
+strategy: weighted_sum
+weights:
+  tft: 0.6
+  lightgbm: 0.4
