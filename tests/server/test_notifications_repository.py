@@ -9,7 +9,7 @@ from src.server.notifications import (
 )
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 async def test_notification_repository_crud_flow(anyio_backend: str) -> None:
     settings = DatabaseSettings(dsn="sqlite+memory://")

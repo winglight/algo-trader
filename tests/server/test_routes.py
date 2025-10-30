@@ -516,7 +516,7 @@ def market_app() -> Iterator[TestClient]:
         yield test_client
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_subscription_methods() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -654,7 +654,7 @@ async def test_market_data_client_subscription_methods() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_ignores_price_scale_metadata() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -715,7 +715,7 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_handles_no_data_snapshots() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -3835,7 +3835,7 @@ def test_account_proxy_routes() -> None:
         assert captured[7]["path"].endswith("/unsubscribe")
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_account_client_strips_account_suffix() -> None:
     summary_payload = {
         "account": "DU123",

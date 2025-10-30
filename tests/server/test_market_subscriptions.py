@@ -19,7 +19,7 @@ from src.server.market_subscriptions import (
 from src.server.routes.websocket import _build_subscription_ack
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     calls: dict[str, int] = defaultdict(int)
     start_payloads: list[dict[str, Any]] = []
@@ -146,7 +146,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_unsubscribe_retains_other_symbol_topics() -> None:
     calls: dict[str, int] = defaultdict(int)
     stopped: list[str] = []
@@ -217,7 +217,7 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_coordinator_fetches_snapshots_when_missing() -> None:
     calls: dict[str, int] = defaultdict(int)
 
@@ -349,7 +349,7 @@ def test_topics_require_symbol() -> None:
     assert coordinator.topics_require_symbol(["orders.status", "market.dom"]) is True
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_coordinator_rejects_unknown_symbol() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/market/subscription":
@@ -382,7 +382,7 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_coordinator_allows_subscription_when_templates_unavailable() -> None:
     calls: dict[str, int] = defaultdict(int)
 
@@ -446,7 +446,7 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
     await client.aclose()
 
 
-@pytest.mark.anyio()
+@pytest.mark.anyio("asyncio")
 async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
