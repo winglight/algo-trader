@@ -16,7 +16,7 @@ class StageContext:
     """Holds runtime state shared across stage execution."""
 
     config: Mapping[str, object]
-    dataset: Sequence[float]
+    dataset: object
 
 
 class ModelStageBase(PredictiveModelStage):
@@ -43,7 +43,7 @@ class ModelStageBase(PredictiveModelStage):
     def setup(self, payload: Mapping[str, object]) -> None:
         config = self.load_config()
         dataset = self.prepare_datasets(payload, config)
-        self._context = StageContext(config=config, dataset=tuple(dataset))
+        self._context = StageContext(config=config, dataset=dataset)
 
     def run(
         self,
