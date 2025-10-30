@@ -7,6 +7,33 @@
 - **强化学习阶段**：`RLAgent.improve_policy()` 接收 `probabilities` 与 `return_rate` 计算奖励。计划保留统一接口，新增 FinRL、APEX-DQN、ElegantRL 实现，并支持自定义奖励配置。
 - **评估注册**：`Evaluator.persist_report()` 写入 `TrendModelRegistry`，生成版本 JSON（指标、策略得分、artifact 路径）。集成新模型时需扩展指标 schema、记录依赖版本与奖励函数。
 
+### 1.1 平台 UI 更新
+- **数据集标签页（Datasets 标签页）改造**：
+  - 标签页顶部新增“当前模型”信息条，展示模型家族、版本、输入粒度以及预期特征模式（表格/补丁/LOB）。
+  - 列表视图扩展列：`数据窗口`（样本长度）、`时间粒度`、`特征模式`、`最近校验时间` 与 `校验结果`；支持按校验状态、粒度筛选。
+  - 行内操作包含“运行兼容性校验”“查看转换映射”“设置默认转换器”，与原有“预览”“下载”共存。
+  - 详情抽屉新增“兼容性历史”时间线、`Feature Schema` 差异高亮，以及最近一次转换日志。
+- **兼容性校验规则**：
+  1. 校验 `timeframe` 是否与当前模型要求匹配（允许映射关系，如分钟数据支持向小时模型聚合，反之不允许）。
+  2. 检查 `sequence_length` ≥ 模型最小窗口；若模型需要多分辨率输入，还需验证 `multiscale_buckets` 完整。
+  3. 比对 `feature_schema`：字段名称、类型、缺失率阈值须与模型模板一致；补丁模型要求 `patch_len`、`stride` 字段存在。
+  4. 校验 `label_type` 与模型任务一致（回归、分类、策略信号）。
+  5. 若模型绑定特定转换器，需确认数据集提供的 `converter_id` 在允许列表内。
+- **错误与通知行为**：
+  - 校验失败时在行内显示红色状态标签与错误摘要；点击展开显示详细原因与建议操作（例如“请运行 PatchTensor 转换器补齐 patch_len”）。
+  - 若存在阻断性错误（粒度、label 类型不符），禁用“开始训练”按钮并弹出模态提示；模态提供跳转到数据转换任务或创建新数据集的快捷链接。
+  - 警告级别问题（如缺失值接近阈值）以黄色提示显示，可继续训练但会记录在训练启动日志，并在通知中心推送提醒。
+- **数据转换器下拉框**：
+  - 下拉框位于数据集详情与训练配置表单中，用于选择 `DataConverter` 预处理链；默认值根据当前模型的 `preferred_converter` 自动填充。
+  - 可选项：`RawForwardFill`（默认轻量清洗）、`PatchTensorBuilder`（生成补丁张量，默认 PatchTST/N-HiTS）、`LOBAssembler`（构造 LOB 张量，默认 DeepLOB/RLlib APEX）、`CalendarFeatureAugmentor`（补充时间特征，默认 TFT/Informer/Autoformer）、`FactorTableComposer`（输出结构化因子，默认 LightGBM）。
+  - 映射关系：
+    - 时序预测模型（TFT、Informer、Autoformer）→ `CalendarFeatureAugmentor` + `RawForwardFill` 组合。
+    - 补丁模型（PatchTST、N-HiTS）→ `PatchTensorBuilder`，可叠加 `CalendarFeatureAugmentor`。
+    - LOB/高频模型（DeepLOB、RLlib APEX-DQN）→ `LOBAssembler`。
+    - 因子模型（LightGBM）→ `FactorTableComposer`。
+    - 强化学习策略（FinRL、ElegantRL SAC）可选 `CalendarFeatureAugmentor` + `FactorTableComposer`，若引入深度预测概率则允许添加 `PatchTensorBuilder` 结果作为外生特征。
+  - 当模型不支持某转换器时将其设为禁用并显示提示（例如“DeepLOB 不支持 FactorTableComposer”）。
+
 ## 2. 通用基础设施设计
 1. **环境自检**
    - 在 `scripts/generate_ai_model_ops_env.py` 中新增 `--check` 选项，检测 Python、CUDA、GPU 显存、磁盘容量、Redis/Kafka 服务连通性，并验证模型依赖。
