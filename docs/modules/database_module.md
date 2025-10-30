@@ -96,3 +96,7 @@ await manager.apply_migrations()
 - 迁移测试验证迁移脚本的生成与执行流程，确保重复执行时不会二次写入。
 - 后续接入 MariaDB 时可替换 `create_async_engine` 底层实现或引入 SQLAlchemy 驱动，并复用相同的仓储接口与测试用例。
 
+## 5. 手动 MariaDB 连接性检查
+- 需要验证实际 MariaDB 实例连通性时，可运行 `scripts/check_mariadb_connection.py`。
+- 脚本会加载 `.env` 中的 `MARIADB_URL` 并执行一次 `SELECT 1`，将结果打印到控制台，适合在部署前或排障时手动执行。
+
