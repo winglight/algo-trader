@@ -42,11 +42,11 @@ def _create_app(strategy_client: object) -> FastAPI:
 
 
 @contextmanager
-def _test_client_for(responses: Iterable[object]) -> Iterator[TestClient]:
+def _test_client_for(responses: Iterable[object]) -> Iterator[tuple[TestClient, _SequencedStrategyClient]]:
     client = _SequencedStrategyClient(responses)
     app = _create_app(client)
     with TestClient(app) as test_client:
-        yield test_client
+        yield test_client, client
 
 
 def test_scanner_metadata_caches_successful_payload() -> None:
@@ -65,7 +65,7 @@ def test_scanner_metadata_caches_successful_payload() -> None:
             }
         ],
     )
-    with _test_client_for([payload]) as http_client:
+    with _test_client_for([payload]) as (http_client, _):
         response_first = http_client.get("/strategy/scanner/metadata")
         response_second = http_client.get("/strategy/scanner/metadata")
 
@@ -93,7 +93,7 @@ def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
         ],
     )
     responses = [payload, StrategyServiceUnavailable("service down")]
-    with _test_client_for(responses) as http_client:
+    with _test_client_for(responses) as (http_client, _):
         response_first = http_client.get("/strategy/scanner/metadata")
         response_second = http_client.get("/strategy/scanner/metadata")
 
@@ -105,16 +105,30 @@ def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
 
 def test_scanner_metadata_returns_fallback_when_service_unavailable_initially() -> None:
     responses: list[object] = [StrategyServiceUnavailable("offline")]
-    with _test_client_for(responses) as http_client:
+    with _test_client_for(responses) as (http_client, strategy_client):
         response = http_client.get("/strategy/scanner/metadata")
 
     assert response.status_code == 200
     assert response.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    assert strategy_client.calls == 1
+
+
+def test_scanner_metadata_returns_fallback_and_uses_cache_on_timeout() -> None:
+    timeout_error = StrategyServiceUnavailable("timeout")
+    with _test_client_for([timeout_error]) as (http_client, strategy_client):
+        response_first = http_client.get("/strategy/scanner/metadata")
+        response_second = http_client.get("/strategy/scanner/metadata")
+
+    assert response_first.status_code == 200
+    assert response_first.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    assert response_second.status_code == 200
+    assert response_second.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    assert strategy_client.calls == 1
 
 
 def test_scanner_metadata_returns_fallback_on_server_error() -> None:
     error = StrategyServiceResponseError(status_code=502, detail="bad gateway")
-    with _test_client_for([error]) as http_client:
+    with _test_client_for([error]) as (http_client, _):
         response = http_client.get("/strategy/scanner/metadata")
 
     assert response.status_code == 200

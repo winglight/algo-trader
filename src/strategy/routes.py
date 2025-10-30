@@ -31,6 +31,7 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources
 from .scanner.controller import ChildStrategyController
+from .scanner.engine import ScannerMetadataUnavailable
 from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
 from .scanner.models import (
     ScannerScheduleConfig,
@@ -57,6 +58,36 @@ _DEFAULT_RISK_LOG_PAGE_SIZE = 20
 _MAX_RISK_LOG_PAGE_SIZE = 100
 _RISK_EVENT_NAMES = {"strategy.order.blocked", "strategy.risk.evaluated"}
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
+
+SCANNER_METADATA_FALLBACK: dict[str, list[str]] = {
+    "instruments": [
+        "STK",
+        "FUT",
+        "OPT",
+        "FOP",
+        "IND",
+        "CFD",
+        "BOND",
+    ],
+    "locations": [
+        "STK.US.MAJOR",
+        "STK.US.MINOR",
+        "STK.HK.MAJOR",
+        "FUT.GLOBEX",
+        "FUT.EUREX",
+        "IND.US.MAJOR",
+        "OPT.US.MAJOR",
+    ],
+    "scanCodes": [
+        "TOP_PERC_GAIN",
+        "TOP_PERC_LOSE",
+        "HOT_BY_VOLUME",
+        "MOST_ACTIVE",
+        "MOST_VOLATILE",
+        "HIGH_OPEN_GAP",
+        "LOW_OPEN_GAP",
+    ],
+}
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
@@ -303,8 +334,44 @@ async def get_scanner_metadata(request: Request) -> dict[str, list[str]]:
             detail="Scanner client unavailable",
         )
 
+    cached_payload: dict[str, list[str]] | None = None
+    getter = getattr(client, "get_cached_scanner_metadata", None)
+    if callable(getter):
+        try:
+            cached_value = getter()
+        except Exception:  # pragma: no cover - defensive cache path
+            LOGGER.debug("Failed to obtain cached scanner metadata", exc_info=True)
+        else:
+            if isinstance(cached_value, Mapping):
+                cached_payload = {
+                    "instruments": list(cached_value.get("instruments", [])),
+                    "locations": list(cached_value.get("locations", [])),
+                    "scanCodes": list(cached_value.get("scanCodes", [])),
+                }
+
+    fallback_payload: Mapping[str, Any] = cached_payload or SCANNER_METADATA_FALLBACK
+
     try:
         metadata = await client.fetch_scanner_metadata()
+    except asyncio.CancelledError:
+        LOGGER.warning("strategy.scanner.metadata.cancelled_using_fallback")
+        metadata = fallback_payload
+    except ScannerMetadataUnavailable as exc:
+        LOGGER.warning(
+            "strategy.scanner.metadata.unavailable_using_fallback error=%s", exc
+        )
+        metadata = fallback_payload
+    except asyncio.TimeoutError as exc:
+        LOGGER.warning(
+            "strategy.scanner.metadata.timeout_using_fallback error=%s", exc
+        )
+        metadata = fallback_payload
+    except (TimeoutError, ConnectionError, OSError) as exc:
+        LOGGER.warning(
+            "strategy.scanner.metadata.connection_failed_using_fallback error=%s",
+            exc,
+        )
+        metadata = fallback_payload
     except Exception as exc:  # pragma: no cover - defensive logging
         LOGGER.exception("Failed to fetch scanner metadata")
         raise HTTPException(
