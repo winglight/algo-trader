@@ -30,6 +30,7 @@ __all__ = [
     "StrategyMetricsPayload",
     "ScannerChildStatusPayload",
     "ScannerChildrenResponse",
+    "ScannerMetadataResponse",
     "ScannerSummaryResponse",
     "StrategyServiceClient",
     "StrategyServiceError",
@@ -344,6 +345,23 @@ class ScannerChildrenResponse(BaseModel):
     total: int = Field(0, description="Total number of tracked child strategies")
 
 
+class ScannerMetadataResponse(BaseModel):
+    """Enumeration payload describing available scanner options."""
+
+    instruments: list[str] = Field(
+        default_factory=list,
+        description="Available instrument identifiers recognised by the scanner",
+    )
+    locations: list[str] = Field(
+        default_factory=list,
+        description="Available location codes supported by the scanner",
+    )
+    scanCodes: list[str] = Field(
+        default_factory=list,
+        description="Available scan codes that can be requested from the scanner",
+    )
+
+
 class ScannerSummaryResponse(BaseModel):
     """Runtime snapshot summarising the latest scanner execution."""
 
@@ -603,6 +621,14 @@ class StrategyServiceClient:
             f"/strategies/{self._encode_id(strategy_id)}/scanner/summary",
         )
         return ScannerSummaryResponse.model_validate(payload)
+
+    async def get_scanner_metadata(self) -> ScannerMetadataResponse:
+        payload = await self._request("GET", "/strategy/scanner/metadata")
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return ScannerMetadataResponse.model_validate(payload)
 
     async def update_scanner_profile(
         self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
