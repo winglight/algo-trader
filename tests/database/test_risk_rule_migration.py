@@ -1,9 +1,10 @@
 from pathlib import Path
 import asyncio
-import sqlite3
+import re
+import tempfile
 
 from src.database.engine import create_async_engine
-from src.database.initialization import split_sql_statements
+from src.database.initialization import seed_database
 from src.database.settings import DatabaseSettings
 
 
@@ -13,29 +14,38 @@ def test_risk_rule_price_columns_migration() -> None:
         engine = create_async_engine(settings)
 
         try:
-            async with engine.begin() as session:
-                await session.execute(
-                    """
-                    CREATE TABLE risk_rules (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        symbol TEXT NULL,
-                        enabled INTEGER NOT NULL DEFAULT 1
-                    )
-                    """
-                )
+            schema_path = Path("data/mariadb_init.sql")
+            schema_sql = schema_path.read_text(encoding="utf-8")
+            schema_sql = "\n".join(
+                line for line in schema_sql.splitlines() if not line.strip().startswith("--")
+            )
+            schema_sql = re.sub(
+                r"BIGINT\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY",
+                "INTEGER PRIMARY KEY AUTOINCREMENT",
+                schema_sql,
+                flags=re.IGNORECASE,
+            )
+            schema_sql = re.sub(
+                r"ON\s+UPDATE\s+CURRENT_TIMESTAMP",
+                "",
+                schema_sql,
+                flags=re.IGNORECASE,
+            )
+            schema_sql = re.sub(
+                r"UNIQUE\s+KEY",
+                "UNIQUE",
+                schema_sql,
+                flags=re.IGNORECASE,
+            )
 
-            migration_path = Path("migrations/20250114_add_price_columns_to_risk_rules.sql")
-            statements = split_sql_statements(migration_path.read_text(encoding="utf-8"))
+            with tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False) as temp_file:
+                temp_file.write(schema_sql)
+                temp_schema_path = Path(temp_file.name)
 
-            async with engine.begin() as session:
-                for statement in statements:
-                    try:
-                        await session.execute(statement)
-                    except sqlite3.OperationalError as exc:
-                        if "IF NOT EXISTS" not in statement.upper():
-                            raise
-                        sanitized = statement.replace(" IF NOT EXISTS", "")
-                        await session.execute(sanitized)
+            try:
+                await seed_database(engine, temp_schema_path)
+            finally:
+                temp_schema_path.unlink(missing_ok=True)
 
             async with engine.begin() as session:
                 result = await session.execute("PRAGMA table_info(risk_rules)")
