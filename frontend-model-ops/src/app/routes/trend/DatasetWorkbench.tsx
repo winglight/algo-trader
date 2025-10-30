@@ -12,6 +12,9 @@ interface CachedSplit {
   createdAt: string;
   rows: number;
   featureCount: number;
+  startAt?: string;
+  endAt?: string;
+  features?: string[];
 }
 
 interface FeatureStatistic {

@@ -83,6 +83,7 @@ class TrainingJobRequestPayload(BaseModel):
     end_at: str = Field(alias="end_at")
     features: Sequence[str]
     resource_template: str | None = Field(default=None, alias="resource_template")
+    synthetic_rows: int | None = Field(default=None, alias="synthetic_rows")
     fusion: FusionConfigPayload = Field(default_factory=FusionConfigPayload)
 
     def to_payload(self) -> dict[str, Any]:

@@ -41,7 +41,10 @@ describe('DatasetWorkbench', () => {
             lookbackWindow: '3 bars',
             createdAt: new Date().toISOString(),
             rows: 3,
-            featureCount: 12
+            featureCount: 12,
+            startAt: new Date('2024-01-01T00:00:00Z').toISOString(),
+            endAt: new Date('2024-01-01T02:00:00Z').toISOString(),
+            features: ['open', 'close']
           }
         ],
         syntheticEnabled: false,
@@ -59,7 +62,10 @@ describe('DatasetWorkbench', () => {
       lookbackWindow: '3 bars',
       createdAt: new Date().toISOString(),
       rows: 3,
-      featureCount: 12
+      featureCount: 12,
+      startAt: new Date('2024-01-01T00:00:00Z').toISOString(),
+      endAt: new Date('2024-01-01T02:00:00Z').toISOString(),
+      features: ['open', 'close']
     });
 
     render(<DatasetWorkbench />);
