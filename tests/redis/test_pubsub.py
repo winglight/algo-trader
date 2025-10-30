@@ -119,6 +119,7 @@ def test_listen_yields_decoded_messages():
         async for item in listener:
             results.append(item)
             break
+        await listener.aclose()
         return results
 
     results = asyncio.run(_consume())
