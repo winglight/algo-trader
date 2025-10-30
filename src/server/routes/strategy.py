@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import logging
@@ -12,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..security import AuthenticatedUser, get_current_user
 from ..strategy import (
     ScannerChildrenResponse,
+    ScannerMetadataResponse,
     ScannerSummaryResponse,
     StrategyDetailResponse,
     StrategyFileList,
@@ -34,6 +37,46 @@ __all__ = ["router", "compat_router", "legacy_router"]
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class _ScannerMetadataCache:
+    payload: ScannerMetadataResponse
+    fetched_at: datetime
+
+
+_SCANNER_METADATA_CACHE_ATTR = "scanner_metadata_cache"
+_SCANNER_METADATA_CACHE_TTL = timedelta(minutes=15)
+_SCANNER_METADATA_CACHE_LOCK = asyncio.Lock()
+_SCANNER_METADATA_FALLBACK = ScannerMetadataResponse(
+    instruments=[
+        "STK",
+        "FUT",
+        "OPT",
+        "FOP",
+        "IND",
+        "CFD",
+        "BOND",
+    ],
+    locations=[
+        "STK.US.MAJOR",
+        "STK.US.MINOR",
+        "STK.HK.MAJOR",
+        "FUT.GLOBEX",
+        "FUT.EUREX",
+        "IND.US.MAJOR",
+        "OPT.US.MAJOR",
+    ],
+    scanCodes=[
+        "TOP_PERC_GAIN",
+        "TOP_PERC_LOSE",
+        "HOT_BY_VOLUME",
+        "MOST_ACTIVE",
+        "MOST_VOLATILE",
+        "HIGH_OPEN_GAP",
+        "LOW_OPEN_GAP",
+    ],
+)
 router = APIRouter(prefix="/strategy", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
 legacy_router = APIRouter(
@@ -547,6 +590,119 @@ async def list_strategy_files(
     if not remote_listing.files:
         return local_listing
     return _merge_strategy_files(remote_listing, local_listing)
+
+
+@router.get(
+    "/scanner/metadata",
+    response_model=ScannerMetadataResponse,
+    summary="Fetch available scanner enumerations",
+)
+async def get_scanner_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerMetadataResponse:
+    client = _get_strategy_client(request)
+
+    cached: _ScannerMetadataCache | None = getattr(
+        request.app.state, _SCANNER_METADATA_CACHE_ATTR, None
+    )
+    now = datetime.now(timezone.utc)
+    if (
+        isinstance(cached, _ScannerMetadataCache)
+        and now - cached.fetched_at <= _SCANNER_METADATA_CACHE_TTL
+    ):
+        return cached.payload
+
+    async with _SCANNER_METADATA_CACHE_LOCK:
+        cached = getattr(request.app.state, _SCANNER_METADATA_CACHE_ATTR, None)
+        if (
+            isinstance(cached, _ScannerMetadataCache)
+            and now - cached.fetched_at <= _SCANNER_METADATA_CACHE_TTL
+        ):
+            return cached.payload
+        try:
+            payload = await client.get_scanner_metadata()
+        except StrategyServiceUnavailable as exc:
+            if isinstance(cached, _ScannerMetadataCache):
+                try:
+                    LOGGER.warning(
+                        "strategy.scanner.metadata.unavailable_using_cache error=%s", exc
+                    )
+                except Exception:
+                    pass
+                return cached.payload
+            try:
+                LOGGER.warning(
+                    "strategy.scanner.metadata.unavailable_using_fallback error=%s",
+                    exc,
+                )
+            except Exception:
+                pass
+            fallback = _SCANNER_METADATA_FALLBACK
+            setattr(
+                request.app.state,
+                _SCANNER_METADATA_CACHE_ATTR,
+                _ScannerMetadataCache(payload=fallback, fetched_at=now),
+            )
+            return fallback
+        except StrategyServiceResponseError as exc:
+            if exc.status_code >= 500:
+                if isinstance(cached, _ScannerMetadataCache):
+                    try:
+                        LOGGER.warning(
+                            "strategy.scanner.metadata.error_using_cache status=%s detail=%s",
+                            exc.status_code,
+                            exc.detail,
+                        )
+                    except Exception:
+                        pass
+                    return cached.payload
+                try:
+                    LOGGER.warning(
+                        "strategy.scanner.metadata.error_using_fallback status=%s detail=%s",
+                        exc.status_code,
+                        exc.detail,
+                    )
+                except Exception:
+                    pass
+                fallback = _SCANNER_METADATA_FALLBACK
+                setattr(
+                    request.app.state,
+                    _SCANNER_METADATA_CACHE_ATTR,
+                    _ScannerMetadataCache(payload=fallback, fetched_at=now),
+                )
+                return fallback
+            raise _handle_response_error(exc) from exc
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            if isinstance(cached, _ScannerMetadataCache):
+                try:
+                    LOGGER.warning(
+                        "strategy.scanner.metadata.unexpected_error_using_cache error=%s",
+                        exc,
+                    )
+                except Exception:
+                    pass
+                return cached.payload
+            try:
+                LOGGER.exception(
+                    "strategy.scanner.metadata.unexpected_error_using_fallback"
+                )
+            except Exception:
+                pass
+            fallback = _SCANNER_METADATA_FALLBACK
+            setattr(
+                request.app.state,
+                _SCANNER_METADATA_CACHE_ATTR,
+                _ScannerMetadataCache(payload=fallback, fetched_at=now),
+            )
+            return fallback
+
+        setattr(
+            request.app.state,
+            _SCANNER_METADATA_CACHE_ATTR,
+            _ScannerMetadataCache(payload=payload, fetched_at=now),
+        )
+        return payload
 
 
 @router.get(
@@ -1150,6 +1306,14 @@ async def legacy_list_strategy_files(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyFileList:
     return await list_strategy_files(request=request, user=user)
+
+
+@legacy_router.get("/scanner/metadata")
+async def legacy_get_scanner_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerMetadataResponse:
+    return await get_scanner_metadata(request=request, user=user)
 
 
 @legacy_router.get("", response_model=StrategyListResponse)
