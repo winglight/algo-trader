@@ -66,6 +66,18 @@ def _default_content() -> str:
     base_defaults.update(load_market_data_example_defaults())
     base_defaults.update(template_defaults)
     base_defaults.update(project_env)
+    ib_gateway_keys = (
+        "IB_GATEWAY_HOST",
+        "IB_GATEWAY_PORT",
+        "IB_CLIENT_ID",
+        "IB_CLIENT_ID_FALLBACKS",
+        "IB_CONNECT_TIMEOUT",
+        "IB_READ_ONLY",
+    )
+    for key in ib_gateway_keys:
+        value = project_env.get(key)
+        if value is not None and value != "":
+            base_defaults[key] = value
     for key, value in base_defaults.items():
         if key not in env and value is not None and value != "":
             env[key] = value
@@ -85,6 +97,12 @@ def _default_content() -> str:
             "MARIADB_POOL_SIZE",
             "MARIADB_MAX_OVERFLOW",
             "MARIADB_POOL_RECYCLE",
+            "IB_GATEWAY_HOST",
+            "IB_GATEWAY_PORT",
+            "IB_CLIENT_ID",
+            "IB_CLIENT_ID_FALLBACKS",
+            "IB_CONNECT_TIMEOUT",
+            "IB_READ_ONLY",
         ),
         keep_quotes=True,
         prefer_env=False,
