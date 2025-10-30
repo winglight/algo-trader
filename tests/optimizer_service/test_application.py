@@ -14,6 +14,7 @@ from src.optimizer_service import (
     OptimizerServiceSettings,
     create_app,
 )
+from src.optimizer_service.execution import BacktestExecutionBackend
 from src.optimizer_service.models import (
     OptimizerJobResult,
     OptimizerParameterSpace,
@@ -55,18 +56,24 @@ class ImmediateEngine(OptimizerEngine):
         self,
         task: OptimizerTaskDefinition,
         reporter: "ProgressReporter | None" = None,
+        *,
+        backend: BacktestExecutionBackend | None = None,
     ) -> OptimizerJobResult:
-        combos = task.parameter_space.combinations_count()
-        if reporter is not None:
-            await reporter.report(0.5, {"evaluations": combos})
-        return OptimizerJobResult(
-            id=task.id,
-            legacy_job_id=task.legacy_job_id,
-            best_parameters=dict(task.parameter_space.first_parameters()),
-            summary={"score": combos, "objective": task.objective},
-            horizons={},
-            samples=combos,
-        )
+        try:
+            combos = task.parameter_space.combinations_count()
+            if reporter is not None:
+                await reporter.report(0.5, {"evaluations": combos})
+            return OptimizerJobResult(
+                id=task.id,
+                legacy_job_id=task.legacy_job_id,
+                best_parameters=dict(task.parameter_space.first_parameters()),
+                summary={"score": combos, "objective": task.objective},
+                horizons={},
+                samples=combos,
+            )
+        finally:
+            if backend is not None:
+                backend.close()
 
 
 def _create_test_client() -> tuple[TestClient, DummyPublisher, ImmediateEngine, Any]:
