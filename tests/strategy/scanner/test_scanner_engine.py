@@ -26,6 +26,18 @@ class AsyncFakeIB:
     <ScanType scanCode='TOP_PERC_GAIN' />
     <ScanType scanCode='HOT_BY_VOLUME' />
   </ScanCodeList>
+  <FilterList>
+    <Filter name='marketCap' type='Double' min='0' max='1000000000' step='5000000' required='true' defaultValue='25000000'>
+      <DisplayName>Market Capitalisation</DisplayName>
+      <Description>Minimum market cap threshold</Description>
+    </Filter>
+    <Filter name='sector' type='Enum'>
+      <Label>Sector</Label>
+      <Description>Target sector selection</Description>
+      <Value value='TECH' label='Technology' />
+      <Value value='FIN' label='Finance' />
+    </Filter>
+  </FilterList>
 </Parameters>
 """
 
@@ -71,6 +83,11 @@ class SyncFakeIB:
   <ScanCodeList>
     <ScanType scanCode='HOT_BY_VOLUME' />
   </ScanCodeList>
+  <FilterList>
+    <Filter name='priceAbove' type='double' min='0' max='200'>
+      <Label>Price Above</Label>
+    </Filter>
+  </FilterList>
 </Parameters>
 """
 
@@ -139,6 +156,29 @@ async def test_fetch_scanner_metadata_caches(monkeypatch: pytest.MonkeyPatch) ->
         "instruments": ["FUT", "STK"],
         "locations": ["STK.US.MAJOR", "STK.US.MINOR"],
         "scanCodes": ["HOT_BY_VOLUME", "TOP_PERC_GAIN"],
+        "filterDefinitions": [
+            {
+                "key": "marketCap",
+                "label": "Market Capitalisation",
+                "type": "double",
+                "description": "Minimum market cap threshold",
+                "defaultValue": 25000000,
+                "min": 0,
+                "max": 1000000000,
+                "step": 5000000,
+                "required": True,
+            },
+            {
+                "key": "sector",
+                "label": "Sector",
+                "type": "enum",
+                "description": "Target sector selection",
+                "options": [
+                    {"value": "TECH", "label": "Technology"},
+                    {"value": "FIN", "label": "Finance"},
+                ],
+            },
+        ],
     }
     assert fake_ib.parameters_calls == 1
 
