@@ -56,6 +56,7 @@ from server.market_data import (
 )
 from server.orders import OrderRecordPayload, OrderServiceClient
 from server.optimizer import OptimizerServiceClient, OptimizerServiceResponseError
+from server.documentation import ServiceDocResult, summarise_openapi_spec
 from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
@@ -3034,6 +3035,55 @@ def test_docs_aggregate_uses_cached_results_when_service_unavailable(
         assert cached_entry["openapi"]["info"]["title"] == "Orders API"
         assert "downstream offline" in (cached_entry["error"] or "")
         assert cached_entry["fetched_at"] == orders_entry["fetched_at"]
+
+
+def test_docs_aggregate_marks_cached_entries_stale_when_downstream_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cached_spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Orders API"},
+        "paths": {"/orders": {"get": {"summary": "List orders"}}},
+    }
+    cached_summary = summarise_openapi_spec(cached_spec)
+    cached_timestamp = "2024-06-01T12:00:00+00:00"
+
+    def failing_urlopen(request: Request, timeout: float) -> None:
+        raise URLError("downstream timeout")
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", failing_urlopen)
+
+    settings = AppSettings(
+        service_docs=(
+            ServiceDocConfig(name="orders", openapi_url="http://orders/openapi.json"),
+        ),
+        docs_request_timeout=0.1,
+    )
+    application = create_app(settings=settings, resources=AppResources())
+    application.state._cached_service_docs = {
+        "orders": ServiceDocResult(
+            name="orders",
+            url="http://orders/openapi.json",
+            status="online",
+            openapi=cached_spec,
+            summary=cached_summary,
+            fetched_at=cached_timestamp,
+        ),
+    }
+
+    with TestClient(application) as client:
+        response = client.get("/system/docs/aggregate")
+
+    assert response.status_code == 200
+    payload = response.json()
+    orders = [item for item in payload["services"] if item["name"] == "orders"]
+    assert orders, payload
+    entry = orders[0]
+    assert entry["status"] == "stale"
+    assert entry["openapi"] == cached_spec
+    assert entry["summary"] == cached_summary
+    assert entry["fetched_at"] == cached_timestamp
+    assert "downstream timeout" in (entry["error"] or "")
 
 def test_account_settings_websocket_defaults() -> None:
     settings = AppSettings(account_service_url="http://account-service/api")
