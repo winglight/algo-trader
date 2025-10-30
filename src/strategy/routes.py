@@ -2321,8 +2321,9 @@ async def get_scanner_summary(
     )
 
 
-@router.patch(
+@router.api_route(
     "/{strategy_id:int}/scanner/schedule",
+    methods=["PATCH", "PUT"],
     summary="Update scanner execution schedule",
 )
 async def update_scanner_schedule(
