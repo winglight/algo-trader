@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ..config import MarketDataSubscription
 from ..service import (
+    ContractQualificationError,
     MarketDataService,
     RealTimeDataUnavailableError,
     SubscriptionNotFoundError,
@@ -171,11 +172,27 @@ async def start_subscription(
         contract=payload.contract,
     )
 
-    upsert_result = await service.upsert_subscription(
-        config,
-        replace_subscription_id=payload.subscription_id,
-        owner_id=payload.owner_id,
-    )
+    try:
+        upsert_result = await service.upsert_subscription(
+            config,
+            replace_subscription_id=payload.subscription_id,
+            owner_id=payload.owner_id,
+        )
+    except ContractQualificationError as exc:
+        LOGGER.warning(
+            "Failed to start subscription due to contract qualification error: %s",
+            exc,
+            extra={
+                "subscription_id": payload.subscription_id,
+                "symbol": payload.symbol,
+                "sec_type": payload.sec_type,
+                "exchange": payload.exchange,
+                "currency": payload.currency,
+                "local_symbol": payload.local_symbol,
+                "owner_id": payload.owner_id,
+            },
+        )
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     subscription_id = upsert_result.subscription_id
     historical = await service.get_historical_bars(subscription_id) or []
     latest_bar = await service.get_latest_bar(subscription_id)

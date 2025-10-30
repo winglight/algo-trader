@@ -16,6 +16,7 @@ from .environment import (
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import (
+    ContractQualificationError,
     MarketDataService,
     MarketDataServiceError,
     RealTimeDataUnavailableError,
@@ -35,6 +36,7 @@ __all__ = [
     "create_app",
     "MarketDataService",
     "MarketDataServiceError",
+    "ContractQualificationError",
     "RealTimeDataUnavailableError",
     "SubscriptionNotFoundError",
     "MarketDataApiSettings",

@@ -23,6 +23,7 @@ from src.market_data import (
     create_app,
 )
 from src.market_data.service import (
+    ContractQualificationError,
     MarketDataService,
     SubscriptionNotFoundError,
     SubscriptionUpsertResult,
@@ -712,6 +713,42 @@ def test_subscription_start_allows_replacing_existing_subscription(
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
         assert payload[0]["exchange"] == "CME"
+
+
+def test_subscription_start_handles_contract_qualification_failure(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    stub_service = StubMarketDataService()
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> SubscriptionUpsertResult:
+        raise ContractQualificationError(
+            "Unable to qualify contract for UNKNOWN_0; IB did not return a conId"
+        )
+
+    stub_service.upsert_subscription = _fail  # type: ignore[assignment]
+
+    settings = market_data_api_settings_factory({"MARKET_DATA_APP_DEBUG": True})
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
+
+    with client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "UNKNOWN_0",
+                "sec_type": "STK",
+                "exchange": "SMART",
+                "enable_dom": False,
+                "enable_ticker": False,
+                "enable_bars": True,
+            },
+        )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.json()["detail"] == (
+        "Unable to qualify contract for UNKNOWN_0; IB did not return a conId"
+    )
 
 
 @pytest.mark.parametrize(

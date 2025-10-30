@@ -505,6 +505,7 @@ def _infer_future_expiry(
 
 __all__ = [
     "MarketDataServiceError",
+    "ContractQualificationError",
     "SubscriptionNotFoundError",
     "SymbolSubscriptionError",
     "SymbolSubscriptionNotFoundError",
@@ -516,6 +517,10 @@ __all__ = [
 
 class MarketDataServiceError(RuntimeError):
     """Base exception raised when coordinating subscriptions fails."""
+
+
+class ContractQualificationError(MarketDataServiceError):
+    """Raised when a contract cannot be qualified by the IB API."""
 
 
 class SubscriptionNotFoundError(MarketDataServiceError):
@@ -1606,8 +1611,8 @@ class MarketDataService:
                             " (required for DOM/ticker/bar subscriptions)"
                         )
                     if last_exc is not None:
-                        raise MarketDataServiceError(message) from last_exc
-                    raise MarketDataServiceError(message)
+                        raise ContractQualificationError(message) from last_exc
+                    raise ContractQualificationError(message)
 
         config.contract = contract_candidate
         return contract_candidate
