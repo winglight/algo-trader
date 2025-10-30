@@ -461,12 +461,6 @@ def format_env_value(value: object, *, quote: str | None = None) -> str:
         result = str(value)
 
     if quote:
-        if (
-            len(result) >= 2
-            and result[0] == result[-1]
-            and result[0] in {'"', "'"}
-        ):
-            result = result[1:-1]
         return f"{quote}{result}{quote}"
     return result
 
