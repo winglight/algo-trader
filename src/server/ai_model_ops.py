@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, AsyncIterator, Mapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +23,10 @@ __all__ = [
     "NewsModelRegistrationResponse",
     "NewsModelSummary",
     "NewsModelListResponse",
+    "ExperimentStageMetric",
+    "ExperimentStageProgress",
+    "ExperimentProgressEntry",
+    "ExperimentProgressListResponse",
     "FusionProviderRegistrationRequest",
     "FusionProviderRegistrationResponse",
     "FusionProviderSummary",
@@ -247,6 +251,57 @@ class NewsModelListResponse(BaseModel):
 
     models: Sequence[NewsModelSummary] = Field(default_factory=list)
     active_version: str | None = Field(default=None, alias="active_version")
+
+
+class ExperimentStageMetric(BaseModel):
+    """Metric emitted for an experiment stage."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str
+    value: float | int | str | bool | None = None
+    formatted_value: str | None = Field(
+        default=None, alias="formattedValue", serialization_alias="formattedValue"
+    )
+    timestamp: str | None = None
+
+
+class ExperimentStageProgress(BaseModel):
+    """Snapshot describing progress for a single experiment stage."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    stage: str
+    status: str
+    started_at: str | None = Field(default=None, alias="startedAt")
+    completed_at: str | None = Field(default=None, alias="completedAt")
+    metrics: Sequence[ExperimentStageMetric] = Field(default_factory=tuple)
+    message: str | None = None
+
+
+class ExperimentProgressEntry(BaseModel):
+    """Aggregated progress information for an experiment."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    experiment_id: str = Field(alias="experimentId")
+    job_id: str | None = Field(default=None, alias="jobId")
+    status: str
+    created_at: str | None = Field(default=None, alias="createdAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+    stages: Sequence[ExperimentStageProgress] = Field(default_factory=tuple)
+    metadata: Mapping[str, Any] | None = None
+
+
+class ExperimentProgressListResponse(BaseModel):
+    """Response container returned when listing experiment progress."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    experiments: Sequence[ExperimentProgressEntry] = Field(default_factory=tuple)
+    next_cursor: str | None = Field(
+        default=None, alias="nextCursor", serialization_alias="nextCursor"
+    )
 
 
 class FusionProviderRegistrationRequest(BaseModel):
@@ -517,6 +572,12 @@ class ModelOpsServiceClient:
         response = await self._request("GET", "/ai-model-ops/jobs")
         return response
 
+    async def list_experiment_progress(self) -> ExperimentProgressListResponse:
+        """Return experiment progress snapshots from the Model Ops service."""
+
+        response = await self._request("GET", "/ai-model-ops/experiments/progress")
+        return ExperimentProgressListResponse.model_validate(response)
+
     async def list_models(self) -> ModelRegistryResponse:
         response = await self._request("GET", "/ai-model-ops/models")
         return ModelRegistryResponse.model_validate(response)
@@ -627,6 +688,33 @@ class ModelOpsServiceClient:
             expected_status={202, 200, 204},
         )
 
+    async def stream_experiment_events(self) -> AsyncIterator[bytes]:
+        """Stream experiment events from the downstream service."""
+
+        client = await self._ensure_client()
+        stream_ctx = client.stream("GET", "/ai-model-ops/experiments/events")
+        try:
+            response = await stream_ctx.__aenter__()
+        except httpx.RequestError as exc:  # pragma: no cover - network errors
+            raise ModelOpsServiceUnavailable(
+                "AI Model Ops service request failed"
+            ) from exc
+
+        if response.status_code >= 400:
+            detail = await self._extract_stream_error_detail(response)
+            await stream_ctx.__aexit__(None, None, None)
+            raise ModelOpsServiceResponseError(response.status_code, detail)
+
+        async def iterator() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_raw():
+                    if chunk:
+                        yield chunk
+            finally:
+                await stream_ctx.__aexit__(None, None, None)
+
+        return iterator()
+
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
@@ -692,3 +780,11 @@ class ModelOpsServiceClient:
             if isinstance(detail, str):
                 return detail
         return response.text or None
+
+    @staticmethod
+    async def _extract_stream_error_detail(response: httpx.Response) -> str | None:
+        try:
+            await response.aread()
+        except httpx.HTTPError:  # pragma: no cover - defensive read guard
+            return None
+        return ModelOpsServiceClient._extract_error_detail(response)
