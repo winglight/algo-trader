@@ -1966,8 +1966,8 @@ def test_strategy_proxy_routes(
         "max_children": 7,
         "selection_limit": 4,
     }
-    scanner_template_response = client.patch(
-        "/strategy/101/scanner/template",
+    scanner_template_response = client.put(
+        "/strategy/101/scanner/child-config",
         json=scanner_template_patch,
         headers=headers,
     )
@@ -2073,6 +2073,18 @@ def test_strategy_proxy_routes(
     assert legacy_detail.status_code == 200
     assert legacy_detail.json()["config"]["primary_symbol"] == "ES"
 
+    legacy_child_config_response = client.put(
+        "/strategies/101/scanner/child-config",
+        json=scanner_template_patch,
+        headers=headers,
+    )
+    assert legacy_child_config_response.status_code == 200
+    legacy_child_payload = legacy_child_config_response.json()
+    assert legacy_child_payload["child_strategy_type"] == "scanner-child-v2"
+    assert legacy_child_payload["child_parameters"]["order_quantity"] == 3
+    assert legacy_child_payload["max_children"] == 7
+    assert legacy_child_payload["selection_limit"] == 4
+
     legacy_risk = client.get(
         "/strategies/101/risk-settings", headers=headers
     )
@@ -2125,10 +2137,11 @@ def test_strategy_proxy_routes(
         for entry in captured
         if entry["path"] == "/strategies/101/scanner/template"
     ]
-    assert len(template_entries) == 1
-    assert template_entries[0]["json"] == scanner_template_patch
+    assert len(template_entries) == 2
+    for entry in template_entries:
+        assert entry["json"] == scanner_template_patch
 
-    assert len(captured) == 29
+    assert len(captured) == 30
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
