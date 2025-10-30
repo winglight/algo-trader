@@ -86,6 +86,9 @@ async def aggregate_docs(request: Request) -> dict:
     )
     downstream_results = await aggregator.collect(include_spec=True)
     cache = _get_service_docs_cache(request)
+    # NOTE: `_merge_with_cache` preserves cached specs as stale entries when
+    # downstream fetches fail, so future maintainers should keep merge logic in sync
+    # with the expectations captured in the doc-aggregation tests.
     downstream_results = _merge_with_cache(downstream_results, cache)
 
     application_spec, cached_at = _get_cached_openapi(request)
