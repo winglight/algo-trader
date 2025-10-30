@@ -92,6 +92,27 @@ python scripts/generate_market_data_env.py
    - 补数成功会在 `data/market-data/<timeframe>/<symbol>/<YYYY>/<MM>/<DD>/` 生成新的 Parquet 文件，并自动刷新目录索引，前端可立即读取。
    - 如果 Market Data 服务暂不可达或缺少 `pyarrow`，Worker 会在日志中给出提示并重新排队任务。
 
+### 使用本地脚本实时执行补录
+
+若希望在不启动 FastAPI 后端的情况下直接触发补录，可使用 `scripts/run_backfill.py`：
+
+1. 安装依赖（确保包含 `pyarrow`、`httpx` 等库）：
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. 执行脚本并指定行情服务地址、标的、时间范围等参数：
+   ```bash
+   python scripts/run_backfill.py \
+     --service-url http://127.0.0.1:9000 \
+     --symbol ES \
+     --timeframe bar_1m \
+     --start 2024-01-01T00:00:00Z \
+     --end 2024-01-01T00:15:00Z \
+     --output-dir data/market-data
+   ```
+
+脚本会复用后端的 `BackfillManager`、`MarketDataServiceClient` 和 `HistoricalDataProvider`，在本地立即执行补录并将进度实时打印到终端，生成的 Parquet 文件会写入 `--output-dir` 指定的目录。
+
 ### 启动 FastAPI 服务
 开发模式下可使用 Uvicorn 启动主程序：
 ```bash
