@@ -1248,10 +1248,41 @@ def slow_strategy_app() -> Iterator[TestClient]:
         "parameters": [],
     }
 
+    performance_payload = {
+        "summary": {"trade_count": 1, "total_pnl": 42.0},
+        "orders": {
+            "items": [
+                {
+                    "strategy_id": "slow-1",
+                    "name": "slow-strategy",
+                    "timestamp": "2024-05-01T10:00:00+00:00",
+                    "quantity": 1,
+                    "price": 123.45,
+                    "side": "BUY",
+                    "pnl": 42.0,
+                }
+            ],
+            "total": 1,
+            "page": 1,
+            "page_size": 50,
+            "has_next": False,
+        },
+        "realtime": {"pnl": 42.0, "drawdown": -1.0},
+    }
+
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/strategies" and request.method == "POST":
             await anyio.sleep(0.05)
             return httpx.Response(201, json={"strategy": strategy_payload})
+        if (
+            request.url.path == "/strategies/slow-1/performance"
+            and request.method == "GET"
+        ):
+            await anyio.sleep(0.05)
+            params = request.url.params
+            if params.get("period"):
+                assert params["period"] == "day"
+            return httpx.Response(200, json=performance_payload)
         raise AssertionError(f"unexpected request path: {request.url.path}")
 
     transport = httpx.MockTransport(handler)
@@ -2223,6 +2254,25 @@ def test_strategy_create_allows_long_running_request(
     assert response.status_code == 201
     payload = response.json()
     assert payload["strategy"]["id"] == "slow-1"
+
+
+def test_strategy_performance_allows_long_running_request(
+    slow_strategy_app: TestClient,
+) -> None:
+    client = slow_strategy_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get(
+        "/strategy/slow-1/performance",
+        params={"period": "day"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["summary"]["total_pnl"] == 42.0
+    assert payload["orders"]["items"][0]["name"] == "slow-strategy"
 
 
 def test_optimizer_proxy_routes(
