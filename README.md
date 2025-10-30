@@ -103,11 +103,11 @@ python scripts/generate_market_data_env.py
 2. 执行脚本并指定行情服务地址、标的、时间范围等参数：
    ```bash
    python scripts/run_backfill.py \
-     --service-url http://127.0.0.1:9000 \
-     --symbol ES \
+     --service-url http://127.0.0.1:8102 \
+     --symbol MNQ \
      --timeframe bar_1m \
-     --start 2024-01-01T00:00:00Z \
-     --end 2024-01-01T00:15:00Z \
+     --start 2025-01-01T00:00:00Z \
+     --end 2025-11-01T00:15:00Z \
      --output-dir data/market-data
    ```
 
