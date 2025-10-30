@@ -6,10 +6,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 
 pytest.importorskip("fastapi")
 
-from src.app_logging import setup_logging
 from src.market_data import create_app
 
 
@@ -49,25 +49,34 @@ def test_market_data_module_logs_are_written(
     assert resources.logging_config is not None
 
     config = resources.logging_config
-    log_logger = setup_logging(config)
 
-    message = f"market-data-log-{uuid4()}"
-    logging.getLogger("src.market_data.test").info(message)
+    with TestClient(app) as client:
+        logger = client.app.state.logger
+        assert logger is not None
 
-    handler_logger_name = config.handler_logger_name or config.module_name
-    handler_logger = logging.getLogger(handler_logger_name)
-    for handler in handler_logger.handlers:
-        if getattr(handler, "_algo_trader_managed", False):
+        message = f"market-data-log-{uuid4()}"
+        logger.info(message)
+
+        handler_logger_name = config.handler_logger_name or config.module_name
+        handler_logger = logging.getLogger(handler_logger_name)
+
+        managed_handlers = [
+            handler
+            for target_logger in {handler_logger, logger, logging.getLogger()}
+            for handler in getattr(target_logger, "handlers", [])
+            if getattr(handler, "_algo_trader_managed", False)
+        ]
+        for handler in managed_handlers:
             handler.flush()
 
-    log_file = config.resolve_log_path()
-    entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-    assert any(entry.get("message") == message for entry in entries)
+        log_file = config.resolve_log_path()
+        entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+        assert any(entry.get("message") == message for entry in entries)
 
-    # cleanup handlers to avoid cross-test interference
-    for target_logger in {handler_logger, log_logger}:
-        for handler in list(target_logger.handlers):
-            if getattr(handler, "_algo_trader_managed", False):
-                target_logger.removeHandler(handler)
-                handler.close()
+        # cleanup handlers to avoid cross-test interference
+        for target_logger in {handler_logger, logger, logging.getLogger()}:
+            for handler in list(target_logger.handlers):
+                if getattr(handler, "_algo_trader_managed", False):
+                    target_logger.removeHandler(handler)
+                    handler.close()
 
