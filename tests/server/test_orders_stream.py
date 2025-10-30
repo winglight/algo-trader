@@ -91,10 +91,13 @@ async def _wait_for_events(hub: _StubHub, count: int, timeout: float = 1.0) -> N
         await anyio.sleep(0.01)
 
 
-@pytest.mark.anyio
-async def test_orders_snapshot_broadcaster_emits_snapshots(anyio_backend: str) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Orders snapshot broadcaster requires the asyncio backend")
+@pytest.fixture
+def ensure_asyncio_backend(anyio_backend: str) -> None:
+    assert anyio_backend == "asyncio"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_orders_snapshot_broadcaster_emits_snapshots(ensure_asyncio_backend: None) -> None:
     pubsub = _StubPubSub()
     manager = _StubRedisManager(pubsub)
     hub = _StubHub()
