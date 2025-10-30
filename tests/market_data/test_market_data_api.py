@@ -383,6 +383,62 @@ def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(
         assert payload["items"][0]["close"] == pytest.approx(15005.0)
 
 
+def test_fetch_historical_range_prefers_ib_when_requested(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    stub_service = StubMarketDataService()
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, provider = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
+
+    cached_start = datetime(2024, 3, 1, tzinfo=UTC)
+    cached_bars = _generate_bars(cached_start, 3)
+    asyncio.run(provider.cache_bars("MNQ", cached_bars))
+
+    ib_start = datetime(2024, 5, 1, tzinfo=UTC)
+    stub_service.direct_bars_payload = [
+        {
+            "symbol": "MNQ",
+            "timestamp": ib_start.isoformat(),
+            "open": 20000.0,
+            "high": 20010.0,
+            "low": 19990.0,
+            "close": 20005.0,
+            "volume": 250.0,
+        },
+        {
+            "symbol": "MNQ",
+            "timestamp": (ib_start + timedelta(minutes=1)).isoformat(),
+            "open": 20005.0,
+            "high": 20015.0,
+            "low": 19995.0,
+            "close": 20010.0,
+            "volume": 275.0,
+        },
+    ]
+
+    with client:
+        response = client.get(
+            "/market/historical",
+            params={
+                "symbol": "MNQ",
+                "timeframe": "bar_1m",
+                "source": "ib",
+            },
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["count"] == len(stub_service.direct_bars_payload)
+        assert payload["items"][0]["timestamp"] == stub_service.direct_bars_payload[0]["timestamp"]
+        assert payload["items"][0]["close"] == pytest.approx(20005.0)
+        assert payload["start"] == stub_service.direct_bars_payload[0]["timestamp"]
+        assert payload["end"] == stub_service.direct_bars_payload[-1]["timestamp"]
+
+
 def test_startup_survives_redis_connection_failure(
     tmp_path, market_data_api_settings_factory
 ) -> None:

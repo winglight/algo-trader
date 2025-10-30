@@ -736,13 +736,28 @@ class BackfillManager:
                 timeframe=job.data_type,
                 start=job.start,
                 end=job.end,
+                source="ib",
             )
 
             bars = response.items
             record_count = len(bars)
             timeframe = response.timeframe or job.data_type
-            source_start = response.start.isoformat() if response.start else None
-            source_end = response.end.isoformat() if response.end else None
+            bar_timestamps: list[datetime] = []
+            for bar in bars:
+                timestamp = getattr(bar, "timestamp", None)
+                if isinstance(timestamp, datetime):
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=timezone.utc)
+                    else:
+                        timestamp = timestamp.astimezone(timezone.utc)
+                    bar_timestamps.append(timestamp)
+            if bar_timestamps:
+                bar_timestamps.sort()
+                source_start = bar_timestamps[0].isoformat()
+                source_end = bar_timestamps[-1].isoformat()
+            else:
+                source_start = response.start.isoformat() if response.start else None
+                source_end = response.end.isoformat() if response.end else None
 
             if not bars:
                 await self.append_log(job.id, "Downstream service returned no bars")
@@ -775,11 +790,6 @@ class BackfillManager:
                 job.id,
                 file_path,
             )
-
-            if source_start is None and payload:
-                source_start = payload[0]["timestamp"].isoformat()
-            if source_end is None and payload:
-                source_end = payload[-1]["timestamp"].isoformat()
 
             return {
                 "file_path": str(file_path),
@@ -1293,6 +1303,8 @@ class MarketDataServiceClient:
         timeframe: str | None = None,
         start: datetime | None = None,
         end: datetime | None = None,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         params: dict[str, Any] = {"symbol": symbol}
         if timeframe:
@@ -1301,6 +1313,11 @@ class MarketDataServiceClient:
             params["start"] = _ensure_utc(start).isoformat()
         if end:
             params["end"] = _ensure_utc(end).isoformat()
+        source_value = source
+        if source_value is None and force_ib:
+            source_value = "ib"
+        if source_value:
+            params["source"] = source_value
 
         payload = await self._request("GET", "/market/historical", params=params)
         return MarketDataRangeResponse.model_validate(payload)
