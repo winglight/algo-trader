@@ -56,6 +56,7 @@ class _StubRedis:
     def __init__(self) -> None:
         self.pubsub_instance = _StubPubSub()
         self.published: list[tuple[str, str]] = []
+        self.storage: dict[str, dict[str, str]] = {}
 
     async def ping(self) -> bool:
         await asyncio.sleep(0)
@@ -66,6 +67,25 @@ class _StubRedis:
 
     async def publish(self, channel: str, payload: str) -> int:
         self.published.append((channel, payload))
+        await asyncio.sleep(0)
+        return 1
+
+    async def hset(self, key: str, field: str, value: str) -> int:
+        bucket = self.storage.setdefault(key, {})
+        created = field not in bucket
+        bucket[field] = value
+        await asyncio.sleep(0)
+        return 1 if created else 0
+
+    async def hdel(self, key: str, field: str) -> int:
+        bucket = self.storage.get(key)
+        if bucket is None or field not in bucket:
+            await asyncio.sleep(0)
+            return 0
+
+        del bucket[field]
+        if not bucket:
+            self.storage.pop(key, None)
         await asyncio.sleep(0)
         return 1
 
