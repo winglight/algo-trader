@@ -1,324 +1,904 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { PanelCard, Heading, Text } from '@ui-kit';
 import clsx from 'clsx';
 import { modelOpsClient } from '../../../services/api/client';
 import styles from './DatasetWorkbench.module.css';
 
-interface CachedSplit {
-  id: string;
-  symbol: string;
-  interval: string;
-  lookbackWindow: string;
-  createdAt: string;
-  rows: number;
-  featureCount: number;
-  startAt?: string;
-  endAt?: string;
-  features?: string[];
-}
+type FeatureMode = 'tabular' | 'patch' | 'lob' | 'multimodal';
+type LabelType = 'regression' | 'classification' | 'strategy';
+type CompatibilityStatus = 'pending' | 'pass' | 'warn' | 'fail';
 
-interface FeatureStatistic {
-  feature: string;
-  mean: number;
-  std: number;
-  min: number;
-  max: number;
+interface FeatureField {
+  name: string;
+  type: string;
+  required?: boolean;
   missingRatio?: number;
 }
 
-interface CachedSplitResponse {
-  splits: CachedSplit[];
-  syntheticEnabled?: boolean;
-  defaults?: DatasetDefaults;
+interface FeatureTypeExpectation {
+  name: string;
+  expectedType: string;
+  actualType: string;
 }
 
-interface FeaturePreviewResponse {
-  statistics: FeatureStatistic[];
-  warnings?: string[];
+interface FeatureDiffSummary {
+  missingRequired: string[];
+  missingRecommended: string[];
+  typeMismatches: FeatureTypeExpectation[];
+  highMissingRatio: string[];
 }
 
-interface DatasetDefaults {
-  cachePath: string;
-  defaultSymbol: string;
-  defaultInterval: string;
+interface CompatibilityIssue {
+  severity: 'error' | 'warning';
+  code: string;
+  message: string;
+}
+
+interface CompatibilitySnapshot {
+  status: CompatibilityStatus;
+  timestamp: string;
+  summary: string;
+  issues: CompatibilityIssue[];
+  converterId: string | null;
+}
+
+interface DatasetCompatibility {
+  status: CompatibilityStatus;
+  checkedAt: string | null;
+  summary: string;
+  issues: CompatibilityIssue[];
+  history: CompatibilitySnapshot[];
+  featureDiff: FeatureDiffSummary;
+}
+
+interface ConverterOption {
+  id: string;
+  label: string;
+  description?: string;
+  supportedModes: FeatureMode[];
+  supportsMinuteGranularity: boolean;
+  allowedFamilies?: string[];
+}
+
+interface DatasetRecord {
+  id: string;
+  name: string;
+  symbol: string;
+  timeframe: string;
   sequenceLength: number;
+  featureMode: FeatureMode;
+  labelType: LabelType;
+  converterId: string | null;
+  converters: ConverterOption[];
+  schema: FeatureField[];
+  multiscaleBuckets?: string[];
+  compatibility?: Partial<DatasetCompatibility>;
 }
 
-function formatDate(input: string) {
-  const date = new Date(input);
+interface DatasetRegistryResponse {
+  datasets: DatasetRecord[];
+}
+
+interface CurrentModelInfo {
+  key: string;
+  displayName: string;
+  version: string;
+  family: string;
+  requiredTimeframe: string;
+  minSequenceLength: number;
+  featureModes: FeatureMode[];
+  labelType: LabelType;
+  preferredConverter: string;
+  allowedConverters: string[];
+  requiredFeatures: string[];
+  recommendedFeatures?: string[];
+  expectedFeatureTypes?: Record<string, string>;
+  missingValueTolerance?: number;
+  requiresMultiscaleBuckets?: boolean;
+  notes?: string;
+}
+
+interface CurrentModelResponse {
+  currentModel: CurrentModelInfo;
+}
+
+interface DatasetRow extends DatasetRecord {
+  compatibility: DatasetCompatibility;
+}
+
+interface CompatibilityEvaluation {
+  status: CompatibilityStatus;
+  summary: string;
+  issues: CompatibilityIssue[];
+  featureDiff: FeatureDiffSummary;
+  timestamp: string;
+}
+
+const TIMEFRAME_ORDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+
+function normaliseDataset(record: DatasetRecord): DatasetRow {
+  const baseDiff: FeatureDiffSummary = {
+    missingRequired: [],
+    missingRecommended: [],
+    typeMismatches: [],
+    highMissingRatio: []
+  };
+
+  const defaultCompatibility: DatasetCompatibility = {
+    status: record.compatibility?.status ?? 'pending',
+    checkedAt: record.compatibility?.checkedAt ?? null,
+    summary:
+      record.compatibility?.summary ??
+      '尚未运行兼容性校验。',
+    issues: record.compatibility?.issues ?? [],
+    history: record.compatibility?.history ?? [],
+    featureDiff: record.compatibility?.featureDiff ?? baseDiff
+  };
+
+  return {
+    ...record,
+    compatibility: {
+      ...defaultCompatibility,
+      featureDiff: {
+        ...baseDiff,
+        ...defaultCompatibility.featureDiff
+      }
+    }
+  };
+}
+
+function formatFeatureMode(mode: FeatureMode) {
+  switch (mode) {
+    case 'patch':
+      return '补丁 Tensor';
+    case 'lob':
+      return 'LOB 张量';
+    case 'multimodal':
+      return '多模态融合';
+    default:
+      return '表格特征';
+  }
+}
+
+function statusLabel(status: CompatibilityStatus) {
+  switch (status) {
+    case 'pass':
+      return '通过';
+    case 'warn':
+      return '警告';
+    case 'fail':
+      return '失败';
+    default:
+      return '待校验';
+  }
+}
+
+function statusClass(status: CompatibilityStatus) {
+  switch (status) {
+    case 'pass':
+      return styles.statusPass;
+    case 'warn':
+      return styles.statusWarn;
+    case 'fail':
+      return styles.statusFail;
+    default:
+      return styles.statusPending;
+  }
+}
+
+function timeframeToMinutes(interval: string) {
+  const match = interval.match(/^(\d+)([smhd])$/i);
+  if (!match) {
+    return null;
+  }
+  const value = Number.parseInt(match[1], 10);
+  const unit = match[2].toLowerCase();
+  const multiplier =
+    unit === 's'
+      ? 1 / 60
+      : unit === 'm'
+        ? 1
+        : unit === 'h'
+          ? 60
+          : 60 * 24;
+  return value * multiplier;
+}
+
+function formatDataWindow(sequenceLength: number, timeframe: string) {
+  const minutes = timeframeToMinutes(timeframe);
+  if (!minutes) {
+    return `${sequenceLength.toLocaleString()} rows`;
+  }
+  const totalMinutes = sequenceLength * minutes;
+  if (totalMinutes < 60) {
+    return `${sequenceLength.toLocaleString()} 行（${totalMinutes.toFixed(0)} 分钟）`;
+  }
+  if (totalMinutes < 1440) {
+    const hours = totalMinutes / 60;
+    return `${sequenceLength.toLocaleString()} 行（${hours.toFixed(1)} 小时）`;
+  }
+  const days = totalMinutes / 1440;
+  return `${sequenceLength.toLocaleString()} 行（${days.toFixed(1)} 天）`;
+}
+
+function compareTimeframe(datasetTimeframe: string, required: string) {
+  const datasetIndex = TIMEFRAME_ORDER.indexOf(datasetTimeframe);
+  const requiredIndex = TIMEFRAME_ORDER.indexOf(required);
+  if (datasetIndex === -1 || requiredIndex === -1) {
+    if (datasetTimeframe !== required) {
+      return { severity: 'error' as const, message: `时间粒度 ${datasetTimeframe} 与模型要求 ${required} 不匹配。` };
+    }
+    return null;
+  }
+
+  if (datasetIndex === requiredIndex) {
+    return null;
+  }
+
+  if (datasetIndex < requiredIndex) {
+    return {
+      severity: 'warning' as const,
+      message: `数据集粒度 ${datasetTimeframe} 早于模型要求的 ${required}，将按需聚合。`
+    };
+  }
+
+  return {
+    severity: 'error' as const,
+    message: `数据集粒度 ${datasetTimeframe} 低于模型需要的分钟级 ${required}，无法下采样。`
+  };
+}
+
+function evaluateCompatibility(dataset: DatasetRow, model: CurrentModelInfo): CompatibilityEvaluation {
+  const issues: CompatibilityIssue[] = [];
+  const missingRequired: string[] = [];
+  const missingRecommended: string[] = [];
+  const typeMismatches: FeatureTypeExpectation[] = [];
+  const highMissingRatio: string[] = [];
+
+  const timeframeIssue = compareTimeframe(dataset.timeframe, model.requiredTimeframe);
+  if (timeframeIssue) {
+    issues.push({
+      severity: timeframeIssue.severity,
+      code: 'timeframe',
+      message: timeframeIssue.message
+    });
+  }
+
+  if (dataset.sequenceLength < model.minSequenceLength) {
+    issues.push({
+      severity: 'error',
+      code: 'sequence_length',
+      message: `序列长度 ${dataset.sequenceLength} 小于模型要求的 ${model.minSequenceLength}。`
+    });
+  }
+
+  if (!model.featureModes.includes(dataset.featureMode)) {
+    issues.push({
+      severity: 'error',
+      code: 'feature_mode',
+      message: `当前模型要求 ${formatFeatureMode(model.featureModes[0])}，数据集为 ${formatFeatureMode(dataset.featureMode)}。`
+    });
+  }
+
+  if (dataset.labelType !== model.labelType) {
+    issues.push({
+      severity: 'error',
+      code: 'label_type',
+      message: `标签类型 ${dataset.labelType} 与模型任务 ${model.labelType} 不一致。`
+    });
+  }
+
+  if (dataset.converterId && !model.allowedConverters.includes(dataset.converterId)) {
+    issues.push({
+      severity: 'error',
+      code: 'converter',
+      message: `转换器 ${dataset.converterId} 未在模型允许列表中。`
+    });
+  }
+
+  if (!dataset.converterId) {
+    issues.push({
+      severity: 'warning',
+      code: 'converter_missing',
+      message: '尚未选择默认转换器。'
+    });
+  }
+
+  const datasetFields = new Map<string, FeatureField>();
+  dataset.schema.forEach((field) => {
+    datasetFields.set(field.name, field);
+    if (
+      typeof field.missingRatio === 'number' &&
+      typeof model.missingValueTolerance === 'number' &&
+      field.missingRatio > model.missingValueTolerance
+    ) {
+      highMissingRatio.push(field.name);
+      issues.push({
+        severity: 'warning',
+        code: `missing_ratio:${field.name}`,
+        message: `特征 ${field.name} 缺失率 ${(field.missingRatio * 100).toFixed(1)}% 超过阈值 ${(model.missingValueTolerance * 100).toFixed(1)}%。`
+      });
+    }
+  });
+
+  model.requiredFeatures.forEach((feature) => {
+    const field = datasetFields.get(feature);
+    if (!field) {
+      missingRequired.push(feature);
+      issues.push({
+        severity: 'error',
+        code: `feature_missing:${feature}`,
+        message: `缺少必备特征 ${feature}。`
+      });
+      return;
+    }
+    const expectedType = model.expectedFeatureTypes?.[feature];
+    if (expectedType && field.type && field.type !== expectedType) {
+      typeMismatches.push({
+        name: feature,
+        expectedType,
+        actualType: field.type
+      });
+      issues.push({
+        severity: 'warning',
+        code: `feature_type:${feature}`,
+        message: `特征 ${feature} 类型 ${field.type} 与期望 ${expectedType} 不一致。`
+      });
+    }
+  });
+
+  model.recommendedFeatures?.forEach((feature) => {
+    if (!datasetFields.has(feature)) {
+      missingRecommended.push(feature);
+      issues.push({
+        severity: 'warning',
+        code: `feature_recommended:${feature}`,
+        message: `建议补充特征 ${feature} 以提升表现。`
+      });
+    }
+  });
+
+  if (model.requiresMultiscaleBuckets) {
+    if (!dataset.multiscaleBuckets || dataset.multiscaleBuckets.length === 0) {
+      issues.push({
+        severity: 'error',
+        code: 'multiscale_missing',
+        message: '模型需要多分辨率输入，数据集缺少 multiscale_buckets。'
+      });
+    } else if (dataset.multiscaleBuckets.length < 3) {
+      issues.push({
+        severity: 'warning',
+        code: 'multiscale_incomplete',
+        message: '多分辨率桶数量不足，建议补齐日/周尺度。'
+      });
+    }
+  }
+
+  const hasError = issues.some((issue) => issue.severity === 'error');
+  const warningCount = issues.filter((issue) => issue.severity === 'warning').length;
+
+  let summary: string;
+  if (hasError) {
+    const firstError = issues.find((issue) => issue.severity === 'error');
+    summary = firstError ? `阻断性错误：${firstError.message}` : '存在阻断性错误。';
+  } else if (warningCount > 0) {
+    const firstWarning = issues.find((issue) => issue.severity === 'warning');
+    summary = `存在 ${warningCount} 个警告：${firstWarning?.message ?? ''}`;
+  } else {
+    summary = '已通过分钟级模型兼容性校验。';
+  }
+
+  return {
+    status: hasError ? 'fail' : warningCount > 0 ? 'warn' : 'pass',
+    summary,
+    issues,
+    featureDiff: {
+      missingRequired,
+      missingRecommended,
+      typeMismatches,
+      highMissingRatio
+    },
+    timestamp: new Date().toISOString()
+  };
+}
+
+function isMinuteLevelModel(model: CurrentModelInfo | null) {
+  if (!model) {
+    return false;
+  }
+  return model.requiredTimeframe.endsWith('m');
+}
+
+function resolveConverterState(
+  converter: ConverterOption,
+  dataset: DatasetRow,
+  model: CurrentModelInfo | null
+) {
+  if (!model) {
+    return { disabled: false, reason: '' };
+  }
+
+  if (!model.allowedConverters.includes(converter.id)) {
+    return { disabled: true, reason: '模型未允许该转换器。' };
+  }
+
+  if (!converter.supportedModes.includes(model.featureModes[0])) {
+    return { disabled: true, reason: '转换器不支持当前模型的特征模式。' };
+  }
+
+  if (converter.allowedFamilies && !converter.allowedFamilies.includes(model.family)) {
+    return { disabled: true, reason: '仅适用于其他模型家族。' };
+  }
+
+  if (!converter.supportsMinuteGranularity && isMinuteLevelModel(model)) {
+    return { disabled: true, reason: '不支持分钟级数据。' };
+  }
+
+  if (!converter.supportedModes.includes(dataset.featureMode)) {
+    return { disabled: false, reason: '需先生成目标模式特征。' };
+  }
+
+  return { disabled: false, reason: '' };
+}
+
+function formatTimestamp(timestamp: string | null | undefined) {
+  if (!timestamp) {
+    return '—';
+  }
+  const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) {
-    return input;
+    return timestamp;
   }
   return date.toLocaleString();
 }
 
 function DatasetWorkbench() {
-  const [splits, setSplits] = useState<CachedSplit[]>([]);
-  const [selectedSplit, setSelectedSplit] = useState<string>('');
-  const [featurePreview, setFeaturePreview] = useState<FeatureStatistic[]>([]);
-  const [featureWarnings, setFeatureWarnings] = useState<string[]>([]);
-  const [syntheticEnabled, setSyntheticEnabled] = useState(false);
-  const [defaults, setDefaults] = useState<DatasetDefaults | null>(null);
-  const [symbolInput, setSymbolInput] = useState('');
-  const [intervalInput, setIntervalInput] = useState('');
-  const [lookbackInput, setLookbackInput] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [generationMessage, setGenerationMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const loadSplits = useCallback(async () => {
-    try {
-      const response = await modelOpsClient.get<CachedSplitResponse>('datasets/splits');
-      const fetchedSplits = response.splits ?? [];
-      setSplits(fetchedSplits);
-      if (typeof response.syntheticEnabled === 'boolean') {
-        setSyntheticEnabled(response.syntheticEnabled);
-      }
-      setDefaults(response.defaults ?? null);
-      if (!selectedSplit && fetchedSplits.length > 0) {
-        setSelectedSplit(fetchedSplits[0].id);
-      } else if (selectedSplit && !fetchedSplits.some((split) => split.id === selectedSplit)) {
-        setSelectedSplit(fetchedSplits[0]?.id ?? '');
-      }
-      setErrorMessage(null);
-    } catch (error) {
-      console.warn('Failed to fetch cached splits', error);
-      setErrorMessage('Unable to load cached dataset splits. Connect to the model ops API.');
-      setSplits([]);
-    }
-  }, [selectedSplit]);
+  const [currentModel, setCurrentModel] = useState<CurrentModelInfo | null>(null);
+  const [datasets, setDatasets] = useState<DatasetRow[]>([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {
-    void loadSplits();
-  }, [loadSplits]);
-
-  useEffect(() => {
-    if (!selectedSplit) {
-      setFeaturePreview([]);
-      setFeatureWarnings([]);
-      return;
-    }
-
-    async function loadPreview() {
+    let cancelled = false;
+    async function hydrate() {
       try {
-        const response = await modelOpsClient.get<FeaturePreviewResponse>(
-          `datasets/splits/${selectedSplit}/features`
-        );
-        setFeaturePreview(response.statistics ?? []);
-        setFeatureWarnings(response.warnings ?? []);
-      } catch (error) {
-        console.warn('Failed to load feature statistics', error);
-        setFeaturePreview([]);
-        setFeatureWarnings(['Unable to load feature statistics for this split.']);
+        const [modelResponse, datasetResponse] = await Promise.all([
+          modelOpsClient.get<CurrentModelResponse>('models/current'),
+          modelOpsClient.get<DatasetRegistryResponse>('datasets/registry')
+        ]);
+
+        if (cancelled) {
+          return;
+        }
+
+        setCurrentModel(modelResponse.currentModel);
+        const normalised = (datasetResponse.datasets ?? []).map(normaliseDataset);
+        setDatasets(normalised);
+        if (normalised.length) {
+          setSelectedDatasetId(normalised[0].id);
+        }
+        setError(null);
+      } catch (err) {
+        console.warn('Failed to load dataset registry', err);
+        if (!cancelled) {
+          setError('无法加载数据集列表，请检查 Model Ops 服务。');
+          setDatasets([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
 
-    void loadPreview();
-  }, [selectedSplit]);
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const selectedSplitMeta = useMemo(
-    () => splits.find((split) => split.id === selectedSplit),
-    [splits, selectedSplit]
+  const selectedDataset = useMemo(
+    () => datasets.find((dataset) => dataset.id === selectedDatasetId) ?? null,
+    [datasets, selectedDatasetId]
   );
 
-  useEffect(() => {
-    if (selectedSplitMeta) {
-      setSymbolInput(selectedSplitMeta.symbol);
-      setIntervalInput(selectedSplitMeta.interval);
-      setLookbackInput(String(selectedSplitMeta.rows));
-    } else if (defaults) {
-      setSymbolInput(defaults.defaultSymbol);
-      setIntervalInput(defaults.defaultInterval);
-      setLookbackInput(String(defaults.sequenceLength));
-    }
-  }, [selectedSplitMeta, defaults]);
+  const minuteModel = isMinuteLevelModel(currentModel);
 
-  async function handleSyntheticToggle(event: React.ChangeEvent<HTMLInputElement>) {
-    const next = event.target.checked;
-    setSyntheticEnabled(next);
-    try {
-      await modelOpsClient.post('datasets/synthetic', { enabled: next });
-    } catch (error) {
-      console.warn('Failed to toggle synthetic dataset generation', error);
-      setSyntheticEnabled(!next);
-    }
+  function updateDataset(datasetId: string, updater: (dataset: DatasetRow) => DatasetRow) {
+    setDatasets((current) =>
+      current.map((dataset) => (dataset.id === datasetId ? updater(dataset) : dataset))
+    );
   }
 
-  async function handleGenerate(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const lookback = Number.parseInt(lookbackInput, 10);
-    if (!Number.isFinite(lookback) || lookback <= 0) {
-      setGenerationMessage('Enter a positive lookback window.');
+  function handleRunCompatibility(datasetId: string) {
+    if (!currentModel) {
       return;
     }
+    updateDataset(datasetId, (dataset) => {
+      const evaluation = evaluateCompatibility(dataset, currentModel);
+      return {
+        ...dataset,
+        compatibility: {
+          status: evaluation.status,
+          checkedAt: evaluation.timestamp,
+          summary: evaluation.summary,
+          issues: evaluation.issues,
+          history: [
+            {
+              status: evaluation.status,
+              timestamp: evaluation.timestamp,
+              summary: evaluation.summary,
+              issues: evaluation.issues,
+              converterId: dataset.converterId
+            },
+            ...dataset.compatibility.history
+          ],
+          featureDiff: evaluation.featureDiff
+        }
+      };
+    });
+  }
 
-    const payload = {
-      symbol: symbolInput.trim(),
-      interval: intervalInput.trim(),
-      lookback,
-      split: selectedSplit || 'train'
-    };
+  function handleViewMapping(datasetId: string) {
+    setSelectedDatasetId(datasetId);
+    setDrawerOpen(true);
+  }
 
-    if (!payload.symbol || !payload.interval) {
-      setGenerationMessage('Symbol and interval are required.');
+  function handleCloseDrawer() {
+    setDrawerOpen(false);
+  }
+
+  function handleSetDefaultConverter(datasetId: string) {
+    if (!currentModel) {
       return;
     }
+    updateDataset(datasetId, (dataset) => {
+      const preferred = dataset.converters.find(
+        (converter) => converter.id === currentModel.preferredConverter
+      );
+      const nextConverter = preferred ? preferred.id : currentModel.preferredConverter;
+      const updated: DatasetRow = {
+        ...dataset,
+        converterId: nextConverter
+      };
+      if (currentModel) {
+        const evaluation = evaluateCompatibility(updated, currentModel);
+        updated.compatibility = {
+          status: evaluation.status,
+          checkedAt: evaluation.timestamp,
+          summary: evaluation.summary,
+          issues: evaluation.issues,
+          history: [
+            {
+              status: evaluation.status,
+              timestamp: evaluation.timestamp,
+              summary: evaluation.summary,
+              issues: evaluation.issues,
+              converterId: nextConverter
+            },
+            ...dataset.compatibility.history
+          ],
+          featureDiff: evaluation.featureDiff
+        };
+      }
+      return updated;
+    });
+    setSelectedDatasetId(datasetId);
+    setDrawerOpen(true);
+  }
 
-    setIsGenerating(true);
-    setGenerationMessage(null);
-    try {
-      const response = await modelOpsClient.post<CachedSplit>('datasets/splits', payload);
-      setGenerationMessage('Dataset split generated from cached market data.');
-      setSelectedSplit(response.id);
-      setLookbackInput(String(lookback));
-      await loadSplits();
-    } catch (error) {
-      console.error('Failed to generate dataset split from cache', error);
-      setGenerationMessage('Unable to generate dataset from local cache. Verify market data availability.');
-    } finally {
-      setIsGenerating(false);
+  function handleConverterChange(datasetId: string, converterId: string) {
+    if (!currentModel) {
+      return;
     }
+    updateDataset(datasetId, (dataset) => {
+      const updated: DatasetRow = {
+        ...dataset,
+        converterId
+      };
+      const evaluation = evaluateCompatibility(updated, currentModel);
+      updated.compatibility = {
+        status: evaluation.status,
+        checkedAt: evaluation.timestamp,
+        summary: evaluation.summary,
+        issues: evaluation.issues,
+        history: [
+          {
+            status: evaluation.status,
+            timestamp: evaluation.timestamp,
+            summary: evaluation.summary,
+            issues: evaluation.issues,
+            converterId
+          },
+          ...dataset.compatibility.history
+        ],
+        featureDiff: evaluation.featureDiff
+      };
+      return updated;
+    });
   }
 
   return (
-    <div className={styles.grid}>
-      <PanelCard title="Cached dataset splits">
-        {errorMessage ? (
-          <Text className={styles.error}>{errorMessage}</Text>
+    <div className={styles.container}>
+      <div className={styles.infoBar}>
+        <div className={styles.infoTitleGroup}>
+          <Text tone="strong">当前模型</Text>
+          {currentModel ? (
+            <Heading as="h2" level="section" className={styles.infoHeading}>
+              {currentModel.displayName}（{currentModel.version}）
+            </Heading>
+          ) : (
+            <Heading as="h2" level="section" className={styles.infoHeading}>
+              正在加载模型信息…
+            </Heading>
+          )}
+          {currentModel?.notes ? (
+            <Text tone="muted" className={styles.infoNotes}>
+              {currentModel.notes}
+            </Text>
+          ) : null}
+        </div>
+        <div className={styles.infoMeta}>
+          <div className={styles.infoItem}>
+            <span className={styles.infoLabel}>模型家族</span>
+            <span className={styles.infoValue}>{currentModel?.family ?? '—'}</span>
+          </div>
+          <div className={styles.infoItem}>
+            <span className={styles.infoLabel}>输入粒度</span>
+            <span className={styles.infoValue}>{currentModel?.requiredTimeframe ?? '—'}</span>
+          </div>
+          <div className={styles.infoItem}>
+            <span className={styles.infoLabel}>特征模式</span>
+            <span className={styles.infoValue}>
+              {currentModel ? formatFeatureMode(currentModel.featureModes[0]) : '—'}
+            </span>
+          </div>
+          <div className={styles.infoItem}>
+            <span className={styles.infoLabel}>任务类型</span>
+            <span className={styles.infoValue}>{currentModel?.labelType ?? '—'}</span>
+          </div>
+          <div className={styles.infoItem}>
+            <span className={styles.infoLabel}>默认转换器</span>
+            <span className={styles.infoValue}>{currentModel?.preferredConverter ?? '—'}</span>
+          </div>
+        </div>
+      </div>
+
+      <PanelCard title="数据集兼容性概览" className={styles.tableCard}>
+        {loading ? (
+          <Text tone="muted">正在加载数据集列表…</Text>
+        ) : error ? (
+          <Text className={styles.error}>{error}</Text>
+        ) : datasets.length === 0 ? (
+          <Text tone="muted">尚未缓存任何数据集，请先生成缓存分片。</Text>
         ) : (
-            <div className={styles.splitList}>
-              {splits.length === 0 ? (
-                <Text tone="muted">No cached splits yet. Generate a split from local cache to begin.</Text>
-              ) : (
-              splits.map((split) => (
-                <button
-                  key={split.id}
-                  type="button"
-                  className={clsx(styles.splitButton, split.id === selectedSplit && styles.activeSplit)}
-                  onClick={() => setSelectedSplit(split.id)}
-                >
-                  <Heading as="h3" level="subsection">{split.symbol}</Heading>
-                  <Text tone="muted">
-                    {split.lookbackWindow} • {split.rows.toLocaleString()} rows • {split.featureCount}{' '}
-                    features
-                  </Text>
-                  <Text tone="muted">Cached {formatDate(split.createdAt)}</Text>
-                </button>
-              ))
+          <div className={styles.tableWrapper}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>数据集</th>
+                  <th>数据窗口</th>
+                  <th>时间粒度</th>
+                  <th>特征模式</th>
+                  <th>校验状态</th>
+                  <th>最近校验</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {datasets.map((dataset) => (
+                  <tr key={dataset.id} className={clsx(selectedDatasetId === dataset.id && styles.activeRow)}>
+                    <td>
+                      <div className={styles.datasetName}>{dataset.name}</div>
+                      <Text tone="muted" className={styles.datasetMeta}>
+                        {dataset.symbol} · 标签：{dataset.labelType}
+                      </Text>
+                      <Text className={styles.summaryText}>{dataset.compatibility.summary}</Text>
+                    </td>
+                    <td>{formatDataWindow(dataset.sequenceLength, dataset.timeframe)}</td>
+                    <td>{dataset.timeframe}</td>
+                    <td>{formatFeatureMode(dataset.featureMode)}</td>
+                    <td>
+                      <span className={clsx(styles.statusBadge, statusClass(dataset.compatibility.status))}>
+                        {statusLabel(dataset.compatibility.status)}
+                      </span>
+                    </td>
+                    <td>{formatTimestamp(dataset.compatibility.checkedAt)}</td>
+                    <td>
+                      <div className={styles.rowActions}>
+                        <button
+                          type="button"
+                          className={styles.linkButton}
+                          onClick={() => handleRunCompatibility(dataset.id)}
+                        >
+                          运行兼容性校验
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.linkButton}
+                          onClick={() => handleViewMapping(dataset.id)}
+                        >
+                          查看转换映射
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.linkButton}
+                          onClick={() => handleSetDefaultConverter(dataset.id)}
+                        >
+                          设置默认转换器
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </PanelCard>
+
+      {drawerOpen && selectedDataset ? (
+        <aside className={styles.drawer} aria-label="数据集详情">
+          <div className={styles.drawerHeader}>
+            <Heading as="h2" level="section">
+              {selectedDataset.name} 详情
+            </Heading>
+            <button type="button" className={styles.closeButton} onClick={handleCloseDrawer}>
+              关闭
+            </button>
+          </div>
+          <div className={styles.drawerSection}>
+            <Heading as="h3" level="subsection" id="converter-heading">
+              转换器设置
+            </Heading>
+            <label className={styles.drawerLabel} htmlFor="default-converter">
+              默认转换器
+            </label>
+            <select
+              id="default-converter"
+              className={styles.drawerSelect}
+              value={selectedDataset.converterId ?? ''}
+              onChange={(event) => handleConverterChange(selectedDataset.id, event.target.value)}
+            >
+              <option value="" disabled>
+                请选择转换器
+              </option>
+              {selectedDataset.converters.map((converter) => {
+                const state = resolveConverterState(converter, selectedDataset, currentModel);
+                return (
+                  <option key={converter.id} value={converter.id} disabled={state.disabled} title={state.reason}>
+                    {converter.label}
+                    {state.disabled ? `（${state.reason}）` : ''}
+                  </option>
+                );
+              })}
+            </select>
+            {minuteModel ? (
+              <Text tone="muted" className={styles.drawerHint}>
+                当前模型要求分钟级数据，禁用的选项不支持该粒度。
+              </Text>
+            ) : null}
+            <ul className={styles.converterList} aria-labelledby="converter-heading">
+              {selectedDataset.converters.map((converter) => {
+                const state = resolveConverterState(converter, selectedDataset, currentModel);
+                return (
+                  <li key={converter.id}>
+                    <Text tone="strong">{converter.label}</Text>
+                    <Text tone="muted">
+                      支持模式：{converter.supportedModes.map((mode) => formatFeatureMode(mode)).join('、')}
+                    </Text>
+                    <Text tone="muted">{converter.description ?? '—'}</Text>
+                    {state.disabled && <Text className={styles.converterWarning}>{state.reason}</Text>}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div className={styles.drawerSection}>
+            <Heading as="h3" level="subsection" id="history-heading">
+              兼容性历史
+            </Heading>
+            {selectedDataset.compatibility.history.length === 0 ? (
+              <Text tone="muted">尚无历史记录。</Text>
+            ) : (
+              <ol className={styles.historyList} aria-labelledby="history-heading">
+                {selectedDataset.compatibility.history.map((entry, index) => (
+                  <li key={`${entry.timestamp}-${index}`}>
+                    <div className={styles.historyHeader}>
+                      <span className={clsx(styles.statusBadge, statusClass(entry.status))}>
+                        {statusLabel(entry.status)}
+                      </span>
+                      <span>{formatTimestamp(entry.timestamp)}</span>
+                    </div>
+                    <Text>{entry.summary}</Text>
+                  </li>
+                ))}
+              </ol>
             )}
           </div>
-        )}
-      </PanelCard>
-      <PanelCard title="Dataset preparation">
-        <form className={styles.generatorForm} onSubmit={handleGenerate}>
-          <div className={styles.formRow}>
-            <label className={styles.label} htmlFor="dataset-symbol">
-              Symbol
-            </label>
-            <input
-              id="dataset-symbol"
-              value={symbolInput}
-              onChange={(event) => setSymbolInput(event.target.value)}
-              placeholder="e.g. BTC-USDT"
-              className={styles.input}
-            />
-          </div>
-          <div className={styles.inlineFields}>
-            <div className={styles.formRow}>
-              <label className={styles.label} htmlFor="dataset-interval">
-                Interval
-              </label>
-              <input
-                id="dataset-interval"
-                value={intervalInput}
-                onChange={(event) => setIntervalInput(event.target.value)}
-                placeholder="e.g. 1h"
-                className={styles.input}
-              />
-            </div>
-            <div className={styles.formRow}>
-              <label className={styles.label} htmlFor="dataset-lookback">
-                Lookback (rows)
-              </label>
-              <input
-                id="dataset-lookback"
-                value={lookbackInput}
-                onChange={(event) => setLookbackInput(event.target.value)}
-                type="number"
-                min={1}
-                className={styles.input}
-              />
-            </div>
-          </div>
-          <button type="submit" className={styles.primaryButton} disabled={isGenerating}>
-            {isGenerating ? 'Generating…' : 'Generate from local cache'}
-          </button>
-          {generationMessage && <Text className={styles.statusText}>{generationMessage}</Text>}
-        </form>
-        <label className={styles.toggleRow}>
-          <input type="checkbox" checked={syntheticEnabled} onChange={handleSyntheticToggle} />
-          <span>Enable synthetic gap-filling rows</span>
-        </label>
-        <Text tone="muted">
-          Synthetic rows are generated when cached splits contain missing periods. Disable to rely on
-          raw data only.
-        </Text>
-      </PanelCard>
-      <PanelCard title="Feature statistics preview">
-        {selectedSplitMeta ? (
-          <div className={styles.previewHeader}>
+
+          <div className={styles.drawerSection}>
             <Heading as="h3" level="subsection">
-              {selectedSplitMeta.symbol} – {selectedSplitMeta.lookbackWindow}
+              特征差异
             </Heading>
-            <Text tone="muted">{selectedSplitMeta.rows.toLocaleString()} rows analysed</Text>
+            <div className={styles.featureDiff}>
+              <div>
+                <Text tone="strong">缺少必备特征</Text>
+                {selectedDataset.compatibility.featureDiff.missingRequired.length ? (
+                  <ul>
+                    {selectedDataset.compatibility.featureDiff.missingRequired.map((feature) => (
+                      <li key={feature}>{feature}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <Text tone="muted">已满足所有必备特征。</Text>
+                )}
+              </div>
+              <div>
+                <Text tone="strong">建议补充</Text>
+                {selectedDataset.compatibility.featureDiff.missingRecommended.length ? (
+                  <ul>
+                    {selectedDataset.compatibility.featureDiff.missingRecommended.map((feature) => (
+                      <li key={feature}>{feature}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <Text tone="muted">推荐特征已齐全。</Text>
+                )}
+              </div>
+              <div>
+                <Text tone="strong">类型不匹配</Text>
+                {selectedDataset.compatibility.featureDiff.typeMismatches.length ? (
+                  <ul>
+                    {selectedDataset.compatibility.featureDiff.typeMismatches.map((mismatch) => (
+                      <li key={mismatch.name}>
+                        {mismatch.name}：期望 {mismatch.expectedType}，实际 {mismatch.actualType}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <Text tone="muted">类型一致。</Text>
+                )}
+              </div>
+              <div>
+                <Text tone="strong">缺失率预警</Text>
+                {selectedDataset.compatibility.featureDiff.highMissingRatio.length ? (
+                  <ul>
+                    {selectedDataset.compatibility.featureDiff.highMissingRatio.map((feature) => (
+                      <li key={feature}>{feature}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <Text tone="muted">缺失率均在阈值内。</Text>
+                )}
+              </div>
+            </div>
           </div>
-        ) : (
-          <Text tone="muted">Select a cached split to preview engineered features.</Text>
-        )}
-        {featureWarnings.length > 0 && (
-          <ul className={styles.warningList}>
-            {featureWarnings.map((warning) => (
-              <li key={warning}>{warning}</li>
-            ))}
-          </ul>
-        )}
-        <div className={styles.tableWrapper}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Feature</th>
-                <th>Mean</th>
-                <th>Std</th>
-                <th>Min</th>
-                <th>Max</th>
-                <th>Missing</th>
-              </tr>
-            </thead>
-            <tbody>
-              {featurePreview.length === 0 ? (
-                <tr>
-                  <td colSpan={6}>
-                    <Text tone="muted">Feature statistics will appear when a split is selected.</Text>
-                  </td>
-                </tr>
-              ) : (
-                featurePreview.map((stat) => (
-                  <tr key={stat.feature}>
-                    <td>{stat.feature}</td>
-                    <td>{stat.mean.toFixed(4)}</td>
-                    <td>{stat.std.toFixed(4)}</td>
-                    <td>{stat.min.toFixed(4)}</td>
-                    <td>{stat.max.toFixed(4)}</td>
-                    <td>{stat.missingRatio !== undefined ? `${(stat.missingRatio * 100).toFixed(1)}%` : '—'}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </PanelCard>
+
+          <div className={styles.drawerSection}>
+            <Heading as="h3" level="subsection">
+              校验详情
+            </Heading>
+            {selectedDataset.compatibility.issues.length === 0 ? (
+              <Text tone="muted">暂无异常记录。</Text>
+            ) : (
+              <ul className={styles.issueList}>
+                {selectedDataset.compatibility.issues.map((issue, index) => (
+                  <li key={`${issue.code}-${index}`} className={clsx(issue.severity === 'error' ? styles.issueError : styles.issueWarning)}>
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+      ) : null}
     </div>
   );
 }
 
 export default DatasetWorkbench;
+
