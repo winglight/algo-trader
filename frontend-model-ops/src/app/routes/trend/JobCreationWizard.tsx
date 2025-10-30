@@ -365,21 +365,24 @@ function JobCreationWizard() {
                     value={syntheticRowLimit}
                     onChange={(event) => setSyntheticRowLimit(Number(event.target.value))}
                     min={0}
-                    step={100}
+                    step={1}
+                    max={syntheticControls?.maxRows ?? undefined}
                     disabled={!useSyntheticRows}
                   />
                 </label>
                 <label className={styles.label}>
-                  Noise level (%)
+                  Noise level (0–1 scale)
                   <input
                     type="number"
                     value={syntheticNoise}
                     onChange={(event) => setSyntheticNoise(Number(event.target.value))}
                     min={0}
-                    max={50}
+                    max={syntheticControls ? Math.max(1, syntheticControls.noiseLevel) : 1}
+                    step={0.01}
                     disabled={!useSyntheticRows}
                   />
                 </label>
+                <Text tone="muted">Enter a fractional value such as 0.05 for 5% noise.</Text>
                 {syntheticControls?.seasonalResample && (
                   <Text tone="muted">Resampling cadence: {syntheticControls.seasonalResample}</Text>
                 )}
