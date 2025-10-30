@@ -233,6 +233,20 @@ export default function FilterDefinitionSelector({
     const trimmed = normalise(inputValue);
     if (!trimmed) {
       onChange('');
+      setInputValue('');
+      setSearchTerm('');
+      setOpen(false);
+      setHighlightIndex(-1);
+      return;
+    }
+    const current = findDefinition(value);
+    if (current) {
+      const label = displayLabel(current);
+      setInputValue(label);
+      setSearchTerm(label);
+    } else {
+      setInputValue(trimmed);
+      setSearchTerm(trimmed);
     }
     setOpen(false);
     setHighlightIndex(-1);
@@ -305,6 +319,8 @@ export default function FilterDefinitionSelector({
     const trimmed = normalise(raw);
     if (!trimmed) {
       onChange('');
+      setOpen(false);
+      setHighlightIndex(-1);
       return;
     }
     const definition = findDefinition(trimmed);
