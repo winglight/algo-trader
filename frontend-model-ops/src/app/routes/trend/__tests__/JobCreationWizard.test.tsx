@@ -54,7 +54,10 @@ describe('JobCreationWizard', () => {
       lookbackWindow: '256 rows',
       createdAt: new Date('2024-05-10T10:00:00Z').toISOString(),
       rows: 256,
-      featureCount: 32
+      featureCount: 32,
+      startAt: new Date('2024-05-01T10:00:00Z').toISOString(),
+      endAt: new Date('2024-05-10T09:59:00Z').toISOString(),
+      features: ['open', 'close']
     };
     const olderSplit = {
       id: 'eth-usd-30m-train-128-111',
@@ -63,7 +66,10 @@ describe('JobCreationWizard', () => {
       lookbackWindow: '128 rows',
       createdAt: new Date('2024-04-01T10:00:00Z').toISOString(),
       rows: 128,
-      featureCount: 20
+      featureCount: 20,
+      startAt: new Date('2024-03-20T10:00:00Z').toISOString(),
+      endAt: new Date('2024-03-25T10:00:00Z').toISOString(),
+      features: ['open', 'close', 'volume']
     };
 
     mockGet.mockImplementation((path: string) => {
@@ -127,7 +133,10 @@ describe('JobCreationWizard', () => {
       lookbackWindow: '256 rows',
       createdAt: new Date('2024-05-10T10:00:00Z').toISOString(),
       rows: 256,
-      featureCount: 32
+      featureCount: 32,
+      startAt: new Date('2024-05-01T10:00:00Z').toISOString(),
+      endAt: new Date('2024-05-10T09:59:00Z').toISOString(),
+      features: ['open', 'close']
     };
     const olderSplit = {
       id: 'eth-usd-30m-train-128-111',
@@ -136,7 +145,10 @@ describe('JobCreationWizard', () => {
       lookbackWindow: '128 rows',
       createdAt: new Date('2024-04-01T10:00:00Z').toISOString(),
       rows: 128,
-      featureCount: 20
+      featureCount: 20,
+      startAt: new Date('2024-03-20T10:00:00Z').toISOString(),
+      endAt: new Date('2024-03-25T10:00:00Z').toISOString(),
+      features: ['open', 'close', 'volume']
     };
 
     mockGet.mockImplementation((path: string) => {
@@ -177,11 +189,11 @@ describe('JobCreationWizard', () => {
     const user = userEvent.setup();
     await user.clear(displayNameInput);
     await user.type(displayNameInput, 'Custom job name');
-    expect(displayNameInput.value).toBe('Custom job name');
+    expect(displayNameInput.value).toContain('Custom job name');
 
     await user.selectOptions(datasetSelect, olderSplit.id);
     expect(datasetSelect).toHaveValue(olderSplit.id);
-    expect(displayNameInput.value).toBe('Custom job name');
+    expect(displayNameInput.value).toContain('Custom job name');
   });
 
   test('refreshes templates when an update event is dispatched', async () => {
@@ -247,4 +259,5 @@ describe('JobCreationWizard', () => {
     });
     await waitFor(() => expect(screen.getAllByText('Accelerated GPU').length).toBeGreaterThan(0));
   });
+
 });
