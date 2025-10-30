@@ -8,6 +8,11 @@ import pytest
 
 pytest.importorskip("pyarrow")
 
+
+@pytest.fixture
+def ensure_asyncio_backend(anyio_backend: str) -> None:
+    assert anyio_backend == "asyncio"
+
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
 
@@ -60,10 +65,10 @@ class _FailingStorage:
         raise self._error
 
 
-@pytest.mark.anyio()
-async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Backfill worker requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_backfill_worker_persists_downloaded_bars(
+    tmp_path, ensure_asyncio_backend: None
+) -> None:
     catalog = MarketDataCatalog(base_path=tmp_path)
     queue = TaskQueue(QueueSettings(name="backfill-test"))
     manager = BackfillManager(queue, catalog=catalog)
@@ -106,10 +111,10 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend)
     assert stored_job.metadata["record_count"] == 3
 
 
-@pytest.mark.anyio()
-async def test_backfill_worker_marks_job_failed_on_runtime_error(tmp_path, anyio_backend) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Backfill worker requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_backfill_worker_marks_job_failed_on_runtime_error(
+    tmp_path, ensure_asyncio_backend: None
+) -> None:
 
     catalog = MarketDataCatalog(base_path=tmp_path)
     queue = TaskQueue(QueueSettings(name="backfill-failure-test"))
@@ -157,10 +162,10 @@ async def test_backfill_worker_marks_job_failed_on_runtime_error(tmp_path, anyio
     assert not queue.dead_letters
 
 
-@pytest.mark.anyio()
-async def test_backfill_worker_emits_info_logs(tmp_path, anyio_backend, caplog) -> None:
-    if anyio_backend != "asyncio":
-        pytest.skip("Backfill worker requires the asyncio backend")
+@pytest.mark.anyio("asyncio")
+async def test_backfill_worker_emits_info_logs(
+    tmp_path, ensure_asyncio_backend: None, caplog
+) -> None:
 
     caplog.set_level(logging.INFO)
 

@@ -40,7 +40,7 @@ def test_normalize_service_url_strips_slash_and_whitespace() -> None:
     )
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_orders_client_refreshes_when_discovery_updates() -> None:
     requests: list[httpx.URL] = []
 
@@ -82,7 +82,7 @@ async def test_orders_client_refreshes_when_discovery_updates() -> None:
     await client.aclose()
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_market_data_client_refreshes_when_discovery_updates() -> None:
     requests: list[httpx.URL] = []
 
