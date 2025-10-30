@@ -155,6 +155,15 @@ const metadataReadyState = {
         label: '仅主交易所',
         type: 'boolean',
         defaultValue: true
+      },
+      {
+        key: 'sector',
+        label: '行业分类',
+        type: 'enum',
+        options: [
+          { label: '科技', value: 'technology' },
+          { label: '金融', value: 'finance' }
+        ]
       }
     ]
   },
@@ -486,25 +495,40 @@ await (async () => {
     await user.click(primaryCheckbox);
     assert(!(primaryCheckbox as HTMLInputElement).checked, 'structured checkbox should toggle off');
 
-    const filterKeyInputs = within(editingProfileCard!).getAllByPlaceholderText('键');
-    const filterValueInputs = within(editingProfileCard!).getAllByPlaceholderText('值');
-    await user.clear(filterKeyInputs[0]!);
-    await user.type(filterKeyInputs[0]!, 'market-cap');
-    await user.clear(filterValueInputs[0]!);
-    await user.type(filterValueInputs[0]!, 'over-1B');
-
-    const removeButtons = within(editingProfileCard!).getAllByRole('button', { name: '删除' });
-    if (removeButtons.length > 1) {
-      await user.click(removeButtons[1]!);
+    const filterEditor = within(editingProfileCard!).getByRole('group', { name: '过滤条件' });
+    const filterSelects = within(filterEditor).getAllByLabelText('过滤字段');
+    const firstFilterOptions = within(filterSelects[0]!)
+      .getAllByRole('option')
+      .map((option) => option.textContent ?? '');
+    assert(
+      firstFilterOptions.includes('行业分类'),
+      'filter key dropdown should include merged definition labels'
+    );
+    assert(
+      within(filterEditor).getByText('字段 marketCap 暂不受支持，请重新选择。'),
+      'unsupported marketCap key should render inline guidance'
+    );
+    assert(
+      within(filterEditor).getByText('字段 ranking 暂不受支持，请重新选择。'),
+      'unsupported ranking key should render inline guidance'
+    );
+    await user.selectOptions(filterSelects[0]!, 'sector');
+    const sectorValueSelects = within(filterEditor).getAllByRole('combobox', { name: '行业分类 选项' });
+    const sectorValueSelect = sectorValueSelects[sectorValueSelects.length - 1]!;
+    await user.selectOptions(sectorValueSelect, 'technology');
+    assert(
+      within(filterEditor).getByText(/行业分类（字段 sector）/),
+      'selected definition should surface inline help text'
+    );
+    const filterRemoveButtons = within(filterEditor).getAllByRole('button', { name: '删除' });
+    if (filterRemoveButtons.length > 1) {
+      await user.click(filterRemoveButtons[filterRemoveButtons.length - 1]!);
     }
-
-    await user.click(within(editingProfileCard!).getByRole('button', { name: '添加过滤条件' }));
-    const newFilterKeys = within(editingProfileCard!).getAllByPlaceholderText('键');
-    const newFilterValues = within(editingProfileCard!).getAllByPlaceholderText('值');
-    await user.clear(newFilterKeys[newFilterKeys.length - 1]!);
-    await user.type(newFilterKeys[newFilterKeys.length - 1]!, 'sector');
-    await user.clear(newFilterValues[newFilterValues.length - 1]!);
-    await user.type(newFilterValues[newFilterValues.length - 1]!, 'technology');
+    await user.click(within(filterEditor).getByRole('button', { name: '添加过滤条件' }));
+    assert(
+      within(filterEditor).getByText('请选择过滤字段后填写值。'),
+      'new ad-hoc filter row should prompt for selection before entry'
+    );
 
     await user.click(within(editingProfileCard!).getByRole('button', { name: '保存' }));
 
@@ -520,7 +544,6 @@ await (async () => {
           filters: {
             minVolume: 25000,
             onlyPrimary: false,
-            'market-cap': 'over-1B',
             sector: 'technology'
           }
         }),
@@ -869,17 +892,21 @@ await (async () => {
     assert(profileCalls === 0, 'profile save should not occur when number of rows invalid');
 
     fireEvent.change(rowsInput, { target: { value: '25' } });
-    const filterKeys = within(profileCard!).getAllByPlaceholderText('键');
-    const filterValues = within(profileCard!).getAllByPlaceholderText('值');
-    fireEvent.change(filterKeys[0]!, { target: { value: 'market-cap' } });
-    await user.clear(filterValues[0]!);
+    const profileFilterEditor = within(profileCard!).getByRole('group', { name: '过滤条件' });
+    const profileFilterSelects = within(profileFilterEditor).getAllByLabelText('过滤字段');
+    const profileFilterRemoveButtons = within(profileFilterEditor).getAllByRole('button', { name: '删除' });
+    if (profileFilterRemoveButtons.length > 1) {
+      await user.click(profileFilterRemoveButtons[profileFilterRemoveButtons.length - 1]!);
+    }
+    await user.selectOptions(profileFilterSelects[0]!, 'sector');
+    const profileSectorSelect = within(profileFilterEditor).getByRole('combobox', { name: '行业分类 选项' });
     await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
-      within(profileCard!).getByText('过滤条件需同时填写键和值');
+      within(profileCard!).getByText('行业分类 需填写值');
     });
-    assert(profileCalls === 0, 'profile save should not occur when filter pairs mismatched');
+    assert(profileCalls === 0, 'profile save should not occur when filter value missing');
 
-    fireEvent.change(filterValues[0]!, { target: { value: 'over-1B' } });
+    await user.selectOptions(profileSectorSelect, 'technology');
     await user.click(within(profileCard!).getByRole('button', { name: '保存' }));
     await waitFor(() => {
       assert(profileCalls === 1, 'profile save should occur once validation passes');
