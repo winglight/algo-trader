@@ -54,15 +54,25 @@ def test_scanner_metadata_caches_successful_payload() -> None:
         instruments=["STK"],
         locations=["STK.US.MAJOR"],
         scanCodes=["TOP_PERC_GAIN"],
+        filterDefinitions=[
+            {
+                "key": "marketCap",
+                "label": "Market Cap",
+                "type": "double",
+                "description": "Minimum market capitalisation",
+                "min": 0.0,
+                "max": 1000000000.0,
+            }
+        ],
     )
     with _test_client_for([payload]) as http_client:
         response_first = http_client.get("/strategy/scanner/metadata")
         response_second = http_client.get("/strategy/scanner/metadata")
 
     assert response_first.status_code == 200
-    assert response_first.json() == payload.model_dump()
+    assert response_first.json() == payload.model_dump(by_alias=True)
     assert response_second.status_code == 200
-    assert response_second.json() == payload.model_dump()
+    assert response_second.json() == payload.model_dump(by_alias=True)
 
 
 def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
@@ -70,6 +80,17 @@ def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
         instruments=["FUT"],
         locations=["FUT.GLOBEX"],
         scanCodes=["HOT_BY_VOLUME"],
+        filterDefinitions=[
+            {
+                "key": "sector",
+                "label": "Sector",
+                "type": "enum",
+                "options": [
+                    {"value": "TECH", "label": "Technology"},
+                    {"value": "FIN", "label": "Finance"},
+                ],
+            }
+        ],
     )
     responses = [payload, StrategyServiceUnavailable("service down")]
     with _test_client_for(responses) as http_client:
@@ -77,9 +98,9 @@ def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
         response_second = http_client.get("/strategy/scanner/metadata")
 
     assert response_first.status_code == 200
-    assert response_first.json() == payload.model_dump()
+    assert response_first.json() == payload.model_dump(by_alias=True)
     assert response_second.status_code == 200
-    assert response_second.json() == payload.model_dump()
+    assert response_second.json() == payload.model_dump(by_alias=True)
 
 
 def test_scanner_metadata_returns_fallback_when_service_unavailable_initially() -> None:

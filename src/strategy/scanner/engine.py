@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import logging
 import time
@@ -33,7 +34,7 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for test environments
 DEFAULT_STREAM_DURATION = 60.0
 DEFAULT_STREAM_INTERVAL = 15.0
 
-_SCANNER_METADATA_CACHE: dict[str, list[str]] | None = None
+_SCANNER_METADATA_CACHE: dict[str, Any] | None = None
 _SCANNER_METADATA_LOCK = asyncio.Lock()
 
 
@@ -160,23 +161,23 @@ class IBScannerClient:
 
         cached = _SCANNER_METADATA_CACHE
         if cached is not None:
-            return {key: list(values) for key, values in cached.items()}
+            return copy.deepcopy(cached)
 
         async with _SCANNER_METADATA_LOCK:
             cached = _SCANNER_METADATA_CACHE
             if cached is not None:
-                return {key: list(values) for key, values in cached.items()}
+                return copy.deepcopy(cached)
 
             ib = await self._ensure_connected()
             xml_payload = await self._request_scanner_parameters(ib)
             metadata = self._parse_scanner_parameters(xml_payload)
             if any(metadata.values()):
-                _SCANNER_METADATA_CACHE = metadata
+                _SCANNER_METADATA_CACHE = copy.deepcopy(metadata)
             else:
                 self._logger.warning(
                     "Scanner metadata payload returned no results; skipping cache update"
                 )
-            return {key: list(values) for key, values in metadata.items()}
+            return copy.deepcopy(metadata)
 
     # ------------------------------------------------------------------
     async def _call_with_retries(self, func: Callable[[], Awaitable[list[ScannerSelection]]]) -> list[ScannerSelection]:
@@ -364,16 +365,18 @@ class IBScannerClient:
             return payload
         return ""
 
-    def _parse_scanner_parameters(self, xml_payload: str) -> dict[str, list[str]]:
+    def _parse_scanner_parameters(self, xml_payload: str) -> dict[str, Any]:
         instruments: list[str] = []
         locations: list[str] = []
         scan_codes: list[str] = []
+        filter_definitions: list[dict[str, Any]] = []
 
         if not xml_payload.strip():
             return {
                 "instruments": instruments,
                 "locations": locations,
                 "scanCodes": scan_codes,
+                "filterDefinitions": filter_definitions,
             }
 
         try:
@@ -384,6 +387,7 @@ class IBScannerClient:
                 "instruments": instruments,
                 "locations": locations,
                 "scanCodes": scan_codes,
+                "filterDefinitions": filter_definitions,
             }
 
         def append_unique(collection: list[str], candidate: str | None) -> None:
@@ -392,6 +396,231 @@ class IBScannerClient:
             value = candidate.strip()
             if value and value not in collection:
                 collection.append(value)
+
+        def normalise_tag(name: str) -> str:
+            if not name:
+                return ""
+            if "}" in name:
+                name = name.rsplit("}", 1)[1]
+            return name
+
+        def find_text(element: ElementTree.Element, *names: str) -> str | None:
+            if not names:
+                return None
+            lower_names = {name.lower() for name in names}
+            for child in element.iter():
+                if child is element:
+                    continue
+                tag = normalise_tag(child.tag).lower()
+                if tag in lower_names:
+                    text = (child.text or "").strip()
+                    if text:
+                        return text
+            for attr_name, attr_value in element.attrib.items():
+                if attr_name.lower() in lower_names:
+                    text = str(attr_value).strip()
+                    if text:
+                        return text
+            return None
+
+        def to_number(value: str | None) -> float | int | None:
+            if value is None:
+                return None
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                return int(text, 10)
+            except ValueError:
+                try:
+                    return float(text)
+                except ValueError:
+                    return None
+
+        def to_bool(value: str | None) -> bool | None:
+            if value is None:
+                return None
+            text = value.strip().lower()
+            if not text:
+                return None
+            if text in {"true", "1", "yes", "y", "required"}:
+                return True
+            if text in {"false", "0", "no", "n"}:
+                return False
+            return None
+
+        def coerce_scalar(value: str | None) -> Any:
+            if value is None:
+                return None
+            text = value.strip()
+            if not text:
+                return None
+            boolean = to_bool(text)
+            if boolean is not None:
+                return boolean
+            number = to_number(text)
+            if number is not None:
+                return number
+            return text
+
+        def parse_options(element: ElementTree.Element) -> list[dict[str, Any]]:
+            option_tags = {
+                "value",
+                "option",
+                "choice",
+                "enum",
+                "enumvalue",
+                "item",
+                "entry",
+            }
+            options: dict[tuple[str, Any], dict[str, Any]] = {}
+
+            def extract_option_value(node: ElementTree.Element) -> Any:
+                for key, raw in node.attrib.items():
+                    if key.lower() in {"value", "code", "id", "name", "key"}:
+                        text = str(raw).strip()
+                        if text:
+                            return coerce_scalar(text)
+                text = (node.text or "").strip()
+                if text:
+                    return coerce_scalar(text)
+                return None
+
+            def extract_option_label(node: ElementTree.Element, value: Any) -> str | None:
+                for key, raw in node.attrib.items():
+                    if key.lower() in {"label", "displayname", "display_name", "name", "title"}:
+                        text = str(raw).strip()
+                        if text:
+                            return text
+                text = (node.text or "").strip()
+                if text:
+                    return text
+                if isinstance(value, str):
+                    return value
+                if value is not None:
+                    return str(value)
+                return None
+
+            for node in element.iter():
+                if node is element:
+                    continue
+                tag = normalise_tag(node.tag).lower()
+                if tag not in option_tags:
+                    continue
+                option_value = extract_option_value(node)
+                if option_value is None:
+                    continue
+                option_label = extract_option_label(node, option_value)
+                key = (type(option_value).__name__, option_value)
+                if key not in options:
+                    option_payload: dict[str, Any] = {"value": option_value}
+                    if option_label:
+                        option_payload["label"] = option_label
+                    options[key] = option_payload
+
+            if options:
+                return list(options.values())
+
+            csv_values = find_text(element, "values", "options", "enumvalues")
+            if not csv_values:
+                return []
+            parsed: list[dict[str, Any]] = []
+            for raw in csv_values.split(","):
+                text = raw.strip()
+                if not text:
+                    continue
+                value = coerce_scalar(text)
+                option_payload: dict[str, Any] = {"value": value if value is not None else text}
+                option_payload["label"] = text if text else str(value)
+                parsed.append(option_payload)
+            return parsed
+
+        def parse_filter(element: ElementTree.Element) -> dict[str, Any] | None:
+            key_source = find_text(
+                element,
+                "name",
+                "key",
+                "field",
+                "identifier",
+                "code",
+            )
+            key = key_source.strip() if key_source else ""
+            if not key:
+                return None
+
+            label = find_text(
+                element,
+                "label",
+                "displayname",
+                "display_name",
+                "title",
+            )
+            if label is None:
+                label = find_text(element, "name")
+            description = find_text(
+                element,
+                "description",
+                "help",
+                "hint",
+                "details",
+                "text",
+            )
+            data_type = find_text(
+                element,
+                "type",
+                "datatype",
+                "data_type",
+                "input_type",
+                "kind",
+                "value_type",
+            )
+            placeholder = find_text(element, "placeholder", "placeholdertext", "placeholder_text")
+            default_raw = find_text(
+                element,
+                "defaultvalue",
+                "default_value",
+                "default",
+                "initialvalue",
+                "initial",
+            )
+            min_raw = find_text(element, "min", "minvalue", "min_value", "minimum")
+            max_raw = find_text(element, "max", "maxvalue", "max_value", "maximum")
+            step_raw = find_text(element, "step", "stepvalue", "step_value", "interval")
+            required_raw = find_text(element, "required", "isrequired", "mandatory")
+
+            definition: dict[str, Any] = {"key": key}
+            if label:
+                definition["label"] = label
+            if data_type:
+                definition["type"] = data_type.strip().lower()
+            if description:
+                definition["description"] = description
+            if placeholder:
+                definition["placeholder"] = placeholder
+
+            default_value = coerce_scalar(default_raw)
+            if default_value is not None:
+                definition["defaultValue"] = default_value
+
+            min_value = to_number(min_raw)
+            if min_value is not None:
+                definition["min"] = min_value
+            max_value = to_number(max_raw)
+            if max_value is not None:
+                definition["max"] = max_value
+            step_value = to_number(step_raw)
+            if step_value is not None:
+                definition["step"] = step_value
+
+            required = to_bool(required_raw)
+            if required is not None:
+                definition["required"] = required
+
+            options = parse_options(element)
+            if options:
+                definition["options"] = options
+
+            return definition
 
         for element in root.findall(".//Instrument"):
             append_unique(
@@ -423,12 +652,19 @@ class IBScannerClient:
             for element in root.findall(".//ScanCode"):
                 append_unique(scan_codes, element.text)
 
+        for element in root.findall(".//Filter"):
+            definition = parse_filter(element)
+            if definition is not None:
+                filter_definitions.append(definition)
+
         instruments.sort()
         locations.sort()
         scan_codes.sort()
+        filter_definitions.sort(key=lambda item: item.get("key", ""))
 
         return {
             "instruments": instruments,
             "locations": locations,
             "scanCodes": scan_codes,
+            "filterDefinitions": filter_definitions,
         }
