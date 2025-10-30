@@ -46,7 +46,6 @@ def _default_scanner_spec() -> ScannerSubscriptionSpec:
             "avgVolumeAbove": 300_000,
             "priceAbove": 1,
             "priceBelow": 10,
-            "floatSharesBelow": 10_000_000,
         },
     )
 
@@ -71,12 +70,12 @@ def _default_child_parameters() -> dict[str, Any]:
 
 @dataclass(slots=True, kw_only=True)
 class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
-    """Stocks scanner that forwards high-demand/low-float candidates to DOM momentum children."""
+    """Stocks scanner that forwards high-demand candidates to DOM momentum children."""
 
     strategy_type: ClassVar[str] = "scanner_high_demand_low_supply"
     name: str = "High Demand Low Supply Scanner"
     description: str = (
-        "Filters stocks with significant gains and low float, forwarding them to DOM momentum children."
+        "Filters stocks with significant gains and healthy liquidity, forwarding them to DOM momentum children."
     )
     file_path: str = "src/strategies/scanner_strategy.py"
     summary_points: list[str] = field(default_factory=list)
@@ -99,6 +98,18 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
         BaseScannerStrategy.__post_init__(self)
 
         spec = _coerce_subscription(self.scanner_spec)
+        if "floatSharesBelow" in spec.filters:
+            sanitized_filters = {
+                key: value for key, value in spec.filters.items() if key != "floatSharesBelow"
+            }
+            spec = ScannerSubscriptionSpec(
+                instrument=spec.instrument,
+                location_code=spec.location_code,
+                scan_code=spec.scan_code,
+                number_of_rows=spec.number_of_rows,
+                filters=sanitized_filters,
+                options=dict(spec.options),
+            )
         object.__setattr__(self, "scanner_spec", spec)
 
         schedule = _coerce_schedule(self.schedule)
@@ -117,7 +128,7 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
 
         self.summary_points = [
             "订阅美股主要市场股票扫描，限定价格在 1-10 美元区间",
-            "要求当日/平均成交量放大，优先锁定流通股较少的标的",
+            "要求当日/平均成交量放大，优先锁定动能显著的标的",
             "将候选列表交给 DOM Momentum 子策略批量执行",
         ]
 
@@ -154,14 +165,6 @@ class HighDemandLowSupplyScannerStrategy(BaseScannerStrategy):
                     "default": spec.filters.get("priceBelow", 10.0),
                     "min": 0.0,
                     "max": 10_000.0,
-                },
-                "floatSharesBelow": {
-                    "type": "int",
-                    "label": "Float Shares Below",
-                    "description": "流通股数上限，以突出供应紧张的股票。",
-                    "default": spec.filters.get("floatSharesBelow", 10_000_000),
-                    "min": 0,
-                    "max": 500_000_000,
                 },
             }
         )
