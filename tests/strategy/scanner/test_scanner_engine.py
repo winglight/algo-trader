@@ -320,6 +320,28 @@ def test_parse_scanner_parameters_reads_nested_elements() -> None:
     assert metadata["scanCodes"] == ["HOT_BY_VOLUME", "TOP_PERC_GAIN"]
 
 
+def test_parse_scanner_parameters_supports_filter_attribute_keys() -> None:
+    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
+
+    fixture_path = Path(__file__).with_name("metadata_with_filter_id.xml")
+    xml_payload = fixture_path.read_text(encoding="utf-8")
+
+    metadata = client._parse_scanner_parameters(xml_payload)
+
+    definitions = metadata["filterDefinitions"]
+    keys = [entry["key"] for entry in definitions]
+    assert keys == sorted({"priceAbove", "volumeAbove"})
+
+    volume = next(entry for entry in definitions if entry["key"] == "volumeAbove")
+    assert volume["label"] == "Volume Above"
+    assert volume["type"] == "integer"
+    assert volume["min"] == 0
+
+    price = next(entry for entry in definitions if entry["key"] == "priceAbove")
+    assert price["label"] == "Price Above"
+    assert price["type"] == "double"
+
+
 @pytest.mark.asyncio
 async def test_fetch_scanner_metadata_raises_when_payload_empty(
     monkeypatch: pytest.MonkeyPatch,
