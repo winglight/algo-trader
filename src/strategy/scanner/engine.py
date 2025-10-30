@@ -325,8 +325,8 @@ class IBScannerClient:
             number_of_rows = spec.number_of_rows
             setattr(subscription, "numberOfRows", number_of_rows)
 
-        options = self._build_tag_values(spec.filters)
-        filter_options = None
+        options = self._build_tag_values(spec.options)
+        filter_options = self._build_tag_values(spec.filters)
 
         request = getattr(ib, "reqScannerDataAsync", None)
         if request is not None:

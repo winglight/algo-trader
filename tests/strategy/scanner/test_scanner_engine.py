@@ -15,7 +15,7 @@ class AsyncFakeIB:
         self._connected = False
         self.parameters_calls = 0
         self.parameter_threads: list[int] = []
-        self.requests: list[tuple[object, int, list[object]]] = []
+        self.requests: list[tuple[object, int, list[object], list[object]]] = []
         self.parameters_payload = """<?xml version='1.0' encoding='UTF-8'?>
 <Parameters>
   <InstrumentList>
@@ -56,11 +56,19 @@ class AsyncFakeIB:
         self.parameter_threads.append(threading.get_ident())
         return self.parameters_payload
 
-    async def reqScannerDataAsync(self, subscription: object, *, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
+    async def reqScannerDataAsync(
+        self,
+        subscription: object,
+        *,
+        scannerSubscriptionOptions: list[object],
+        scannerSubscriptionFilterOptions: object,
+    ) -> list[object]:  # noqa: N802 - mimic IB API
         number_of_rows = getattr(subscription, "numberOfRows", None)
         if number_of_rows is None:
             raise AssertionError("subscription missing numberOfRows attribute")
-        self.requests.append((subscription, number_of_rows, scannerSubscriptionOptions))
+        options = list(scannerSubscriptionOptions or [])
+        filter_options = list(scannerSubscriptionFilterOptions or [])
+        self.requests.append((subscription, number_of_rows, options, filter_options))
         mapping_row = {
             "symbol": "AAPL",
             "rank": 7,
@@ -79,7 +87,7 @@ class SyncFakeIB:
     def __init__(self) -> None:
         self._connected = False
         self.parameter_calls = 0
-        self.requests: list[tuple[object, int, list[object]]] = []
+        self.requests: list[tuple[object, int, list[object], list[object]]] = []
         self.parameters_payload = """<?xml version='1.0' encoding='UTF-8'?>
 <Parameters>
   <InstrumentList>
@@ -109,11 +117,19 @@ class SyncFakeIB:
         self.parameter_calls += 1
         return self.parameters_payload
 
-    def reqScannerData(self, subscription: object, *, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
+    def reqScannerData(
+        self,
+        subscription: object,
+        *,
+        scannerSubscriptionOptions: list[object],
+        scannerSubscriptionFilterOptions: object,
+    ) -> list[object]:  # noqa: N802 - mimic IB API
         number_of_rows = getattr(subscription, "numberOfRows", None)
         if number_of_rows is None:
             raise AssertionError("subscription missing numberOfRows attribute")
-        self.requests.append((subscription, number_of_rows, scannerSubscriptionOptions))
+        options = list(scannerSubscriptionOptions or [])
+        filter_options = list(scannerSubscriptionFilterOptions or [])
+        self.requests.append((subscription, number_of_rows, options, filter_options))
         mapping_row = {
             "rank": 1,
             "contract": {"conId": 303, "localSymbol": "TSLA"},
@@ -137,6 +153,7 @@ async def test_fetch_once_uses_async_ib_request(monkeypatch: pytest.MonkeyPatch)
         scan_code="TOP_PERC_GAIN",
         number_of_rows=5,
         filters={"foo": [1, 2]},
+        options={"manual": True},
     )
     payload = spec.to_ib_payload()
     assert payload["numberOfRows"] == spec.number_of_rows
@@ -149,9 +166,10 @@ async def test_fetch_once_uses_async_ib_request(monkeypatch: pytest.MonkeyPatch)
     assert selections[1].contract_id == 202
     assert fake_ib.parameters_calls == 1
     assert len(fake_ib.requests) == 1
-    _, rows_requested, tag_values = fake_ib.requests[0]
+    _, rows_requested, options, filter_options = fake_ib.requests[0]
     assert rows_requested == spec.number_of_rows
-    assert {tag.tag: tag.value for tag in tag_values} == {"foo": "1,2"}
+    assert {tag.tag: tag.value for tag in filter_options} == {"foo": "1,2"}
+    assert {tag.tag: tag.value for tag in options} == {"manual": "True"}
 
     await client.close()
 
@@ -395,8 +413,10 @@ async def test_fetch_once_uses_sync_ib_request(monkeypatch: pytest.MonkeyPatch) 
     assert [selection.contract_id for selection in selections] == [303, 404]
     assert fake_ib.parameter_calls == 1
     assert len(fake_ib.requests) == 1
-    _, rows_requested, _ = fake_ib.requests[0]
+    _, rows_requested, options, filter_options = fake_ib.requests[0]
     assert rows_requested == spec.number_of_rows
+    assert options == []
+    assert filter_options == []
 
     await client.close()
 
