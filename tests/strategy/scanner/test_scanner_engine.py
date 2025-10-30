@@ -277,6 +277,49 @@ def test_parse_scanner_parameters_handles_default_namespace() -> None:
     ]
 
 
+def test_parse_scanner_parameters_reads_nested_elements() -> None:
+    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
+
+    xml_payload = """<?xml version='1.0' encoding='UTF-8'?>
+<Parameters>
+  <InstrumentList>
+    <Instrument>
+      <Type>FUT</Type>
+    </Instrument>
+    <Instrument>
+      <Details>
+        <SecType>STK</SecType>
+      </Details>
+    </Instrument>
+  </InstrumentList>
+  <LocationList>
+    <Location>
+      <Code>STK.US.MAJOR</Code>
+    </Location>
+    <Location name="ignored">
+      <Metadata>
+        <LocationCode>STK.US.MINOR</LocationCode>
+      </Metadata>
+    </Location>
+  </LocationList>
+  <ScanCodeList>
+    <ScanType>
+      <ScanCode>TOP_PERC_GAIN</ScanCode>
+    </ScanType>
+    <ScanCode>
+      <Code>HOT_BY_VOLUME</Code>
+    </ScanCode>
+  </ScanCodeList>
+</Parameters>
+"""
+
+    metadata = client._parse_scanner_parameters(xml_payload)
+
+    assert metadata["instruments"] == ["FUT", "STK"]
+    assert metadata["locations"] == ["STK.US.MAJOR", "STK.US.MINOR"]
+    assert metadata["scanCodes"] == ["HOT_BY_VOLUME", "TOP_PERC_GAIN"]
+
+
 @pytest.mark.asyncio
 async def test_fetch_scanner_metadata_raises_when_payload_empty(
     monkeypatch: pytest.MonkeyPatch,
