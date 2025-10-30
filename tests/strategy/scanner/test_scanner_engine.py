@@ -234,6 +234,73 @@ async def test_fetch_scanner_metadata_timeout_raises_custom_exception(
     await client.close()
 
 
+def test_parse_scanner_parameters_handles_default_namespace() -> None:
+    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
+
+    xml_payload = """<?xml version='1.0' encoding='UTF-8'?>
+<ib:Parameters xmlns:ib='http://example.com/ib'>
+  <ib:InstrumentList>
+    <ib:Instrument secType='STK' />
+    <ib:Instrument id='FUT' />
+  </ib:InstrumentList>
+  <ib:LocationList>
+    <ib:Location locationCode='STK.US.MAJOR' />
+    <ib:Location>STK.US.EUROPE</ib:Location>
+  </ib:LocationList>
+  <ib:ScanCodeList>
+    <ib:ScanType id='HOT_BY_VOLUME' />
+    <ib:ScanCode>TOP_PERC_GAIN</ib:ScanCode>
+  </ib:ScanCodeList>
+  <ib:FilterList>
+    <ib:Filter>
+      <ib:Name>priceAbove</ib:Name>
+      <ib:Label>Price Above</ib:Label>
+      <ib:Type>Double</ib:Type>
+      <ib:DefaultValue>10</ib:DefaultValue>
+    </ib:Filter>
+  </ib:FilterList>
+</ib:Parameters>
+"""
+
+    metadata = client._parse_scanner_parameters(xml_payload)
+
+    assert metadata["instruments"] == ["FUT", "STK"]
+    assert metadata["locations"] == ["STK.US.EUROPE", "STK.US.MAJOR"]
+    assert metadata["scanCodes"] == ["HOT_BY_VOLUME", "TOP_PERC_GAIN"]
+    assert metadata["filterDefinitions"] == [
+        {
+            "key": "priceAbove",
+            "label": "Price Above",
+            "type": "double",
+            "defaultValue": 10,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_scanner_metadata_raises_when_payload_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_ib = AsyncFakeIB()
+    fake_ib.parameters_payload = """<?xml version='1.0' encoding='UTF-8'?>
+<Parameters>
+  <InstrumentList />
+  <LocationList />
+  <ScanCodeList />
+  <FilterList />
+</Parameters>
+"""
+    monkeypatch.setattr(engine, "IB", object())
+    engine._SCANNER_METADATA_CACHE = None
+
+    client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
+
+    with pytest.raises(engine.ScannerMetadataUnavailable):
+        await client.fetch_scanner_metadata()
+
+    await client.close()
+
+
 @pytest.mark.asyncio
 async def test_fetch_once_uses_sync_ib_request(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_ib = SyncFakeIB()
