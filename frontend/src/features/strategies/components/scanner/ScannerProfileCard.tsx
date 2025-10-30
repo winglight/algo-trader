@@ -773,7 +773,7 @@ const ScannerProfileCard = ({
                   : rawKeyLabel
                     ? `字段 ${rawKeyLabel} 暂不受支持，请重新选择。`
                     : useComboboxSelector
-                      ? '请输入至少 3 个字符检索过滤字段。'
+                      ? '请输入至少 2 个字符检索过滤字段。'
                       : '请选择过滤字段后填写值。';
                 const helpClass = definition || !rawKeyLabel ? styles.filterHelpText : styles.filterHelpError;
                 const valueControl = renderFilterValueControl(row, definition, valueId, helpId);
@@ -790,7 +790,7 @@ const ScannerProfileCard = ({
                       aria-describedby={helpId}
                       forceCombobox
                       placeholder={
-                        useComboboxSelector ? '输入至少 3 个字符检索过滤字段' : '选择过滤字段'
+                        useComboboxSelector ? '输入关键字检索过滤字段' : '选择过滤字段'
                       }
                     />
                     <div className={styles.filterValueCell}>{valueControl}</div>
