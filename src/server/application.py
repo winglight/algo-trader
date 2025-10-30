@@ -28,9 +28,11 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 if find_spec("redis_client") is not None:
     from redis_client.manager import RedisClientManager, RedisDependencyError
     from redis_client.settings import RedisSettings
+    from redis_client.pubsub import PubSubChannel
 else:  # pragma: no cover - fallback when executed as part of the src package
     from src.redis_client.manager import RedisClientManager, RedisDependencyError
     from src.redis_client.settings import RedisSettings
+    from src.redis_client.pubsub import PubSubChannel
 
 if find_spec("queue_manager") is not None:
     from queue_manager.queue import TaskQueue
@@ -1096,6 +1098,10 @@ def create_app(
     app.state.market_data_preferred_symbol = settings.market_data_preferred_symbol
     resources.market_data_catalog = catalog
 
+    backfill_publisher = None
+    if resources.redis_manager is not None:
+        backfill_publisher = PubSubChannel(resources.redis_manager)
+
     backfill_queue = None
     if settings.backfill_queue_name:
         backfill_queue = queue_map.get(settings.backfill_queue_name)
@@ -1110,12 +1116,15 @@ def create_app(
             backfill_queue,
             catalog=catalog,
             websocket_hub=hub,
+            publisher=backfill_publisher,
         )
     else:
         backfill_manager = resources.backfill_manager
         backfill_manager.set_websocket_hub(hub)
+        backfill_manager.set_publisher(backfill_publisher)
     app.state.backfill_manager = backfill_manager
     resources.backfill_manager = backfill_manager
+    app.state.backfill_publisher = backfill_publisher
 
     from .routes import account as account_routes
 
