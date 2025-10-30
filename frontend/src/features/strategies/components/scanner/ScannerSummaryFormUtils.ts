@@ -72,7 +72,7 @@ export type ScheduleFormState = {
   dayOfMonth: string;
 };
 
-export type ProfileFilterRow = { id: string; key: string; value: string };
+export type ProfileFilterRow = { id: string; key: string; definitionKey: string; value: string };
 
 export type ProfileStructuredFilterState = { key: string; value: string };
 
@@ -379,6 +379,10 @@ export const buildProfileFormState = (
             : '';
   const filters: ProfileFilterRow[] = [];
   const structuredDefinitions = normalizeFilterDefinitions(definitions, summary?.scannerFilterDefinitions);
+  const definitionMap = new Map<string, ScannerFilterDefinition>();
+  structuredDefinitions.forEach((definition) => {
+    definitionMap.set(definition.key, definition);
+  });
   const structured: ProfileStructuredFilterState[] = [];
   const filtersRecord =
     record.filters && typeof record.filters === 'object' && !Array.isArray(record.filters)
@@ -400,7 +404,12 @@ export const buildProfileFormState = (
   }
   if (filterEntries.size) {
     for (const [key, value] of filterEntries.entries()) {
-      filters.push({ id: createRowId(), key, value: stringifyValue(value) });
+      filters.push({
+        id: createRowId(),
+        key,
+        definitionKey: definitionMap.has(key) ? key : '',
+        value: stringifyValue(value)
+      });
     }
   }
   const reservedKeys = new Set([
@@ -419,7 +428,12 @@ export const buildProfileFormState = (
     if (reservedKeys.has(key)) {
       continue;
     }
-    filters.push({ id: createRowId(), key, value: stringifyValue(value) });
+    filters.push({
+      id: createRowId(),
+      key,
+      definitionKey: definitionMap.has(key) ? key : '',
+      value: stringifyValue(value)
+    });
   }
   return { instrument, location, scanCode, numberOfRows, structuredFilters: structured, filters };
 };
@@ -519,6 +533,55 @@ const ensureAllowedValue = (value: string, allowed: readonly string[] | undefine
   return allowed.includes(value) ? value : '';
 };
 
+const validateDefinitionInput = (
+  label: string,
+  trimmedValue: string,
+  definition: ScannerFilterDefinition
+): string | null => {
+  if (!trimmedValue) {
+    if (definition.required) {
+      return `${label} 字段必填`;
+    }
+    return null;
+  }
+  const normalizedType = (definition.type ?? '').toLowerCase();
+  if (['boolean', 'bool'].includes(normalizedType)) {
+    const lowered = trimmedValue.toLowerCase();
+    if (!['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'].includes(lowered)) {
+      return `${label} 需为布尔值`;
+    }
+    return null;
+  }
+  if (['number', 'float', 'double', 'decimal', 'range', 'slider', 'integer', 'int'].includes(normalizedType)) {
+    const parsed = Number(trimmedValue);
+    if (!Number.isFinite(parsed)) {
+      return `${label} 需为数值`;
+    }
+    if (['integer', 'int'].includes(normalizedType) && !Number.isInteger(parsed)) {
+      return `${label} 需为整数`;
+    }
+    if (definition.min != null && parsed < definition.min) {
+      return `${label} 不能小于 ${definition.min}`;
+    }
+    if (definition.max != null && parsed > definition.max) {
+      return `${label} 不能大于 ${definition.max}`;
+    }
+    return null;
+  }
+  if (definition.options?.length) {
+    const matched = definition.options.some((option) => {
+      const optionLabel = option.label ?? String(option.value);
+      return (
+        String(option.value) === trimmedValue || optionLabel === trimmedValue || optionLabel?.trim() === trimmedValue
+      );
+    });
+    if (!matched) {
+      return `请选择合法的 ${label}`;
+    }
+  }
+  return null;
+};
+
 export const buildProfilePayload = (
   draft: ProfileFormState,
   allowed?: ScannerProfileOptions,
@@ -543,9 +606,19 @@ export const buildProfilePayload = (
     }
   }
   for (const row of draft.filters) {
-    const key = row.key.trim();
+    const preferredKey = row.definitionKey.trim();
+    const fallbackKey = row.key.trim();
+    const key = preferredKey || fallbackKey;
     const value = row.value.trim();
     if (!key || !value) {
+      continue;
+    }
+    const definition = definitionMap.get(preferredKey || fallbackKey);
+    if (definition) {
+      const resolved = parseStructuredFilterValue(value, definition);
+      if (resolved !== undefined) {
+        filters[key] = resolved;
+      }
       continue;
     }
     filters[key] = value;
@@ -646,15 +719,9 @@ export const validateProfile = (
       return 'Number of Rows 需为正整数';
     }
   }
-  for (const row of draft.filters) {
-    const hasKey = !!row.key.trim();
-    const hasValue = !!row.value.trim();
-    if (hasKey !== hasValue) {
-      return '过滤条件需同时填写键和值';
-    }
-  }
+  const definitionList = normalizeFilterDefinitions(definitions);
   const definitionMap = new Map<string, ScannerFilterDefinition>();
-  for (const definition of normalizeFilterDefinitions(definitions)) {
+  for (const definition of definitionList) {
     definitionMap.set(definition.key, definition);
   }
   for (const entry of draft.structuredFilters) {
@@ -665,46 +732,33 @@ export const validateProfile = (
     const label = definition.label ?? definition.key;
     const rawValue = entry.value;
     const trimmed = rawValue.trim();
-    if (!trimmed) {
-      if (definition.required) {
-        return `${label} 字段必填`;
-      }
+    const violation = validateDefinitionInput(label, trimmed, definition);
+    if (violation) {
+      return violation;
+    }
+  }
+  for (const row of draft.filters) {
+    const preferredKey = row.definitionKey.trim();
+    const fallbackKey = row.key.trim();
+    const key = preferredKey || fallbackKey;
+    const value = row.value.trim();
+    if (!key && !value) {
       continue;
     }
-    const normalizedType = (definition.type ?? '').toLowerCase();
-    if (['boolean', 'bool'].includes(normalizedType)) {
-      const lowered = trimmed.toLowerCase();
-      if (!['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'].includes(lowered)) {
-        return `${label} 需为布尔值`;
-      }
-      continue;
+    if (!key) {
+      return '请选择合法的过滤字段';
     }
-    if (['number', 'float', 'double', 'decimal', 'range', 'slider', 'integer', 'int'].includes(normalizedType)) {
-      const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) {
-        return `${label} 需为数值`;
-      }
-      if (['integer', 'int'].includes(normalizedType) && !Number.isInteger(parsed)) {
-        return `${label} 需为整数`;
-      }
-      if (definition.min != null && parsed < definition.min) {
-        return `${label} 不能小于 ${definition.min}`;
-      }
-      if (definition.max != null && parsed > definition.max) {
-        return `${label} 不能大于 ${definition.max}`;
-      }
-      continue;
+    const definition = definitionMap.get(key);
+    if (!definition) {
+      return `过滤字段 ${fallbackKey || preferredKey} 不受支持`;
     }
-    if (definition.options?.length) {
-      const matched = definition.options.some((option) => {
-        const optionLabel = option.label ?? String(option.value);
-        return (
-          String(option.value) === trimmed || optionLabel === trimmed || optionLabel?.trim() === trimmed
-        );
-      });
-      if (!matched) {
-        return `请选择合法的 ${label}`;
-      }
+    const label = definition.label ?? definition.key;
+    if (!value) {
+      return `${label} 需填写值`;
+    }
+    const violation = validateDefinitionInput(label, value, definition);
+    if (violation) {
+      return violation;
     }
   }
   return null;
@@ -756,8 +810,17 @@ export const normalizeProfileDraft = (draft: ProfileFormState): ProfileFormState
     value: entry.value.trim()
   })),
   filters: draft.filters
-    .map((row) => ({ ...row, key: row.key.trim(), value: row.value.trim() }))
-    .filter((row) => row.key || row.value)
+    .map((row) => {
+      const definitionKey = row.definitionKey.trim();
+      const key = (definitionKey || row.key).trim();
+      return {
+        ...row,
+        key,
+        definitionKey,
+        value: row.value.trim()
+      };
+    })
+    .filter((row) => row.key || row.definitionKey || row.value)
 });
 
 export const normalizeChildDraft = (draft: ChildFormState): ChildFormState => ({
