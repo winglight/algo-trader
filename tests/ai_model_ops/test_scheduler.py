@@ -9,6 +9,7 @@ import pytest
 from src.ai_model_ops import dependencies
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import InMemoryEventPublisher, StructuredEventPublisher
+from src.ai_model_ops.schemas import ResourceTemplate, TemplateResources
 from src.ai_model_ops.runtime.training_runner import StageDefinition, TrainingRunner
 from src.ai_model_ops.scheduler.tasks import run_optimize_job, run_training_job
 
@@ -84,6 +85,19 @@ def test_run_training_job_uses_container_dependencies(monkeypatch: pytest.Monkey
         news_catalog, settings.news_integration.activation_channel
     )
 
+    template_repository = dependencies.ResourceTemplateRepository(
+        tmp_path / "templates.json",
+        default_template=settings.default_resource_template,
+        seed_templates=[
+            ResourceTemplate(
+                id=settings.default_resource_template,
+                name="Standard",
+                description="Default test template",
+                resources=TemplateResources(cpu=4, memory_gb=16, gpu=None),
+            )
+        ],
+    )
+
     container = dependencies._Container(
         settings=settings,
         scheduler=dependencies.InMemoryScheduler(publisher, settings),
@@ -91,6 +105,7 @@ def test_run_training_job_uses_container_dependencies(monkeypatch: pytest.Monkey
         event_publisher=publisher,
         news_catalog=news_catalog,
         news_bridge=news_bridge,
+        resource_templates=template_repository,
     )
 
     dependencies._get_container.cache_clear()
@@ -136,6 +151,19 @@ def test_run_optimize_job_executes_search_and_training(monkeypatch: pytest.Monke
         news_catalog, settings.news_integration.activation_channel
     )
 
+    template_repository = dependencies.ResourceTemplateRepository(
+        tmp_path / "templates.json",
+        default_template=settings.default_resource_template,
+        seed_templates=[
+            ResourceTemplate(
+                id=settings.default_resource_template,
+                name="Standard",
+                description="Default test template",
+                resources=TemplateResources(cpu=4, memory_gb=16, gpu=None),
+            )
+        ],
+    )
+
     container = dependencies._Container(
         settings=settings,
         scheduler=dependencies.InMemoryScheduler(publisher, settings),
@@ -143,6 +171,7 @@ def test_run_optimize_job_executes_search_and_training(monkeypatch: pytest.Monke
         event_publisher=publisher,
         news_catalog=news_catalog,
         news_bridge=news_bridge,
+        resource_templates=template_repository,
     )
 
     dependencies._get_container.cache_clear()
