@@ -811,6 +811,11 @@ async def update_scanner_schedule(
         raise _handle_response_error(exc) from exc
 
 
+@router.api_route(
+    "/{strategy_id}/scanner/child-config",
+    methods=["PATCH", "PUT"],
+    summary="Update scanner child template configuration",
+)
 @router.patch(
     "/{strategy_id}/scanner/template",
     summary="Update scanner child template configuration",
@@ -1308,6 +1313,10 @@ async def legacy_update_scanner_schedule(
     )
 
 
+@legacy_router.api_route(
+    "/{strategy_id}/scanner/child-config",
+    methods=["PATCH", "PUT"],
+)
 @legacy_router.patch("/{strategy_id}/scanner/template")
 async def legacy_update_scanner_template(
     strategy_id: str,
