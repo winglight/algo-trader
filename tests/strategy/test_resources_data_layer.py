@@ -44,6 +44,8 @@ class _StubMarketDataClient:
         timeframe: str,
         start=None,
         end=None,
+        source: str | None = None,
+        force_ib: bool | None = None,
     ) -> MarketDataRangeResponse:
         self.history_calls.append((symbol, timeframe))
         bar = MarketDataBarPayload(
