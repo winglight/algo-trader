@@ -188,15 +188,17 @@ class IBScannerClient:
                     "Timed out while fetching scanner metadata"
                 ) from exc
 
-            metadata = self._parse_scanner_parameters(xml_payload)
+            try:
+                metadata = self._parse_scanner_parameters(xml_payload)
+            except ScannerMetadataUnavailable:
+                self._logger.warning(
+                    "Scanner metadata payload returned no results; skipping cache update"
+                )
+                raise
             if any(metadata.values()):
                 global _SCANNER_METADATA_CACHE
                 _SCANNER_METADATA_CACHE = copy.deepcopy(metadata)
                 self._persist_metadata_snapshot(metadata)
-            else:
-                self._logger.warning(
-                    "Scanner metadata payload returned no results; skipping cache update"
-                )
             return copy.deepcopy(metadata)
 
     # ------------------------------------------------------------------
@@ -743,45 +745,76 @@ class IBScannerClient:
 
             return definition
 
-        for element in root.findall(".//Instrument"):
-            append_unique(
-                instruments,
-                element.attrib.get("name")
-                or element.attrib.get("type")
-                or element.attrib.get("value")
-                or element.text,
-            )
+        def find_attribute(
+            element: ElementTree.Element, *names: str
+        ) -> str | None:
+            if not names:
+                return None
+            lower_names = {name.lower() for name in names}
+            for attr_name, attr_value in element.attrib.items():
+                if attr_name.lower() in lower_names:
+                    text = str(attr_value).strip()
+                    if text:
+                        return text
+            return None
 
-        for element in root.findall(".//Location"):
-            append_unique(
-                locations,
-                element.attrib.get("code")
-                or element.attrib.get("locationCode")
-                or element.text,
-            )
-
-        for element in root.findall(".//ScanType"):
-            append_unique(
-                scan_codes,
-                element.attrib.get("scanCode")
-                or element.attrib.get("code")
-                or element.attrib.get("name")
-                or element.text,
-            )
-
-        if not scan_codes:
-            for element in root.findall(".//ScanCode"):
-                append_unique(scan_codes, element.text)
-
-        for element in root.findall(".//Filter"):
-            definition = parse_filter(element)
-            if definition is not None:
-                filter_definitions.append(definition)
+        for node in root.iter():
+            tag = normalise_tag(node.tag).lower()
+            if tag == "instrument":
+                append_unique(
+                    instruments,
+                    find_attribute(
+                        node,
+                        "name",
+                        "type",
+                        "value",
+                        "sectype",
+                        "securitytype",
+                        "id",
+                    )
+                    or (node.text or ""),
+                )
+                continue
+            if tag == "location":
+                append_unique(
+                    locations,
+                    find_attribute(
+                        node,
+                        "code",
+                        "locationcode",
+                        "id",
+                        "value",
+                        "name",
+                    )
+                    or (node.text or ""),
+                )
+                continue
+            if tag in {"scantype", "scancode"}:
+                append_unique(
+                    scan_codes,
+                    find_attribute(
+                        node,
+                        "scancode",
+                        "code",
+                        "name",
+                        "id",
+                        "value",
+                    )
+                    or (node.text or ""),
+                )
+                continue
+            if tag == "filter":
+                definition = parse_filter(node)
+                if definition is not None:
+                    filter_definitions.append(definition)
 
         instruments.sort()
         locations.sort()
         scan_codes.sort()
         filter_definitions.sort(key=lambda item: item.get("key", ""))
+
+        if not any((instruments, locations, scan_codes, filter_definitions)):
+            raise ScannerMetadataUnavailable("Scanner metadata payload was empty")
 
         return {
             "instruments": instruments,
