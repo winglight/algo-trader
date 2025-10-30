@@ -174,7 +174,7 @@ def test_load_shared_env_values_prefers_registry_over_env_file(
 def test_load_shared_env_values_falls_back_when_registry_unavailable(
     tmp_env_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When registry resolution fails the helper should use local defaults."""
+    """When registry resolution fails the helper should use local defaults and, with ``prefer_env=False``, prefer the project's `.env` value."""
 
     env_file = tmp_env_root / ".env"
     env_file.write_text("LOG_DIR=env_logs\n", encoding="utf-8")
