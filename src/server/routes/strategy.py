@@ -764,8 +764,9 @@ async def update_scanner_profile(
         raise _handle_response_error(exc) from exc
 
 
-@router.patch(
+@router.api_route(
     "/{strategy_id}/scanner/schedule",
+    methods=["PATCH", "PUT"],
     summary="Update scanner execution schedule",
 )
 async def update_scanner_schedule(
@@ -1262,7 +1263,7 @@ async def legacy_update_scanner_profile(
     )
 
 
-@legacy_router.patch("/{strategy_id}/scanner/schedule")
+@legacy_router.api_route("/{strategy_id}/scanner/schedule", methods=["PATCH", "PUT"])
 async def legacy_update_scanner_schedule(
     strategy_id: str,
     request: Request,
