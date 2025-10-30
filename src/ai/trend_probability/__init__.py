@@ -1,14 +1,7 @@
 """Trend probability modeling package."""
 
-from .data.dataset_manager import DatasetManager, DatasetSplit
-from .data.feature_extractor import FeatureExtractor
-from .data.kalman import KalmanFilterEngine
-from .models.bnn import BNNModel
-from .models.config import BNNConfig, RLConfig, TrainingLoopConfig
-from .models.rl import RLAgent
-from .registry import TrendModelRegistry
-from .training.evaluator import Evaluator, EvaluationReport
-from .training.trainer import Trainer
+from importlib import import_module
+from typing import Any
 
 __all__ = [
     "DatasetManager",
@@ -25,3 +18,28 @@ __all__ = [
     "EvaluationReport",
     "Trainer",
 ]
+
+_MODULE_MAP = {
+    "DatasetManager": "src.ai.trend_probability.data.dataset_manager",
+    "DatasetSplit": "src.ai.trend_probability.data.dataset_manager",
+    "FeatureExtractor": "src.ai.trend_probability.data.feature_extractor",
+    "KalmanFilterEngine": "src.ai.trend_probability.data.kalman",
+    "BNNModel": "src.ai.trend_probability.models.bnn",
+    "BNNConfig": "src.ai.trend_probability.models.config",
+    "RLConfig": "src.ai.trend_probability.models.config",
+    "TrainingLoopConfig": "src.ai.trend_probability.models.config",
+    "RLAgent": "src.ai.trend_probability.models.rl",
+    "TrendModelRegistry": "src.ai.trend_probability.registry",
+    "Evaluator": "src.ai.trend_probability.training.evaluator",
+    "EvaluationReport": "src.ai.trend_probability.training.evaluator",
+    "Trainer": "src.ai.trend_probability.training.trainer",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _MODULE_MAP:
+        raise AttributeError(name)
+    module = import_module(_MODULE_MAP[name])
+    value = getattr(module, name)
+    globals()[name] = value
+    return value
