@@ -1235,7 +1235,9 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
     reloaded_stale = await repository.get_by_id(stale_order.id)
     assert reloaded_stale is not None
     assert reloaded_stale.ib_order_id is None
-    assert reloaded_stale.commission == pytest.approx(4.2)
+    # Reassignment now migrates only fill state, keeping PnL metrics (commission, pnl)
+    # exclusively on the reassigned live record.
+    assert reloaded_stale.commission is None
 
     trade_update = TradeUpdate(
         ib_order_id=7890,
