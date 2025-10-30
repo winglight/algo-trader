@@ -14,7 +14,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-from datetime import datetime, timezone
+import re
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import sys
@@ -31,6 +33,11 @@ from src.server.market_data import (
     MarketDataServiceClient,
 )
 from src.market_data.storage import HistoricalDataProvider
+
+
+MAX_BARS_PER_REQUEST = 100_000
+ONE_MONTH = timedelta(days=30)
+_TIMEFRAME_PATTERN = re.compile(r"^bar_(\d+)([smhdw])$")
 
 
 class ConsoleHub:
@@ -57,7 +64,76 @@ def parse_timestamp(raw: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-async def run_backfill(args: argparse.Namespace, start: datetime, end: datetime) -> None:
+def _parse_timeframe_interval(timeframe: str) -> timedelta:
+    """Return the interval represented by a ``bar_*`` timeframe."""
+
+    match = _TIMEFRAME_PATTERN.fullmatch(timeframe.strip().lower())
+    if not match:
+        raise ValueError(f"Unsupported timeframe: {timeframe!r}")
+
+    quantity = int(match.group(1))
+    unit = match.group(2)
+    if quantity <= 0:
+        raise ValueError("Timeframe interval must be greater than zero")
+
+    if unit == "s":
+        interval = timedelta(seconds=quantity)
+    elif unit == "m":
+        interval = timedelta(minutes=quantity)
+    elif unit == "h":
+        interval = timedelta(hours=quantity)
+    elif unit == "d":
+        interval = timedelta(days=quantity)
+    elif unit == "w":
+        interval = timedelta(weeks=quantity)
+    else:  # pragma: no cover - guarded by regex
+        raise ValueError(f"Unsupported timeframe unit: {unit!r}")
+
+    if interval <= timedelta(0):
+        raise ValueError("Timeframe interval must be greater than zero")
+    return interval
+
+
+def _iter_chunk_ranges(
+    start: datetime,
+    end: datetime,
+    interval: timedelta,
+    *,
+    max_bars: int = MAX_BARS_PER_REQUEST,
+    max_span: timedelta = ONE_MONTH,
+) -> Iterator[tuple[datetime, datetime]]:
+    """Yield inclusive chunk ranges covering ``[start, end]`` without overlap."""
+
+    if end < start:
+        raise ValueError("end must be greater than or equal to start")
+    if interval <= timedelta(0):
+        raise ValueError("interval must be greater than zero")
+    if max_bars < 1:
+        raise ValueError("max_bars must be at least 1")
+    if max_span <= timedelta(0):
+        raise ValueError("max_span must be greater than zero")
+
+    current_start = start
+    while current_start <= end:
+        limit_by_bars = current_start + interval * (max_bars - 1)
+        limit_by_time = current_start + max_span
+        chunk_end = min(end, limit_by_bars, limit_by_time)
+        if chunk_end < current_start:
+            chunk_end = current_start
+
+        yield current_start, chunk_end
+
+        if chunk_end >= end:
+            break
+        current_start = chunk_end + interval
+
+
+async def run_backfill(
+    args: argparse.Namespace,
+    start: datetime,
+    end: datetime,
+    interval: timedelta,
+) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     catalog = MarketDataCatalog(base_path=args.output_dir)
@@ -66,32 +142,45 @@ async def run_backfill(args: argparse.Namespace, start: datetime, end: datetime)
     manager = BackfillManager(catalog=catalog, websocket_hub=hub)
     client = MarketDataServiceClient(args.service_url, timeout=args.timeout)
 
-    job = await manager.enqueue_backfill(
-        args.symbol,
-        args.timeframe,
-        start=start,
-        end=end,
-    )
-    print(f"Enqueued job {job.id}")
+    chunk_ranges = list(_iter_chunk_ranges(start, end, interval))
+    total_chunks = len(chunk_ranges)
 
     try:
-        job = await manager.run_backfill_job_with_service(
-            job.id,
-            client=client,
-            storage=provider,
-        )
+        for index, (chunk_start, chunk_end) in enumerate(chunk_ranges, start=1):
+            print(
+                "Processing chunk"
+                f" {index}/{total_chunks}: {chunk_start.isoformat()} -> {chunk_end.isoformat()}"
+            )
+
+            job = await manager.enqueue_backfill(
+                args.symbol,
+                args.timeframe,
+                start=chunk_start,
+                end=chunk_end,
+            )
+            print(f"Enqueued job {job.id} for chunk {index}/{total_chunks}")
+
+            job = await manager.run_backfill_job_with_service(
+                job.id,
+                client=client,
+                storage=provider,
+            )
+
+            print(f"Job {job.id} finished with status: {job.status}")
+            if job.metadata:
+                print("Result metadata:")
+                for key, value in job.metadata.items():
+                    print(f"  {key}: {value}")
+            if job.logs:
+                print("Job logs:")
+                for entry in job.logs:
+                    print(f"  - {entry}")
+
+            if index < total_chunks:
+                print(f"Waiting {args.chunk_delay:.2f} seconds before the next chunk...")
+                await asyncio.sleep(args.chunk_delay)
     finally:
         await client.aclose()
-
-    print(f"Job {job.id} finished with status: {job.status}")
-    if job.metadata:
-        print("Result metadata:")
-        for key, value in job.metadata.items():
-            print(f"  {key}: {value}")
-    if job.logs:
-        print("Job logs:")
-        for entry in job.logs:
-            print(f"  - {entry}")
 
 
 def main() -> None:
@@ -112,14 +201,27 @@ def main() -> None:
         default=20.0,
         help="HTTP timeout in seconds when calling the market data service.",
     )
+    parser.add_argument(
+        "--chunk-delay",
+        type=float,
+        default=3.0,
+        help="Seconds to wait between sequential chunk requests.",
+    )
     args = parser.parse_args()
 
     start = parse_timestamp(args.start)
     end = parse_timestamp(args.end)
     if end <= start:
         parser.error("--end must be greater than --start")
+    if args.chunk_delay < 0:
+        parser.error("--chunk-delay must be non-negative")
 
-    asyncio.run(run_backfill(args, start, end))
+    try:
+        interval = _parse_timeframe_interval(args.timeframe)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    asyncio.run(run_backfill(args, start, end, interval))
 
 
 if __name__ == "__main__":
