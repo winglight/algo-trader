@@ -56,8 +56,11 @@ class AsyncFakeIB:
         self.parameter_threads.append(threading.get_ident())
         return self.parameters_payload
 
-    async def reqScannerDataAsync(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
-        self.requests.append((subscription, numberOfRows, scannerSubscriptionOptions))
+    async def reqScannerDataAsync(self, subscription: object, *, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
+        number_of_rows = getattr(subscription, "numberOfRows", None)
+        if number_of_rows is None:
+            raise AssertionError("subscription missing numberOfRows attribute")
+        self.requests.append((subscription, number_of_rows, scannerSubscriptionOptions))
         mapping_row = {
             "symbol": "AAPL",
             "rank": 7,
@@ -106,8 +109,11 @@ class SyncFakeIB:
         self.parameter_calls += 1
         return self.parameters_payload
 
-    def reqScannerData(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
-        self.requests.append((subscription, numberOfRows, scannerSubscriptionOptions))
+    def reqScannerData(self, subscription: object, *, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
+        number_of_rows = getattr(subscription, "numberOfRows", None)
+        if number_of_rows is None:
+            raise AssertionError("subscription missing numberOfRows attribute")
+        self.requests.append((subscription, number_of_rows, scannerSubscriptionOptions))
         mapping_row = {
             "rank": 1,
             "contract": {"conId": 303, "localSymbol": "TSLA"},
@@ -132,6 +138,8 @@ async def test_fetch_once_uses_async_ib_request(monkeypatch: pytest.MonkeyPatch)
         number_of_rows=5,
         filters={"foo": [1, 2]},
     )
+    payload = spec.to_ib_payload()
+    assert payload["numberOfRows"] == spec.number_of_rows
     client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
 
     selections = await client.fetch_once(spec)
@@ -377,6 +385,8 @@ async def test_fetch_once_uses_sync_ib_request(monkeypatch: pytest.MonkeyPatch) 
         scan_code="HOT_BY_VOLUME",
         number_of_rows=3,
     )
+    payload = spec.to_ib_payload()
+    assert payload["numberOfRows"] == spec.number_of_rows
     client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
 
     selections = await client.fetch_once(spec)
