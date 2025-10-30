@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import type { ScannerFilterDefinition } from '@features/dashboard/types';
 import type { ScannerProfileUpdatePayload } from '@services/strategyApi';
@@ -13,7 +13,8 @@ import {
   normalizeProfileDraft,
   validateProfile,
   type ScannerProfileOptions,
-  formatNumber
+  formatNumber,
+  stringifyValue
 } from './ScannerSummaryFormUtils';
 import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './ScannerSummarySection.module.css';
@@ -31,7 +32,7 @@ interface ScannerProfileCardProps {
   onSave: (payload: ScannerProfileUpdatePayload) => Promise<void>;
 }
 
-type ProfileDisplayRow = { key: string; value: string };
+type ProfileDisplayRow = { key: string; label: string; value: string };
 type StructuredDisplayRow = { key: string; label: string; value: string };
 
 const parseBooleanLabel = (value: string): string | null => {
@@ -100,14 +101,23 @@ const buildProfileDisplayFromState = (
 ) => {
   const numberOfRowsValue = state.numberOfRows.trim();
   const rowsDisplay = numberOfRowsValue ? formatNumber(Number(numberOfRowsValue)) : '—';
+  const definitionMap = new Map<string, ScannerFilterDefinition>();
+  for (const definition of definitions) {
+    definitionMap.set(definition.key, definition);
+  }
   const filters: ProfileDisplayRow[] = [];
   for (const row of state.filters) {
-    const key = row.key.trim();
+    const preferredKey = row.definitionKey.trim();
+    const fallbackKey = row.key.trim();
+    const key = preferredKey || fallbackKey;
     const value = row.value.trim();
     if (!key || !value) {
       continue;
     }
-    filters.push({ key, value });
+    const definition = definitionMap.get(key);
+    const label = definition?.label ?? key;
+    const displayValue = definition ? formatStructuredDisplayValue(value, definition) : value;
+    filters.push({ key, label, value: displayValue });
   }
   const structured: StructuredDisplayRow[] = resolveStructuredState(state, definitions).map(
     ({ definition, state: entry }) => ({
@@ -174,6 +184,13 @@ const ScannerProfileCard = ({
     () => definitions.map((definition) => ({ ...definition, key: definition.key.trim() })),
     [definitions]
   );
+  const definitionRegistry = useMemo(() => {
+    const entries = new Map<string, ScannerFilterDefinition>();
+    resolvedDefinitions.forEach((definition) => {
+      entries.set(definition.key, definition);
+    });
+    return entries;
+  }, [resolvedDefinitions]);
   const fieldHelpRegistry = useMemo(
     () => createScannerFieldHelpRegistry(resolvedDefinitions),
     [resolvedDefinitions]
@@ -205,6 +222,7 @@ const ScannerProfileCard = ({
   const scanCodeId = useId();
   const numberOfRowsId = useId();
   const filterEditorLabelId = useId();
+  const filterFieldBaseId = useId();
   const structuredBaseId = useId();
   const structuredFieldIds = useMemo(() => {
     const entries = new Map<string, string>();
@@ -258,10 +276,24 @@ const ScannerProfileCard = ({
     }));
   };
 
+  const handleFilterDefinitionChange = (rowId: string, nextKey: string) => {
+    const trimmed = nextKey.trim();
+    const definition = definitionRegistry.get(trimmed) ?? null;
+    updateFilterRow(rowId, (current) => ({
+      ...current,
+      key: trimmed,
+      definitionKey: trimmed,
+      value:
+        trimmed && definition && definition.defaultValue !== undefined && definition.defaultValue !== null
+          ? stringifyValue(definition.defaultValue)
+          : ''
+    }));
+  };
+
   const handleAddFilter = () => {
     setDraft((previous) => ({
       ...previous,
-      filters: [...previous.filters, { id: createRowId(), key: '', value: '' }]
+      filters: [...previous.filters, { id: createRowId(), key: '', definitionKey: '', value: '' }]
     }));
   };
 
@@ -279,6 +311,139 @@ const ScannerProfileCard = ({
           )
         : [...previous.structuredFilters, { key, value: nextValue }]
     }));
+  };
+
+  const renderFilterValueControl = (
+    row: ProfileFilterRow,
+    definition: ScannerFilterDefinition | null,
+    fieldId: string,
+    helpId: string
+  ): ReactNode => {
+    if (!definition) {
+      return (
+        <input
+          id={fieldId}
+          className={styles.fieldInput}
+          value={row.value}
+          onChange={(event) =>
+            updateFilterRow(row.id, (current) => ({ ...current, value: event.target.value }))
+          }
+          disabled={profileSaving}
+          placeholder="请选择过滤字段后填写值"
+          aria-label="过滤值"
+          aria-describedby={helpId}
+        />
+      );
+    }
+    const label = definition.label ?? definition.key;
+    const normalizedType = (definition.type ?? '').toLowerCase();
+    if (['boolean', 'bool'].includes(normalizedType)) {
+      const checked = parseBooleanLabel(row.value) === '是';
+      return (
+        <div className={styles.structuredToggle}>
+          <input
+            id={fieldId}
+            type="checkbox"
+            checked={checked}
+            onChange={(event) =>
+              updateFilterRow(row.id, (current) => ({
+                ...current,
+                value: event.target.checked ? 'true' : 'false'
+              }))
+            }
+            disabled={profileSaving}
+            aria-label={`${label} 开关`}
+            aria-describedby={helpId}
+          />
+          <span>{checked ? '开启' : '关闭'}</span>
+        </div>
+      );
+    }
+    if (['range', 'slider'].includes(normalizedType)) {
+      const numericValue = Number(row.value.trim());
+      const resolvedValue = Number.isFinite(numericValue)
+        ? numericValue
+        : definition.min ?? definition.max ?? 0;
+      const displayValue = Number.isFinite(numericValue) ? formatNumber(numericValue) : '—';
+      const step = definition.step ?? 1;
+      return (
+        <div className={styles.rangeField}>
+          <input
+            id={fieldId}
+            type="range"
+            className={styles.rangeInput}
+            min={definition.min ?? undefined}
+            max={definition.max ?? undefined}
+            step={step}
+            value={resolvedValue}
+            onChange={(event) =>
+              updateFilterRow(row.id, (current) => ({ ...current, value: event.target.value }))
+            }
+            disabled={profileSaving}
+            aria-label={`${label} 滑块`}
+            aria-describedby={helpId}
+          />
+          <span className={styles.rangeValue}>{displayValue}</span>
+        </div>
+      );
+    }
+    if (['number', 'float', 'double', 'decimal', 'integer', 'int'].includes(normalizedType)) {
+      const step = definition.step ?? (['integer', 'int'].includes(normalizedType) ? 1 : undefined);
+      return (
+        <input
+          id={fieldId}
+          className={styles.fieldInput}
+          type="number"
+          value={row.value}
+          min={definition.min ?? undefined}
+          max={definition.max ?? undefined}
+          step={step}
+          onChange={(event) =>
+            updateFilterRow(row.id, (current) => ({ ...current, value: event.target.value }))
+          }
+          disabled={profileSaving}
+          placeholder={definition.placeholder ?? `输入 ${label}`}
+          aria-label={`${label} 数值`}
+          aria-describedby={helpId}
+        />
+      );
+    }
+    if (definition.options?.length) {
+      return (
+        <select
+          id={fieldId}
+          className={styles.fieldInput}
+          value={row.value}
+          onChange={(event) =>
+            updateFilterRow(row.id, (current) => ({ ...current, value: event.target.value }))
+          }
+          disabled={profileSaving}
+          aria-label={`${label} 选项`}
+          aria-describedby={helpId}
+        >
+          <option value="">请选择 {label}</option>
+          {definition.options.map((option) => (
+            <option key={`${definition.key}-${String(option.value)}`} value={String(option.value)}>
+              {option.label ?? String(option.value)}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    return (
+      <input
+        id={fieldId}
+        className={styles.fieldInput}
+        value={row.value}
+        onChange={(event) =>
+          updateFilterRow(row.id, (current) => ({ ...current, value: event.target.value }))
+        }
+        disabled={profileSaving}
+        placeholder={definition.placeholder ?? `输入 ${label}`}
+        aria-label={`${label} 值`}
+        aria-describedby={helpId}
+      />
+    );
   };
 
   const renderStructuredInput = (
@@ -589,36 +754,58 @@ const ScannerProfileCard = ({
               role="group"
               aria-labelledby={filterEditorLabelId}
             >
-              {draft.filters.map((row) => (
-                <div key={row.id} className={styles.filterEditorRow}>
-                  <input
-                    className={styles.fieldInput}
-                    value={row.key}
-                    onChange={(event) =>
-                      updateFilterRow(row.id, (current) => ({ ...current, key: event.target.value }))
-                    }
-                    disabled={profileSaving}
-                    placeholder="键"
-                  />
-                  <input
-                    className={styles.fieldInput}
-                    value={row.value}
-                    onChange={(event) =>
-                      updateFilterRow(row.id, (current) => ({ ...current, value: event.target.value }))
-                    }
-                    disabled={profileSaving}
-                    placeholder="值"
-                  />
-                  <button
-                    type="button"
-                    className={styles.removeRowButton}
-                    onClick={() => handleRemoveFilter(row.id)}
-                    disabled={profileSaving}
-                  >
-                    删除
-                  </button>
-                </div>
-              ))}
+              {draft.filters.map((row) => {
+                const preferredKey = row.definitionKey.trim();
+                const fallbackKey = row.key.trim();
+                const selectedKey = preferredKey || fallbackKey;
+                const definition = definitionRegistry.get(selectedKey) ?? null;
+                const selectId = `${filterFieldBaseId}-${row.id}-field`;
+                const valueId = `${filterFieldBaseId}-${row.id}-value`;
+                const helpId = `${filterFieldBaseId}-${row.id}-help`;
+                const rawKeyLabel = fallbackKey || selectedKey;
+                const helpText = definition
+                  ? getScannerHelpText(`profile.filters.${definition.key}`, {
+                      registry: fieldHelpRegistry,
+                      fallback: definition.description ?? ''
+                    })
+                  : rawKeyLabel
+                    ? `字段 ${rawKeyLabel} 暂不受支持，请重新选择。`
+                    : '请选择过滤字段后填写值。';
+                const helpClass = definition || !rawKeyLabel ? styles.filterHelpText : styles.filterHelpError;
+                const valueControl = renderFilterValueControl(row, definition, valueId, helpId);
+                return (
+                  <div key={row.id} className={styles.filterEditorRow}>
+                    <select
+                      id={selectId}
+                      className={styles.fieldInput}
+                      value={selectedKey}
+                      onChange={(event) => handleFilterDefinitionChange(row.id, event.target.value)}
+                      disabled={profileSaving}
+                      aria-label="过滤字段"
+                      aria-describedby={helpId}
+                    >
+                      <option value="">选择过滤字段</option>
+                      {resolvedDefinitions.map((definitionOption) => (
+                        <option key={`filter-${definitionOption.key}`} value={definitionOption.key}>
+                          {definitionOption.label ?? definitionOption.key}
+                        </option>
+                      ))}
+                    </select>
+                    <div className={styles.filterValueCell}>{valueControl}</div>
+                    <button
+                      type="button"
+                      className={styles.removeRowButton}
+                      onClick={() => handleRemoveFilter(row.id)}
+                      disabled={profileSaving}
+                    >
+                      删除
+                    </button>
+                    <div id={helpId} className={helpClass}>
+                      {helpText}
+                    </div>
+                  </div>
+                );
+              })}
               <button
                 type="button"
                 className={styles.addRowButton}
@@ -660,7 +847,9 @@ const ScannerProfileCard = ({
             <div className={styles.filterGrid}>
               {displayState.filters.map((entry) => (
                 <div key={entry.key} className={styles.filterItem}>
-                  <span className={styles.filterKey}>{entry.key}</span>
+                  <span className={styles.filterKey}>
+                    {entry.label === entry.key ? entry.label : `${entry.label}（${entry.key}）`}
+                  </span>
                   <span className={styles.filterValue}>{entry.value}</span>
                 </div>
               ))}
