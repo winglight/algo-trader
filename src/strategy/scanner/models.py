@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 import math
 from typing import Any, Iterable, Mapping, Sequence
+import logging
 from zoneinfo import ZoneInfo
 
 __all__ = [
@@ -13,6 +14,8 @@ __all__ = [
     "ScannerSelection",
     "ScannerSubscriptionSpec",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 def _coerce_time(value: time | str) -> time:
@@ -339,19 +342,41 @@ class ScannerSelection:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any] | Any, *, fallback_rank: int = 0) -> "ScannerSelection":
+        # Robustly extract symbol from various possible IB payload shapes.
+        # IB scanner rows may provide: row.symbol, row.contract.symbol/localSymbol,
+        # or nested contract details (contractDetails/contractDescription).
         if isinstance(row, Mapping):
             contract = row.get("contract")
             if isinstance(contract, Mapping):
                 contract_map: Mapping[str, Any] | None = contract
             else:
                 contract_map = getattr(contract, "__dict__", None)
-            symbol = row.get("symbol")
+
+            # Try direct symbol fields
+            symbol = row.get("symbol") or row.get("localSymbol")
+
+            # Fallback to contract object
             if not symbol and contract_map is not None:
                 symbol = contract_map.get("symbol") or contract_map.get("localSymbol")
+
+            # Check common nested shapes from IB
+            if not symbol:
+                details_obj = row.get("contract_details") or row.get("contractDetails")
+                if details_obj is not None:
+                    if isinstance(details_obj, Mapping):
+                        nested_contract = details_obj.get("contract")
+                    else:
+                        nested_contract = getattr(details_obj, "contract", None)
+                    nested_map = (
+                        nested_contract if isinstance(nested_contract, Mapping) else getattr(nested_contract, "__dict__", None)
+                    )
+                    if nested_map is not None:
+                        symbol = nested_map.get("symbol") or nested_map.get("localSymbol")
+
             symbol = str(symbol or "")
             rank = int(row.get("rank", fallback_rank))
             score = row.get("score")
-            contract_id = row.get("contract_id")
+            contract_id = row.get("contract_id") or row.get("contractId")
             if contract_id is None and contract_map is not None:
                 contract_id = contract_map.get("conId")
             details = dict(row)
@@ -359,9 +384,18 @@ class ScannerSelection:
                 details["contract"] = contract
         else:
             contract = getattr(row, "contract", None)
-            symbol = getattr(row, "symbol", None)
+            symbol = getattr(row, "symbol", None) or getattr(row, "localSymbol", None)
             if contract is not None and not symbol:
                 symbol = getattr(contract, "symbol", None) or getattr(contract, "localSymbol", "")
+
+            # Check nested contract details on object rows
+            if not symbol:
+                details_obj = getattr(row, "contract_details", None) or getattr(row, "contractDetails", None)
+                if details_obj is not None:
+                    nested_contract = getattr(details_obj, "contract", None)
+                    if nested_contract is not None:
+                        symbol = getattr(nested_contract, "symbol", None) or getattr(nested_contract, "localSymbol", "")
+
             symbol = str(symbol or "")
             rank = int(getattr(row, "rank", fallback_rank))
             score = getattr(row, "score", None)
@@ -372,6 +406,30 @@ class ScannerSelection:
             if contract is not None:
                 details = dict(details)
                 details["contract"] = getattr(contract, "__dict__", contract)
+
         if not symbol:
+            # Emit diagnostic log to help trace unexpected payload shapes
+            try:
+                if isinstance(row, Mapping):
+                    row_keys = list(row.keys())
+                    has_contract = "contract" in row
+                    has_details = ("contract_details" in row) or ("contractDetails" in row)
+                    logger.warning(
+                        "ScannerSelection symbol missing; fallback to UNKNOWN_%s (keys=%s, contract=%s, details=%s)",
+                        fallback_rank,
+                        row_keys,
+                        has_contract,
+                        has_details,
+                    )
+                else:
+                    attrs = list(getattr(row, "__dict__", {}).keys())
+                    logger.warning(
+                        "ScannerSelection symbol missing; fallback to UNKNOWN_%s (attrs=%s)",
+                        fallback_rank,
+                        attrs,
+                    )
+            except Exception:
+                # Logging must never break flow
+                pass
             symbol = f"UNKNOWN_{fallback_rank}"
         return cls(symbol=symbol, rank=rank, score=score, contract_id=contract_id, details=details)
