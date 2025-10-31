@@ -29,6 +29,8 @@ class AdaptiveThresholdState:
     window_seconds: float = 30.0
     scale_bounds: Tuple[float, float] = (0.75, 1.5)
     smoothing: float = 0.2
+    regime_volatility_breakpoints: Tuple[float, float] = (0.9, 1.2)
+    regime_trend_breakpoints: Tuple[float, float] = (0.1, 0.25)
     _differences: Deque[tuple[float, float]] = field(default_factory=deque, init=False, repr=False)
     _last_mid_price: float | None = field(default=None, init=False, repr=False)
     _volatility: float = field(default=0.0, init=False, repr=False)
@@ -42,6 +44,11 @@ class AdaptiveThresholdState:
         self.window_seconds = max(1.0, float(self.window_seconds))
         self.scale_bounds = _normalise_bounds(tuple(self.scale_bounds))
         self.smoothing = min(1.0, max(0.0, float(self.smoothing))) or 0.2
+        self.regime_volatility_breakpoints = _normalise_bounds(
+            tuple(self.regime_volatility_breakpoints)
+        )
+        low, high = tuple(self.regime_trend_breakpoints)
+        self.regime_trend_breakpoints = _normalise_bounds((abs(low), abs(high)))
 
     # ------------------------------------------------------------------
     @property
@@ -63,6 +70,8 @@ class AdaptiveThresholdState:
         *,
         window_seconds: float | None = None,
         scale_bounds: Tuple[float, float] | None = None,
+        regime_volatility_breakpoints: Tuple[float, float] | None = None,
+        regime_trend_breakpoints: Tuple[float, float] | None = None,
     ) -> None:
         """Update configuration parameters and trim the observation window."""
 
@@ -70,6 +79,13 @@ class AdaptiveThresholdState:
             self.window_seconds = max(1.0, float(window_seconds))
         if scale_bounds is not None:
             self.scale_bounds = _normalise_bounds(tuple(scale_bounds))
+        if regime_volatility_breakpoints is not None:
+            self.regime_volatility_breakpoints = _normalise_bounds(
+                tuple(regime_volatility_breakpoints)
+            )
+        if regime_trend_breakpoints is not None:
+            low, high = tuple(regime_trend_breakpoints)
+            self.regime_trend_breakpoints = _normalise_bounds((abs(low), abs(high)))
         self._trim()
 
     # ------------------------------------------------------------------
@@ -162,6 +178,51 @@ class AdaptiveThresholdState:
         fraction = position - floor(position)
         upper_value = cut_points[upper_index]
         return lower_value + fraction * (upper_value - lower_value)
+
+    # ------------------------------------------------------------------
+    def classify_regime(self, volatility: float | None, trend_score: float | None) -> str:
+        """Classify the current market regime.
+
+        The regime is determined using the realised volatility and the absolute
+        trend score. Volatility and trend thresholds are provided via the
+        ``regime_volatility_breakpoints`` and ``regime_trend_breakpoints``
+        parameters respectively. The method returns one of
+        ``{"calm", "normal", "volatile"}``.
+        """
+
+        calm_vol, volatile_vol = self.regime_volatility_breakpoints
+        calm_trend, volatile_trend = self.regime_trend_breakpoints
+        vol_value = self._volatility_scale
+        if volatility is not None:
+            try:
+                vol_candidate = float(volatility)
+            except (TypeError, ValueError):
+                vol_candidate = self._volatility_scale
+            else:
+                if isfinite(vol_candidate):
+                    vol_value = abs(vol_candidate)
+        abs_trend = 0.0
+        if trend_score is not None:
+            try:
+                trend_candidate = float(trend_score)
+            except (TypeError, ValueError):
+                pass
+            else:
+                if isfinite(trend_candidate):
+                    abs_trend = abs(trend_candidate)
+
+        regime = "normal"
+        if vol_value <= calm_vol:
+            regime = "calm"
+        elif vol_value >= volatile_vol:
+            regime = "volatile"
+
+        if abs_trend >= volatile_trend:
+            regime = "volatile"
+        elif abs_trend <= calm_trend and regime != "volatile":
+            regime = "calm"
+
+        return regime
 
     # ------------------------------------------------------------------
     def _trim(self) -> None:
