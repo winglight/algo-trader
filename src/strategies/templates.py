@@ -7,6 +7,7 @@ import inspect
 import logging
 import math
 from collections import deque
+import functools
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import mean
@@ -17,7 +18,7 @@ from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
 from src.market_data.dom_metrics import DOMAnalyticsProcessor
-from src.strategies.adaptive_threshold import AdaptiveThresholdState
+from src.strategies.adaptive_threshold import AdaptiveThresholdState, ThresholdModelClient
 
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
@@ -242,6 +243,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     quantity_scale_bounds: tuple[float, float] = (0.5, 2.0)
     cooldown_scale_exponent: float = 1.0
     cooldown_scale_bounds: tuple[float, float] = (0.5, 2.0)
+    threshold_model_enabled: bool = False
+    threshold_model_refresh_seconds: float = 1.0
+    threshold_model_timeout_seconds: float = 0.25
 
     strategy_type = "dom_structure"
 
@@ -443,6 +447,24 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "label": "Momentum Threshold (ticks)",
             "description": "Required mid-price change (in ticks) since the previous snapshot.",
         },
+        "threshold_model_enabled": {
+            "type": "bool",
+            "default": False,
+            "label": "Enable Threshold Model",
+            "description": (
+                "Toggle the external threshold model client for hybrid adaptive tuning."
+            ),
+        },
+        "threshold_model_refresh_seconds": {
+            "type": "float",
+            "default": 1.0,
+            "min": 0.0,
+            "max": 60.0,
+            "label": "Threshold Model Refresh (s)",
+            "description": (
+                "Minimum number of seconds between external threshold model refreshes."
+            ),
+        },
         "target_ofi_quantile": {
             "type": "float",
             "allow_null": True,
@@ -577,6 +599,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "regime_trend_breakpoints": (0.1, 0.25),
         "adaptive_threshold_smoothing": 0.5,
         "adaptive_threshold_hysteresis_ticks": 0.25,
+        "threshold_model_enabled": False,
+        "threshold_model_refresh_seconds": 1.0,
         "regime_condition_overrides": _DEFAULT_REGIME_CONDITION_OVERRIDES,
     }
     default_parameters = {
@@ -627,6 +651,13 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     )
     _adaptive_threshold: AdaptiveThresholdState = field(
         default_factory=AdaptiveThresholdState, init=False, repr=False
+    )
+    _threshold_model_client: ThresholdModelClient | None = field(
+        default=None, init=False, repr=False
+    )
+    _threshold_model_last_refresh: float = field(default=0.0, init=False, repr=False)
+    _latest_model_thresholds: Dict[str, float] = field(
+        default_factory=dict, init=False, repr=False
     )
     _last_volatility_scale: float = field(default=1.0, init=False, repr=False)
     _current_regime: str = field(default="normal", init=False, repr=False)
@@ -717,6 +748,13 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self.momentum_tick_threshold = max(0.0, float(self.momentum_tick_threshold))
         self.recent_metrics_maxlen = max(1, int(getattr(self, "recent_metrics_maxlen", 128)))
         self._recent_metrics = deque(self._recent_metrics, maxlen=self.recent_metrics_maxlen)
+        self.threshold_model_enabled = bool(self.threshold_model_enabled)
+        self.threshold_model_refresh_seconds = max(
+            0.0, float(self.threshold_model_refresh_seconds)
+        )
+        self.threshold_model_timeout_seconds = max(
+            0.0, float(self.threshold_model_timeout_seconds)
+        )
         for attr in (
             "target_ofi_quantile",
             "target_stacking_quantile",
@@ -767,6 +805,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         runtime_telemetry: DomRuntimeTelemetryService | None = None,
         event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[Any] | None]
         | None = None,
+        threshold_model_client: ThresholdModelClient | None = None,
         **dependencies: Any,
     ) -> None:
         super().set_dependencies(**dependencies)
@@ -780,6 +819,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             self.runtime_telemetry = runtime_telemetry
         if event_dispatcher is not None:
             self.event_dispatcher = event_dispatcher
+        if threshold_model_client is not None:
+            self._threshold_model_client = threshold_model_client
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
@@ -1086,6 +1127,52 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self._current_regime = regime
         momentum = self._compute_momentum(mid_price)
         metrics = self._update_metrics(snapshot, mid_price, spread)
+        model_thresholds: Mapping[str, float] | None = None
+        if self.threshold_model_enabled and self._threshold_model_client is not None:
+            features = self._prepare_threshold_model_features(
+                zone=zone,
+                regime=regime,
+                volatility_scale=volatility_scale,
+                realised_volatility=realised_volatility,
+                trend_score=trend_score,
+                momentum=momentum,
+                imbalance=imbalance,
+                normalised_imbalance=normalised_imbalance,
+                total_depth=total_depth,
+                spread=spread,
+                metrics=metrics,
+            )
+            refreshed = await self._maybe_refresh_threshold_model(
+                features,
+                monotonic_now=now_monotonic,
+            )
+            if refreshed:
+                model_thresholds = refreshed
+                model_scale = refreshed.get("volatility_scale")
+                model_numeric = self._coerce_numeric(model_scale)
+                if model_numeric is not None:
+                    low, high = self._adaptive_threshold.scale_bounds
+                    bounded_scale = max(low, min(high, model_numeric))
+                    volatility_scale = bounded_scale
+                    self._last_volatility_scale = bounded_scale
+                    detail = dict(
+                        self._latest_adaptive_thresholds.get("volatility_scale", {})
+                    )
+                    if not detail:
+                        detail = {
+                            "raw": bounded_scale,
+                            "smoothed": bounded_scale,
+                            "hysteresis_applied": False,
+                            "quantile": None,
+                        }
+                    detail["smoothed"] = float(bounded_scale)
+                    detail["model_applied"] = True
+                    detail["model_value"] = float(model_numeric)
+                    if model_numeric != bounded_scale:
+                        detail["model_raw"] = float(model_numeric)
+                    self._latest_adaptive_thresholds["volatility_scale"] = detail
+            else:
+                model_thresholds = None
         condition_flags = self._evaluate_conditions(
             zone=zone,
             imbalance=imbalance,
@@ -1093,6 +1180,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             trend_score=trend_score,
             momentum=momentum,
             metrics=metrics,
+            model_thresholds=model_thresholds,
         )
         if not isinstance(condition_flags, Mapping):
             condition_flags = {
@@ -1233,6 +1321,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             },
             "conditions": dict(condition_flags),
         }
+        if model_thresholds:
+            metadata["model_thresholds"] = dict(model_thresholds)
         if self._latest_adaptive_thresholds:
             metadata["adaptive_thresholds"] = {
                 key: self._format_adaptive_detail(detail, include_hysteresis=True)
@@ -1547,6 +1637,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         trend_score: float,
         momentum: float,
         metrics: Mapping[str, float],
+        model_thresholds: Mapping[str, float] | None = None,
     ) -> Mapping[str, bool]:
         tick = self._tick_size()
         results: Dict[str, bool] = {"zone_match": True}
@@ -1575,6 +1666,35 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 numeric = min(maximum, numeric)
             return numeric, True
 
+        def _apply_model_override(
+            key: str,
+            base_value: float,
+            *,
+            minimum: float | None = None,
+            maximum: float | None = None,
+        ) -> tuple[float, float | None, bool]:
+            if not model_thresholds:
+                return base_value, None, False
+            candidate: Any | None
+            if isinstance(model_thresholds, Mapping):
+                candidate = model_thresholds.get(key)  # type: ignore[index]
+            else:
+                candidate = None
+            if candidate is None:
+                return base_value, None, False
+            try:
+                numeric = float(candidate)
+            except (TypeError, ValueError):
+                return base_value, None, False
+            if not math.isfinite(numeric):
+                return base_value, None, False
+            raw_numeric = numeric
+            if minimum is not None:
+                numeric = max(minimum, numeric)
+            if maximum is not None:
+                numeric = min(maximum, numeric)
+            return numeric, raw_numeric, True
+
         stacking_base = float(self.stacking_intensity_threshold)
         stacking_target = getattr(self, "target_stacking_quantile", None)
         stacking_quantile: float | None = None
@@ -1589,6 +1709,12 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         )
         if stacking_override is not None:
             stacking_raw = stacking_override
+        stacking_model_raw: float | None = None
+        stacking_model_applied = False
+        if not stacking_override_applied:
+            stacking_raw, stacking_model_raw, stacking_model_applied = _apply_model_override(
+                stacking_key, stacking_raw, minimum=0.0
+            )
         stacking_result = adaptive.smooth(
             {stacking_key: stacking_raw}, smoothing_factor, hysteresis_ticks
         )
@@ -1611,6 +1737,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         }
         if stacking_override_applied:
             detail["override_applied"] = True
+        if stacking_model_applied:
+            detail["model_applied"] = True
+            detail["model_value"] = float(stacking_raw)
+            if stacking_model_raw is not None and stacking_model_raw != stacking_raw:
+                detail["model_raw"] = float(stacking_model_raw)
         adaptive_snapshots[stacking_key] = detail
         if stacking_threshold > 0.0:
             stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
@@ -1634,6 +1765,15 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         )
         if obi_long_override is not None:
             obi_long_raw = obi_long_override
+        obi_long_model_raw: float | None = None
+        obi_long_model_applied = False
+        if not obi_long_override_applied:
+            obi_long_raw, obi_long_model_raw, obi_long_model_applied = _apply_model_override(
+                "obi_long_threshold",
+                obi_long_raw,
+                minimum=0.0,
+                maximum=1.0,
+            )
         obi_short_base = float(self.obi_short_threshold)
         short_target = getattr(self, "target_obi_short_quantile", None)
         short_quantile: float | None = None
@@ -1650,13 +1790,26 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         )
         if obi_short_override is not None:
             obi_short_raw = obi_short_override
+        obi_short_model_raw: float | None = None
+        obi_short_model_applied = False
+        if not obi_short_override_applied:
+            (
+                obi_short_raw,
+                obi_short_model_raw,
+                obi_short_model_applied,
+            ) = _apply_model_override(
+                "obi_short_threshold",
+                obi_short_raw,
+                minimum=0.0,
+                maximum=1.0,
+            )
         obi_results = adaptive.smooth(
             {
-                "obi_long_threshold": obi_long_raw,
-                "obi_short_threshold": obi_short_raw,
-            },
-            smoothing_factor,
-            hysteresis_ticks,
+            "obi_long_threshold": obi_long_raw,
+            "obi_short_threshold": obi_short_raw,
+        },
+        smoothing_factor,
+        hysteresis_ticks,
         )
         obi_long_snapshot = obi_results.get("obi_long_threshold")
         if obi_long_snapshot is not None:
@@ -1677,6 +1830,14 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         }
         if obi_long_override_applied:
             long_detail["override_applied"] = True
+        if obi_long_model_applied:
+            long_detail["model_applied"] = True
+            long_detail["model_value"] = float(obi_long_raw)
+            if (
+                obi_long_model_raw is not None
+                and obi_long_model_raw != obi_long_raw
+            ):
+                long_detail["model_raw"] = float(obi_long_model_raw)
         adaptive_snapshots["obi_long_threshold"] = long_detail
 
         obi_short_snapshot = obi_results.get("obi_short_threshold")
@@ -1698,6 +1859,14 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         }
         if obi_short_override_applied:
             short_detail["override_applied"] = True
+        if obi_short_model_applied:
+            short_detail["model_applied"] = True
+            short_detail["model_value"] = float(obi_short_raw)
+            if (
+                obi_short_model_raw is not None
+                and obi_short_model_raw != obi_short_raw
+            ):
+                short_detail["model_raw"] = float(obi_short_model_raw)
         adaptive_snapshots["obi_short_threshold"] = short_detail
         if zone == "support":
             results["obi_condition"] = obi_value >= obi_long_threshold
@@ -1717,6 +1886,12 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         )
         if ofi_override is not None:
             ofi_raw = ofi_override
+        ofi_model_raw: float | None = None
+        ofi_model_applied = False
+        if not ofi_override_applied:
+            ofi_raw, ofi_model_raw, ofi_model_applied = _apply_model_override(
+                "ofi_threshold", ofi_raw, minimum=0.0
+            )
         ofi_result = adaptive.smooth(
             {"ofi_threshold": ofi_raw}, smoothing_factor, hysteresis_ticks
         )
@@ -1737,6 +1912,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         }
         if ofi_override_applied:
             ofi_detail["override_applied"] = True
+        if ofi_model_applied:
+            ofi_detail["model_applied"] = True
+            ofi_detail["model_value"] = float(ofi_raw)
+            if ofi_model_raw is not None and ofi_model_raw != ofi_raw:
+                ofi_detail["model_raw"] = float(ofi_model_raw)
         adaptive_snapshots["ofi_threshold"] = ofi_detail
         if ofi_threshold > 0.0:
             ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
@@ -1776,6 +1956,157 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 "Adaptive thresholds updated: %s", self._latest_adaptive_thresholds
             )
         return results
+
+    # ------------------------------------------------------------------
+    def _prepare_threshold_model_features(
+        self,
+        *,
+        zone: str,
+        regime: str,
+        volatility_scale: float,
+        realised_volatility: float,
+        trend_score: float,
+        momentum: float,
+        imbalance: float,
+        normalised_imbalance: float,
+        total_depth: float,
+        spread: float | None,
+        metrics: Mapping[str, float],
+    ) -> Dict[str, float]:
+        features: Dict[str, float] = {}
+
+        def _add(name: str, value: Any) -> None:
+            numeric = self._coerce_numeric(value)
+            if numeric is not None:
+                features[name] = numeric
+
+        _add("volatility_scale", volatility_scale)
+        _add("realised_volatility", realised_volatility)
+        _add("trend_score", trend_score)
+        _add("momentum", momentum)
+        _add("imbalance", imbalance)
+        _add("normalized_imbalance", normalised_imbalance)
+        _add("total_depth", total_depth)
+        _add("spread", spread)
+        _add("volatility_scale_last", self._last_volatility_scale)
+        zone_lower = zone.lower()
+        features["zone_support"] = 1.0 if zone_lower == "support" else 0.0
+        features["zone_resistance"] = 1.0 if zone_lower == "resistance" else 0.0
+        features["zone_unknown"] = 1.0 if zone_lower not in {"support", "resistance"} else 0.0
+        recognised_regimes = {"calm", "normal", "volatile"}
+        for candidate in recognised_regimes:
+            features[f"regime_{candidate}"] = 1.0 if regime == candidate else 0.0
+        features["regime_other"] = 1.0 if regime not in recognised_regimes else 0.0
+        for metric_key in (
+            "obi",
+            "ofi",
+            "imbalance_ratio",
+            "stacking_intensity_buy",
+            "stacking_intensity_sell",
+            "fake_breakout_prob",
+        ):
+            _add(f"metric_{metric_key}", metrics.get(metric_key))
+        for key, detail in self._latest_adaptive_thresholds.items():
+            if not isinstance(detail, Mapping):
+                continue
+            _add(f"adaptive_{key}_smoothed", detail.get("smoothed"))
+            _add(f"adaptive_{key}_raw", detail.get("raw"))
+            _add(f"adaptive_{key}_quantile", detail.get("quantile"))
+        return features
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _coerce_numeric(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(numeric):
+            return None
+        return numeric
+
+    # ------------------------------------------------------------------
+    async def _maybe_refresh_threshold_model(
+        self,
+        features: Mapping[str, float],
+        *,
+        monotonic_now: float,
+    ) -> Mapping[str, float] | None:
+        if not self.threshold_model_enabled:
+            return None
+        if self._threshold_model_client is None:
+            return None
+        refresh_due = (
+            not self._latest_model_thresholds
+            or monotonic_now - self._threshold_model_last_refresh
+            >= self.threshold_model_refresh_seconds
+        )
+        if refresh_due:
+            result = await self._invoke_threshold_model(features)
+            self._threshold_model_last_refresh = monotonic_now
+            if result is None:
+                self._latest_model_thresholds.clear()
+            else:
+                self._latest_model_thresholds = dict(result)
+        if not self._latest_model_thresholds:
+            return None
+        return dict(self._latest_model_thresholds)
+
+    # ------------------------------------------------------------------
+    async def _invoke_threshold_model(
+        self, features: Mapping[str, float]
+    ) -> Dict[str, float] | None:
+        client = self._threshold_model_client
+        if client is None:
+            return None
+        loop = asyncio.get_running_loop()
+        call = functools.partial(client.predict_thresholds, dict(features))
+        timeout = self.threshold_model_timeout_seconds or None
+        try:
+            if timeout:
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(None, call), timeout
+                )
+            else:
+                result = await loop.run_in_executor(None, call)
+        except asyncio.TimeoutError:
+            self.logger.warning(
+                "Threshold model prediction timed out after %.3fs",
+                self.threshold_model_timeout_seconds,
+            )
+            self._telemetry_log(
+                "Threshold model timeout; reverting to adaptive thresholds",
+                tone="warning",
+                details={"timeout_seconds": self.threshold_model_timeout_seconds},
+            )
+            return None
+        except Exception as exc:  # pragma: no cover - defensive guard
+            self.logger.exception("Threshold model prediction failed")
+            self._telemetry_log(
+                "Threshold model error; using adaptive thresholds",
+                tone="warning",
+                details={"error": str(exc)},
+            )
+            return None
+        if not isinstance(result, Mapping):
+            self.logger.warning(
+                "Threshold model returned non-mapping payload: %r", result
+            )
+            self._telemetry_log(
+                "Threshold model returned invalid payload",
+                tone="warning",
+                details={"type": type(result).__name__},
+            )
+            return None
+        sanitized: Dict[str, float] = {}
+        for key, value in result.items():
+            numeric = self._coerce_numeric(value)
+            if numeric is None:
+                continue
+            sanitized[str(key)] = numeric
+        return sanitized
 
     # ------------------------------------------------------------------
     def _format_adaptive_detail(

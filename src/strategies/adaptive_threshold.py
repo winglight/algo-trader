@@ -6,7 +6,15 @@ from collections import deque
 from dataclasses import dataclass, field
 from math import floor, isfinite
 from statistics import StatisticsError, pstdev, quantiles
-from typing import Any, Deque, Dict, Mapping, Tuple
+from typing import Any, Deque, Dict, Mapping, Protocol, Tuple
+
+
+class ThresholdModelClient(Protocol):
+    """Protocol for model clients that suggest DOM thresholds."""
+
+    def predict_thresholds(self, features: Mapping[str, float]) -> Mapping[str, float]:
+        """Return model-proposed thresholds for the provided *features*."""
+        ...
 
 
 def _normalise_bounds(bounds: Tuple[float, float]) -> Tuple[float, float]:
