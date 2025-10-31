@@ -3,6 +3,8 @@ import styles from './PositionsPanel.module.css';
 import type { PositionItem, SymbolInfo } from '../types';
 import { formatPriceWithTick } from '../utils/priceFormatting';
 
+type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
+
 interface PositionsPanelProps {
   positions: PositionItem[];
   symbols?: SymbolInfo[];
@@ -11,6 +13,10 @@ interface PositionsPanelProps {
   onQuickClosePosition?: (symbol: string, position: PositionItem) => void;
   onQuickReversePosition?: (symbol: string, position: PositionItem) => void;
   onRefresh?: () => void;
+  quickCloseStatus?: RequestStatus;
+  quickCloseError?: string | null;
+  quickReverseStatus?: RequestStatus;
+  quickReverseError?: string | null;
 }
 
 const resolveTickSize = (symbol: string, symbols?: SymbolInfo[]) => {
@@ -41,9 +47,21 @@ function PositionsPanel({
   onConfigureRiskRule,
   onQuickClosePosition,
   onQuickReversePosition,
-  onRefresh
+  onRefresh,
+  quickCloseStatus = 'idle',
+  quickCloseError,
+  quickReverseStatus = 'idle',
+  quickReverseError
 }: PositionsPanelProps) {
   const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
+
+  const isClosingPosition = quickCloseStatus === 'loading';
+  const isReversingPosition = quickReverseStatus === 'loading';
+  const quickActionError = quickCloseStatus === 'failed'
+    ? quickCloseError
+    : quickReverseStatus === 'failed'
+      ? quickReverseError
+      : null;
 
   return (
     <PanelCard title="持仓信息" actions={actions} className={styles.card}>
@@ -51,7 +69,7 @@ function PositionsPanel({
         <div className={styles.emptyState}>暂无持仓记录</div>
       ) : (
         <div className={styles.cardsList}>
-          {positions.map((position) => {
+          {positions.map((position, index) => {
             const quantityValue = position.quantity ?? 0;
             const absoluteQuantity = Math.abs(quantityValue);
             const avgPrice = position.avgPrice ?? 0;
@@ -120,8 +138,9 @@ function PositionsPanel({
                           type="button"
                           className={styles.quickButton}
                           onClick={() => onQuickClosePosition(position.symbol, position)}
+                          disabled={isClosingPosition || isReversingPosition}
                         >
-                          平仓
+                          {isClosingPosition ? '平仓中…' : '平仓'}
                         </button>
                       )}
                       {onQuickReversePosition && (
@@ -129,12 +148,18 @@ function PositionsPanel({
                           type="button"
                           className={styles.quickButton}
                           onClick={() => onQuickReversePosition(position.symbol, position)}
+                          disabled={isClosingPosition || isReversingPosition}
                         >
-                          反手
+                          {isReversingPosition ? '反手中…' : '反手'}
                         </button>
                       )}
                     </div>
                   )}
+                  {quickActionError && index === 0 ? (
+                    <div className={styles.quickError} role="alert">
+                      {quickActionError}
+                    </div>
+                  ) : null}
                   <button
                     type="button"
                     className={styles.riskButton}
