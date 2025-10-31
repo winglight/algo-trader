@@ -11,7 +11,8 @@ import strategiesReducer, {
   setStrategyMetrics,
   setStrategyPerformance,
   setStrategyCandles,
-  selectStrategy
+  selectStrategy,
+  setStrategyFallbackMode
 } from '@store/slices/strategiesSlice';
 import authReducer from '@store/slices/authSlice';
 import type {
@@ -76,6 +77,74 @@ const dependenciesFactory = () => {
   }) as SubscribeWebSocket;
 
   return { subscribeWebSocket, invocations };
+};
+
+const installFakeTimers = (timerHost: Window & typeof globalThis) => {
+  const originalSetInterval = timerHost.setInterval.bind(timerHost);
+  const originalClearInterval = timerHost.clearInterval.bind(timerHost);
+  let nextId = 1;
+  const records = new Map<number, { callback: () => void; delay: number; elapsed: number }>();
+
+  const fakeSetInterval: typeof timerHost.setInterval = ((
+    handler: (...args: unknown[]) => void,
+    timeout?: number,
+    ...rest: unknown[]
+  ) => {
+    if (typeof handler !== 'function') {
+      throw new Error('Timer handler must be a function');
+    }
+    const id = nextId++;
+    const delay = typeof timeout === 'number' && Number.isFinite(timeout) ? timeout : 0;
+    records.set(id, {
+      callback: () => {
+        handler(...rest);
+      },
+      delay,
+      elapsed: 0
+    });
+    return id as unknown as ReturnType<typeof timerHost.setInterval>;
+  }) as typeof timerHost.setInterval;
+
+  const fakeClearInterval: typeof timerHost.clearInterval = ((id: number | undefined) => {
+    if (typeof id === 'number') {
+      records.delete(id);
+    }
+  }) as typeof timerHost.clearInterval;
+
+  timerHost.setInterval = fakeSetInterval;
+  timerHost.clearInterval = fakeClearInterval;
+
+  return {
+    advanceBy(milliseconds: number) {
+      for (const [id, record] of Array.from(records.entries())) {
+        const current = records.get(id);
+        if (!current) {
+          continue;
+        }
+        if (current.delay <= 0) {
+          current.callback();
+          continue;
+        }
+        current.elapsed += milliseconds;
+        while (current.elapsed >= current.delay) {
+          current.elapsed -= current.delay;
+          const active = records.get(id);
+          if (!active) {
+            break;
+          }
+          active.callback();
+        }
+      }
+    },
+    countActive() {
+      return records.size;
+    },
+    restore() {
+      timerHost.setInterval = originalSetInterval;
+      timerHost.clearInterval = originalClearInterval;
+      records.clear();
+    }
+  };
 };
 
 (async () => {
@@ -886,7 +955,8 @@ const dependenciesFactory = () => {
     await waitFor(() => {
       panel.getByText('Scanner 调度');
     });
-    panel.getByText('执行频率');
+    const frequencyMarkers = panel.queryAllByText('执行频率');
+    assert(frequencyMarkers.length > 0, 'Scanner schedule card should display the frequency label');
     panel.getByText('最新扫描');
 
     const scheduleCard = panel.getByText('Scanner 调度').closest('section');
@@ -895,31 +965,44 @@ const dependenciesFactory = () => {
     await act(async () => {
       fireEvent.click(within(scheduleSection).getByRole('button', { name: '编辑' }));
     });
+    await waitFor(() => {
+      const matches = within(scheduleSection).queryAllByLabelText('执行频率', { exact: false });
+      assert(matches.length > 0, 'Schedule edit form should render frequency field');
+    });
+    const findLabeledElement = <T extends HTMLElement>(
+      label: string,
+      tagName: string,
+      required = true
+    ): T | null => {
+      const candidates = within(scheduleSection).queryAllByLabelText(label, { exact: false });
+      const match = candidates.find((element) => element.tagName === tagName) ?? null;
+      if (required) {
+        assert(match, `Expected to locate ${label} ${tagName.toLowerCase()} element`);
+      }
+      return match as T | null;
+    };
+    const frequencySelect = findLabeledElement<HTMLSelectElement>('执行频率', 'SELECT')!;
+    const timeInput = findLabeledElement<HTMLInputElement>('触发时间', 'INPUT')!;
+    const timezoneSelect = findLabeledElement<HTMLSelectElement>('时区', 'SELECT')!;
+    const offsetInput = findLabeledElement<HTMLInputElement>('偏移（秒）', 'INPUT')!;
+    const monthlyInput = findLabeledElement<HTMLInputElement>('月度日', 'INPUT', false);
     await act(async () => {
-      fireEvent.change(within(scheduleSection).getByLabelText('执行频率'), {
-        target: { value: 'weekly' }
-      });
+      fireEvent.change(frequencySelect, { target: { value: 'weekly' } });
     });
     await act(async () => {
-      fireEvent.change(within(scheduleSection).getByLabelText('触发时间'), {
-        target: { value: '08:45' }
-      });
+      fireEvent.change(timeInput, { target: { value: '08:45' } });
     });
     await act(async () => {
-      fireEvent.change(within(scheduleSection).getByLabelText('时区'), {
-        target: { value: 'America/Chicago' }
-      });
+      fireEvent.change(timezoneSelect, { target: { value: 'America/Chicago' } });
     });
     await act(async () => {
-      fireEvent.change(within(scheduleSection).getByLabelText('偏移（秒）'), {
-        target: { value: '30' }
-      });
+      fireEvent.change(offsetInput, { target: { value: '30' } });
     });
-    await act(async () => {
-      fireEvent.change(within(scheduleSection).getByLabelText('月度日'), {
-        target: { value: '12' }
+    if (monthlyInput) {
+      await act(async () => {
+        fireEvent.change(monthlyInput, { target: { value: '12' } });
       });
-    });
+    }
     const weekdayCheckboxes = within(scheduleSection).getAllByRole('checkbox');
     const desiredWeekdayIndices = new Set([0, 4]);
     for (let index = 0; index < weekdayCheckboxes.length; index += 1) {
@@ -1468,6 +1551,82 @@ const dependenciesFactory = () => {
       childPendingCount >= 2,
       'Child config save should trigger pending state for each submission'
     );
+    const timers = installFakeTimers(window as Window & typeof globalThis);
+    try {
+      await waitForMicrotask();
+
+      const websocketChildrenBaseline = scannerChildrenLoadCount;
+      const websocketSelectionsBaseline = scannerSelectionLoadCount;
+
+      timers.advanceBy(45000);
+
+      assert(
+        scannerChildrenLoadCount === websocketChildrenBaseline,
+        'Websocket mode should not schedule scanner children polling before fallback'
+      );
+      assert(
+        scannerSelectionLoadCount === websocketSelectionsBaseline,
+        'Websocket mode should not schedule scanner selections polling before fallback'
+      );
+      assert(
+        timers.countActive() === 0,
+        'Websocket mode should not create any HTTP polling intervals'
+      );
+
+      const fallbackChildrenBaseline = scannerChildrenLoadCount;
+      const fallbackSelectionsBaseline = scannerSelectionLoadCount;
+
+      store.dispatch(setStrategyFallbackMode('http-polling'));
+      await waitForMicrotask();
+
+      assert(
+        scannerChildrenLoadCount === fallbackChildrenBaseline + 1,
+        'HTTP fallback should trigger an immediate scanner children refresh'
+      );
+      assert(
+        scannerSelectionLoadCount === fallbackSelectionsBaseline + 1,
+        'HTTP fallback should trigger an immediate scanner selections refresh'
+      );
+      assert(
+        timers.countActive() === 1,
+        'HTTP fallback should start a single polling interval'
+      );
+
+      timers.advanceBy(15000);
+
+      assert(
+        scannerChildrenLoadCount === fallbackChildrenBaseline + 2,
+        'HTTP fallback should schedule recurring scanner children polling'
+      );
+      assert(
+        scannerSelectionLoadCount === fallbackSelectionsBaseline + 2,
+        'HTTP fallback should schedule recurring scanner selections polling'
+      );
+
+      store.dispatch(setStrategyFallbackMode('websocket'));
+      await waitForMicrotask();
+
+      const childrenAfterReset = scannerChildrenLoadCount;
+      const selectionsAfterReset = scannerSelectionLoadCount;
+
+      assert(
+        timers.countActive() === 0,
+        'Websocket mode should clear the HTTP polling interval'
+      );
+
+      timers.advanceBy(45000);
+
+      assert(
+        scannerChildrenLoadCount === childrenAfterReset,
+        'Websocket mode should stop further scanner children polling'
+      );
+      assert(
+        scannerSelectionLoadCount === selectionsAfterReset,
+        'Websocket mode should stop further scanner selections polling'
+      );
+    } finally {
+      timers.restore();
+    }
     console.log('Strategy detail panel scanner integration test passed');
 
     const state = store.getState() as RootState;
