@@ -893,6 +893,7 @@ def create_app(
 
         if runner is not None:
             resources.attach_market_data_handlers(runner)
+            resources.attach_risk_manager_handlers(runner)
         scanner_scheduler = resources.scanner_scheduler
         ib_scanner_client = resources.ib_scanner_client
         child_controller = resources.child_strategy_controller
