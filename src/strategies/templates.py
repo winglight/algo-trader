@@ -1008,6 +1008,10 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if mid_price is None:
             return
         imbalance, total_bid, total_ask = self._compute_imbalance(snapshot)
+        total_depth = max(total_bid + total_ask, 0.0)
+        normalised_imbalance = (
+            float(imbalance) / max(total_depth, 1e-09) if total_depth > 0.0 else 0.0
+        )
         spread = self._compute_spread(snapshot)
         now_wall = snapshot.received_at.timestamp()
         self._update_structure(now_wall, mid_price)
@@ -1137,6 +1141,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "support": support,
             "resistance": resistance,
             "imbalance": imbalance,
+            "normalized_imbalance": normalised_imbalance,
+            "total_depth": total_depth,
             "trend_score": trend_score,
             "momentum": momentum,
             "spread": spread,
@@ -1148,6 +1154,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "scaled_quantity": quantity,
             "scaled_cooldown": cooldown_seconds,
             "regime": regime,
+            "volatility_regime": regime,
             "regime_settings": dict(self._regime_runtime_settings),
             "obi": metrics.get("obi"),
             "ofi": metrics.get("ofi"),
@@ -2279,6 +2286,17 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         self._current_threshold_multiplier = (
             self._volatility_regime_multipliers.get("normal", 1.0)
         )
+        try:
+            base_threshold = float(getattr(self, "pressure_threshold", 0.0))
+        except (TypeError, ValueError):
+            base_threshold = 0.0
+        self._last_dynamic_threshold: float = max(0.0, base_threshold)
+
+    @property
+    def last_dynamic_threshold(self) -> float:
+        """Most recent adaptive pressure threshold applied during evaluation."""
+
+        return self._last_dynamic_threshold
 
     @staticmethod
     def _normalise_window_seconds(value: Any) -> float:
@@ -2553,6 +2571,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if max_threshold is not None:
             adaptive_threshold = min(max_threshold, adaptive_threshold)
 
+        self._last_dynamic_threshold = float(max(0.0, adaptive_threshold))
+
         if abs(imbalance) < adaptive_threshold or quantity <= 0:
             return
 
@@ -2586,9 +2606,18 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                     "Failed to resolve telemetry strategy identifiers"
                 )
                 telemetry_candidates = ()
+        actual_quantity = quantity
+        try:
+            configured_quantity = float(getattr(self, "order_quantity", actual_quantity))
+        except (TypeError, ValueError):
+            configured_quantity = actual_quantity
+        quantity_scale = 1.0
+        if configured_quantity > 0:
+            quantity_scale = max(0.0, actual_quantity / configured_quantity)
+
         signal = StrategySignal(
             side=side,
-            quantity=quantity,
+            quantity=actual_quantity,
             reason="dom-pressure",
             metadata={
                 "imbalance": imbalance,
@@ -2596,9 +2625,11 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "ask_volume": ask_pressure,
                 "normalized_imbalance": normalised_imbalance,
                 "total_depth": total_depth,
+                "adaptive_threshold": adaptive_threshold,
                 "volatility_scale": volatility_scale,
                 "volatility_regime": regime,
                 "threshold_multiplier": threshold_multiplier,
+                "quantity_scale": quantity_scale,
                 **contract_metadata,
             },
         )
@@ -2643,24 +2674,46 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "imbalance": imbalance,
                 "bid_volume": bid_pressure,
                 "ask_volume": ask_pressure,
-                "quantity": quantity,
+                "quantity": actual_quantity,
                 "symbol": signal.metadata.get("symbol") or metadata_symbol or event.get("symbol") or self.symbol,
                 "subscription_id": signal.metadata.get("subscription_id")
                 or contract_metadata.get("subscription_id")
                 or event.get("subscription_id"),
+                "normalized_imbalance": normalised_imbalance,
+                "adaptive_threshold": adaptive_threshold,
                 "volatility_scale": volatility_scale,
                 "volatility_regime": regime,
                 "threshold_multiplier": threshold_multiplier,
+                "quantity_scale": quantity_scale,
             }
             _run_telemetry(
                 lambda candidate: telemetry.log_event(
                     candidate,
-                    "Momentum signal generated",
+                    "Adaptive momentum threshold triggered",
                     level="INFO",
                     tone="positive",
                     details=log_details,
                 ),
                 "log telemetry event",
+            )
+        else:
+            self.logger.debug(
+                "Adaptive momentum threshold triggered without telemetry: %s",
+                {
+                    "side": side,
+                    "imbalance": imbalance,
+                    "normalized_imbalance": normalised_imbalance,
+                    "adaptive_threshold": adaptive_threshold,
+                    "volatility_scale": volatility_scale,
+                    "volatility_regime": regime,
+                    "threshold_multiplier": threshold_multiplier,
+                    "quantity": actual_quantity,
+                    "quantity_scale": quantity_scale,
+                    "symbol": signal.metadata.get("symbol")
+                    or metadata_symbol
+                    or event.get("symbol")
+                    or self.symbol,
+                },
             )
         self._signals.append(signal)
         self._last_signal_time = now
