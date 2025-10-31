@@ -37,7 +37,12 @@ const createDispatch = () => {
       cancellingIds: [],
       bulkCancelStatus: 'idle',
       cancelAllSummary: null,
-      createStatus: 'idle',
+      submitStatus: 'idle',
+      submitError: undefined,
+      positionCloseStatus: 'idle',
+      positionCloseError: undefined,
+      positionReverseStatus: 'idle',
+      positionReverseError: undefined,
       syncStatus: 'idle'
     }
   } as const;

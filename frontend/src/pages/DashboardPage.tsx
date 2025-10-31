@@ -272,8 +272,12 @@ function DashboardPage() {
   const [accountAnalyticsOpen, setAccountAnalyticsOpen] = useState(false);
   const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
 
-  const orderCreationStatus = ordersState.createStatus;
-  const orderCreationError = ordersState.createError ?? null;
+  const orderCreationStatus = ordersState.submitStatus;
+  const orderCreationError = ordersState.submitError ?? null;
+  const positionCloseStatus = ordersState.positionCloseStatus;
+  const positionCloseError = ordersState.positionCloseError ?? null;
+  const positionReverseStatus = ordersState.positionReverseStatus;
+  const positionReverseError = ordersState.positionReverseError ?? null;
   const riskRuleSaveStatus = riskState.saveStatus;
   const riskRuleSaveError = riskState.saveError ?? null;
 
@@ -532,15 +536,15 @@ function DashboardPage() {
     if (!orderEntryOpen || !orderEntrySubmissionRef.current) {
       return;
     }
-    if (ordersState.createStatus === 'succeeded') {
+    if (orderCreationStatus === 'succeeded') {
       setOrderEntryOpen(false);
       setOrderEntrySymbol('');
       orderEntrySubmissionRef.current = false;
       dispatch(resetOrderCreation());
-    } else if (ordersState.createStatus === 'failed') {
+    } else if (orderCreationStatus === 'failed') {
       orderEntrySubmissionRef.current = false;
     }
-  }, [dispatch, orderEntryOpen, ordersState.createStatus]);
+  }, [dispatch, orderEntryOpen, orderCreationStatus]);
 
   useEffect(() => {
     if (!riskRuleEditorOpen) {
@@ -1047,6 +1051,10 @@ function DashboardPage() {
             onQuickClosePosition={handleQuickClosePosition}
             onQuickReversePosition={handleQuickReversePosition}
             onRefresh={handleRefreshPositions}
+            quickCloseStatus={positionCloseStatus}
+            quickCloseError={positionCloseError}
+            quickReverseStatus={positionReverseStatus}
+            quickReverseError={positionReverseError}
           />
           <OrdersPanel
             orders={orders}
