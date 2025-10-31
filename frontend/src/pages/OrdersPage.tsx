@@ -76,15 +76,15 @@ function OrdersPage() {
     if (!orderEntryOpen || !orderEntrySubmissionRef.current) {
       return;
     }
-    if (ordersState.createStatus === 'succeeded') {
+    if (ordersState.submitStatus === 'succeeded') {
       setOrderEntryOpen(false);
       setOrderEntrySymbol('');
       orderEntrySubmissionRef.current = false;
       dispatch(resetOrderCreation());
-    } else if (ordersState.createStatus === 'failed') {
+    } else if (ordersState.submitStatus === 'failed') {
       orderEntrySubmissionRef.current = false;
     }
-  }, [dispatch, orderEntryOpen, ordersState.createStatus]);
+  }, [dispatch, orderEntryOpen, ordersState.submitStatus]);
 
   const totalPages = useMemo(() => {
     if (ordersState.pageSize <= 0) {
@@ -210,7 +210,7 @@ function OrdersPage() {
 
   const appliedStatus = ordersState.filters.status.length ? ordersState.filters.status[0] : 'all';
   const isLoading = ordersState.status === 'loading';
-  const orderCreationError = ordersState.createError ?? null;
+  const orderCreationError = ordersState.submitError ?? null;
 
   return (
     <div className={layoutStyles.page}>
@@ -401,7 +401,7 @@ function OrdersPage() {
         open={orderEntryOpen}
         symbols={symbols}
         defaultSymbol={orderEntrySymbol || selectedSymbol || symbols[0]?.symbol}
-        submitting={ordersState.createStatus === 'loading'}
+        submitting={ordersState.submitStatus === 'loading'}
         error={orderCreationError}
         onSubmit={handleSubmitOrder}
         onClose={handleCloseOrderEntry}

@@ -35,8 +35,12 @@ interface OrdersState {
   bulkCancelStatus: RequestStatus;
   bulkCancelError?: string;
   cancelAllSummary: Record<string, unknown> | null;
-  createStatus: RequestStatus;
-  createError?: string;
+  submitStatus: RequestStatus;
+  submitError?: string;
+  positionCloseStatus: RequestStatus;
+  positionCloseError?: string;
+  positionReverseStatus: RequestStatus;
+  positionReverseError?: string;
   lastCreatedOrderId?: string;
   syncStatus: RequestStatus;
   syncError?: string;
@@ -60,7 +64,9 @@ const initialState: OrdersState = {
   cancellingIds: [],
   bulkCancelStatus: 'idle',
   cancelAllSummary: null,
-  createStatus: 'idle',
+  submitStatus: 'idle',
+  positionCloseStatus: 'idle',
+  positionReverseStatus: 'idle',
   syncStatus: 'idle'
 };
 
@@ -198,8 +204,8 @@ const ordersSlice = createSlice({
       state.error = undefined;
     },
     resetOrderCreation(state) {
-      state.createStatus = 'idle';
-      state.createError = undefined;
+      state.submitStatus = 'idle';
+      state.submitError = undefined;
       state.lastCreatedOrderId = undefined;
     }
   },
@@ -285,43 +291,46 @@ const ordersSlice = createSlice({
         state.bulkCancelError = action.error.message ?? '批量撤单失败';
       })
       .addCase(submitOrder.pending, (state) => {
-        state.createStatus = 'loading';
-        state.createError = undefined;
+        state.submitStatus = 'loading';
+        state.submitError = undefined;
       })
       .addCase(submitOrder.fulfilled, (state, action) => {
-        state.createStatus = 'succeeded';
+        state.submitStatus = 'succeeded';
+        state.submitError = undefined;
         state.lastCreatedOrderId = action.payload.id;
         upsertOrderItem(state, action.payload);
       })
       .addCase(submitOrder.rejected, (state, action) => {
-        state.createStatus = 'failed';
-        state.createError = action.error.message ?? '下单请求失败';
+        state.submitStatus = 'failed';
+        state.submitError = action.error.message ?? '下单请求失败';
       })
       .addCase(closePosition.pending, (state) => {
-        state.createStatus = 'loading';
-        state.createError = undefined;
+        state.positionCloseStatus = 'loading';
+        state.positionCloseError = undefined;
       })
       .addCase(closePosition.fulfilled, (state, action) => {
-        state.createStatus = 'succeeded';
+        state.positionCloseStatus = 'succeeded';
+        state.positionCloseError = undefined;
         state.lastCreatedOrderId = action.payload.id;
         upsertOrderItem(state, action.payload);
       })
       .addCase(closePosition.rejected, (state, action) => {
-        state.createStatus = 'failed';
-        state.createError = action.error.message ?? '平仓请求失败';
+        state.positionCloseStatus = 'failed';
+        state.positionCloseError = action.error.message ?? '平仓请求失败';
       })
       .addCase(reversePosition.pending, (state) => {
-        state.createStatus = 'loading';
-        state.createError = undefined;
+        state.positionReverseStatus = 'loading';
+        state.positionReverseError = undefined;
       })
       .addCase(reversePosition.fulfilled, (state, action) => {
-        state.createStatus = 'succeeded';
+        state.positionReverseStatus = 'succeeded';
+        state.positionReverseError = undefined;
         state.lastCreatedOrderId = action.payload.id;
         upsertOrderItem(state, action.payload);
       })
       .addCase(reversePosition.rejected, (state, action) => {
-        state.createStatus = 'failed';
-        state.createError = action.error.message ?? '反向下单失败';
+        state.positionReverseStatus = 'failed';
+        state.positionReverseError = action.error.message ?? '反向下单失败';
       });
   }
 });
