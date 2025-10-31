@@ -456,3 +456,46 @@ def test_assess_order_triggers_loss_stop_without_execution() -> None:
         assert state.loss_breach_started_at is not None
 
     asyncio.run(_run())
+
+
+@pytest.mark.asyncio
+async def test_suspend_resume_blocks_stop_scheduling() -> None:
+    manager = StrategyRiskManager()
+    handler = StubStopHandler()
+    manager.set_stop_handler(handler)
+    strategy_id = "suspendable"
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id=strategy_id, max_unrealized_loss=50.0)
+    )
+
+    await manager.record_execution(
+        strategy_id,
+        symbol="ES",
+        net_position=1.0,
+        unrealized_pnl=-75.0,
+    )
+
+    assert handler.calls == [(strategy_id, "ES", "loss_breach")]
+    handler.calls.clear()
+
+    await manager.suspend_strategy(strategy_id)
+
+    await manager.record_execution(
+        strategy_id,
+        symbol="ES",
+        net_position=1.0,
+        unrealized_pnl=-80.0,
+    )
+
+    assert handler.calls == []
+
+    await manager.resume_strategy(strategy_id)
+
+    await manager.record_execution(
+        strategy_id,
+        symbol="ES",
+        net_position=1.0,
+        unrealized_pnl=-90.0,
+    )
+
+    assert handler.calls == [(strategy_id, "ES", "loss_breach")]
