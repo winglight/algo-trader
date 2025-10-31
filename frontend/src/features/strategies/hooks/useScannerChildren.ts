@@ -365,8 +365,6 @@ export function useScannerChildren(
   const dispatch = useAppDispatch();
   const { pollIntervalMs = DEFAULT_POLL_INTERVAL, strategyName = null } = options;
 
-  const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
-
   const childrenEntry = useAppSelector((state) =>
     strategyId ? state.strategies.scannerChildren[strategyId] : undefined
   );
