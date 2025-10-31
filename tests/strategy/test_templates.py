@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+from typing import Mapping
 
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.templates import DomMomentumStrategy, MeanReversionStrategy
@@ -33,6 +34,27 @@ class StubTelemetryService:
                 "phase": phase,
             }
         )
+
+    def set_phase_status(
+        self,
+        identifier: str,
+        phase: str,
+        *,
+        status: str | None = None,
+        message: str | None = None,
+        details: Mapping[str, object] | None = None,
+        **_: object,
+    ) -> None:
+        return None
+
+    def update_phase_metrics(
+        self,
+        identifier: str,
+        phase: str,
+        metrics: Mapping[str, object],
+        **_: object,
+    ) -> None:
+        return None
 
 
 def test_dom_momentum_strategy_generates_signal():
@@ -129,17 +151,89 @@ def test_dom_momentum_strategy_uses_cached_telemetry_identifier():
     assert len(momentum_logs) == 2
 
 
+def test_dom_momentum_strategy_applies_regime_multipliers():
+    strategy = DomMomentumStrategy(name="dom-regime")
+    strategy.pressure_threshold = 100.0
+    strategy.adaptive_threshold_enabled = False
+    strategy.volatility_regime_breakpoints = (0.8, 1.2)
+    strategy.volatility_regime_multipliers = {
+        "low": 0.5,
+        "normal": 1.0,
+        "high": 2.0,
+    }
+    strategy.disabled_regimes = ()
+    strategy._refresh_volatility_regime_settings()
+    strategy._adaptive_threshold.apply_overrides({"volatility_scale": 0.6})
+
+    async def scenario():
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 80,
+                "ask_volume": 0,
+                "total_bid_size": 80,
+                "total_ask_size": 0,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders = asyncio.run(scenario())
+    assert orders, "expected orders when multiplier reduces threshold"
+    metadata = orders[0]["metadata"]
+    assert metadata["volatility_regime"] == "low"
+    assert metadata["threshold_multiplier"] == 0.5
+    assert strategy._current_volatility_regime == "low"
+    assert strategy._current_threshold_multiplier == 0.5
+
+
+def test_dom_momentum_strategy_respects_disabled_regimes():
+    strategy = DomMomentumStrategy(name="dom-disabled")
+    strategy.pressure_threshold = 50.0
+    strategy.adaptive_threshold_enabled = False
+    strategy.volatility_regime_breakpoints = (0.8, 1.2)
+    strategy.volatility_regime_multipliers = {
+        "low": 1.0,
+        "normal": 1.0,
+        "high": 1.0,
+    }
+    strategy.disabled_regimes = ("high",)
+    strategy._refresh_volatility_regime_settings()
+    strategy._adaptive_threshold.apply_overrides({"volatility_scale": 2.0})
+
+    async def scenario():
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 200,
+                "ask_volume": 0,
+                "total_bid_size": 200,
+                "total_ask_size": 0,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders = asyncio.run(scenario())
+    assert not orders, "expected no orders when regime is disabled"
+    assert strategy._current_volatility_regime == "high"
+
+
 def test_mean_reversion_strategy_generates_orders():
     telemetry = StubTelemetryService()
     strategy = MeanReversionStrategy(name="mean-test")
     strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy.cooldown_seconds = 0
+    strategy.signal_frequency_seconds = 0
 
     async def scenario():
         for price in range(100, 140):
             await strategy.on_market_event({"price": float(price)})
         await strategy.on_market_event({"price": 160.0})
         first = await strategy.generate_orders()
-        await strategy.on_market_event({"price": 120.0})
+        await strategy.on_market_event({"price": 130.0})
+        await strategy.on_market_event({"price": 110.0})
+        await strategy.on_market_event({"price": 90.0})
         second = await strategy.generate_orders()
         return first, second
 
