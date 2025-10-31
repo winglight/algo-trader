@@ -2390,9 +2390,30 @@ class StrategyServiceResources:
             slug = getattr(strategy, "name", None)
             if slug:
                 metadata["strategy_id"] = slug
-        description = getattr(strategy, "description", None)
-        if description:
-            metadata["strategy_name"] = description
+        runtime_config = getattr(strategy, "runtime_config", None)
+        runtime_name = getattr(runtime_config, "name", None) if runtime_config else None
+
+        def _normalise(value: Any) -> str | None:
+            if isinstance(value, str):
+                text = value.strip()
+                return text or None
+            if value is None:
+                return None
+            text = str(value).strip()
+            return text or None
+
+        display_name = _normalise(runtime_name)
+        if display_name is None:
+            display_name = _normalise(getattr(strategy, "description", None))
+        if display_name is None:
+            display_name = _normalise(getattr(strategy, "name", None))
+
+        if display_name is not None:
+            metadata["strategy_name"] = display_name
+
+        description = _normalise(getattr(strategy, "description", None))
+        if description is not None and description != display_name:
+            metadata["strategy_description"] = description
         return metadata
 
     def set_market_data_dependencies(
@@ -2602,9 +2623,14 @@ class StrategyServiceResources:
         metadata: dict[str, str] = {}
         config = self.get_strategy_config(strategy_id)
         if config is not None:
-            display_name = config.description or config.title
+            title = (config.title or "").strip()
+            display_name = title or (config.description.strip() if config.description else "")
             if display_name:
-                metadata["strategy_name"] = str(display_name)
+                metadata["strategy_name"] = display_name
+            if config.description:
+                description = config.description.strip()
+                if description and description != display_name:
+                    metadata["strategy_description"] = description
             if config.strategy_origin:
                 metadata["strategy_origin"] = config.strategy_origin
             if config.data_source:
