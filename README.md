@@ -32,7 +32,8 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 - GPU/深度学习环境建议运行 `python scripts/generate_ai_model_ops_env.py --check` 收集硬件、服务与依赖状态，并根据报告补齐缺失模块或驱动。
 
 ## 分钟级模型流水线
-- [分钟级趋势模型 Playbook](docs/minute_model_playbook.md)：涵盖 `minute_models` 管线步骤、样例数据生成与质量检查清单。
+- [分钟级趋势模型 Playbook](docs/minute_model_playbook.md)：涵盖 `minute_models` 管线步骤、样例数据生成、Runbook 索引与质量检查清单。
+- [分钟级模型 Runbook 集合](docs/runbooks/minute_models)：按模型拆分的运行手册，覆盖环境准备、训练命令、调优与回滚步骤。
 - [分钟级模型故障排查](docs/troubleshooting_minute_models.md)：列举环境、数据、训练与注册表常见问题的定位步骤。
 
 ## 快速开始
