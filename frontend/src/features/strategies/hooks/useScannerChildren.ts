@@ -365,6 +365,8 @@ export function useScannerChildren(
   const dispatch = useAppDispatch();
   const { pollIntervalMs = DEFAULT_POLL_INTERVAL, strategyName = null } = options;
 
+  const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
+
   const childrenEntry = useAppSelector((state) =>
     strategyId ? state.strategies.scannerChildren[strategyId] : undefined
   );
@@ -455,10 +457,12 @@ export function useScannerChildren(
     if (!strategyId || fallbackMode !== 'http-polling') {
       return undefined;
     }
-    const interval = window.setInterval(() => {
+    const refresh = () => {
       dispatch(loadScannerChildren({ strategyId }));
       dispatch(loadScannerSelections({ strategyId }));
-    }, Math.max(5000, pollIntervalMs));
+    };
+    refresh();
+    const interval = window.setInterval(refresh, Math.max(5000, pollIntervalMs));
     return () => {
       window.clearInterval(interval);
     };
