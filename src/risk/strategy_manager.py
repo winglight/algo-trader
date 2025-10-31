@@ -145,8 +145,8 @@ class StrategyRiskManager:
         key = self._normalise_id(config.strategy_id)
         config.strategy_id = key
         self._configs[key] = config
-        state = self._state.setdefault(key, _StrategyState())
-        state.suspended = False
+        if key not in self._state:
+            self._state[key] = _StrategyState()
 
     def unregister_strategy(self, strategy_id: StrategyIdentifier) -> None:
         """Remove the configuration for ``strategy_id`` if it exists."""
@@ -169,9 +169,8 @@ class StrategyRiskManager:
         for strategy_id in self._state.keys() - self._configs.keys():
             self._state[strategy_id].cancel_stop()
             self._state.pop(strategy_id, None)
-        for strategy_id in self._configs:
-            state = self._state.setdefault(strategy_id, _StrategyState())
-            state.suspended = False
+        for strategy_id in self._configs.keys() - self._state.keys():
+            self._state[strategy_id] = _StrategyState()
 
     def set_stop_handler(self, handler: StopHandler | None) -> None:
         """Inject the async handler used for scheduled protective stops."""
