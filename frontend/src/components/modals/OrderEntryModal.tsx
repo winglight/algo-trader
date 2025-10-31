@@ -1,8 +1,11 @@
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import clsx from 'clsx';
 import Modal from './Modal';
 import styles from './OrderEntryModal.module.css';
+import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import type { SymbolInfo } from '@features/dashboard/types';
+import useMarketPreview from '../../hooks/useMarketPreview';
 
 interface OrderEntryModalProps {
   open: boolean;
@@ -192,6 +195,37 @@ function formatNumber(value: number | null): string {
   });
 }
 
+function formatSignedNumber(value: number | null): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  const formatted = Math.abs(value).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  if (value > 0) {
+    return `+${formatted}`;
+  }
+  if (value < 0) {
+    return `-${formatted}`;
+  }
+  return formatted;
+}
+
+function formatSignedPercent(value: number | null): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  const formatted = Math.abs(value).toFixed(2);
+  if (value > 0) {
+    return `+${formatted}%`;
+  }
+  if (value < 0) {
+    return `-${formatted}%`;
+  }
+  return `${formatted}%`;
+}
+
 function OrderEntryModal({
   open,
   symbols,
@@ -203,6 +237,44 @@ function OrderEntryModal({
 }: OrderEntryModalProps) {
   const [formValues, setFormValues] = useState<OrderFormState>(defaultState);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const {
+    bars,
+    currentPrice,
+    change: priceChange,
+    changePercent: priceChangePercent,
+    direction: priceDirection,
+    loading: marketLoading,
+    error: marketError
+  } = useMarketPreview(formValues.symbol);
+
+  const priceValueDisplay = useMemo(() => formatNumber(currentPrice), [currentPrice]);
+  const priceChangeDisplay = useMemo(() => {
+    if (priceChange == null && priceChangePercent == null) {
+      return null;
+    }
+    const changeString = priceChange != null ? formatSignedNumber(priceChange) : null;
+    const percentString =
+      priceChangePercent != null ? formatSignedPercent(priceChangePercent) : null;
+    if (changeString && percentString) {
+      return `${changeString} · ${percentString}`;
+    }
+    return changeString ?? percentString;
+  }, [priceChange, priceChangePercent]);
+
+  const priceValueClass = clsx(styles.priceValue, {
+    [styles.priceValuePositive]: priceDirection === 'up',
+    [styles.priceValueNegative]: priceDirection === 'down',
+    [styles.priceValueNeutral]: priceDirection === 'flat'
+  });
+
+  const priceDeltaClass = clsx(styles.priceDelta, {
+    [styles.priceDeltaPositive]: priceDirection === 'up',
+    [styles.priceDeltaNegative]: priceDirection === 'down'
+  });
+
+  const showChartSkeleton = marketLoading && bars.length === 0;
+  const hasBars = bars.length > 0;
 
   const symbolMap = useMemo(() => {
     const entries = new Map<string, SymbolInfo>();
@@ -490,6 +562,34 @@ function OrderEntryModal({
             </label>
           </div>
           <aside className={styles.summarySection}>
+            <div className={styles.marketPreview}>
+              <div className={styles.priceTicker}>
+                <div className={styles.priceHeader}>
+                  <span className={styles.priceSymbol}>{selectedSymbolLabel || '—'}</span>
+                  <span className={priceValueClass}>{priceValueDisplay}</span>
+                </div>
+                <div className={styles.priceMeta}>
+                  {priceChangeDisplay ? (
+                    <span className={priceDeltaClass}>{priceChangeDisplay}</span>
+                  ) : null}
+                  {marketLoading ? <span className={styles.priceStatus}>行情加载中…</span> : null}
+                  {!marketLoading && marketError ? (
+                    <span className={styles.priceStatusError}>行情获取失败：{marketError}</span>
+                  ) : null}
+                </div>
+              </div>
+              <div className={styles.miniChart}>
+                {showChartSkeleton ? (
+                  <div className={styles.chartSkeleton} aria-hidden />
+                ) : hasBars ? (
+                  <CandlestickChart bars={bars} height={160} />
+                ) : (
+                  <div className={styles.chartPlaceholder} role="status">
+                    {formValues.symbol ? '暂未获取到行情数据' : '选择合约后显示迷你图'}
+                  </div>
+                )}
+              </div>
+            </div>
             <div className={styles.summaryCard}>
               <div className={styles.summaryTitle}>订单概览</div>
               <div className={styles.metaList}>
