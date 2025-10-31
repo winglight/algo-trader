@@ -184,6 +184,10 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     momentum_tick_threshold: float = 0.25
     adaptive_threshold_smoothing: float = 0.5
     adaptive_threshold_hysteresis_ticks: float = 0.25
+    quantity_scale_exponent: float = 1.0
+    quantity_scale_bounds: tuple[float, float] = (0.5, 2.0)
+    cooldown_scale_exponent: float = 1.0
+    cooldown_scale_bounds: tuple[float, float] = (0.5, 2.0)
 
     strategy_type = "dom_structure"
 
@@ -234,6 +238,22 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "label": "Fallback Quantity",
             "description": "Order size used when risk controls do not override position sizing.",
         },
+        "quantity_scale_exponent": {
+            "type": "float",
+            "default": 1.0,
+            "min": 0.0,
+            "max": 4.0,
+            "label": "Quantity Scale Exponent",
+            "description": (
+                "Exponent applied to the volatility scale before inverting for quantity sizing.",
+            ),
+        },
+        "quantity_scale_bounds": {
+            "type": "tuple",
+            "default": (0.5, 2.0),
+            "label": "Quantity Scale Bounds",
+            "description": "Lower and upper limits for the computed quantity multiplier.",
+        },
         "min_processing_interval": {
             "type": "float",
             "default": 0.05,
@@ -241,6 +261,22 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "max": 1.0,
             "label": "Metrics Sampling Interval (s)",
             "description": "Throttle interval for processing incoming DOM snapshots.",
+        },
+        "cooldown_scale_exponent": {
+            "type": "float",
+            "default": 1.0,
+            "min": 0.0,
+            "max": 4.0,
+            "label": "Cooldown Scale Exponent",
+            "description": (
+                "Exponent applied to the volatility scale when stretching cooldown periods.",
+            ),
+        },
+        "cooldown_scale_bounds": {
+            "type": "tuple",
+            "default": (0.5, 2.0),
+            "label": "Cooldown Scale Bounds",
+            "description": "Lower and upper limits for the computed cooldown multiplier.",
         },
     }
 
@@ -457,7 +493,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "max_loss_streak": 3,
         "signal_frequency_seconds": 60.0,
         "default_quantity": 1.0,
+        "quantity_scale_exponent": 1.0,
+        "quantity_scale_bounds": (0.5, 2.0),
         "min_processing_interval": 0.05,
+        "cooldown_scale_exponent": 1.0,
+        "cooldown_scale_bounds": (0.5, 2.0),
     }
 
     DOM_DEFAULTS: ClassVar[Mapping[str, Any]] = {
@@ -596,6 +636,14 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self.volatility_window_seconds = max(1.0, float(self.volatility_window_seconds))
         self.volatility_scale_bounds = self._normalise_volatility_bounds(
             self.volatility_scale_bounds
+        )
+        self.quantity_scale_exponent = max(0.0, float(self.quantity_scale_exponent))
+        self.cooldown_scale_exponent = max(0.0, float(self.cooldown_scale_exponent))
+        self.quantity_scale_bounds = self._normalise_scale_bounds(
+            self.quantity_scale_bounds, default=(0.5, 2.0)
+        )
+        self.cooldown_scale_bounds = self._normalise_scale_bounds(
+            self.cooldown_scale_bounds, default=(0.5, 2.0)
         )
         self.regime_volatility_breakpoints = self._normalise_regime_breakpoints(
             self.regime_volatility_breakpoints,
@@ -1002,16 +1050,28 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "default_quantity": max(0.0, default_quantity),
         }
         self._regime_runtime_settings = dict(runtime_settings)
+        base_cooldown_seconds = runtime_settings["cooldown_seconds"]
+        base_default_quantity = runtime_settings["default_quantity"]
+        quantity_scale = self._compute_quantity_scale(volatility_scale)
+        cooldown_scale = self._compute_cooldown_scale(volatility_scale)
+        scaled_quantity = max(0.0, base_default_quantity * quantity_scale)
+        scaled_cooldown_seconds = max(0.0, base_cooldown_seconds * cooldown_scale)
         self._regime_runtime_context = {
             "regime": regime,
             "settings": dict(runtime_settings),
             "volatility": realised_volatility,
             "volatility_scale": volatility_scale,
             "trend_score": trend_score,
+            "quantity_scale": quantity_scale,
+            "cooldown_scale": cooldown_scale,
+            "scaled_settings": {
+                "default_quantity": scaled_quantity,
+                "cooldown_seconds": scaled_cooldown_seconds,
+            },
         }
         required_hits = runtime_settings["required_hits"]
-        cooldown_seconds = runtime_settings["cooldown_seconds"]
-        default_quantity = runtime_settings["default_quantity"]
+        cooldown_seconds = scaled_cooldown_seconds
+        default_quantity = scaled_quantity
         if condition_hits < required_hits:
             self._telemetry_log(
                 "DOM confirmations below threshold",
@@ -1053,7 +1113,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             return
         quantity = default_quantity or 0.0
         if quantity <= 0.0:
-            self._telemetry_status("Default quantity is zero", tone="warning")
+            self._telemetry_status("Scaled quantity is zero", tone="warning")
             return
         risk_permitted, risk_reason = self._passes_risk(side, quantity)
         if not risk_permitted:
@@ -1083,6 +1143,10 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "condition_hits": condition_hits,
             "volatility": realised_volatility,
             "volatility_scale": volatility_scale,
+            "quantity_scale": quantity_scale,
+            "cooldown_scale": cooldown_scale,
+            "scaled_quantity": quantity,
+            "scaled_cooldown": cooldown_seconds,
             "regime": regime,
             "regime_settings": dict(self._regime_runtime_settings),
             "obi": metrics.get("obi"),
@@ -2026,6 +2090,51 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if low == high:
             high = low if low > 0.0 else 1.0
         return float(low), float(max(high, low))
+
+    def _normalise_scale_bounds(
+        self,
+        bounds: Sequence[float] | tuple[float, float],
+        *,
+        default: tuple[float, float] = (0.5, 2.0),
+    ) -> tuple[float, float]:
+        try:
+            low, high = bounds  # type: ignore[misc]
+        except Exception:
+            low, high = default
+        low = max(0.0, float(low))
+        high = max(0.0, float(high))
+        if high < low:
+            low, high = high, low
+        if low == 0.0 and high == 0.0:
+            high = 1.0
+        if low == high:
+            high = low if low > 0.0 else default[1]
+        return float(low), float(max(high, low))
+
+    def _clamp_scale(self, value: float, bounds: tuple[float, float]) -> float:
+        low, high = bounds
+        if high < low:
+            low, high = high, low
+        return float(min(max(value, low), high))
+
+    def _compute_quantity_scale(self, volatility_scale: float) -> float:
+        base_scale = max(float(volatility_scale), 1e-9)
+        exponent = max(0.0, float(self.quantity_scale_exponent))
+        if exponent == 0.0:
+            raw_scale = 1.0
+        else:
+            raw_scale = base_scale**exponent
+        inverted = 1.0 / max(raw_scale, 1e-9)
+        return self._clamp_scale(inverted, self.quantity_scale_bounds)
+
+    def _compute_cooldown_scale(self, volatility_scale: float) -> float:
+        base_scale = max(float(volatility_scale), 1e-9)
+        exponent = max(0.0, float(self.cooldown_scale_exponent))
+        if exponent == 0.0:
+            raw_scale = 1.0
+        else:
+            raw_scale = base_scale**exponent
+        return self._clamp_scale(raw_scale, self.cooldown_scale_bounds)
 
 class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     """DOM pressure based momentum strategy."""
