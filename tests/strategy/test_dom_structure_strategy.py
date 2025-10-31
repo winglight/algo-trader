@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 import pytest
 
@@ -93,6 +93,23 @@ class DummyOrdersClient:
     async def submit_order(self, submission: Any) -> dict[str, Any]:
         self.submissions.append(submission)
         return {}
+
+
+class StaticThresholdModel:
+    def __init__(self, payload: Mapping[str, float]) -> None:
+        self.payload = dict(payload)
+        self.calls = 0
+        self.last_features: Mapping[str, float] | None = None
+
+    def predict_thresholds(self, features: Mapping[str, float]) -> Mapping[str, float]:
+        self.calls += 1
+        self.last_features = dict(features)
+        return dict(self.payload)
+
+
+class ExplodingThresholdModel:
+    def predict_thresholds(self, _features: Mapping[str, float]) -> Mapping[str, float]:
+        raise RuntimeError("boom")
 
 
 def test_dom_subscription_requires_pubsub_dependencies() -> None:
@@ -371,6 +388,118 @@ async def _run_respects_risk_block() -> None:
 
     orders = await strategy.generate_orders()
     assert orders == []
+
+
+def test_threshold_model_predictions_merge() -> None:
+    asyncio.run(_run_threshold_model_predictions_merge())
+
+
+async def _run_threshold_model_predictions_merge() -> None:
+    service = DummyDomService()
+    model = StaticThresholdModel({"ofi_threshold": 9.0, "volatility_scale": 1.2})
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        threshold_model_enabled=True,
+        threshold_model_refresh_seconds=0.0,
+        ofi_threshold=0.0,
+        stacking_intensity_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
+        cooldown_seconds=0.0,
+        signal_frequency_seconds=0.0,
+        min_signal_conditions=1,
+    )
+    strategy.set_dependencies(
+        dom_service=service,
+        event_dispatcher=_noop_dispatcher,
+        threshold_model_client=model,
+    )
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](snapshot)
+
+    await strategy.generate_orders()
+    detail = strategy._latest_adaptive_thresholds.get("ofi_threshold")
+    assert detail is not None
+    assert detail.get("model_applied") is True
+    assert detail.get("model_value") == pytest.approx(9.0)
+    vol_detail = strategy._latest_adaptive_thresholds.get("volatility_scale")
+    assert vol_detail is not None
+    assert vol_detail.get("model_applied") is True
+    assert vol_detail.get("smoothed") == pytest.approx(1.2)
+    assert model.calls >= 1
+    assert model.last_features is not None
+    assert "volatility_scale" in model.last_features
+
+    assert strategy.stop() is True
+
+
+def test_threshold_model_failure_falls_back(caplog) -> None:
+    asyncio.run(_run_threshold_model_failure(caplog))
+
+
+async def _run_threshold_model_failure(caplog) -> None:
+    caplog.set_level("INFO")
+    service = DummyDomService()
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        threshold_model_enabled=True,
+        threshold_model_refresh_seconds=0.0,
+        ofi_threshold=0.0,
+        stacking_intensity_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
+        cooldown_seconds=0.0,
+        signal_frequency_seconds=0.0,
+        min_signal_conditions=1,
+    )
+    strategy.set_dependencies(
+        dom_service=service,
+        event_dispatcher=_noop_dispatcher,
+        threshold_model_client=ExplodingThresholdModel(),
+    )
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](snapshot)
+    await strategy.generate_orders()
+    detail = strategy._latest_adaptive_thresholds.get("ofi_threshold")
+    assert detail is not None
+    assert detail.get("model_applied", False) is False
+    error_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "Threshold model" in record.getMessage()
+    ]
+    assert error_messages
+    assert not strategy._latest_model_thresholds
+
+    assert strategy.stop() is True
 
 
 def test_strategy_cooldown_prevents_duplicate_signals() -> None:
