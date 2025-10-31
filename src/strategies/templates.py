@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -250,12 +251,12 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "description": "Minimum spacing in seconds between emitted signals.",
         },
         "default_quantity": {
-            "type": "float",
-            "default": 1.0,
-            "min": 0.1,
-            "max": 100.0,
-            "label": "Fallback Quantity",
-            "description": "Order size used when risk controls do not override position sizing.",
+            "type": "int",
+            "default": 1,
+            "min": 0,
+            "max": 100,
+            "label": "Fallback Quantity (contracts)",
+            "description": "Contract count used when risk controls do not override position sizing.",
         },
         "quantity_scale_exponent": {
             "type": "float",
@@ -643,7 +644,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self.structure_tolerance_ticks = max(0.0, float(self.structure_tolerance_ticks))
         self.min_signal_conditions = max(1, int(self.min_signal_conditions))
         self.signal_frequency_seconds = max(0.0, float(self.signal_frequency_seconds))
-        self.default_quantity = max(0.0, float(self.default_quantity))
+        try:
+            parsed_quantity = float(self.default_quantity)
+        except (TypeError, ValueError):
+            parsed_quantity = 0.0
+        self.default_quantity = max(0, int(parsed_quantity))
         self.min_processing_interval = max(0.0, float(self.min_processing_interval))
         self.depth_levels = max(1, int(self.depth_levels))
         self.stacking_intensity_threshold = max(
@@ -1078,6 +1083,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         quantity_scale = self._compute_quantity_scale(volatility_scale)
         cooldown_scale = self._compute_cooldown_scale(volatility_scale)
         scaled_quantity = max(0.0, base_default_quantity * quantity_scale)
+        contract_quantity = 0
+        if scaled_quantity > 0.0:
+            contract_quantity = max(0, int(math.floor(scaled_quantity)))
         scaled_cooldown_seconds = max(0.0, base_cooldown_seconds * cooldown_scale)
         self._regime_runtime_context = {
             "regime": regime,
@@ -1088,13 +1096,14 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "quantity_scale": quantity_scale,
             "cooldown_scale": cooldown_scale,
             "scaled_settings": {
-                "default_quantity": scaled_quantity,
+                "default_quantity": contract_quantity,
+                "default_quantity_raw": scaled_quantity,
                 "cooldown_seconds": scaled_cooldown_seconds,
             },
         }
         required_hits = runtime_settings["required_hits"]
         cooldown_seconds = scaled_cooldown_seconds
-        default_quantity = scaled_quantity
+        default_quantity = contract_quantity
         if condition_hits < required_hits:
             self._telemetry_log(
                 "DOM confirmations below threshold",
@@ -1134,8 +1143,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if side is None:
             self._telemetry_status("No valid signal side resolved", tone="neutral")
             return
-        quantity = default_quantity or 0.0
-        if quantity <= 0.0:
+        quantity = int(default_quantity) if default_quantity else 0
+        if quantity <= 0:
             self._telemetry_status("Scaled quantity is zero", tone="warning")
             return
         risk_permitted, risk_reason = self._passes_risk(side, quantity)
@@ -1170,7 +1179,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "volatility_scale": volatility_scale,
             "quantity_scale": quantity_scale,
             "cooldown_scale": cooldown_scale,
-            "scaled_quantity": quantity,
+            "scaled_quantity": scaled_quantity,
+            "order_quantity": quantity,
             "scaled_cooldown": cooldown_seconds,
             "regime": regime,
             "volatility_regime": regime,
