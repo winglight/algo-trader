@@ -499,3 +499,43 @@ async def test_suspend_resume_blocks_stop_scheduling() -> None:
     )
 
     assert handler.calls == [(strategy_id, "ES", "loss_breach")]
+
+
+@pytest.mark.asyncio
+async def test_configure_strategies_preserves_suspension() -> None:
+    manager = StrategyRiskManager()
+    handler = StubStopHandler()
+    manager.set_stop_handler(handler)
+    strategy_id = "configurable"
+    config = StrategyRiskConfig(strategy_id=strategy_id, max_unrealized_loss=50.0)
+    manager.register_strategy(config)
+
+    await manager.suspend_strategy(strategy_id)
+
+    assert manager._state[strategy_id].suspended is True
+
+    manager.configure_strategies(
+        [StrategyRiskConfig(strategy_id=strategy_id, max_unrealized_loss=50.0)]
+    )
+
+    assert manager._state[strategy_id].suspended is True
+
+    await manager.record_execution(
+        strategy_id,
+        symbol="ES",
+        net_position=1.0,
+        unrealized_pnl=-75.0,
+    )
+
+    assert handler.calls == []
+
+    await manager.resume_strategy(strategy_id)
+
+    await manager.record_execution(
+        strategy_id,
+        symbol="ES",
+        net_position=1.0,
+        unrealized_pnl=-80.0,
+    )
+
+    assert handler.calls == [(strategy_id, "ES", "loss_breach")]
