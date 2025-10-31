@@ -1139,6 +1139,9 @@ class StrategyServiceResources:
     _market_data_handlers_attached: bool = field(
         default=False, init=False, repr=False
     )
+    _risk_handlers_attached: bool = field(
+        default=False, init=False, repr=False
+    )
     _position_cache: dict[str, "_CachedPositionEntry"] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -2532,6 +2535,17 @@ class StrategyServiceResources:
     def get_strategy_db_id(self, strategy_id: str) -> StrategyIdentifier | None:
         return self._strategy_db_ids.get(strategy_id)
 
+    def _resolve_strategy_risk_identifier(
+        self, strategy: BaseStrategy
+    ) -> StrategyIdentifier:
+        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+        if identifier is not None:
+            return identifier
+        db_identifier = self.get_strategy_db_id(strategy.name)
+        if db_identifier is not None:
+            return db_identifier
+        return strategy.name
+
     def record_strategy_identity(
         self,
         slug: str,
@@ -2767,6 +2781,44 @@ class StrategyServiceResources:
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._market_data_handlers_attached = True
+
+    def attach_risk_manager_handlers(self, runner: StrategyRunner) -> None:
+        manager = self.risk_manager
+        if manager is None or self._risk_handlers_attached:
+            return
+
+        async def _on_started(strategy: BaseStrategy) -> None:
+            try:
+                identifier = self._resolve_strategy_risk_identifier(strategy)
+            except Exception:  # pragma: no cover - defensive
+                LOGGER.exception(
+                    "Failed to resolve risk identifier for strategy %s", strategy.name
+                )
+                return
+            try:
+                await manager.resume_strategy(identifier)
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to resume risk supervision for strategy %s", strategy.name
+                )
+
+        async def _on_stopped(strategy: BaseStrategy) -> None:
+            try:
+                identifier = self._resolve_strategy_risk_identifier(strategy)
+            except Exception:  # pragma: no cover - defensive
+                LOGGER.exception(
+                    "Failed to resolve risk identifier for strategy %s", strategy.name
+                )
+                return
+            try:
+                await manager.suspend_strategy(identifier)
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to suspend risk supervision for strategy %s", strategy.name
+                )
+
+        runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
+        self._risk_handlers_attached = True
 
     async def seed_market_data_subscriptions(self) -> bool:
         coordinator = self.subscription_coordinator
