@@ -182,6 +182,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     volatility_scale_bounds: tuple[float, float] = (0.75, 1.5)
     fake_breakout_max: float | None = 0.6
     momentum_tick_threshold: float = 0.25
+    adaptive_threshold_smoothing: float = 0.5
+    adaptive_threshold_hysteresis_ticks: float = 0.25
 
     strategy_type = "dom_structure"
 
@@ -415,6 +417,22 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 "Absolute trend score thresholds distinguishing calm and volatile regimes."
             ),
         },
+        "adaptive_threshold_smoothing": {
+            "type": "float",
+            "default": 0.5,
+            "label": "Adaptive Threshold Smoothing",
+            "description": (
+                "Exponential smoothing factor applied to adaptive threshold updates."
+            ),
+        },
+        "adaptive_threshold_hysteresis_ticks": {
+            "type": "float",
+            "default": 0.25,
+            "label": "Adaptive Threshold Hysteresis",
+            "description": (
+                "Minimum absolute change required before thresholds update from raw values."
+            ),
+        },
         "regime_condition_overrides": {
             "type": "dict",
             "allow_null": True,
@@ -463,6 +481,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "recent_metrics_maxlen": 128,
         "regime_volatility_breakpoints": (0.9, 1.2),
         "regime_trend_breakpoints": (0.1, 0.25),
+        "adaptive_threshold_smoothing": 0.5,
+        "adaptive_threshold_hysteresis_ticks": 0.25,
         "regime_condition_overrides": {},
     }
     default_parameters = {
@@ -503,6 +523,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         default=None, init=False, repr=False
     )
     _latest_metrics: Dict[str, float] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _latest_adaptive_thresholds: Dict[str, Dict[str, float | bool]] = field(
         default_factory=dict, init=False, repr=False
     )
     _adaptive_threshold: AdaptiveThresholdState = field(
@@ -595,12 +618,20 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             if value is None:
                 continue
             setattr(self, attr, max(0.0, min(1.0, float(value))))
+        self.adaptive_threshold_smoothing = min(
+            1.0, max(0.0, float(self.adaptive_threshold_smoothing))
+        )
+        self.adaptive_threshold_hysteresis_ticks = max(
+            0.0, float(self.adaptive_threshold_hysteresis_ticks)
+        )
         self._update_regime_overrides()
         self._adaptive_threshold = AdaptiveThresholdState(
             window_seconds=self.volatility_window_seconds,
             scale_bounds=self.volatility_scale_bounds,
             regime_volatility_breakpoints=self.regime_volatility_breakpoints,
             regime_trend_breakpoints=self.regime_trend_breakpoints,
+            threshold_smoothing=self.adaptive_threshold_smoothing,
+            threshold_hysteresis_ticks=self.adaptive_threshold_hysteresis_ticks,
         )
         self._adaptive_threshold.set_metrics_window(self._recent_metrics)
         self._last_volatility_scale = self._adaptive_threshold.volatility_scale
@@ -1068,6 +1099,15 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             },
             "conditions": dict(condition_flags),
         }
+        if self._latest_adaptive_thresholds:
+            metadata["adaptive_thresholds"] = {
+                key: {
+                    "raw": float(detail.get("raw", 0.0)),
+                    "smoothed": float(detail.get("smoothed", detail.get("raw", 0.0))),
+                    "hysteresis_applied": bool(detail.get("hysteresis_applied", False)),
+                }
+                for key, detail in self._latest_adaptive_thresholds.items()
+            }
         if contract_metadata:
             metadata.update(contract_metadata)
         if "subscription_id" not in metadata:
@@ -1228,6 +1268,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             self._structure_window.popleft()
         scale = self._adaptive_threshold.update(mid_price, timestamp)
         self._last_volatility_scale = scale
+        volatility_detail = self._adaptive_threshold.smoothing_results.get(
+            "volatility_scale"
+        )
+        if volatility_detail is not None:
+            self._latest_adaptive_thresholds["volatility_scale"] = dict(volatility_detail)
         self._recent_metrics.append(
             {
                 "timestamp": timestamp,
@@ -1345,13 +1390,25 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         results: Dict[str, bool] = {"zone_match": True}
         stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
         adaptive = self._adaptive_threshold
+        smoothing_factor = self.adaptive_threshold_smoothing
+        hysteresis_ticks = self.adaptive_threshold_hysteresis_ticks
+        adaptive_snapshots: Dict[str, Dict[str, float | bool]] = {}
         stacking_base = float(self.stacking_intensity_threshold)
         stacking_target = getattr(self, "target_stacking_quantile", None)
         if stacking_target is not None:
             quantile_value = adaptive.quantile_adjust(stacking_key, stacking_target)
             if quantile_value is not None:
                 stacking_base = (stacking_base + max(0.0, float(quantile_value))) / 2.0
-        stacking_threshold = adaptive.scale_threshold(stacking_base, minimum=0.0)
+        stacking_raw = adaptive.scale_threshold(stacking_base, minimum=0.0)
+        stacking_result = adaptive.smooth(
+            {stacking_key: stacking_raw}, smoothing_factor, hysteresis_ticks
+        )
+        stacking_snapshot = stacking_result.get(stacking_key)
+        if stacking_snapshot is not None:
+            adaptive_snapshots[stacking_key] = dict(stacking_snapshot)
+            stacking_threshold = float(stacking_snapshot["smoothed"])
+        else:
+            stacking_threshold = stacking_raw
         if stacking_threshold > 0.0:
             stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
             results["stacking_condition"] = stacking_value >= stacking_threshold
@@ -1365,7 +1422,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             if quantile_value is not None:
                 adjusted = max(0.0, min(1.0, float(quantile_value)))
                 obi_long_base = (obi_long_base + adjusted) / 2.0
-        obi_long_threshold = adaptive.scale_threshold(
+        obi_long_raw = adaptive.scale_threshold(
             min(1.0, max(0.0, obi_long_base)), minimum=0.0, maximum=1.0
         )
         obi_short_base = float(self.obi_short_threshold)
@@ -1375,9 +1432,29 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             if quantile_value is not None:
                 adjusted = max(0.0, min(1.0, float(quantile_value)))
                 obi_short_base = (obi_short_base + adjusted) / 2.0
-        obi_short_threshold = adaptive.scale_threshold(
+        obi_short_raw = adaptive.scale_threshold(
             min(1.0, max(0.0, obi_short_base)), minimum=0.0, maximum=1.0
         )
+        obi_results = adaptive.smooth(
+            {
+                "obi_long_threshold": obi_long_raw,
+                "obi_short_threshold": obi_short_raw,
+            },
+            smoothing_factor,
+            hysteresis_ticks,
+        )
+        obi_long_snapshot = obi_results.get("obi_long_threshold")
+        if obi_long_snapshot is not None:
+            adaptive_snapshots["obi_long_threshold"] = dict(obi_long_snapshot)
+            obi_long_threshold = float(obi_long_snapshot["smoothed"])
+        else:
+            obi_long_threshold = obi_long_raw
+        obi_short_snapshot = obi_results.get("obi_short_threshold")
+        if obi_short_snapshot is not None:
+            adaptive_snapshots["obi_short_threshold"] = dict(obi_short_snapshot)
+            obi_short_threshold = float(obi_short_snapshot["smoothed"])
+        else:
+            obi_short_threshold = obi_short_raw
         if zone == "support":
             results["obi_condition"] = obi_value >= obi_long_threshold
         else:
@@ -1388,7 +1465,16 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             quantile_value = adaptive.quantile_adjust("ofi", ofi_target)
             if quantile_value is not None:
                 ofi_base = (ofi_base + abs(float(quantile_value))) / 2.0
-        ofi_threshold = adaptive.scale_threshold(ofi_base, minimum=0.0)
+        ofi_raw = adaptive.scale_threshold(ofi_base, minimum=0.0)
+        ofi_result = adaptive.smooth(
+            {"ofi_threshold": ofi_raw}, smoothing_factor, hysteresis_ticks
+        )
+        ofi_snapshot = ofi_result.get("ofi_threshold")
+        if ofi_snapshot is not None:
+            adaptive_snapshots["ofi_threshold"] = dict(ofi_snapshot)
+            ofi_threshold = float(ofi_snapshot["smoothed"])
+        else:
+            ofi_threshold = ofi_raw
         if ofi_threshold > 0.0:
             ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
             results["ofi_condition"] = (
@@ -1419,6 +1505,13 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             )
         else:
             results["momentum_condition"] = True
+        if adaptive_snapshots:
+            merged = dict(self._latest_adaptive_thresholds)
+            merged.update(adaptive_snapshots)
+            self._latest_adaptive_thresholds = merged
+            self.logger.debug(
+                "Adaptive thresholds updated: %s", self._latest_adaptive_thresholds
+            )
         return results
 
     # ------------------------------------------------------------------
@@ -1444,6 +1537,14 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 self._recent_metrics, maxlen=self.recent_metrics_maxlen
             )
             self._adaptive_threshold.set_metrics_window(self._recent_metrics)
+        if "adaptive_threshold_smoothing" in applied:
+            self.adaptive_threshold_smoothing = min(
+                1.0, max(0.0, float(self.adaptive_threshold_smoothing))
+            )
+        if "adaptive_threshold_hysteresis_ticks" in applied:
+            self.adaptive_threshold_hysteresis_ticks = max(
+                0.0, float(self.adaptive_threshold_hysteresis_ticks)
+            )
         for attr in (
             "target_ofi_quantile",
             "target_stacking_quantile",
@@ -1479,12 +1580,16 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "volatility_scale_bounds",
             "regime_volatility_breakpoints",
             "regime_trend_breakpoints",
+            "adaptive_threshold_smoothing",
+            "adaptive_threshold_hysteresis_ticks",
         }:
             self._adaptive_threshold.configure(
                 window_seconds=self.volatility_window_seconds,
                 scale_bounds=self.volatility_scale_bounds,
                 regime_volatility_breakpoints=self.regime_volatility_breakpoints,
                 regime_trend_breakpoints=self.regime_trend_breakpoints,
+                threshold_smoothing=self.adaptive_threshold_smoothing,
+                threshold_hysteresis_ticks=self.adaptive_threshold_hysteresis_ticks,
             )
             self._adaptive_threshold.set_metrics_window(self._recent_metrics)
             self._last_volatility_scale = self._adaptive_threshold.volatility_scale

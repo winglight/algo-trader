@@ -6,7 +6,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from math import floor, isfinite
 from statistics import StatisticsError, pstdev, quantiles
-from typing import Deque, Mapping, Tuple
+from typing import Deque, Dict, Mapping, Tuple
 
 
 def _normalise_bounds(bounds: Tuple[float, float]) -> Tuple[float, float]:
@@ -31,6 +31,8 @@ class AdaptiveThresholdState:
     smoothing: float = 0.2
     regime_volatility_breakpoints: Tuple[float, float] = (0.9, 1.2)
     regime_trend_breakpoints: Tuple[float, float] = (0.1, 0.25)
+    threshold_smoothing: float = 0.5
+    threshold_hysteresis_ticks: float = 0.0
     _differences: Deque[tuple[float, float]] = field(default_factory=deque, init=False, repr=False)
     _last_mid_price: float | None = field(default=None, init=False, repr=False)
     _volatility: float = field(default=0.0, init=False, repr=False)
@@ -38,6 +40,10 @@ class AdaptiveThresholdState:
     _volatility_scale: float = field(default=1.0, init=False, repr=False)
     _metrics_window: Deque[Mapping[str, float]] | None = field(
         default=None, init=False, repr=False
+    )
+    _previous_thresholds: Dict[str, float] = field(default_factory=dict, init=False, repr=False)
+    _last_smoothing: Dict[str, Dict[str, float | bool]] = field(
+        default_factory=dict, init=False, repr=False
     )
 
     def __post_init__(self) -> None:
@@ -49,6 +55,8 @@ class AdaptiveThresholdState:
         )
         low, high = tuple(self.regime_trend_breakpoints)
         self.regime_trend_breakpoints = _normalise_bounds((abs(low), abs(high)))
+        self.threshold_smoothing = min(1.0, max(0.0, float(self.threshold_smoothing)))
+        self.threshold_hysteresis_ticks = max(0.0, float(self.threshold_hysteresis_ticks))
 
     # ------------------------------------------------------------------
     @property
@@ -72,6 +80,8 @@ class AdaptiveThresholdState:
         scale_bounds: Tuple[float, float] | None = None,
         regime_volatility_breakpoints: Tuple[float, float] | None = None,
         regime_trend_breakpoints: Tuple[float, float] | None = None,
+        threshold_smoothing: float | None = None,
+        threshold_hysteresis_ticks: float | None = None,
     ) -> None:
         """Update configuration parameters and trim the observation window."""
 
@@ -86,6 +96,10 @@ class AdaptiveThresholdState:
         if regime_trend_breakpoints is not None:
             low, high = tuple(regime_trend_breakpoints)
             self.regime_trend_breakpoints = _normalise_bounds((abs(low), abs(high)))
+        if threshold_smoothing is not None:
+            self.threshold_smoothing = min(1.0, max(0.0, float(threshold_smoothing)))
+        if threshold_hysteresis_ticks is not None:
+            self.threshold_hysteresis_ticks = max(0.0, float(threshold_hysteresis_ticks))
         self._trim()
 
     # ------------------------------------------------------------------
@@ -93,6 +107,55 @@ class AdaptiveThresholdState:
         """Bind the rolling metrics window used for quantile adjustments."""
 
         self._metrics_window = metrics_window
+
+    # ------------------------------------------------------------------
+    @property
+    def smoothing_results(self) -> Mapping[str, Mapping[str, float | bool]]:
+        """Return the latest smoothing outcomes for adaptive thresholds."""
+
+        return dict(self._last_smoothing)
+
+    # ------------------------------------------------------------------
+    def smooth(
+        self,
+        value: Mapping[str, float] | float,
+        smoothing_factor: float,
+        hysteresis_ticks: float,
+    ) -> Dict[str, Dict[str, float | bool]]:
+        """Smooth ``value`` using exponential decay and hysteresis gating."""
+
+        smoothing = min(1.0, max(0.0, float(smoothing_factor)))
+        hysteresis = max(0.0, float(hysteresis_ticks))
+        if isinstance(value, Mapping):
+            items = value.items()
+        else:
+            items = (("value", float(value)),)
+        results: Dict[str, Dict[str, float | bool]] = {}
+        for key, raw_value in items:
+            raw = float(raw_value)
+            previous = self._previous_thresholds.get(key)
+            hysteresis_applied = False
+            if previous is None:
+                smoothed = raw
+            else:
+                if abs(raw - previous) <= hysteresis:
+                    smoothed = previous
+                    hysteresis_applied = True
+                elif smoothing <= 0.0:
+                    smoothed = raw
+                elif smoothing >= 1.0:
+                    smoothed = raw
+                else:
+                    smoothed = previous + smoothing * (raw - previous)
+            self._previous_thresholds[key] = smoothed
+            details: Dict[str, float | bool] = {
+                "raw": raw,
+                "smoothed": smoothed,
+                "hysteresis_applied": hysteresis_applied,
+            }
+            results[key] = details
+        self._last_smoothing.update(results)
+        return results
 
     # ------------------------------------------------------------------
     def update(self, mid_price: float, timestamp: float) -> float:
@@ -251,4 +314,10 @@ class AdaptiveThresholdState:
         else:
             scale = std_dev / baseline if baseline else 1.0
         low, high = self.scale_bounds
-        self._volatility_scale = min(high, max(low, scale))
+        clamped = min(high, max(low, scale))
+        smoothed = self.smooth(
+            {"volatility_scale": clamped},
+            self.threshold_smoothing,
+            self.threshold_hysteresis_ticks,
+        )["volatility_scale"]
+        self._volatility_scale = float(smoothed["smoothed"])
