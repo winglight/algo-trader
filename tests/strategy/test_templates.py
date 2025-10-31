@@ -92,6 +92,8 @@ def test_dom_momentum_strategy_generates_signal():
     order = orders[0]
     assert order["side"] == "BUY"
     assert order["reason"] == "dom-pressure"
+    assert isinstance(order["quantity"], int)
+    assert order["quantity"] == 1
     assert order["metadata"]["sec_type"] == "FUT"
     assert order["metadata"]["symbol"] == "ESM4"
 

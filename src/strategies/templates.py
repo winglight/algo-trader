@@ -99,9 +99,45 @@ class StrategySignal:
     """Simple representation of an order signal produced by a strategy."""
 
     side: str
-    quantity: float
+    quantity: int
     reason: str
     metadata: Dict[str, Any]
+
+    def __post_init__(self) -> None:
+        raw_quantity = self.quantity
+        fractional = 0.0
+        integer_quantity = 0
+        try:
+            numeric = float(raw_quantity)
+        except (TypeError, ValueError):
+            numeric = 0.0
+        if not math.isfinite(numeric):
+            numeric = 0.0
+        if numeric >= 0.0:
+            integer_quantity = int(math.floor(numeric))
+            fractional = numeric - integer_quantity
+        else:
+            integer_quantity = int(math.ceil(numeric))
+            fractional = integer_quantity - numeric
+        if fractional < 0.0:
+            fractional = 0.0
+        if 0.0 < fractional < 1e-09:
+            fractional = 0.0
+
+        try:
+            metadata_source = self.metadata or {}
+        except Exception:  # pragma: no cover - defensive
+            metadata_source = {}
+        try:
+            metadata: Dict[str, Any] = dict(metadata_source)
+        except Exception:  # pragma: no cover - defensive
+            metadata = {}
+
+        if fractional > 0.0:
+            metadata.setdefault("quantity_fractional_discarded", fractional)
+
+        object.__setattr__(self, "quantity", int(integer_quantity))
+        object.__setattr__(self, "metadata", metadata)
 
     def as_dict(self) -> Dict[str, Any]:
         metadata = dict(self.metadata)
@@ -2861,7 +2897,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                     "Failed to resolve telemetry strategy identifiers"
                 )
                 telemetry_candidates = ()
-        actual_quantity = quantity
+        actual_quantity = int(quantity)
         configured_quantity = self._normalise_order_quantity(raw_quantity)
         quantity_scale = 1.0
         if configured_quantity > 0:
