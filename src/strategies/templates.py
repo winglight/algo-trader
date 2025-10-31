@@ -2752,6 +2752,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         super().__post_init__()
         self._last_signal_time: datetime | None = None
         self._signals: Deque[StrategySignal] = deque(maxlen=32)
+        self._last_skip_message: str | None = None
+        self._last_skip_logged_at: float = 0.0
         self._adaptive_threshold = AdaptiveThresholdState(
             window_seconds=self._normalise_window_seconds(
                 getattr(self, "volatility_window_seconds", 30.0)
@@ -3043,6 +3045,14 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         total_depth = max(total_bid + total_ask, 0.0)
         min_total_depth = max(0.0, float(getattr(self, "min_total_depth", 0.0)))
         if total_depth <= 0.0 or total_depth < min_total_depth:
+            self._log_skip_reason(
+                "DOM momentum skip: insufficient depth",
+                tone="neutral",
+                details={
+                    "total_depth": float(total_depth),
+                    "min_total_depth": float(min_total_depth),
+                },
+            )
             return
 
         normalised_imbalance = (bid_pressure - ask_pressure) / max(total_depth, 1e-09)
@@ -3053,11 +3063,29 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if self._last_signal_time is not None:
             cooldown = timedelta(seconds=float(getattr(self, "cooldown_seconds", 0)))
             if now - self._last_signal_time < cooldown:
+                self._log_skip_reason(
+                    "DOM momentum skip: cooldown active",
+                    tone="neutral",
+                    details={
+                        "cooldown_seconds": float(cooldown.total_seconds()),
+                        "seconds_remaining": float(
+                            max(
+                                0.0,
+                                cooldown.total_seconds()
+                                - (now - self._last_signal_time).total_seconds(),
+                            )
+                        ),
+                    },
+                )
                 return
 
         base_threshold = float(getattr(self, "pressure_threshold", 0.0))
         raw_quantity = getattr(self, "order_quantity", 0)
         quantity, fractional_quantity = self._resolve_order_quantity(raw_quantity)
+        configured_quantity = self._normalise_order_quantity(raw_quantity)
+        quantity_scale = 1.0
+        if configured_quantity > 0:
+            quantity_scale = max(0.0, int(quantity) / configured_quantity)
 
         min_threshold = self._normalise_optional_threshold(
             getattr(self, "min_pressure_threshold", None)
@@ -3108,6 +3136,11 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         self._current_volatility_regime = regime
         self._current_threshold_multiplier = threshold_multiplier
         if regime in self._disabled_volatility_regimes:
+            self._log_skip_reason(
+                "DOM momentum skip: regime disabled",
+                tone="warning",
+                details={"regime": regime},
+            )
             return
         if not window_ready:
             adaptive_threshold = base_threshold
@@ -3123,7 +3156,27 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
 
         self._last_dynamic_threshold = float(max(0.0, adaptive_threshold))
 
-        if abs(imbalance) < adaptive_threshold or quantity <= 0:
+        if abs(imbalance) < adaptive_threshold:
+            self._log_skip_reason(
+                "DOM momentum skip: imbalance below threshold",
+                tone="neutral",
+                details={
+                    "imbalance": float(imbalance),
+                    "threshold": float(adaptive_threshold),
+                },
+            )
+            return
+        if quantity <= 0:
+            self._log_skip_reason(
+                "DOM momentum skip: non-positive quantity",
+                tone="warning",
+                details={
+                    "quantity": int(quantity),
+                    "order_quantity": float(raw_quantity)
+                    if isinstance(raw_quantity, (int, float))
+                    else None,
+                },
+            )
             return
 
         side = "BUY" if imbalance > 0 else "SELL"
@@ -3171,11 +3224,32 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                         "symbol": event.get("symbol") or getattr(self, "symbol", None),
                     },
                 )
+                self._telemetry_log(
+                    "ML signal filter timed out; skipping trade",
+                    level="WARN",
+                    tone="negative",
+                    deduplicate=False,
+                    details={
+                        "timeout": float(self.ml_timeout),
+                        "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                        "features": dict(features_payload),
+                    },
+                )
                 return
             except Exception:
                 self.logger.exception(
                     "ML signal filter execution failed; skipping trade",
                     extra={"features": features_payload},
+                )
+                self._telemetry_log(
+                    "ML signal filter execution failed; skipping trade",
+                    level="ERROR",
+                    tone="negative",
+                    deduplicate=False,
+                    details={
+                        "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                        "features": dict(features_payload),
+                    },
                 )
                 return
             probability_value = self._coerce_probability(result)
@@ -3183,6 +3257,17 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 self.logger.warning(
                     "ML signal filter returned invalid probability; skipping trade",
                     extra={"result": result, "features": features_payload},
+                )
+                self._telemetry_log(
+                    "ML signal filter returned invalid probability; skipping trade",
+                    level="WARN",
+                    tone="negative",
+                    deduplicate=False,
+                    details={
+                        "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                        "result": float(result) if isinstance(result, (int, float)) else str(result),
+                        "features": dict(features_payload),
+                    },
                 )
                 return
             ml_probability = probability_value
@@ -3194,6 +3279,18 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                         "threshold": self.ml_probability_threshold,
                         "features": features_payload,
                         "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                    },
+                )
+                self._telemetry_log(
+                    "ML probability below threshold; skipping trade",
+                    level="INFO",
+                    tone="neutral",
+                    deduplicate=False,
+                    details={
+                        "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                        "probability": float(ml_probability),
+                        "threshold": float(self.ml_probability_threshold),
+                        "features": dict(features_payload),
                     },
                 )
                 return
@@ -3229,10 +3326,6 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 )
                 telemetry_candidates = ()
         actual_quantity = int(quantity)
-        configured_quantity = self._normalise_order_quantity(raw_quantity)
-        quantity_scale = 1.0
-        if configured_quantity > 0:
-            quantity_scale = max(0.0, actual_quantity / configured_quantity)
 
         metadata: Dict[str, Any] = {
             "imbalance": imbalance,
@@ -3364,6 +3457,34 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             signal = self._signals.popleft()
             orders.append(signal.as_dict())
         return orders
+
+    def _log_skip_reason(
+        self,
+        message: str,
+        *,
+        tone: str = "neutral",
+        level: str = "INFO",
+        details: Mapping[str, Any] | None = None,
+        dedupe_interval: float = 5.0,
+    ) -> None:
+        now = time.monotonic()
+        key = message
+        if key == self._last_skip_message and now - self._last_skip_logged_at < dedupe_interval:
+            return
+        self._last_skip_message = key
+        self._last_skip_logged_at = now
+        payload = dict(details or {})
+        if payload:
+            self.logger.info(message, extra={"details": payload})
+        else:
+            self.logger.info(message)
+        self._telemetry_log(
+            message,
+            level=level,
+            tone=tone,
+            deduplicate=False,
+            details=payload,
+        )
 
 
 class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):

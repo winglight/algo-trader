@@ -616,6 +616,7 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
         level: str = "INFO",
         tone: str = "neutral",
         deduplicate: bool = True,
+        details: Mapping[str, Any] | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
@@ -627,7 +628,11 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
         for candidate in candidates:
             try:
                 telemetry.log_event(
-                    candidate, message, level=level, tone=tone
+                    candidate,
+                    message,
+                    level=level,
+                    tone=tone,
+                    details=details,
                 )
             except KeyError as exc:
                 last_error = exc
