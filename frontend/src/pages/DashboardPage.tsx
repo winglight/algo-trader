@@ -268,6 +268,7 @@ function DashboardPage() {
   const [strategyDetailId, setStrategyDetailId] = useState<string | null>(null);
   const [orderEntryOpen, setOrderEntryOpen] = useState(false);
   const [orderEntrySymbol, setOrderEntrySymbol] = useState<string>('');
+  const orderEntrySubmissionRef = useRef(false);
   const [accountAnalyticsOpen, setAccountAnalyticsOpen] = useState(false);
   const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
 
@@ -528,13 +529,16 @@ function DashboardPage() {
   }, [dispatch, notificationsStatus, token]);
 
   useEffect(() => {
-    if (!orderEntryOpen) {
+    if (!orderEntryOpen || !orderEntrySubmissionRef.current) {
       return;
     }
     if (ordersState.createStatus === 'succeeded') {
       setOrderEntryOpen(false);
       setOrderEntrySymbol('');
+      orderEntrySubmissionRef.current = false;
       dispatch(resetOrderCreation());
+    } else if (ordersState.createStatus === 'failed') {
+      orderEntrySubmissionRef.current = false;
     }
   }, [dispatch, orderEntryOpen, ordersState.createStatus]);
 
@@ -678,11 +682,13 @@ function DashboardPage() {
   const handleCloseOrderEntry = useCallback(() => {
     setOrderEntryOpen(false);
     setOrderEntrySymbol('');
+    orderEntrySubmissionRef.current = false;
     dispatch(resetOrderCreation());
   }, [dispatch]);
 
   const handleSubmitOrder = useCallback(
     (payload: CreateOrderArgs) => {
+      orderEntrySubmissionRef.current = true;
       void dispatch(submitOrder(payload));
     },
     [dispatch]
