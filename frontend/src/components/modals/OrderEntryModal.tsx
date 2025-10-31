@@ -3,6 +3,8 @@ import Modal from './Modal';
 import styles from './OrderEntryModal.module.css';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import type { SymbolInfo } from '@features/dashboard/types';
+import useOrderPreviewMarketData from './hooks/useOrderPreviewMarketData';
+import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 
 interface OrderEntryModalProps {
   open: boolean;
@@ -192,6 +194,52 @@ function formatNumber(value: number | null): string {
   });
 }
 
+const determineTickDecimals = (tickSize?: number | null) => {
+  if (tickSize == null || !Number.isFinite(tickSize)) {
+    return 2;
+  }
+  const absolute = Math.abs(tickSize);
+  if (!absolute) {
+    return 2;
+  }
+  const text = absolute.toString();
+  if (text.includes('e')) {
+    const exponentText = text.split('e')[1] ?? '';
+    const exponent = Number.parseInt(exponentText, 10);
+    if (Number.isFinite(exponent) && exponent < 0) {
+      return Math.min(Math.max(-exponent, 0), 8);
+    }
+    return 0;
+  }
+  if (!text.includes('.')) {
+    return 0;
+  }
+  const decimals = text.split('.')[1]?.length ?? 0;
+  return Math.min(Math.max(decimals, 0), 8);
+};
+
+const formatPriceForInput = (
+  value: number | null | undefined,
+  symbol: string,
+  symbolInfo: SymbolInfo | undefined
+): string | null => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  const trimmedSymbol = symbol.trim();
+  const normalized = normalizePriceByTick(value, trimmedSymbol, {
+    tickSize: symbolInfo?.tickSize ?? undefined
+  });
+  if (normalized == null || Number.isNaN(normalized)) {
+    return null;
+  }
+  const decimals = determineTickDecimals(symbolInfo?.tickSize ?? null);
+  if (decimals <= 0) {
+    return normalized.toFixed(0);
+  }
+  return normalized.toFixed(decimals);
+};
+
 function OrderEntryModal({
   open,
   symbols,
@@ -203,6 +251,8 @@ function OrderEntryModal({
 }: OrderEntryModalProps) {
   const [formValues, setFormValues] = useState<OrderFormState>(defaultState);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [priceInitialized, setPriceInitialized] = useState(false);
+  const [priceTouched, setPriceTouched] = useState(false);
 
   const symbolMap = useMemo(() => {
     const entries = new Map<string, SymbolInfo>();
@@ -212,10 +262,14 @@ function OrderEntryModal({
     return entries;
   }, [symbols]);
 
+  const { currentPrice } = useOrderPreviewMarketData(formValues.symbol, open);
+
   useEffect(() => {
     if (!open) {
       setFormValues(defaultState);
       setValidationError(null);
+      setPriceInitialized(false);
+      setPriceTouched(false);
       return;
     }
     const initialSymbol = defaultSymbol ?? symbols[0]?.symbol ?? '';
@@ -228,6 +282,8 @@ function OrderEntryModal({
       destination: inferDestination(initialSecType, symbolInfo?.exchange)
     });
     setValidationError(null);
+    setPriceInitialized(false);
+    setPriceTouched(false);
   }, [open, defaultSymbol, symbols, symbolMap]);
 
   const symbolOptions = useMemo(() => {
@@ -282,6 +338,8 @@ function OrderEntryModal({
         secType: nextSecType,
         destination: inferDestination(nextSecType, symbolInfo?.exchange)
       }));
+      setPriceInitialized(false);
+      setPriceTouched(false);
     },
     [symbolMap]
   );
@@ -294,7 +352,63 @@ function OrderEntryModal({
       price: nextType === 'market' ? '' : previous.price,
       stopPrice: nextType === 'stop' ? previous.stopPrice : ''
     }));
+    setPriceInitialized(false);
   };
+
+  const handlePriceChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setPriceTouched(true);
+    setPriceInitialized(true);
+    setFormValues((previous) => ({
+      ...previous,
+      price: event.target.value
+    }));
+  };
+
+  const autoPrice = useMemo(() => {
+    if (!open) {
+      return null;
+    }
+    if (formValues.type === 'market') {
+      return null;
+    }
+    const formatted = formatPriceForInput(currentPrice, formValues.symbol, symbolMap.get(formValues.symbol));
+    return formatted;
+  }, [currentPrice, formValues.symbol, formValues.type, open, symbolMap]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    if (formValues.type === 'market') {
+      return;
+    }
+    if (priceTouched) {
+      return;
+    }
+    if (priceInitialized) {
+      return;
+    }
+    if (!autoPrice) {
+      return;
+    }
+    const targetSymbol = formValues.symbol;
+    setFormValues((previous) => {
+      if (previous.symbol !== targetSymbol) {
+        return previous;
+      }
+      if (previous.type === 'market') {
+        return previous;
+      }
+      if (previous.price === autoPrice) {
+        return previous;
+      }
+      return {
+        ...previous,
+        price: autoPrice
+      };
+    });
+    setPriceInitialized(true);
+  }, [autoPrice, formValues.symbol, formValues.type, open, priceInitialized, priceTouched]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -437,7 +551,8 @@ function OrderEntryModal({
                     min="0"
                     step="0.01"
                     value={formValues.price}
-                    onChange={handleChange('price')}
+                    onFocus={() => setPriceTouched(true)}
+                    onChange={handlePriceChange}
                   />
                 </label>
               ) : null}
