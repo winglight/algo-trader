@@ -3090,9 +3090,16 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         exit_threshold = float(getattr(self, "exit_zscore", 0.5))
         raw_quantity = getattr(self, "order_quantity", 0)
         quantity, fractional_quantity = self._resolve_order_quantity(raw_quantity)
+        quantity = int(quantity)
 
         if quantity <= 0:
             return
+
+        raw_quantity_float: float | None
+        try:
+            raw_quantity_float = float(raw_quantity)
+        except (TypeError, ValueError):
+            raw_quantity_float = None
 
         def build_metadata() -> Dict[str, Any]:
             metadata = {
@@ -3100,6 +3107,8 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "price": price_value,
                 "symbol": getattr(self, "symbol", "") or "",
             }
+            if raw_quantity_float is not None and fractional_quantity > 0.0:
+                metadata["quantity_requested_raw"] = raw_quantity_float
             if fractional_quantity > 0.0:
                 metadata["quantity_fractional_discarded"] = fractional_quantity
             return metadata
