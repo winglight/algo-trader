@@ -48,6 +48,8 @@ import {
 } from '@utils/timezone';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
+import VolatilityRegimeMultipliersModal from './VolatilityRegimeMultipliersModal';
+import DisabledRegimesModal from './DisabledRegimesModal';
 import KlineSummarySection from './kline/KlineSummarySection';
 import ScannerSummarySection from './scanner/ScannerSummarySection';
 import ScannerChildrenTab from './scanner/ScannerChildrenTab';
@@ -193,6 +195,62 @@ const buildDistributionBins = (
     count: bin.count,
     midpoint: bin.midpoint
   }));
+};
+
+type RegimeKey = 'low' | 'normal' | 'high';
+
+const REGIME_KEYS: RegimeKey[] = ['low', 'normal', 'high'];
+
+type RegimeMultiplierPayload = Record<RegimeKey, number>;
+type RegimeMultiplierDraft = Partial<Record<RegimeKey, number>>;
+
+interface VolatilityEditorState {
+  open: boolean;
+  definition: StrategyParameterConfig | null;
+  initialValue: RegimeMultiplierDraft;
+  error: string | null;
+}
+
+interface DisabledRegimesEditorState {
+  open: boolean;
+  definition: StrategyParameterConfig | null;
+  initialValue: RegimeKey[];
+  error: string | null;
+}
+
+const extractRegimeMultiplierValues = (value: unknown): RegimeMultiplierDraft => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  return REGIME_KEYS.reduce<RegimeMultiplierDraft>((accumulator, key) => {
+    const raw = record[key];
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      accumulator[key] = raw;
+      return accumulator;
+    }
+    if (typeof raw === 'string') {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed)) {
+        accumulator[key] = parsed;
+      }
+    }
+    return accumulator;
+  }, {});
+};
+
+const extractDisabledRegimeValues = (value: unknown): RegimeKey[] => {
+  if (!value) {
+    return [];
+  }
+  const candidates: string[] = Array.isArray(value)
+    ? value.map((item) => String(item))
+    : typeof value === 'string'
+      ? value.split(',')
+      : [];
+  return candidates
+    .map((item) => item.trim().toLowerCase())
+    .filter((item): item is RegimeKey => REGIME_KEYS.includes(item as RegimeKey));
 };
 
 interface StrategyDetailPanelProps {
@@ -1177,6 +1235,7 @@ const optionValueToString = (value: string | number | boolean): string => {
 };
 
 const MAPPING_TYPE_KEYWORDS = ['dict', 'mapping', 'map', 'object', 'json'];
+const LIST_TYPE_KEYWORDS = ['list', 'tuple', 'array', 'sequence'];
 
 const parameterTypeIndicatesMapping = (rawType: string): boolean => {
   if (!rawType.trim()) {
@@ -1186,12 +1245,23 @@ const parameterTypeIndicatesMapping = (rawType: string): boolean => {
   return MAPPING_TYPE_KEYWORDS.some((keyword) => normalized.includes(keyword));
 };
 
+const parameterTypeIndicatesList = (rawType: string): boolean => {
+  if (!rawType.trim()) {
+    return false;
+  }
+  const normalized = rawType.trim().toLowerCase();
+  return LIST_TYPE_KEYWORDS.some((keyword) => normalized.includes(keyword));
+};
+
 const normalizeParameterType = (definition: StrategyParameterConfig): string => {
   const explicit = definition.type;
   if (typeof explicit === 'string' && explicit.trim()) {
     const normalizedExplicit = explicit.trim().toLowerCase();
     if (parameterTypeIndicatesMapping(normalizedExplicit)) {
       return 'mapping';
+    }
+    if (parameterTypeIndicatesList(normalizedExplicit)) {
+      return 'list';
     }
     return normalizedExplicit;
   }
@@ -1201,6 +1271,9 @@ const normalizeParameterType = (definition: StrategyParameterConfig): string => 
   }
   if (typeof candidate === 'boolean') {
     return 'boolean';
+  }
+  if (Array.isArray(candidate)) {
+    return 'list';
   }
   if (candidate && typeof candidate === 'object') {
     return 'mapping';
@@ -1305,6 +1378,24 @@ const parseParameterInputValue = (
     } catch (error) {
       throw new Error('请输入有效的 JSON 对象');
     }
+  }
+  if (parameterTypeIndicatesList(normalizedType)) {
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (!Array.isArray(parsed)) {
+          throw new Error('请输入有效的列表');
+        }
+        return parsed;
+      } catch (error) {
+        throw new Error('请输入有效的列表');
+      }
+    }
+    const tokens = trimmed
+      .split(',')
+      .map((token) => token.trim())
+      .filter((token) => token.length > 0);
+    return tokens;
   }
   if (normalizedType.includes('bool')) {
     const lowered = trimmed.toLowerCase();
@@ -1845,6 +1936,19 @@ function StrategyDetailPanel({
   const [parameterBanner, setParameterBanner] = useState<
     { tone: 'info' | 'success' | 'error'; text: string } | null
   >(null);
+  const [volatilityEditorState, setVolatilityEditorState] = useState<VolatilityEditorState>({
+    open: false,
+    definition: null,
+    initialValue: {},
+    error: null
+  });
+  const [disabledRegimesEditorState, setDisabledRegimesEditorState] =
+    useState<DisabledRegimesEditorState>({
+      open: false,
+      definition: null,
+      initialValue: [],
+      error: null
+    });
   const parameterEditorRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   const symbolEditorRef = useRef<HTMLInputElement | null>(null);
   const lastSubmittedParameterRef = useRef<{ name: string; label: string } | null>(null);
@@ -3517,6 +3621,35 @@ function StrategyDetailPanel({
     if (parameterStatus === 'loading' && pendingParameter) {
       return;
     }
+    const currentValue = detail?.parameters?.[definition.name] ?? definition.value ?? null;
+    if (definition.name === 'volatility_regime_multipliers') {
+      setEditingParameter(null);
+      setEditingDraftValue('');
+      setParameterInlineError(null);
+      setParameterBanner(null);
+      parameterEditorRef.current = null;
+      setVolatilityEditorState({
+        open: true,
+        definition,
+        initialValue: extractRegimeMultiplierValues(currentValue),
+        error: null
+      });
+      return;
+    }
+    if (definition.name === 'disabled_regimes') {
+      setEditingParameter(null);
+      setEditingDraftValue('');
+      setParameterInlineError(null);
+      setParameterBanner(null);
+      parameterEditorRef.current = null;
+      setDisabledRegimesEditorState({
+        open: true,
+        definition,
+        initialValue: extractDisabledRegimeValues(currentValue),
+        error: null
+      });
+      return;
+    }
     setEditingParameter(definition.name);
     const initial = toParameterInputString(definition.value ?? null);
     setEditingDraftValue(initial);
@@ -3591,6 +3724,99 @@ function StrategyDetailPanel({
       } else {
         setParameterInlineError('保存参数失败');
       }
+    }
+  };
+
+  const closeVolatilityEditor = () => {
+    setVolatilityEditorState({ open: false, definition: null, initialValue: {}, error: null });
+  };
+
+  const closeDisabledRegimesEditor = () => {
+    setDisabledRegimesEditorState({ open: false, definition: null, initialValue: [], error: null });
+  };
+
+  const handleVolatilityModalSubmit = async (values: RegimeMultiplierPayload) => {
+    if (!strategy?.id || !volatilityEditorState.definition?.name) {
+      return;
+    }
+    const { definition } = volatilityEditorState;
+    const parameterName = definition.name;
+    const baselineValue = detail?.parameters?.[parameterName] ?? definition.value ?? null;
+    const baseline = extractRegimeMultiplierValues(baselineValue);
+    const unchanged = REGIME_KEYS.every((key) => {
+      const baselineValueForKey = baseline[key];
+      if (baselineValueForKey === undefined) {
+        return false;
+      }
+      return parameterValuesAreEqual(baselineValueForKey, values[key]);
+    });
+    if (unchanged) {
+      closeVolatilityEditor();
+      return;
+    }
+    lastSubmittedParameterRef.current = {
+      name: parameterName,
+      label: definition.label ?? parameterName
+    };
+    setPendingParameter(parameterName);
+    setVolatilityEditorState((prev) => ({ ...prev, error: null }));
+    try {
+      await dispatch(
+        updateStrategyParameters({
+          strategyId: strategy.id,
+          parameters: { [parameterName]: values }
+        })
+      ).unwrap();
+      setPendingParameter(null);
+      closeVolatilityEditor();
+    } catch (error) {
+      setPendingParameter(null);
+      const message =
+        error instanceof Error && error.message ? error.message : '保存参数失败';
+      setVolatilityEditorState((prev) => ({ ...prev, error: message }));
+    }
+  };
+
+  const handleDisabledRegimesModalSubmit = async (values: string[]) => {
+    if (!strategy?.id || !disabledRegimesEditorState.definition?.name) {
+      return;
+    }
+    const { definition } = disabledRegimesEditorState;
+    const parameterName = definition.name;
+    const normalizedValues = values
+      .map((value) => value.toLowerCase())
+      .filter((value): value is RegimeKey => REGIME_KEYS.includes(value as RegimeKey));
+    const baselineValue = detail?.parameters?.[parameterName] ?? definition.value ?? null;
+    const baseline = extractDisabledRegimeValues(baselineValue);
+    const sortedBaseline = [...baseline].sort();
+    const sortedNext = [...normalizedValues].sort();
+    const unchanged =
+      sortedBaseline.length === sortedNext.length &&
+      sortedBaseline.every((value, index) => value === sortedNext[index]);
+    if (unchanged) {
+      closeDisabledRegimesEditor();
+      return;
+    }
+    lastSubmittedParameterRef.current = {
+      name: parameterName,
+      label: definition.label ?? parameterName
+    };
+    setPendingParameter(parameterName);
+    setDisabledRegimesEditorState((prev) => ({ ...prev, error: null }));
+    try {
+      await dispatch(
+        updateStrategyParameters({
+          strategyId: strategy.id,
+          parameters: { [parameterName]: normalizedValues }
+        })
+      ).unwrap();
+      setPendingParameter(null);
+      closeDisabledRegimesEditor();
+    } catch (error) {
+      setPendingParameter(null);
+      const message =
+        error instanceof Error && error.message ? error.message : '保存参数失败';
+      setDisabledRegimesEditorState((prev) => ({ ...prev, error: message }));
     }
   };
 
@@ -4107,6 +4333,7 @@ function StrategyDetailPanel({
                                         isEditing && styles.parameterRowEditing,
                                         isSaving && styles.parameterRowSaving
                                       )}
+                                      data-parameter-name={definition.name ?? `parameter-${index}`}
                                     >
                                       <td className={styles.parameterNameCell}>
                                         {definition.label ?? definition.name}
@@ -4885,6 +5112,38 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
+        <VolatilityRegimeMultipliersModal
+          open={volatilityEditorState.open}
+          parameterLabel={
+            volatilityEditorState.definition?.label ??
+            volatilityEditorState.definition?.name ??
+            'volatility_regime_multipliers'
+          }
+          initialValue={volatilityEditorState.initialValue}
+          saving={
+            parameterStatus === 'loading' &&
+            pendingParameter === volatilityEditorState.definition?.name
+          }
+          error={volatilityEditorState.error}
+          onClose={closeVolatilityEditor}
+          onSubmit={handleVolatilityModalSubmit}
+        />
+        <DisabledRegimesModal
+          open={disabledRegimesEditorState.open}
+          parameterLabel={
+            disabledRegimesEditorState.definition?.label ??
+            disabledRegimesEditorState.definition?.name ??
+            'disabled_regimes'
+          }
+          initialValue={disabledRegimesEditorState.initialValue}
+          saving={
+            parameterStatus === 'loading' &&
+            pendingParameter === disabledRegimesEditorState.definition?.name
+          }
+          error={disabledRegimesEditorState.error}
+          onClose={closeDisabledRegimesEditor}
+          onSubmit={handleDisabledRegimesModalSubmit}
+        />
       </section>
     </div>
   );
