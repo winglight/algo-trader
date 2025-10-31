@@ -182,6 +182,59 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
     asyncio.run(app.state.strategy_engine.dispose())
 
 
+class _RecordingChildController:
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, list[object]]] = []
+        self.children: list[object] = ["child-initial"]
+        self.awaited = False
+
+    async def sync_children(self, parent, selections, metadata=None):
+        self.awaited = True
+        self.calls.append((parent, list(selections)))
+        self.children = list(selections)
+
+
+def test_stop_scanner_strategy_syncs_children(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    controller = _RecordingChildController()
+    app.state.child_strategy_controller = controller
+
+    with client:
+        payload = {
+            "strategy_type": "scanner_high_demand_low_supply",
+            "title": "Sync Scanner",
+            "enabled": True,
+            "parameters": {},
+            "auto_start": True,
+            "ignore_schedule": True,
+        }
+
+        created = client.post("/strategies", json=payload)
+        assert created.status_code == status.HTTP_201_CREATED
+        strategy = created.json()["strategy"]
+        strategy_id = strategy["id"]
+        runtime_name = strategy["name"]
+
+        controller.children = ["child-a", "child-b"]
+
+        stopped = client.post(f"/strategies/{strategy_id}/stop")
+        assert stopped.status_code == status.HTTP_200_OK
+
+        assert controller.awaited is True
+        assert controller.calls, "Controller should be invoked to synchronise children"
+        parent, selections = controller.calls[-1]
+        assert selections == []
+        assert controller.children == []
+        assert getattr(parent, "name", None) == runtime_name
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
 def test_create_scanner_strategy_without_symbol(strategy_settings_factory):
     settings = strategy_settings_factory({"publish_status_events": False})
     client, resources, app = _create_app(settings)
