@@ -641,13 +641,9 @@ function OrderEntryModal({
                 </label>
               ) : null}
             </div>
-            <div className={styles.sectionHeader}>
-              <span className={styles.sectionTitle}>备注与标签</span>
-              <span className={styles.sectionSubtitle}>记录策略来源、风控备注等信息</span>
-            </div>
-            <div className={styles.formGrid}>
-              <label className={styles.field}>
-                <span className={styles.label}>标签</span>
+            <div className={styles.optionalRow}>
+              <label className={clsx(styles.field, styles.optionalField)}>
+                <span className={styles.optionalLabel}>标签</span>
                 <input
                   className={styles.input}
                   type="text"
@@ -656,8 +652,8 @@ function OrderEntryModal({
                   placeholder="如：DOM Breakout"
                 />
               </label>
-              <label className={styles.field}>
-                <span className={styles.label}>备注</span>
+              <label className={clsx(styles.field, styles.optionalField)}>
+                <span className={styles.optionalLabel}>备注</span>
                 <textarea
                   className={styles.textarea}
                   value={formValues.comment}
@@ -675,8 +671,8 @@ function OrderEntryModal({
               <span className={styles.checkboxLabel}>立即传输至交易柜台（取消勾选可仅保存草稿）</span>
             </label>
           </div>
-          <aside className={styles.summarySection}>
-            <div className={styles.marketPreview}>
+          <aside className={styles.secondaryColumn}>
+            <div className={styles.marketPanel}>
               <div className={styles.priceTicker}>
                 <div className={styles.priceHeader}>
                   <span className={styles.priceSymbol}>{selectedSymbolLabel || '—'}</span>
@@ -692,7 +688,7 @@ function OrderEntryModal({
                   ) : null}
                 </div>
               </div>
-              <div className={styles.miniChart}>
+              <div className={styles.chartPanel}>
                 {showChartSkeleton ? (
                   <div className={styles.chartSkeleton} aria-hidden />
                 ) : hasBars ? (
