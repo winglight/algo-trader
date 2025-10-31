@@ -371,6 +371,7 @@ export function useScannerChildren(
   const selectionsEntry = useAppSelector((state) =>
     strategyId ? state.strategies.scannerSelections[strategyId] : undefined
   );
+  const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
 
   const runtimeState = selectionsEntry?.runtime ?? null;
   const overrides = selectionsEntry?.overrides ?? extractOverrideSymbols(runtimeState);
