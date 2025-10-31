@@ -162,6 +162,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     signal_frequency_seconds: float = 60.0
     default_quantity: float = 1.0
     min_processing_interval: float = 0.05
+    regime_volatility_breakpoints: tuple[float, float] = (0.9, 1.2)
+    regime_trend_breakpoints: tuple[float, float] = (0.1, 0.25)
+    regime_condition_overrides: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=dict
+    )
 
     # DOM specific defaults (Strategy Parameters section in the screenshot).
     trend_threshold: float | None = 0.5
@@ -394,6 +399,32 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "label": "Recent Metrics Window",
             "description": "Number of normalised metric snapshots retained for quantile blending.",
         },
+        "regime_volatility_breakpoints": {
+            "type": "tuple",
+            "default": (0.9, 1.2),
+            "label": "Regime Volatility Breakpoints",
+            "description": (
+                "Volatility scale thresholds separating calm/normal and normal/volatile regimes."
+            ),
+        },
+        "regime_trend_breakpoints": {
+            "type": "tuple",
+            "default": (0.1, 0.25),
+            "label": "Regime Trend Breakpoints",
+            "description": (
+                "Absolute trend score thresholds distinguishing calm and volatile regimes."
+            ),
+        },
+        "regime_condition_overrides": {
+            "type": "dict",
+            "allow_null": True,
+            "default": {},
+            "label": "Regime Condition Overrides",
+            "description": (
+                "Mapping of regime names to overrides for required_hits, cooldown_seconds, "
+                "and default_quantity."
+            ),
+        },
     }
 
     parameter_definitions = {
@@ -430,6 +461,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "target_obi_long_quantile": None,
         "target_obi_short_quantile": None,
         "recent_metrics_maxlen": 128,
+        "regime_volatility_breakpoints": (0.9, 1.2),
+        "regime_trend_breakpoints": (0.1, 0.25),
+        "regime_condition_overrides": {},
     }
     default_parameters = {
         **COMMON_DEFAULTS,
@@ -475,6 +509,16 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         default_factory=AdaptiveThresholdState, init=False, repr=False
     )
     _last_volatility_scale: float = field(default=1.0, init=False, repr=False)
+    _current_regime: str = field(default="normal", init=False, repr=False)
+    _regime_overrides: Dict[str, Dict[str, Any]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _regime_runtime_settings: Dict[str, Any] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _regime_runtime_context: Dict[str, Any] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _momentum_ready: bool = field(default=False, init=False, repr=False)
     _last_mid_price: float | None = field(default=None, init=False, repr=False)
     _last_process_monotonic: float = field(default=0.0, init=False, repr=False)
@@ -527,6 +571,15 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self.volatility_scale_bounds = self._normalise_volatility_bounds(
             self.volatility_scale_bounds
         )
+        self.regime_volatility_breakpoints = self._normalise_regime_breakpoints(
+            self.regime_volatility_breakpoints,
+            fallback=(0.9, 1.2),
+        )
+        self.regime_trend_breakpoints = self._normalise_regime_breakpoints(
+            self.regime_trend_breakpoints,
+            fallback=(0.1, 0.25),
+            absolute=True,
+        )
         if self.fake_breakout_max is not None:
             self.fake_breakout_max = max(0.0, min(1.0, float(self.fake_breakout_max)))
         self.momentum_tick_threshold = max(0.0, float(self.momentum_tick_threshold))
@@ -542,12 +595,25 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             if value is None:
                 continue
             setattr(self, attr, max(0.0, min(1.0, float(value))))
+        self._update_regime_overrides()
         self._adaptive_threshold = AdaptiveThresholdState(
             window_seconds=self.volatility_window_seconds,
             scale_bounds=self.volatility_scale_bounds,
+            regime_volatility_breakpoints=self.regime_volatility_breakpoints,
+            regime_trend_breakpoints=self.regime_trend_breakpoints,
         )
         self._adaptive_threshold.set_metrics_window(self._recent_metrics)
         self._last_volatility_scale = self._adaptive_threshold.volatility_scale
+        self._current_regime = "normal"
+        initial_settings = self._resolve_regime_settings(self._current_regime)
+        self._regime_runtime_settings = dict(initial_settings)
+        self._regime_runtime_context = {
+            "regime": self._current_regime,
+            "settings": dict(initial_settings),
+            "volatility": 0.0,
+            "volatility_scale": self._adaptive_threshold.volatility_scale,
+            "trend_score": 0.0,
+        }
         self._ensure_analytics(reset=True)
         self._momentum_ready = False
 
@@ -774,14 +840,31 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             log_level = getattr(logging, str(level).upper())
         except AttributeError:
             log_level = logging.INFO
+        context = getattr(self, "_regime_runtime_context", {})
+        details_payload: Dict[str, Any] = {}
+        if details is not None:
+            details_payload.update(details)
+        if isinstance(context, Mapping):
+            regime = context.get("regime")
+            if regime is not None and "regime" not in details_payload:
+                details_payload["regime"] = regime
+            settings = context.get("settings")
+            if isinstance(settings, Mapping) and "regime_settings" not in details_payload:
+                details_payload["regime_settings"] = dict(settings)
+            for key in ("volatility", "volatility_scale", "trend_score"):
+                value = context.get(key)
+                if value is not None and key not in details_payload:
+                    details_payload[key] = value
+        details_payload = {k: v for k, v in details_payload.items() if v is not None}
         extra: dict[str, Any] = {
             "event": "strategy.telemetry",
             "strategy": self.name,
             "tone": tone,
         }
-        if details is not None:
-            extra["telemetry_details"] = dict(details)
+        if details_payload:
+            extra["telemetry_details"] = dict(details_payload)
         self.logger.log(log_level, message, extra=extra)
+        details_payload = details_payload or None
         candidates = self._telemetry_candidates()
         last_error: KeyError | None = None
         for candidate in candidates:
@@ -791,7 +874,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                     message,
                     level=level,
                     tone=tone,
-                    details=details,
+                    details=details_payload,
                 )
             except KeyError as exc:
                 last_error = exc
@@ -854,6 +937,12 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if zone is None:
             return
         trend_score = self._trend_score(imbalance, total_bid, total_ask)
+        volatility_scale = self._adaptive_threshold.volatility_scale
+        realised_volatility = self._adaptive_threshold.volatility
+        regime = self._adaptive_threshold.classify_regime(
+            volatility=volatility_scale, trend_score=trend_score
+        )
+        self._current_regime = regime
         momentum = self._compute_momentum(mid_price)
         metrics = self._update_metrics(snapshot, mid_price, spread)
         condition_flags = self._evaluate_conditions(
@@ -870,13 +959,35 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 for index, flag in enumerate(condition_flags)  # type: ignore[arg-type]
             }
         condition_hits = sum(1 for value in condition_flags.values() if value)
-        if condition_hits < self.min_signal_conditions:
+        runtime_settings = self._resolve_regime_settings(regime)
+        required_hits = int(runtime_settings.get("required_hits", self.min_signal_conditions))
+        cooldown_seconds = float(runtime_settings.get("cooldown_seconds", self.cooldown_seconds))
+        default_quantity = float(
+            runtime_settings.get("default_quantity", self.default_quantity)
+        )
+        runtime_settings = {
+            "required_hits": required_hits,
+            "cooldown_seconds": max(0.0, cooldown_seconds),
+            "default_quantity": max(0.0, default_quantity),
+        }
+        self._regime_runtime_settings = dict(runtime_settings)
+        self._regime_runtime_context = {
+            "regime": regime,
+            "settings": dict(runtime_settings),
+            "volatility": realised_volatility,
+            "volatility_scale": volatility_scale,
+            "trend_score": trend_score,
+        }
+        required_hits = runtime_settings["required_hits"]
+        cooldown_seconds = runtime_settings["cooldown_seconds"]
+        default_quantity = runtime_settings["default_quantity"]
+        if condition_hits < required_hits:
             self._telemetry_log(
                 "DOM confirmations below threshold",
                 tone="neutral",
                 details={
                     "hits": condition_hits,
-                    "required": self.min_signal_conditions,
+                    "required": required_hits,
                     "conditions": dict(condition_flags),
                 },
             )
@@ -909,7 +1020,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if side is None:
             self._telemetry_status("No valid signal side resolved", tone="neutral")
             return
-        quantity = self.default_quantity or 0.0
+        quantity = default_quantity or 0.0
         if quantity <= 0.0:
             self._telemetry_status("Default quantity is zero", tone="warning")
             return
@@ -939,6 +1050,10 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "momentum": momentum,
             "spread": spread,
             "condition_hits": condition_hits,
+            "volatility": realised_volatility,
+            "volatility_scale": volatility_scale,
+            "regime": regime,
+            "regime_settings": dict(self._regime_runtime_settings),
             "obi": metrics.get("obi"),
             "ofi": metrics.get("ofi"),
             "stacking_intensity": metrics.get(stacking_key),
@@ -977,7 +1092,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         await self._dispatch_signal_event(signal, snapshot)
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = now_wall
-        self._cooldown_until = now_monotonic + self.cooldown_seconds
+        self._cooldown_until = now_monotonic + cooldown_seconds
         self._cooldown_notice_until = 0.0
         self._telemetry_record_signal(side)
         self._telemetry_log(
@@ -1346,13 +1461,44 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             self.volatility_scale_bounds = self._normalise_volatility_bounds(
                 self.volatility_scale_bounds
             )
-        if set(applied) & {"volatility_window_seconds", "volatility_scale_bounds"}:
+        if "regime_volatility_breakpoints" in applied:
+            self.regime_volatility_breakpoints = self._normalise_regime_breakpoints(
+                self.regime_volatility_breakpoints,
+                fallback=(0.9, 1.2),
+            )
+        if "regime_trend_breakpoints" in applied:
+            self.regime_trend_breakpoints = self._normalise_regime_breakpoints(
+                self.regime_trend_breakpoints,
+                fallback=(0.1, 0.25),
+                absolute=True,
+            )
+        if "regime_condition_overrides" in applied:
+            self._update_regime_overrides()
+        if set(applied) & {
+            "volatility_window_seconds",
+            "volatility_scale_bounds",
+            "regime_volatility_breakpoints",
+            "regime_trend_breakpoints",
+        }:
             self._adaptive_threshold.configure(
                 window_seconds=self.volatility_window_seconds,
                 scale_bounds=self.volatility_scale_bounds,
+                regime_volatility_breakpoints=self.regime_volatility_breakpoints,
+                regime_trend_breakpoints=self.regime_trend_breakpoints,
             )
             self._adaptive_threshold.set_metrics_window(self._recent_metrics)
             self._last_volatility_scale = self._adaptive_threshold.volatility_scale
+        if set(applied) & {"regime_condition_overrides", "regime_volatility_breakpoints", "regime_trend_breakpoints"}:
+            current_settings = self._resolve_regime_settings(self._current_regime)
+            self._regime_runtime_settings = dict(current_settings)
+            if not isinstance(self._regime_runtime_context, dict):
+                self._regime_runtime_context = {}
+            self._regime_runtime_context.setdefault("regime", self._current_regime)
+            self._regime_runtime_context["settings"] = dict(current_settings)
+            self._regime_runtime_context["volatility_scale"] = (
+                self._adaptive_threshold.volatility_scale
+            )
+            self._regime_runtime_context["volatility"] = self._adaptive_threshold.volatility
         if "fake_breakout_max" in applied and self.fake_breakout_max is not None:
             self.fake_breakout_max = max(
                 0.0, min(1.0, float(self.fake_breakout_max))
@@ -1408,6 +1554,101 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     # ------------------------------------------------------------------
     def _tick_size(self) -> float:
         return float(self._TICK_SIZES.get(self.symbol.upper(), 0.25))
+
+    # ------------------------------------------------------------------
+    def _normalise_regime_breakpoints(
+        self,
+        values: Sequence[float] | tuple[float, float],
+        *,
+        fallback: tuple[float, float],
+        absolute: bool = False,
+    ) -> tuple[float, float]:
+        try:
+            low, high = values  # type: ignore[misc]
+        except Exception:
+            low, high = fallback
+        low = float(low)
+        high = float(high)
+        if absolute:
+            low = abs(low)
+            high = abs(high)
+        low = max(0.0, low)
+        high = max(0.0, high)
+        if high < low:
+            low, high = high, low
+        if high == low:
+            increment = 1.0 if low == 0.0 else max(low * 0.1, 0.01)
+            high = low + increment
+        return float(low), float(high)
+
+    # ------------------------------------------------------------------
+    def _normalise_regime_overrides(
+        self, overrides: Mapping[str, Mapping[str, Any]] | None
+    ) -> Dict[str, Dict[str, Any]]:
+        if not overrides:
+            return {}
+        normalised: Dict[str, Dict[str, Any]] = {}
+        for regime, settings in overrides.items():
+            if not isinstance(settings, Mapping):
+                continue
+            key = str(regime).strip().lower()
+            if key not in {"calm", "normal", "volatile"}:
+                continue
+            regime_settings: Dict[str, Any] = {}
+            if "required_hits" in settings:
+                try:
+                    value = int(round(float(settings["required_hits"])))
+                except (TypeError, ValueError):
+                    value = None
+                if value is not None and value > 0:
+                    regime_settings["required_hits"] = value
+            if "cooldown_seconds" in settings:
+                try:
+                    value = float(settings["cooldown_seconds"])
+                except (TypeError, ValueError):
+                    value = None
+                if value is not None and value >= 0.0:
+                    regime_settings["cooldown_seconds"] = value
+            if "default_quantity" in settings:
+                try:
+                    value = float(settings["default_quantity"])
+                except (TypeError, ValueError):
+                    value = None
+                if value is not None and value >= 0.0:
+                    regime_settings["default_quantity"] = value
+            if regime_settings:
+                normalised[key] = regime_settings
+        return normalised
+
+    # ------------------------------------------------------------------
+    def _update_regime_overrides(self) -> None:
+        cleaned = self._normalise_regime_overrides(self.regime_condition_overrides)
+        self._regime_overrides = cleaned
+        self.regime_condition_overrides = cleaned
+
+    # ------------------------------------------------------------------
+    def _resolve_regime_settings(self, regime: str) -> Dict[str, Any]:
+        regime_key = str(regime or "normal").strip().lower() or "normal"
+        base_settings: Dict[str, Any] = {
+            "required_hits": max(1, int(self.min_signal_conditions)),
+            "cooldown_seconds": max(0.0, float(self.cooldown_seconds)),
+            "default_quantity": max(0.0, float(self.default_quantity)),
+        }
+        overrides = self._regime_overrides.get(regime_key)
+        if overrides is None and regime_key != "normal":
+            overrides = self._regime_overrides.get("normal")
+        if overrides:
+            base_settings.update(overrides)
+            base_settings["required_hits"] = max(
+                1, int(round(float(base_settings["required_hits"])))
+            )
+            base_settings["cooldown_seconds"] = max(
+                0.0, float(base_settings["cooldown_seconds"])
+            )
+            base_settings["default_quantity"] = max(
+                0.0, float(base_settings["default_quantity"])
+            )
+        return base_settings
 
     # ------------------------------------------------------------------
     def _normalise_volatility_bounds(
