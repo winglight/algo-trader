@@ -156,12 +156,15 @@ async def test_protective_stop_handler_uses_configured_strategy_name() -> None:
     config = StrategyConfigModel(
         id=3,
         strategy_type="demo",
-        title="Strategy 3",
-        description="Alpha Strategy",
+        title="Alpha Strategy",
+        description="Alpha Strategy（均值回归策略）",
     )
-    resources._strategy_configs["Strategy 3"] = config
+    resources._strategy_configs["Alpha Strategy"] = config
     resources._index_strategy_config(config)
     assert resources.get_strategy_config(3) is config
+    payload = resources._strategy_metadata_payload("Alpha Strategy")
+    assert payload["strategy_name"] == "Alpha Strategy"
+    assert payload["strategy_description"] == "Alpha Strategy（均值回归策略）"
 
     manager.register_strategy(StrategyRiskConfig(strategy_id=3))
     await manager.record_execution(3, symbol="MES", net_position=1.0)
