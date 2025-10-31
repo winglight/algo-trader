@@ -2202,6 +2202,15 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
 
     manager.disable(runtime_name)
 
+    controller = _get_child_controller(request)
+    if controller is not None:
+        try:
+            result = controller.sync_children(strategy, [])
+            if inspect.isawaitable(result):
+                await result
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to synchronise child strategies for '%s'", runtime_name)
+
     config_model = record.to_config()
     config_model.enabled = False
     saved_record = None
