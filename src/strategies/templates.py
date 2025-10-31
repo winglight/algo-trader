@@ -2044,6 +2044,46 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "min": 0.0,
             "description": "Minimum DOM pressure difference to trigger trades.",
         },
+        "adaptive_threshold_enabled": {
+            "type": "bool",
+            "default": False,
+            "description": "Enable adaptive volatility scaling for pressure thresholds.",
+        },
+        "volatility_window_seconds": {
+            "type": "float",
+            "default": 30.0,
+            "min": 1.0,
+            "max": 600.0,
+            "step": 1.0,
+            "description": "Rolling window (seconds) for estimating DOM mid-price volatility.",
+        },
+        "volatility_scale_bounds": {
+            "type": "tuple",
+            "default": (0.75, 1.5),
+            "description": "Inclusive lower/upper bounds for the adaptive volatility multiplier.",
+        },
+        "volatility_smoothing": {
+            "type": "float",
+            "default": 0.2,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.05,
+            "description": "Exponential decay factor applied when tracking baseline volatility.",
+        },
+        "min_pressure_threshold": {
+            "type": "float",
+            "allow_null": True,
+            "default": None,
+            "min": 0.0,
+            "description": "Lower clamp applied after adaptive scaling; null disables the floor.",
+        },
+        "max_pressure_threshold": {
+            "type": "float",
+            "allow_null": True,
+            "default": None,
+            "min": 0.0,
+            "description": "Upper clamp applied after adaptive scaling; null disables the ceiling.",
+        },
         "order_quantity": {
             "type": "float",
             "default": 1.0,
@@ -2060,6 +2100,12 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     default_parameters = {
         "symbol": "ES",
         "pressure_threshold": 150.0,
+        "adaptive_threshold_enabled": False,
+        "volatility_window_seconds": 30.0,
+        "volatility_scale_bounds": (0.75, 1.5),
+        "volatility_smoothing": 0.2,
+        "min_pressure_threshold": None,
+        "max_pressure_threshold": None,
         "order_quantity": 1.0,
         "cooldown_seconds": 5,
     }
@@ -2068,6 +2114,94 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         super().__post_init__()
         self._last_signal_time: datetime | None = None
         self._signals: Deque[StrategySignal] = deque(maxlen=32)
+        self._adaptive_threshold = AdaptiveThresholdState(
+            window_seconds=self._normalise_window_seconds(
+                getattr(self, "volatility_window_seconds", 30.0)
+            ),
+            scale_bounds=self._normalise_scale_bounds(
+                getattr(self, "volatility_scale_bounds", (0.75, 1.5))
+            ),
+            smoothing=self._normalise_smoothing(
+                getattr(self, "volatility_smoothing", 0.2)
+            ),
+        )
+        self._last_volatility_scale: float = self._adaptive_threshold.volatility_scale
+
+    @staticmethod
+    def _normalise_window_seconds(value: Any) -> float:
+        try:
+            window = float(value)
+        except (TypeError, ValueError):
+            return 30.0
+        return max(1.0, min(window, 600.0))
+
+    @staticmethod
+    def _normalise_scale_bounds(value: Any) -> tuple[float, float]:
+        if not isinstance(value, Sequence) or len(value) < 2:
+            return (0.75, 1.5)
+        try:
+            low = float(value[0])
+            high = float(value[1])
+        except (TypeError, ValueError):
+            return (0.75, 1.5)
+        if high < low:
+            low, high = high, low
+        low = max(0.0, low)
+        high = max(low if high < low else low, high)
+        if low == high:
+            high = low or 1.0
+        return (low, high)
+
+    @staticmethod
+    def _normalise_smoothing(value: Any) -> float:
+        try:
+            smoothing = float(value)
+        except (TypeError, ValueError):
+            return 0.2
+        if smoothing != smoothing:  # NaN check
+            return 0.2
+        return min(1.0, max(0.0, smoothing)) or 0.2
+
+    @staticmethod
+    def _normalise_optional_threshold(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if numeric != numeric:  # NaN guard
+            return None
+        return max(0.0, numeric)
+
+    @staticmethod
+    def _parse_timestamp_seconds(value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+        if isinstance(value, datetime):
+            timestamp = value
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                timestamp = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+        else:
+            return None
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        else:
+            timestamp = timestamp.astimezone(timezone.utc)
+        return timestamp.timestamp()
 
     async def on_start(self) -> None:  # pragma: no cover - logging hook
         self.logger.info("DOM momentum strategy initialised")
@@ -2088,10 +2222,62 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             if now - self._last_signal_time < cooldown:
                 return
 
-        threshold = float(getattr(self, "pressure_threshold", 0.0))
+        base_threshold = float(getattr(self, "pressure_threshold", 0.0))
         quantity = float(getattr(self, "order_quantity", 0.0))
 
-        if abs(imbalance) < threshold or quantity <= 0:
+        min_threshold = self._normalise_optional_threshold(
+            getattr(self, "min_pressure_threshold", None)
+        )
+        max_threshold = self._normalise_optional_threshold(
+            getattr(self, "max_pressure_threshold", None)
+        )
+        if (
+            min_threshold is not None
+            and max_threshold is not None
+            and min_threshold > max_threshold
+        ):
+            min_threshold, max_threshold = max_threshold, min_threshold
+
+        adaptive_threshold = base_threshold
+        adaptive_enabled = bool(getattr(self, "adaptive_threshold_enabled", False))
+        volatility_scale = self._adaptive_threshold.volatility_scale
+        window_ready = False
+        if adaptive_enabled:
+            mid_price_value: float | None = None
+            mid_price_raw = event.get("mid_price")
+            if mid_price_raw is not None:
+                try:
+                    mid_price_value = float(mid_price_raw)
+                except (TypeError, ValueError):
+                    mid_price_value = None
+            if mid_price_value is not None:
+                timestamp_value = event.get("timestamp")
+                timestamp_seconds = self._parse_timestamp_seconds(timestamp_value)
+                if timestamp_seconds is None:
+                    timestamp_seconds = time.time()
+                volatility_scale = self._adaptive_threshold.update(
+                    mid_price_value, timestamp_seconds
+                )
+                differences = getattr(self._adaptive_threshold, "_differences", None)
+                if isinstance(differences, deque) and len(differences) >= 2:
+                    first_ts = differences[0][0]
+                    last_ts = differences[-1][0]
+                    window_ready = (last_ts - first_ts) >= self._adaptive_threshold.window_seconds
+                if window_ready:
+                    adaptive_threshold = self._adaptive_threshold.scale_threshold(
+                        base_threshold,
+                        minimum=min_threshold,
+                        maximum=max_threshold,
+                    )
+        self._last_volatility_scale = volatility_scale
+        if not window_ready:
+            adaptive_threshold = base_threshold
+            if min_threshold is not None:
+                adaptive_threshold = max(min_threshold, adaptive_threshold)
+            if max_threshold is not None:
+                adaptive_threshold = min(max_threshold, adaptive_threshold)
+
+        if abs(imbalance) < adaptive_threshold or quantity <= 0:
             return
 
         side = "BUY" if imbalance > 0 else "SELL"
