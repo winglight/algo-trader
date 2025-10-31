@@ -133,3 +133,10 @@ def test_scanner_metadata_returns_fallback_on_server_error() -> None:
 
     assert response.status_code == 200
     assert response.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+
+
+def test_scanner_metadata_fallback_includes_percent_change_filters() -> None:
+    fallback = strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    filter_definitions = fallback.get("filterDefinitions") or []
+    keys = {entry.get("key") for entry in filter_definitions if isinstance(entry, dict)}
+    assert {"percentChangeAbove", "floatSharesBelow", "changePercAbove", "changePercBelow"}.issubset(keys)

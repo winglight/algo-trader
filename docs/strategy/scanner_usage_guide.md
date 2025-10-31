@@ -8,6 +8,10 @@
 
 2. **确认策略服务配置项。** `StrategyServiceSettings` 定义了 `scanner_defaults`、`scanner_children_channel`、`scanner_results_channel` 等运行所需字段，服务启动时会加载这些默认值。若需要修改默认扫描参数或事件频道，可在 `.env` 中覆盖对应环境变量，或通过 `config/strategy_service.yml` 提供自定义值。【F:src/strategy_service/config.py†L73-L134】【F:docs/strategy/scanner_design.md†L14-L32】
 
+   自 2024 年 4 月起，`StrategyServiceSettings` 额外暴露 `scanner_metadata_cache_path`。该文件路径用于持久化 IB 扫描器的枚举元数据，当 Gateway 暂不可用或服务重启时，前端仍可依赖缓存中完整的过滤条件列表（如 `percentChangeAbove`、`floatSharesBelow` 等）。默认值指向 `~/.cache/algo-trader/scanner_metadata.json`，可通过 `STRATEGY_SCANNER_METADATA_CACHE_PATH` 覆盖。【F:src/strategy_service/config.py†L73-L102】【F:config/strategy_service.env.example†L63-L74】
+
+   如果无法直接连接 IB Gateway，也可以将离线抓取的 `reqScannerParameters()` XML 复制到 `config/scanner_metadata.xml`。服务会在加载 fallback 元数据时自动解析该文件并暴露全部过滤字段，无需手工维护 JSON。保存后重启服务即可生效。【F:src/strategy/scanner/metadata_fallback.py†L18-L120】
+
 3. **初始化共享依赖。** 当调用 `StrategyServiceResources.initialise()` 时，框架会根据上一步的配置实例化 `IBScannerClient`（若检测到共享 `IB_GATEWAY_*` 变量与市场数据协同组件）、`ScannerScheduler`、`ChildStrategyController` 与 `StrategyHierarchy`，并把它们注入到 `shared_dependencies` 中，供运行时策略与 API 访问。若缺少这些组件，Scanner 策略无法注册调度任务或同步子策略。【F:src/strategy/resources.py†L1045-L1151】【F:docs/strategy/scanner_design.md†L22-L31】
 
 4. **启动 FastAPI 服务。** 通过 `uvicorn` 工厂模式运行 `create_app`，即可加载上文配置并完成资源初始化：
