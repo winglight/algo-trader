@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from statistics import pstdev
-from typing import Deque, Tuple
+from math import floor, isfinite
+from statistics import StatisticsError, pstdev, quantiles
+from typing import Deque, Mapping, Tuple
 
 
 def _normalise_bounds(bounds: Tuple[float, float]) -> Tuple[float, float]:
@@ -33,6 +34,9 @@ class AdaptiveThresholdState:
     _volatility: float = field(default=0.0, init=False, repr=False)
     _baseline_volatility: float | None = field(default=None, init=False, repr=False)
     _volatility_scale: float = field(default=1.0, init=False, repr=False)
+    _metrics_window: Deque[Mapping[str, float]] | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         self.window_seconds = max(1.0, float(self.window_seconds))
@@ -69,6 +73,12 @@ class AdaptiveThresholdState:
         self._trim()
 
     # ------------------------------------------------------------------
+    def set_metrics_window(self, metrics_window: Deque[Mapping[str, float]] | None) -> None:
+        """Bind the rolling metrics window used for quantile adjustments."""
+
+        self._metrics_window = metrics_window
+
+    # ------------------------------------------------------------------
     def update(self, mid_price: float, timestamp: float) -> float:
         """Ingest a new mid-price observation and return the current scale."""
 
@@ -99,6 +109,59 @@ class AdaptiveThresholdState:
         if maximum is not None:
             value = min(maximum, value)
         return value
+
+    # ------------------------------------------------------------------
+    def quantile_adjust(
+        self, metric_name: str, target_quantile: float
+    ) -> float | None:
+        """Return the rolling quantile for *metric_name* when available.
+
+        The quantile is computed over the bound metrics window and clamped to the
+        requested ``target_quantile`` in the inclusive ``[0, 1]`` interval. ``None``
+        is returned when insufficient data is available.
+        """
+
+        window = self._metrics_window
+        if not window:
+            return None
+        values = []
+        for entry in window:
+            value = entry.get(metric_name)
+            if value is None:
+                continue
+            value = float(value)
+            if isfinite(value):
+                values.append(value)
+        if not values:
+            return None
+        q = max(0.0, min(1.0, float(target_quantile)))
+        if q <= 0.0 or len(values) == 1:
+            return min(values)
+        if q >= 1.0:
+            return max(values)
+        ordered = sorted(values)
+        sample_size = min(len(ordered), 100)
+        if sample_size < 2:
+            return ordered[0]
+        try:
+            cut_points = quantiles(ordered, n=sample_size, method="inclusive")
+        except (StatisticsError, ValueError):
+            index = round(q * (len(ordered) - 1))
+            index = max(0, min(len(ordered) - 1, index))
+            return ordered[index]
+        if not cut_points:
+            index = round(q * (len(ordered) - 1))
+            index = max(0, min(len(ordered) - 1, index))
+            return ordered[index]
+        position = q * (sample_size - 1)
+        lower_index = max(0, min(len(cut_points) - 1, int(floor(position))))
+        upper_index = max(0, min(len(cut_points) - 1, lower_index + 1))
+        lower_value = cut_points[lower_index]
+        if upper_index == lower_index:
+            return lower_value
+        fraction = position - floor(position)
+        upper_value = cut_points[upper_index]
+        return lower_value + fraction * (upper_value - lower_value)
 
     # ------------------------------------------------------------------
     def _trim(self) -> None:
