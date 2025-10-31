@@ -952,6 +952,12 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
         (typeof payload.fees === 'number' || typeof payload.fees === 'string' ? payload.fees : null)
     ) ?? null;
   const orderSource = typeof payload.order_source === 'string' ? payload.order_source : null;
+  const rawNotes =
+    typeof payload.notes === 'string'
+      ? payload.notes
+      : payload.notes === null || payload.notes === undefined
+        ? null
+        : String(payload.notes);
   const metadata: Record<string, unknown> | null = {};
   for (const [key, value] of Object.entries(payload)) {
     if (
@@ -981,7 +987,8 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
         'commission',
         'fee',
         'fees',
-        'order_source'
+        'order_source',
+        'notes'
       ].includes(key)
     ) {
       continue;
@@ -1006,6 +1013,7 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
     realizedPnl,
     commission,
     orderSource,
+    notes: rawNotes,
     metadata: Object.keys(metadata).length > 0 ? metadata : null
   };
 };

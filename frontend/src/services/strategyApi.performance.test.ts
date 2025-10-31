@@ -60,7 +60,8 @@ const ordersOnlyPayload = {
         timestamp: '2024-05-01T01:00:00Z',
         quantity: 2,
         price: 110,
-        side: 'sell'
+        side: 'sell',
+        notes: 'fresh breakout entry'
       }
     ],
     total: 1,
@@ -77,6 +78,15 @@ const mergedOrders = mapStrategyPerformance('alpha', ordersOnlyPayload, 'day', b
 
 assertDeepEqual(mergedOrders.summary, baseSnapshot.summary, 'orders-only update should keep summary');
 assert(mergedOrders.orders?.length === 1, 'orders should be replaced with fresh payload');
+assert(
+  mergedOrders.orders?.[0]?.notes === 'fresh breakout entry',
+  'mapped orders should preserve note strings'
+);
+const mappedOrderMetadata = mergedOrders.orders?.[0]?.metadata as Record<string, unknown> | null | undefined;
+assert(
+  !mappedOrderMetadata || !Object.prototype.hasOwnProperty.call(mappedOrderMetadata, 'notes'),
+  'notes should not be duplicated inside order metadata'
+);
 assert(mergedOrders.page === 2, 'page should follow response payload');
 assert(mergedOrders.hasNext === true, 'hasNext should follow response payload');
 assert(mergedOrders.updatedAt === '2024-05-01T01:05:00Z', 'updatedAt should refresh when provided');
