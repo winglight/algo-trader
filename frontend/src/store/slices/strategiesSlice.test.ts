@@ -1,0 +1,121 @@
+import type { StrategyRuntimeDetail } from '@features/dashboard/types';
+import reducer, { setRealtimeScannerSelections } from './strategiesSlice';
+import { loadScannerSelections } from '../thunks/strategies';
+
+const assert = (condition: unknown, message: string): void => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
+
+(() => {
+  const baseState = createBaseState();
+  const strategyId = 'scanner-1';
+  const existingRuntime: StrategyRuntimeDetail = {
+    strategyId,
+    status: { active: true, enabled: true },
+    snapshot: {
+      summary: { processed_count: 3 },
+      refreshedAt: '2024-06-14T09:00:00.000Z',
+      data_push: { source: 'existing' },
+      scanner: {
+        status: 'idle',
+        selections: [{ symbol: 'IBM', rank: 1 }]
+      }
+    }
+  };
+  const preloadedState = {
+    ...baseState,
+    runtime: { ...baseState.runtime, [strategyId]: existingRuntime }
+  };
+
+  const selections = [
+    { symbol: 'MSFT', rank: 1 },
+    { symbol: 'NVDA', rank: 2 }
+  ];
+  const runtime = {
+    status: 'ready',
+    selections,
+    total_candidates: 42,
+    last_run: '2024-06-14T10:30:00.000Z'
+  };
+  const refreshedAt = '2024-06-14T10:35:00.000Z';
+
+  const nextState = reducer(
+    preloadedState,
+    loadScannerSelections.fulfilled(
+      {
+        id: strategyId,
+        runtime,
+        selections,
+        overrides: ['beta'],
+        refreshedAt
+      },
+      'request-1',
+      { strategyId }
+    )
+  );
+
+  const nextRuntime = nextState.runtime[strategyId];
+  assert(nextRuntime, 'loadScannerSelections should populate runtime entry for the scanner');
+  assert(
+    nextRuntime !== existingRuntime,
+    'loadScannerSelections should create a new runtime object when merging snapshots'
+  );
+  const snapshot = nextRuntime!.snapshot;
+  assert(snapshot.scanner === runtime, 'scanner snapshot should use the latest runtime payload');
+  assert(snapshot.refreshedAt === refreshedAt, 'scanner snapshot should update refreshedAt');
+  assert(
+    snapshot.data_push === existingRuntime.snapshot.data_push,
+    'existing non-scanner snapshot fields should be preserved'
+  );
+  assert(
+    snapshot.summary?.processed_count === 3,
+    'existing snapshot summary fields should persist after merge'
+  );
+  assert(
+    Array.isArray(snapshot.scanner?.selections) && snapshot.scanner?.selections?.[0]?.symbol === 'MSFT',
+    'scanner selections should be visible through the runtime snapshot after fulfillment'
+  );
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const strategyId = 'scanner-2';
+  const selections = [{ symbol: 'TSLA', rank: 1 }];
+  const runtime = {
+    status: 'pending',
+    selections,
+    total_candidates: 1
+  };
+  const refreshedAt = '2024-06-14T11:00:00.000Z';
+
+  const nextState = reducer(
+    baseState,
+    setRealtimeScannerSelections({
+      id: strategyId,
+      runtime,
+      selections,
+      overrides: ['manual'],
+      refreshedAt
+    })
+  );
+
+  const runtimeEntry = nextState.runtime[strategyId];
+  assert(runtimeEntry, 'setRealtimeScannerSelections should create a runtime entry when missing');
+  assert(runtimeEntry?.strategyId === strategyId, 'runtime entry should track the owning strategy id');
+  assert(runtimeEntry?.status?.active === false, 'new runtime entry should default to inactive status');
+  const snapshot = runtimeEntry!.snapshot;
+  assert(snapshot.scanner === runtime, 'realtime scanner updates should surface in the runtime snapshot');
+  assert(snapshot.refreshedAt === refreshedAt, 'realtime updates should refresh the snapshot timestamp');
+  assert(
+    Array.isArray(snapshot.scanner?.selections) && snapshot.scanner?.selections?.[0]?.symbol === 'TSLA',
+    'runtime snapshot should expose the latest realtime selections'
+  );
+  assert(
+    snapshot.summary && typeof snapshot.summary === 'object',
+    'runtime snapshot should provide a summary object for downstream consumers'
+  );
+})();
