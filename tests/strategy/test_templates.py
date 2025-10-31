@@ -264,6 +264,7 @@ def test_mean_reversion_strategy_generates_orders():
     strategy.set_dependencies(runtime_telemetry=telemetry)
     strategy.cooldown_seconds = 0
     strategy.signal_frequency_seconds = 0
+    strategy.order_quantity = 3.75
 
     async def scenario():
         for price in range(100, 140):
@@ -286,3 +287,13 @@ def test_mean_reversion_strategy_generates_orders():
         (expected_identifier, entry_orders[0]["side"]),
         (expected_identifier, exit_orders[0]["side"]),
     ]
+    assert isinstance(entry_orders[0]["quantity"], int)
+    assert isinstance(exit_orders[0]["quantity"], int)
+    assert entry_orders[0]["quantity"] == 3
+    assert exit_orders[0]["quantity"] == 3
+    entry_metadata = entry_orders[0]["metadata"]
+    exit_metadata = exit_orders[0]["metadata"]
+    assert entry_metadata["quantity_requested_raw"] == pytest.approx(3.75)
+    assert exit_metadata["quantity_requested_raw"] == pytest.approx(3.75)
+    assert entry_metadata["quantity_fractional_discarded"] == pytest.approx(0.75)
+    assert exit_metadata["quantity_fractional_discarded"] == pytest.approx(0.75)
