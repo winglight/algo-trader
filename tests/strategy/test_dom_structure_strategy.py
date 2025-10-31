@@ -368,6 +368,74 @@ async def _run_cooldown_prevents_duplicates() -> None:
     assert orders == []
 
 
+def test_adaptive_override_and_reset_preserve_signal_flow() -> None:
+    asyncio.run(_run_adaptive_override_and_reset())
+
+
+async def _run_adaptive_override_and_reset() -> None:
+    service = DummyDomService()
+    captured_events: list[tuple[str, dict[str, Any]]] = []
+
+    async def dispatcher(name: str, event: dict[str, Any]) -> None:
+        captured_events.append((name, event))
+
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        trend_threshold=0.1,
+        cooldown_seconds=0.0,
+        signal_frequency_seconds=0.0,
+        stacking_intensity_threshold=0.0,
+        ofi_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
+    )
+    strategy.set_dependencies(dom_service=service, event_dispatcher=dispatcher)
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+    strategy.min_processing_interval = 0.0
+
+    override_result = strategy.apply_parameter_updates(
+        {"adaptive_threshold_override": {"ofi_threshold": 0.0}}
+    )
+    assert "adaptive_threshold_override" in override_result
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={"subscription_id": "ES-DOM"},
+    )
+
+    await service.listeners[0](snapshot)
+
+    orders = await strategy.generate_orders()
+    assert len(orders) == 1
+    order_metadata = orders[0]["metadata"]
+    assert "adaptive_debug" in order_metadata
+    ofi_debug = order_metadata["adaptive_debug"].get("ofi_threshold")
+    assert ofi_debug is not None
+    assert "raw" in ofi_debug and "smoothed" in ofi_debug and "quantile" in ofi_debug
+
+    reset_result = strategy.apply_parameter_updates({"reset_adaptive_state": True})
+    assert reset_result.get("reset_adaptive_state") is True
+    assert not strategy._adaptive_threshold_overrides
+    assert len(strategy._adaptive_threshold._differences) == 0
+
+    await service.listeners[0](snapshot)
+    reset_orders = await strategy.generate_orders()
+    assert reset_orders, "expected orders after adaptive reset"
+    reset_metadata = reset_orders[0]["metadata"]
+    assert "adaptive_debug" in reset_metadata
+    assert captured_events, "expected dispatched events"
+    _, event_payload = captured_events[0]
+    assert "adaptive_debug" in event_payload["metadata"]
+
+
 def test_record_trade_result_trips_breaker() -> None:
     strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
     strategy.record_trade_result(-1.0)

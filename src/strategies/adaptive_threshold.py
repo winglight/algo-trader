@@ -6,7 +6,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from math import floor, isfinite
 from statistics import StatisticsError, pstdev, quantiles
-from typing import Deque, Dict, Mapping, Tuple
+from typing import Any, Deque, Dict, Mapping, Tuple
 
 
 def _normalise_bounds(bounds: Tuple[float, float]) -> Tuple[float, float]:
@@ -114,6 +114,54 @@ class AdaptiveThresholdState:
         """Return the latest smoothing outcomes for adaptive thresholds."""
 
         return dict(self._last_smoothing)
+
+    # ------------------------------------------------------------------
+    def reset(self) -> None:
+        """Reset the rolling state used for adaptive calculations."""
+
+        self._differences.clear()
+        self._last_mid_price = None
+        self._volatility = 0.0
+        self._baseline_volatility = None
+        self._volatility_scale = 1.0
+        self._previous_thresholds.clear()
+        self._last_smoothing.clear()
+
+    # ------------------------------------------------------------------
+    def apply_overrides(self, overrides: Mapping[str, Any]) -> Dict[str, float]:
+        """Apply manual overrides for adaptive thresholds."""
+
+        if not overrides:
+            return {}
+
+        applied: Dict[str, float] = {}
+        for key, value in overrides.items():
+            try:
+                numeric = float(value)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                continue
+
+            if key == "volatility_scale":
+                low, high = self.scale_bounds
+                numeric = max(low, min(high, numeric))
+                self._volatility_scale = numeric
+                snapshot = {
+                    "raw": numeric,
+                    "smoothed": numeric,
+                    "hysteresis_applied": False,
+                }
+            else:
+                self._previous_thresholds[key] = numeric
+                snapshot = {
+                    "raw": numeric,
+                    "smoothed": numeric,
+                    "hysteresis_applied": False,
+                }
+
+            self._last_smoothing[key] = snapshot
+            applied[key] = numeric
+
+        return applied
 
     # ------------------------------------------------------------------
     def smooth(
