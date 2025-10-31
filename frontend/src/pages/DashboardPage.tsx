@@ -1020,12 +1020,21 @@ function DashboardPage() {
     );
   }, [strategyDetailId, strategyPerformanceMap, selectedStrategy]);
 
-  if (accountStatus === 'loading' || marketStatus === 'loading' || !accountSummary || !depth) {
+  const accountReady = Boolean(accountSummary);
+  const marketReady = Boolean(depth);
+  const accountLoading = (accountStatus === 'idle' || accountStatus === 'loading') && !accountReady;
+  const marketLoading = (marketStatus === 'idle' || marketStatus === 'loading') && !marketReady;
+
+  if (accountLoading || marketLoading) {
     return <LoadingIndicator message="正在加载仪表盘数据..." />;
   }
 
   if (accountStatus === 'failed' || marketStatus === 'failed') {
     return <RouteError status={500} message={marketError ?? '仪表盘数据加载失败'} />;
+  }
+
+  if (!accountReady || !marketReady) {
+    return <RouteError status={500} message="仪表盘数据缺失" />;
   }
 
   return (
