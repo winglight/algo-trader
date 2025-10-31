@@ -291,6 +291,7 @@ def test_predictive_stack_runs_end_to_end(tmp_path: Path) -> None:
     order = captured_orders[0]
     assert order["metadata"]["model_version"] == "trend-v1"
     assert order["metadata"]["news_model_version"] == "news-v1"
+    assert isinstance(order["quantity"], int)
     assert order["quantity"] == 3
     assert order["metadata"]["default_quantity_raw"] == 3.6
 

@@ -361,7 +361,7 @@ class PredictiveStrategy(StrategyTemplate):
     def _build_order(
         self, side: str, confidence: float, news_confidence: float
     ) -> Mapping[str, object]:
-        quantity = self.default_quantity
+        quantity = int(self.default_quantity)
         metadata = {
             "probability": round(confidence, 6),
             "model_version": self._model_state.version,
@@ -376,7 +376,7 @@ class PredictiveStrategy(StrategyTemplate):
             metadata.update(self._last_news_payload)
         signal = StrategySignal.from_probability(
             side,
-            float(quantity),
+            quantity,
             confidence,
             reason=f"predictive-{side.lower()}",
             metadata=metadata,
