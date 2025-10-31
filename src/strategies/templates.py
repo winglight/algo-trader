@@ -2096,6 +2096,17 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "min": 0,
             "description": "Cooldown in seconds between consecutive fills.",
         },
+        "use_relative_imbalance": {
+            "type": "bool",
+            "default": False,
+            "description": "Normalise DOM pressure by total depth before evaluating thresholds.",
+        },
+        "min_total_depth": {
+            "type": "float",
+            "default": 0.0,
+            "min": 0.0,
+            "description": "Minimum combined DOM depth required to consider signals.",
+        },
     }
     default_parameters = {
         "symbol": "ES",
@@ -2108,6 +2119,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "max_pressure_threshold": None,
         "order_quantity": 1.0,
         "cooldown_seconds": 5,
+        "use_relative_imbalance": False,
+        "min_total_depth": 0.0,
     }
 
     def __post_init__(self) -> None:
@@ -2215,6 +2228,31 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         bid_pressure = float(event.get("bid_volume", 0.0))
         ask_pressure = float(event.get("ask_volume", 0.0))
         imbalance = bid_pressure - ask_pressure
+        total_bid_raw = event.get("total_bid_size")
+        total_ask_raw = event.get("total_ask_size")
+
+        def _coerce_depth(value: Any, fallback: float) -> float:
+            if value is None:
+                return max(0.0, fallback)
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                return max(0.0, fallback)
+            if numeric != numeric:  # NaN guard
+                return max(0.0, fallback)
+            return max(0.0, numeric)
+
+        total_bid = _coerce_depth(total_bid_raw, bid_pressure)
+        total_ask = _coerce_depth(total_ask_raw, ask_pressure)
+
+        total_depth = max(total_bid + total_ask, 0.0)
+        min_total_depth = max(0.0, float(getattr(self, "min_total_depth", 0.0)))
+        if total_depth <= 0.0 or total_depth < min_total_depth:
+            return
+
+        normalised_imbalance = (bid_pressure - ask_pressure) / max(total_depth, 1e-09)
+        if getattr(self, "use_relative_imbalance", False):
+            imbalance = normalised_imbalance
         now = datetime.now(timezone.utc)
 
         if self._last_signal_time is not None:
@@ -2318,6 +2356,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "imbalance": imbalance,
                 "bid_volume": bid_pressure,
                 "ask_volume": ask_pressure,
+                "normalized_imbalance": normalised_imbalance,
+                "total_depth": total_depth,
                 **contract_metadata,
             },
         )
