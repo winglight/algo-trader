@@ -884,3 +884,135 @@ class RegistryOverviewResponse(BaseModel):
         default_factory=list,
         description="Registry entries summarised for the dashboard.",
     )
+
+
+class ModelCapabilityTag(BaseModel):
+    """Describes a capability or trait exposed by a catalogued model."""
+
+    key: str = Field(..., description="Stable identifier for the capability tag.")
+    label: str = Field(..., description="Human readable label shown in the UI.")
+    description: Optional[str] = Field(
+        default=None,
+        description="Optional descriptive copy explaining the capability in more detail.",
+    )
+
+
+class ModelCompatibility(BaseModel):
+    """Dataset compatibility requirements for a catalogued model."""
+
+    timeframes: List[str] = Field(
+        default_factory=list,
+        description="Collection of timeframes that are compatible with the model.",
+    )
+    min_sequence_length: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Minimum number of sequential rows required by the model.",
+    )
+    feature_modes: List[str] = Field(
+        default_factory=list,
+        description="Feature modes (e.g. tabular, patch, lob) supported by the model.",
+    )
+    label_types: List[str] = Field(
+        default_factory=list,
+        description="Accepted label types for compatible datasets.",
+    )
+    supported_converters: List[str] = Field(
+        default_factory=list,
+        description="Identifiers of supported dataset converters.",
+    )
+    notes: Optional[str] = Field(
+        default=None,
+        description="Optional compatibility notes rendered in tooltips or drawers.",
+    )
+
+
+class ModelLatestTraining(BaseModel):
+    """Summary of the latest recorded training job for a model."""
+
+    version: str = Field(..., description="Registry version identifier for the model.")
+    job_id: Optional[str] = Field(
+        default=None,
+        description="Identifier of the job that produced the version.",
+    )
+    status: Optional[str] = Field(
+        default=None, description="Lifecycle status reported for the training run."
+    )
+    completed_at: Optional[datetime] = Field(
+        default=None, description="Timestamp describing when the training run completed."
+    )
+    metrics: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Evaluation metrics captured during the latest training run.",
+    )
+    dataset_id: Optional[str] = Field(
+        default=None, description="Identifier of the dataset used during training."
+    )
+    preferred_converter: Optional[str] = Field(
+        default=None,
+        description="Converter applied when generating the training dataset.",
+    )
+    notes: Optional[str] = Field(
+        default=None, description="Free-form notes persisted alongside the registry entry."
+    )
+    artifact_path: Optional[str] = Field(
+        default=None,
+        description="Path pointing to persisted artifacts for the training run.",
+    )
+
+
+class CatalogModel(BaseModel):
+    """Aggregated catalog entry describing a model available to operators."""
+
+    key: str = Field(..., description="Stable key referencing the model across the platform.")
+    display_name: str = Field(..., description="Display name presented in the UI.")
+    family: str = Field(..., description="Family or grouping the model belongs to.")
+    granularity: str = Field(
+        ..., description="Primary data granularity the model expects (e.g. 1m, 1h)."
+    )
+    status: str = Field(
+        default="production",
+        description="Lifecycle status advertised for the model.",
+    )
+    default_converter: Optional[str] = Field(
+        default=None,
+        description="Identifier of the preferred dataset converter for this model.",
+    )
+    supported: bool = Field(
+        default=True,
+        description="Whether the model is currently supported for new training runs.",
+    )
+    documentation_url: Optional[str] = Field(
+        default=None,
+        description="URL linking to extended documentation for the model.",
+    )
+    capabilities: List[ModelCapabilityTag] = Field(
+        default_factory=list,
+        description="Capability tags advertised for the model.",
+    )
+    compatibility: ModelCompatibility = Field(
+        ..., description="Compatibility requirements for candidate datasets."
+    )
+    latest_training: Optional[ModelLatestTraining] = Field(
+        default=None,
+        description="Summary of the latest training job recorded in the registry.",
+    )
+
+
+class ModelCatalogResponse(BaseModel):
+    """Response payload returned when listing catalogued models."""
+
+    models: List[CatalogModel] = Field(
+        default_factory=list, description="Catalog entries available to operators."
+    )
+    total: int = Field(
+        default=0,
+        ge=0,
+        description="Total number of catalog entries included in the response.",
+    )
+
+    @model_validator(mode="after")
+    def _synchronise_total(self) -> "ModelCatalogResponse":
+        if self.total != len(self.models):
+            self.total = len(self.models)
+        return self
