@@ -711,6 +711,9 @@ class IBScannerClient:
                 "id",
                 "param",
                 "parameter",
+                "tag",
+                "tagname",
+                "tag_name",
             )
             if not key_source:
                 key_source = find_attribute(
@@ -723,6 +726,9 @@ class IBScannerClient:
                     "id",
                     "param",
                     "parameter",
+                    "tag",
+                    "tagname",
+                    "tag_name",
                 )
             key = key_source.strip() if key_source else ""
             if not key:
