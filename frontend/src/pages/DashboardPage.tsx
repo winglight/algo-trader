@@ -1048,7 +1048,7 @@ function DashboardPage() {
       <div className={styles.layout}>
         <div className={styles.leftColumn}>
           <AccountSummaryCard
-            account={accountSummary}
+            account={accountSummary!}
             onRefresh={handleRefreshAccount}
             onViewAnalytics={handleOpenAccountAnalytics}
           />
@@ -1129,7 +1129,7 @@ function DashboardPage() {
         open={accountAnalyticsOpen}
         onClose={handleCloseAccountAnalytics}
         data={accountAnalyticsData}
-        currency={accountSummary.currency}
+        currency={accountSummary?.currency}
       />
       <OrderEntryModal
         open={orderEntryOpen}
