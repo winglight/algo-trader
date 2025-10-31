@@ -47,6 +47,24 @@ _CONTRACT_METADATA_KEYS: tuple[str, ...] = (
     "primary_exchange",
 )
 
+_DEFAULT_REGIME_CONDITION_OVERRIDES: Mapping[str, Mapping[str, float | int]] = {
+    "calm": {
+        "required_hits": 2,
+        "cooldown_seconds": 30.0,
+        "default_quantity": 0.5,
+    },
+    "normal": {
+        "required_hits": 3,
+        "cooldown_seconds": 15.0,
+        "default_quantity": 1.0,
+    },
+    "volatile": {
+        "required_hits": 4,
+        "cooldown_seconds": 45.0,
+        "default_quantity": 0.75,
+    },
+}
+
 
 def _extract_contract_metadata(*sources: Mapping[str, Any] | None) -> Dict[str, Any]:
     """Merge contract metadata fields from *sources* into a flat mapping."""
@@ -472,7 +490,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "regime_condition_overrides": {
             "type": "dict",
             "allow_null": True,
-            "default": {},
+            "default": _DEFAULT_REGIME_CONDITION_OVERRIDES,
             "label": "Regime Condition Overrides",
             "description": (
                 "Mapping of regime names to overrides for required_hits, cooldown_seconds, "
@@ -523,7 +541,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "regime_trend_breakpoints": (0.1, 0.25),
         "adaptive_threshold_smoothing": 0.5,
         "adaptive_threshold_hysteresis_ticks": 0.25,
-        "regime_condition_overrides": {},
+        "regime_condition_overrides": _DEFAULT_REGIME_CONDITION_OVERRIDES,
     }
     default_parameters = {
         **COMMON_DEFAULTS,
