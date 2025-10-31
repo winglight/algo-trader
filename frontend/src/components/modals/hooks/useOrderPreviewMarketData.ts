@@ -108,19 +108,57 @@ const parseTopicDescriptor = (
   return { baseTopic: trimmed, normalizedBaseTopic: lower, topicSymbol: null };
 };
 
+const barsAreEqual = (left: MarketBar | undefined, right: MarketBar | undefined): boolean => {
+  if (!left || !right) {
+    return false;
+  }
+  return (
+    left.open === right.open &&
+    left.high === right.high &&
+    left.low === right.low &&
+    left.close === right.close &&
+    (left.volume ?? null) === (right.volume ?? null)
+  );
+};
+
+const limitBars = (collection: MarketBar[]): MarketBar[] => {
+  if (!Number.isFinite(MAX_BAR_POINTS) || collection.length <= MAX_BAR_POINTS) {
+    return collection;
+  }
+  return collection.slice(collection.length - MAX_BAR_POINTS);
+};
+
 const mergeBars = (current: MarketBar[], update: MarketBar): MarketBar[] => {
-  const next = [...current];
-  const existingIndex = next.findIndex((item) => item.timestamp === update.timestamp);
+  if (!update || typeof update.timestamp !== 'string') {
+    return current;
+  }
+  const existingIndex = current.findIndex((item) => item.timestamp === update.timestamp);
   if (existingIndex >= 0) {
+    const existing = current[existingIndex];
+    if (barsAreEqual(existing, update)) {
+      return current;
+    }
+    const next = current.slice();
     next[existingIndex] = update;
-  } else {
-    next.push(update);
+    return limitBars(next);
   }
+  const next = [...current, update];
   next.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
-  if (Number.isFinite(MAX_BAR_POINTS) && next.length > MAX_BAR_POINTS) {
-    return next.slice(next.length - MAX_BAR_POINTS);
+  return limitBars(next);
+};
+
+const mergeBarCollection = (current: MarketBar[], updates: MarketBar[]): MarketBar[] => {
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return current;
   }
-  return next;
+  let result = current;
+  for (const bar of updates) {
+    const next = mergeBars(result, bar);
+    if (next !== result) {
+      result = next;
+    }
+  }
+  return result;
 };
 
 const extractFinitePrice = (candidateList: Array<number | null | undefined>): number | null => {
@@ -197,7 +235,9 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
         if (cancelled) {
           return;
         }
-        const nextBars = snapshot.kline?.bars ? dedupeMarketBars(snapshot.kline.bars) : [];
+        const nextBars = snapshot.kline?.bars
+          ? limitBars(dedupeMarketBars(snapshot.kline.bars))
+          : [];
         const ticker = snapshot.ticker;
         const derivedPrice = extractFinitePrice([
           ticker?.last,
@@ -303,16 +343,23 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
                 durationSeconds: SNAPSHOT_DURATION_SECONDS
               });
               if (normalized?.snapshot?.bars?.length) {
-                const deduped = dedupeMarketBars(normalized.snapshot.bars);
-                const lastClose = deduped[deduped.length - 1]?.close ?? null;
-                setState((previous) => ({
-                  ...previous,
-                  bars: deduped,
-                  currentPrice:
+                const deduped = limitBars(dedupeMarketBars(normalized.snapshot.bars));
+                setState((previous) => {
+                  const merged = mergeBarCollection(previous.bars, deduped);
+                  const lastClose = deduped[deduped.length - 1]?.close ?? null;
+                  const nextPrice =
                     typeof lastClose === 'number' && Number.isFinite(lastClose)
                       ? lastClose
-                      : previous.currentPrice
-                }));
+                      : previous.currentPrice;
+                  if (merged === previous.bars && nextPrice === previous.currentPrice) {
+                    return previous;
+                  }
+                  return {
+                    ...previous,
+                    bars: merged,
+                    currentPrice: nextPrice
+                  };
+                });
               }
             }
           }
@@ -355,16 +402,23 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
             durationSeconds: SNAPSHOT_DURATION_SECONDS
           });
           if (normalized?.snapshot?.bars?.length) {
-            const deduped = dedupeMarketBars(normalized.snapshot.bars);
-            const lastClose = deduped[deduped.length - 1]?.close ?? null;
-            setState((previous) => ({
-              ...previous,
-              bars: deduped,
-              currentPrice:
+            const deduped = limitBars(dedupeMarketBars(normalized.snapshot.bars));
+            setState((previous) => {
+              const merged = mergeBarCollection(previous.bars, deduped);
+              const lastClose = deduped[deduped.length - 1]?.close ?? null;
+              const nextPrice =
                 typeof lastClose === 'number' && Number.isFinite(lastClose)
                   ? lastClose
-                  : previous.currentPrice
-            }));
+                  : previous.currentPrice;
+              if (merged === previous.bars && nextPrice === previous.currentPrice) {
+                return previous;
+              }
+              return {
+                ...previous,
+                bars: merged,
+                currentPrice: nextPrice
+              };
+            });
             return;
           }
           if (normalized?.bar) {
