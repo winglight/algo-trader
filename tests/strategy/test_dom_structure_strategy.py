@@ -278,6 +278,59 @@ async def _run_emits_signal() -> None:
     assert event_payload["metadata"]["sec_type"] == "FUT"
 
 
+def test_fractional_default_quantity_rounds_to_integer() -> None:
+    asyncio.run(_run_fractional_default_quantity())
+
+
+async def _run_fractional_default_quantity() -> None:
+    service = DummyDomService()
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        trend_threshold=0.0,
+        cooldown_seconds=0.0,
+        signal_frequency_seconds=0.0,
+        stacking_intensity_threshold=0.0,
+        ofi_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
+        min_signal_conditions=1,
+        quantity_scale_bounds=(1.0, 1.0),
+        cooldown_scale_bounds=(1.0, 1.0),
+        regime_condition_overrides={
+            "normal": {
+                "default_quantity": 2.75,
+                "required_hits": 1,
+                "cooldown_seconds": 0.0,
+            }
+        },
+    )
+    strategy.set_dependencies(dom_service=service, event_dispatcher=_noop_dispatcher)
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](snapshot)
+
+    orders = await strategy.generate_orders()
+    assert len(orders) == 1
+    order = orders[0]
+    assert order["quantity"] == int(order["quantity"])
+    assert order["quantity"] == 2
+    assert order["metadata"]["order_quantity"] == order["quantity"]
+    assert order["metadata"]["scaled_quantity"] == pytest.approx(2.75)
+
+
 def test_strategy_respects_risk_engine_blocks() -> None:
     asyncio.run(_run_respects_risk_block())
 
