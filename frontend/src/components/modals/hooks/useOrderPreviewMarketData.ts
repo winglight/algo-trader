@@ -144,6 +144,7 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
 
   const subscriptionRef = useRef<WebSocketSubscription | null>(null);
   const lastTopicsRef = useRef<string[] | null>(null);
+  const previousSymbolRef = useRef<string | null>(null);
 
   const resetState = useCallback(() => {
     setState({ currentPrice: null, bars: [], loading: false, error: null });
@@ -165,13 +166,19 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
     if (!open) {
       clearSubscription();
       resetState();
+      previousSymbolRef.current = null;
       return;
     }
     const trimmedSymbol = typeof symbol === 'string' ? symbol.trim() : '';
     if (!trimmedSymbol) {
       resetState();
+      previousSymbolRef.current = null;
       return;
     }
+    if (previousSymbolRef.current && previousSymbolRef.current !== trimmedSymbol) {
+      resetState();
+    }
+    previousSymbolRef.current = trimmedSymbol;
     if (!token) {
       setState((previous) => ({ ...previous, error: '缺少行情访问令牌', loading: false }));
       return;
