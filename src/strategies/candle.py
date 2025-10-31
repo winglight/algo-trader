@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import math
 import threading
 from threading import Event, RLock
 import time
@@ -1134,6 +1135,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 quantity_value,
             )
             return None
+        if not math.isfinite(quantity):
+            self.logger.warning(
+                "Skipping order with non-finite quantity for strategy %s: %r",
+                self.name,
+                quantity_value,
+            )
+            return None
         if quantity <= 0:
             self.logger.warning(
                 "Skipping non-positive quantity order for strategy %s: %r",
@@ -1141,7 +1149,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 quantity_value,
             )
             return None
-        payload["quantity"] = quantity
+        quantity_int = int(quantity)
+        if abs(quantity - quantity_int) < 1e-09:
+            payload["quantity"] = quantity_int
+        else:
+            payload["quantity"] = quantity
 
         if "order_type" not in payload and "type" in payload:
             payload["order_type"] = payload.pop("type")
