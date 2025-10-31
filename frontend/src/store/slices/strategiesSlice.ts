@@ -9,6 +9,7 @@ import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
+  StrategyRuntimeSnapshotData,
   StrategyCandlesSnapshot,
   ScannerChildRuntime,
   ScannerSelectionLite,
@@ -209,6 +210,41 @@ const mergeStrategyDetailSummary = (
     return incoming;
   }
   return { ...existing, ...incoming };
+};
+
+const mergeRuntimeScannerSnapshot = (
+  current: StrategyRuntimeDetail | null | undefined,
+  id: string,
+  scanner: ScannerRuntimeState | null,
+  refreshedAt?: string | null
+): StrategyRuntimeDetail => {
+  const existingSnapshot =
+    current?.snapshot && typeof current.snapshot === 'object'
+      ? current.snapshot
+      : null;
+  const baseSnapshot: StrategyRuntimeSnapshotData = existingSnapshot
+    ? { ...existingSnapshot }
+    : {
+        summary: {},
+        scanner: null,
+        refreshedAt: null
+      };
+  const nextSnapshot: StrategyRuntimeSnapshotData = {
+    ...baseSnapshot,
+    scanner,
+    refreshedAt: refreshedAt ?? baseSnapshot.refreshedAt ?? null
+  };
+  if (current && typeof current === 'object') {
+    return {
+      ...current,
+      snapshot: nextSnapshot
+    };
+  }
+  return {
+    strategyId: id,
+    status: { active: false, enabled: false },
+    snapshot: nextSnapshot
+  };
 };
 
 const initialState: StrategiesState = {
@@ -458,6 +494,13 @@ const strategiesSlice = createSlice({
         submitStatus: previous?.submitStatus ?? 'idle',
         submitError: previous?.submitError
       };
+      const mergedRuntime = mergeRuntimeScannerSnapshot(
+        state.runtime[id],
+        id,
+        runtime,
+        refreshedAt ?? null
+      );
+      state.runtime[id] = mergedRuntime;
     }
   },
   extraReducers: (builder) => {
@@ -795,6 +838,13 @@ const strategiesSlice = createSlice({
           submitStatus: previous?.submitStatus ?? 'idle',
           submitError: previous?.submitError
         };
+        const mergedRuntime = mergeRuntimeScannerSnapshot(
+          state.runtime[id],
+          id,
+          runtime,
+          refreshedAt ?? null
+        );
+        state.runtime[id] = mergedRuntime;
       })
       .addCase(loadScannerSelections.rejected, (state, action) => {
         const id = action.meta.arg.strategyId;
