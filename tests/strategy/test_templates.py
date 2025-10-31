@@ -228,6 +228,83 @@ def test_dom_momentum_strategy_applies_regime_multipliers():
     assert strategy._current_threshold_multiplier == 0.5
 
 
+def test_dom_momentum_strategy_invokes_ml_filter_and_emits_signal():
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    strategy = DomMomentumStrategy(name="dom-ml")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    captured_features: dict[str, float] = {}
+
+    async def ml_filter(features: Mapping[str, float]) -> float:
+        captured_features.clear()
+        captured_features.update(features)
+        return 0.9
+
+    strategy.set_dependencies(ml_signal_filter=ml_filter)
+
+    async def scenario():
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 300,
+                "ask_volume": 50,
+                "total_bid_size": 300,
+                "total_ask_size": 50,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders = asyncio.run(scenario())
+    assert orders, "expected dom_momentum to emit signal with ML filter enabled"
+    order = orders[0]
+    assert order["side"] == "BUY"
+    assert order["metadata"]["ml_probability"] == pytest.approx(0.9)
+    assert captured_features, "expected ML filter to receive feature payload"
+    assert "quantity_scale" in captured_features
+
+
+def test_dom_momentum_strategy_logs_ml_probability_rejection():
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    strategy = DomMomentumStrategy(name="dom-ml-log")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    async def ml_filter(features: Mapping[str, float]) -> float:
+        return 0.1
+
+    strategy.set_dependencies(ml_signal_filter=ml_filter)
+
+    async def scenario():
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 120,
+                "ask_volume": 0,
+                "total_bid_size": 120,
+                "total_ask_size": 0,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders = asyncio.run(scenario())
+    assert not orders, "ML rejection should suppress orders"
+    snapshot = telemetry.snapshot(strategy._telemetry_strategy_id())
+    log_entry = next(
+        (entry for entry in snapshot["logs"] if entry["message"] == "ML probability below threshold; skipping trade"),
+        None,
+    )
+    assert log_entry is not None, "expected telemetry log for ML rejection"
+    assert log_entry["details"]["probability"] == pytest.approx(0.1)
+    assert log_entry["details"]["threshold"] == pytest.approx(strategy.ml_probability_threshold)
+
+
 def test_dom_momentum_strategy_respects_disabled_regimes():
     strategy = DomMomentumStrategy(name="dom-disabled")
     strategy.pressure_threshold = 50.0
