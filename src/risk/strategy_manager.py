@@ -118,6 +118,7 @@ class _StrategyState:
     position_stop_requested: bool = False
     loss_breach_started_at: datetime | None = None
     last_unrealized_pnl: float = 0.0
+    suspended: bool = False
 
     def cancel_stop(self) -> None:
         task = self.stop_task
@@ -144,7 +145,8 @@ class StrategyRiskManager:
         key = self._normalise_id(config.strategy_id)
         config.strategy_id = key
         self._configs[key] = config
-        self._state.setdefault(key, _StrategyState())
+        state = self._state.setdefault(key, _StrategyState())
+        state.suspended = False
 
     def unregister_strategy(self, strategy_id: StrategyIdentifier) -> None:
         """Remove the configuration for ``strategy_id`` if it exists."""
@@ -168,7 +170,8 @@ class StrategyRiskManager:
             self._state[strategy_id].cancel_stop()
             self._state.pop(strategy_id, None)
         for strategy_id in self._configs:
-            self._state.setdefault(strategy_id, _StrategyState())
+            state = self._state.setdefault(strategy_id, _StrategyState())
+            state.suspended = False
 
     def set_stop_handler(self, handler: StopHandler | None) -> None:
         """Inject the async handler used for scheduled protective stops."""
@@ -190,6 +193,24 @@ class StrategyRiskManager:
         cloned = replace(parent_config, strategy_id=child_key)
         self.register_strategy(cloned)
         return cloned
+
+    async def suspend_strategy(self, strategy_id: StrategyIdentifier) -> None:
+        """Temporarily disable automated stop handling for ``strategy_id``."""
+
+        key = self._normalise_id(strategy_id)
+        async with self._lock:
+            state = self._state.setdefault(key, _StrategyState())
+            if not state.suspended:
+                state.suspended = True
+                self._reset_loss_state(state)
+
+    async def resume_strategy(self, strategy_id: StrategyIdentifier) -> None:
+        """Re-enable automated stop handling for ``strategy_id``."""
+
+        key = self._normalise_id(strategy_id)
+        async with self._lock:
+            state = self._state.setdefault(key, _StrategyState())
+            state.suspended = False
 
     def assess_order(
         self, strategy_id: StrategyIdentifier, request: StrategyOrderRequest
@@ -576,6 +597,10 @@ class StrategyRiskManager:
 
             handler = self._stop_handler
 
+            if state.suspended:
+                self._reset_loss_state(state)
+                return None
+
             # Temporarily disable auto close requests when the max position limit is breached.
             state.position_stop_requested = False
             max_position = config.max_position
@@ -644,6 +669,10 @@ class StrategyRiskManager:
         realized_pnl: float | None,
         loss_duration_hint: float | None,
     ) -> None:
+        key = self._normalise_id(strategy_id)
+        state = self._state.get(key)
+        if state is not None and state.suspended:
+            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -651,7 +680,7 @@ class StrategyRiskManager:
 
         loop.create_task(
             self._schedule_loss_stop_from_assessment(
-                strategy_id,
+                key,
                 config,
                 symbol=symbol,
                 net_position=net_position,
@@ -694,6 +723,10 @@ class StrategyRiskManager:
             state.last_unrealized_pnl = state.unrealized_pnl
             state.last_update = now
 
+            if state.suspended:
+                self._reset_loss_state(state)
+                return
+
             trigger = self._schedule_loss_stop_locked(
                 strategy_id,
                 config,
@@ -716,6 +749,10 @@ class StrategyRiskManager:
         net_position: float,
         loss_duration: float | None,
     ) -> None:
+        key = self._normalise_id(strategy_id)
+        state = self._state.get(key)
+        if state is not None and state.suspended:
+            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -723,7 +760,7 @@ class StrategyRiskManager:
 
         loop.create_task(
             self._schedule_duration_stop(
-                strategy_id,
+                key,
                 config,
                 symbol=symbol,
                 net_position=net_position,
@@ -754,6 +791,10 @@ class StrategyRiskManager:
                     state.loss_duration = max(float(loss_duration), 0.0)
                 except (TypeError, ValueError):
                     pass
+
+            if state.suspended:
+                self._reset_loss_state(state)
+                return
 
             handler = self._stop_handler
             if (
@@ -796,6 +837,10 @@ class StrategyRiskManager:
         loss_duration_hint: float | None,
     ) -> tuple[StopHandler, StrategyIdentifier, str, str] | None:
         handler = self._stop_handler
+
+        if state.suspended:
+            self._reset_loss_state(state)
+            return None
 
         if loss_duration_hint is not None:
             try:
