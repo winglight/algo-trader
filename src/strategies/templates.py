@@ -2062,6 +2062,23 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "default": (0.75, 1.5),
             "description": "Inclusive lower/upper bounds for the adaptive volatility multiplier.",
         },
+        "volatility_regime_breakpoints": {
+            "type": "tuple",
+            "default": (0.9, 1.2),
+            "description": "Volatility scale breakpoints partitioning low/normal/high regimes.",
+        },
+        "volatility_regime_multipliers": {
+            "type": "dict",
+            "allow_null": True,
+            "default": {"low": 1.0, "normal": 1.0, "high": 1.0},
+            "description": "Optional per-regime threshold multipliers keyed by regime name.",
+        },
+        "disabled_regimes": {
+            "type": "list",
+            "allow_null": True,
+            "default": (),
+            "description": "Collection of regime names where signal generation should pause.",
+        },
         "volatility_smoothing": {
             "type": "float",
             "default": 0.2,
@@ -2114,6 +2131,9 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "adaptive_threshold_enabled": False,
         "volatility_window_seconds": 30.0,
         "volatility_scale_bounds": (0.75, 1.5),
+        "volatility_regime_breakpoints": (0.9, 1.2),
+        "volatility_regime_multipliers": None,
+        "disabled_regimes": (),
         "volatility_smoothing": 0.2,
         "min_pressure_threshold": None,
         "max_pressure_threshold": None,
@@ -2122,6 +2142,12 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "use_relative_imbalance": False,
         "min_total_depth": 0.0,
     }
+
+    _volatility_regime_breakpoints: tuple[float, float] = (0.9, 1.2)
+    _volatility_regime_multipliers: Dict[str, float] = {"low": 1.0, "normal": 1.0, "high": 1.0}
+    _disabled_volatility_regimes: set[str] = set()
+    _current_volatility_regime: str = "normal"
+    _current_threshold_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -2139,6 +2165,11 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             ),
         )
         self._last_volatility_scale: float = self._adaptive_threshold.volatility_scale
+        self._refresh_volatility_regime_settings()
+        self._current_volatility_regime = "normal"
+        self._current_threshold_multiplier = (
+            self._volatility_regime_multipliers.get("normal", 1.0)
+        )
 
     @staticmethod
     def _normalise_window_seconds(value: Any) -> float:
@@ -2164,6 +2195,93 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if low == high:
             high = low or 1.0
         return (low, high)
+
+    @staticmethod
+    def _normalise_regime_breakpoints(value: Any) -> tuple[float, float]:
+        if not isinstance(value, Sequence) or len(value) < 2:
+            return (0.9, 1.2)
+        candidates: list[float] = []
+        for item in value[:2]:  # type: ignore[index]
+            try:
+                numeric = float(item)
+            except (TypeError, ValueError):
+                continue
+            if numeric != numeric:  # NaN guard
+                continue
+            candidates.append(abs(numeric))
+        if len(candidates) < 2:
+            return (0.9, 1.2)
+        low, high = sorted(candidates)[:2]
+        if low == high:
+            high = high or 1.0
+        return (low, high)
+
+    @staticmethod
+    def _normalise_regime_multipliers(value: Any) -> Dict[str, float]:
+        defaults = {"low": 1.0, "normal": 1.0, "high": 1.0}
+        if not isinstance(value, Mapping):
+            return defaults
+        normalised: Dict[str, float] = dict(defaults)
+        for key, raw in value.items():
+            name = str(key).strip().lower()
+            if not name:
+                continue
+            try:
+                numeric = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if numeric != numeric:  # NaN guard
+                continue
+            normalised[name] = max(0.0, numeric)
+        return normalised
+
+    @staticmethod
+    def _normalise_disabled_regimes(value: Any) -> set[str]:
+        if value is None:
+            return set()
+        if isinstance(value, str):
+            items = [value]
+        elif isinstance(value, Mapping):
+            items = value.keys()
+        else:
+            try:
+                items = list(value)  # type: ignore[arg-type]
+            except TypeError:
+                items = []
+        cleaned: set[str] = set()
+        for item in items:
+            name = str(item).strip().lower()
+            if name:
+                cleaned.add(name)
+        return cleaned
+
+    def _refresh_volatility_regime_settings(self) -> None:
+        breakpoints = self._normalise_regime_breakpoints(
+            getattr(self, "volatility_regime_breakpoints", (0.9, 1.2))
+        )
+        self._volatility_regime_breakpoints = breakpoints
+        self.volatility_regime_breakpoints = breakpoints
+        multipliers = self._normalise_regime_multipliers(
+            getattr(self, "volatility_regime_multipliers", None)
+        )
+        self._volatility_regime_multipliers = dict(multipliers)
+        self.volatility_regime_multipliers = dict(multipliers)
+        disabled = self._normalise_disabled_regimes(
+            getattr(self, "disabled_regimes", None)
+        )
+        self._disabled_volatility_regimes = disabled
+        self.disabled_regimes = tuple(sorted(disabled)) if disabled else ()
+
+    def _classify_threshold_regime(self, volatility_scale: float) -> tuple[str, float]:
+        scale = max(0.0, float(volatility_scale))
+        low, high = self._volatility_regime_breakpoints
+        regime = "normal"
+        if scale <= low:
+            regime = "low"
+        elif scale >= high:
+            regime = "high"
+        multiplier = self._volatility_regime_multipliers.get(regime, 1.0)
+        return regime, multiplier
 
     @staticmethod
     def _normalise_smoothing(value: Any) -> float:
@@ -2225,6 +2343,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         if event.get("type") not in {None, "dom"}:
             return
+        self._refresh_volatility_regime_settings()
         bid_pressure = float(event.get("bid_volume", 0.0))
         ask_pressure = float(event.get("ask_volume", 0.0))
         imbalance = bid_pressure - ask_pressure
@@ -2308,12 +2427,22 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                         maximum=max_threshold,
                     )
         self._last_volatility_scale = volatility_scale
+        regime, threshold_multiplier = self._classify_threshold_regime(volatility_scale)
+        self._current_volatility_regime = regime
+        self._current_threshold_multiplier = threshold_multiplier
+        if regime in self._disabled_volatility_regimes:
+            return
         if not window_ready:
             adaptive_threshold = base_threshold
             if min_threshold is not None:
                 adaptive_threshold = max(min_threshold, adaptive_threshold)
             if max_threshold is not None:
                 adaptive_threshold = min(max_threshold, adaptive_threshold)
+        adaptive_threshold *= max(0.0, threshold_multiplier)
+        if min_threshold is not None:
+            adaptive_threshold = max(min_threshold, adaptive_threshold)
+        if max_threshold is not None:
+            adaptive_threshold = min(max_threshold, adaptive_threshold)
 
         if abs(imbalance) < adaptive_threshold or quantity <= 0:
             return
@@ -2358,6 +2487,9 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "ask_volume": ask_pressure,
                 "normalized_imbalance": normalised_imbalance,
                 "total_depth": total_depth,
+                "volatility_scale": volatility_scale,
+                "volatility_regime": regime,
+                "threshold_multiplier": threshold_multiplier,
                 **contract_metadata,
             },
         )
@@ -2407,6 +2539,9 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "subscription_id": signal.metadata.get("subscription_id")
                 or contract_metadata.get("subscription_id")
                 or event.get("subscription_id"),
+                "volatility_scale": volatility_scale,
+                "volatility_regime": regime,
+                "threshold_multiplier": threshold_multiplier,
             }
             _run_telemetry(
                 lambda candidate: telemetry.log_event(
