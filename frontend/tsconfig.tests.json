@@ -37,6 +37,7 @@
     "src/services/strategyRealtime.integration.test.ts",
     "src/services/strategyApi.risk.test.ts",
     "src/services/strategyApi.performance.test.ts",
+    "src/services/strategyApi.test.ts",
     "src/utils/timezone.test.ts",
     "src/utils/dateTime.test.ts",
     "src/store/thunks/initializeDashboard.test.ts",
