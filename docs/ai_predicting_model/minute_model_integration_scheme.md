@@ -42,6 +42,7 @@
 #### Choose model 下拉框 & 模型说明文案联动
 - **数据来源**：
   - 下拉框的可选项由后端 `ModelCatalogService.list_supported_models()` 返回的 `supported_models` 列表驱动；该列表从 `AiModelOpsSettings.supported_model_families` 与注册中心元数据合并而来，自动过滤被标记为 `deprecated` 的模型。
+  - 模型清单、家族与推荐转换器的权威来源为 `config/models/model_catalog.yaml`，`AiModelOpsSettings.catalog_models` 会读取该文件并提供给服务端与前端统一使用。
   - 每个选项包含 `model_key`、`display_name`、`family`、`capabilities`、`default_dataset_requirements`，并缓存于前端 `modelCatalogStore`，供 UI 与 Telemetry 共用。
 - **加载与刷新策略**：
   - 首次进入页面时发起 `GET /api/model-catalog?supported=true` 请求填充；用户切换工作区或手动点击“刷新列表”时重新拉取，并在加载期间显示骨架屏。

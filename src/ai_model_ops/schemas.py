@@ -970,6 +970,10 @@ class CatalogModel(BaseModel):
     granularity: str = Field(
         ..., description="Primary data granularity the model expects (e.g. 1m, 1h)."
     )
+    status: str = Field(
+        default="production",
+        description="Lifecycle status advertised for the model.",
+    )
     default_converter: Optional[str] = Field(
         default=None,
         description="Identifier of the preferred dataset converter for this model.",
@@ -977,6 +981,10 @@ class CatalogModel(BaseModel):
     supported: bool = Field(
         default=True,
         description="Whether the model is currently supported for new training runs.",
+    )
+    documentation_url: Optional[str] = Field(
+        default=None,
+        description="URL linking to extended documentation for the model.",
     )
     capabilities: List[ModelCapabilityTag] = Field(
         default_factory=list,
