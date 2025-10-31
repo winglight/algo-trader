@@ -463,6 +463,7 @@ const strategiesSlice = createSlice({
       }>
     ) {
       const { id, children, parent, refreshedAt, total } = action.payload;
+      const previous = state.scannerChildren[id];
       state.scannerChildren[id] = {
         items: children,
         parent: parent ?? null,
