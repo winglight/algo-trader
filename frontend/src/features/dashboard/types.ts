@@ -215,6 +215,7 @@ export interface StrategyOrderItem {
   realizedPnl?: number | null;
   commission?: number | null;
   orderSource?: string | null;
+  notes?: string | null;
   metadata?: Record<string, unknown> | null;
 }
 

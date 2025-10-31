@@ -32,6 +32,9 @@ import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashbo
 import strategiesReducer from '@store/slices/strategiesSlice';
 import { StrategyRealtimeClient } from './strategyRealtime';
 
+type StrategyPerformanceSnapshotFetcher = typeof import('@services/strategyApi').getStrategyPerformanceSnapshot;
+type StrategyCandlesSnapshotFetcher = typeof import('@services/strategyApi').getStrategyCandlesSnapshot;
+
 interface CloseEventLike {
   code: number;
   wasClean: boolean;
@@ -600,8 +603,8 @@ const runScannerResultsRetentionScenario = async () => {
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
-      getStrategyPerformanceSnapshot: async () => null,
-      getStrategyCandlesSnapshot: async () => null,
+      getStrategyPerformanceSnapshot: (async () => null) as unknown as StrategyPerformanceSnapshotFetcher,
+      getStrategyCandlesSnapshot: (async () => null) as unknown as StrategyCandlesSnapshotFetcher,
       getStrategyMetricsSnapshot: async () => null,
       listStrategiesMapped: async () => state.strategies.items
     }
