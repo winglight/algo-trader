@@ -30,6 +30,7 @@ from ..strategy import (
     StrategyTemplatePayload,
     StrategyTemplateList,
 )
+from src.strategy.scanner.metadata_fallback import load_fallback_metadata
 from ..strategy_files import discover_strategy_files
 from ..strategy_templates import discover_local_strategy_templates
 
@@ -49,33 +50,7 @@ _SCANNER_METADATA_CACHE_ATTR = "scanner_metadata_cache"
 _SCANNER_METADATA_CACHE_TTL = timedelta(minutes=15)
 _SCANNER_METADATA_CACHE_LOCK = asyncio.Lock()
 _SCANNER_METADATA_FALLBACK = ScannerMetadataResponse(
-    instruments=[
-        "STK",
-        "FUT",
-        "OPT",
-        "FOP",
-        "IND",
-        "CFD",
-        "BOND",
-    ],
-    locations=[
-        "STK.US.MAJOR",
-        "STK.US.MINOR",
-        "STK.HK.MAJOR",
-        "FUT.GLOBEX",
-        "FUT.EUREX",
-        "IND.US.MAJOR",
-        "OPT.US.MAJOR",
-    ],
-    scanCodes=[
-        "TOP_PERC_GAIN",
-        "TOP_PERC_LOSE",
-        "HOT_BY_VOLUME",
-        "MOST_ACTIVE",
-        "MOST_VOLATILE",
-        "HIGH_OPEN_GAP",
-        "LOW_OPEN_GAP",
-    ],
+    **load_fallback_metadata()
 )
 router = APIRouter(prefix="/strategy", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)

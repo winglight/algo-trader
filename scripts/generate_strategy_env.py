@@ -175,6 +175,8 @@ def _default_content() -> str:
         "STRATEGY_ORDERS_SERVICE_NAME": service_settings.orders_service_name,
         "STRATEGY_RISK_SERVICE_NAME": service_settings.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": service_settings.market_data_service_name,
+        "STRATEGY_SCANNER_METADATA_CACHE_PATH": service_settings.scanner_metadata_cache_path
+        or str((Path.home() / ".cache" / "algo-trader" / "scanner_metadata.json")),
         "MARIADB_ECHO": mariadb_echo_normalised,
     }
 

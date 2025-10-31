@@ -48,6 +48,7 @@ from ..server.logs import LogReader
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategy.scanner.strategy import ScannerStrategy as BaseScannerStrategy
+from .scanner.metadata_fallback import load_fallback_metadata
 
 __all__ = ["router", "include_routes"]
 
@@ -59,36 +60,7 @@ _MAX_RISK_LOG_PAGE_SIZE = 100
 _RISK_EVENT_NAMES = {"strategy.order.blocked", "strategy.risk.evaluated"}
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
-SCANNER_METADATA_FALLBACK: dict[str, Any] = {
-    "instruments": [
-        "STK",
-        "FUT",
-        "OPT",
-        "FOP",
-        "IND",
-        "CFD",
-        "BOND",
-    ],
-    "locations": [
-        "STK.US.MAJOR",
-        "STK.US.MINOR",
-        "STK.HK.MAJOR",
-        "FUT.GLOBEX",
-        "FUT.EUREX",
-        "IND.US.MAJOR",
-        "OPT.US.MAJOR",
-    ],
-    "scanCodes": [
-        "TOP_PERC_GAIN",
-        "TOP_PERC_LOSE",
-        "HOT_BY_VOLUME",
-        "MOST_ACTIVE",
-        "MOST_VOLATILE",
-        "HIGH_OPEN_GAP",
-        "LOW_OPEN_GAP",
-    ],
-    "filterDefinitions": [],
-}
+SCANNER_METADATA_FALLBACK: dict[str, Any] = load_fallback_metadata()
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
@@ -361,7 +333,11 @@ async def get_scanner_metadata(request: Request) -> dict[str, Any]:
                     "filterDefinitions": filter_definitions,
                 }
 
-    fallback_payload: Mapping[str, Any] = cached_payload or SCANNER_METADATA_FALLBACK
+    fallback_payload: Mapping[str, Any] = cached_payload or load_fallback_metadata()
+    if cached_payload and not cached_payload.get("filterDefinitions"):
+        cached_payload["filterDefinitions"] = load_fallback_metadata().get(
+            "filterDefinitions", []
+        )
 
     try:
         metadata = await client.fetch_scanner_metadata()
@@ -525,6 +501,8 @@ async def get_scanner_metadata(request: Request) -> dict[str, Any]:
     filter_definitions = _prepare_filter_definitions(
         metadata.get("filterDefinitions") if isinstance(metadata, Mapping) else None
     )
+    if not filter_definitions:
+        filter_definitions = list(SCANNER_METADATA_FALLBACK.get("filterDefinitions", []))
 
     return {
         "instruments": instruments,

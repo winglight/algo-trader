@@ -121,7 +121,9 @@ def test_scanner_metadata_route_handles_invalid_filter_payload() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["filterDefinitions"] == []
+    assert payload["filterDefinitions"]
+    keys = {entry["key"] for entry in payload["filterDefinitions"]}
+    assert "percentChangeAbove" in keys
     assert client.calls == 1
 
 
