@@ -6,6 +6,7 @@
 - Implemented by `DomStructureStrategy`, combining market structure signals with risk controls.
 - Focus on DOM (depth-of-market) snapshots, structure windows, stacking intensity, and circuit breakers.
 - Provided configuration keys: subscription symbols, structure window size, structural trend thresholds, order book imbalance thresholds, etc.
+- Adaptive quantile baselines now default to 0.75 for OFI and stacking intensity, 0.70 for long-side OBI, and 0.30 for short-side OBI so new deployments benefit from tuned blending targets out of the box.
 
 ### DOM Momentum Strategies
 - Implemented by `DomMomentumStrategy`, which mixes `DOMSubscriptionStrategy` (data intake) and `StrategyTemplate` (metadata and scheduling).
