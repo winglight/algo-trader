@@ -643,6 +643,7 @@ def test_model_catalog_endpoint_combines_configuration_and_registry(monkeypatch,
     trend_entry = entries["trend_probability"]
     assert trend_entry["display_name"] == "Trend Probability"
     assert trend_entry["granularity"] == "1h"
+    assert trend_entry["status"] == "production"
     assert trend_entry["compatibility"]["timeframes"] == ["1h"]
     assert trend_entry["latest_training"]["version"].endswith("-v1")
     assert trend_entry["latest_training"]["metrics"]["accuracy"] == pytest.approx(0.91)
