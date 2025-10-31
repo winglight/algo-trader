@@ -368,6 +368,33 @@ def test_parse_scanner_parameters_supports_filter_attribute_keys() -> None:
     assert price["type"] == "double"
 
 
+def test_parse_scanner_parameters_supports_tag_key_names() -> None:
+    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
+
+    fixture_path = Path(__file__).with_name("metadata_with_tag_filters.xml")
+    xml_payload = fixture_path.read_text(encoding="utf-8")
+
+    metadata = client._parse_scanner_parameters(xml_payload)
+
+    definitions = metadata["filterDefinitions"]
+    keys = {entry["key"] for entry in definitions}
+    assert {"percentChangeAbove", "floatSharesBelow"}.issubset(keys)
+
+    percent_change = next(
+        entry for entry in definitions if entry["key"] == "percentChangeAbove"
+    )
+    assert percent_change["label"] == "Percent Change Above"
+    assert percent_change["type"] == "double"
+    assert percent_change["min"] == 0
+    assert percent_change["max"] == 25
+
+    float_shares = next(entry for entry in definitions if entry["key"] == "floatSharesBelow")
+    assert float_shares["label"] == "Float Shares Below"
+    assert float_shares["type"] == "integer"
+    assert float_shares["min"] == 0
+    assert float_shares["max"] == 100000000
+
+
 @pytest.mark.asyncio
 async def test_fetch_scanner_metadata_raises_when_payload_empty(
     monkeypatch: pytest.MonkeyPatch,
