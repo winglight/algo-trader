@@ -1607,13 +1607,13 @@ function StrategyDetailPanel({
     strategy?.id ? state.strategies.detailError[strategy.id] : undefined
   );
   const runtimeDetail: StrategyRuntimeDetail | null = useAppSelector((state) =>
-    strategy?.id ? state.strategies.runtime[strategy.id] ?? null : null
+    scannerStrategyId ? state.strategies.runtime[scannerStrategyId] ?? null : null
   );
   const runtimeStatus = useAppSelector((state) =>
-    strategy?.id ? state.strategies.runtimeStatus[strategy.id] ?? 'idle' : 'idle'
+    scannerStrategyId ? state.strategies.runtimeStatus[scannerStrategyId] ?? 'idle' : 'idle'
   );
   const runtimeError = useAppSelector((state) =>
-    strategy?.id ? state.strategies.runtimeError[strategy.id] : undefined
+    scannerStrategyId ? state.strategies.runtimeError[scannerStrategyId] : undefined
   );
   const authToken = useAppSelector((state) => state.auth?.token ?? null);
   const riskSettings: StrategyRiskSettings | null = useAppSelector((state) =>
