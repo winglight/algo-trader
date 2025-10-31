@@ -160,5 +160,6 @@ def test_predictive_strategy_clamps_fractional_default_quantity():
 
     assert orders, "expected predictive strategy to emit an order"
     order = orders[0]
+    assert isinstance(order["quantity"], int)
     assert order["quantity"] == 2
     assert order["metadata"]["default_quantity_raw"] == 2.75
