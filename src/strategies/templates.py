@@ -2412,7 +2412,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         self.ml_timeout = self._normalise_ml_timeout(getattr(self, "ml_timeout", 0.3))
         self.ml_features = self._normalise_ml_features(getattr(self, "ml_features", None))
-        if getattr(self, "ml_signal_filter", None) is None:
+        if not hasattr(self, "ml_signal_filter"):
             setattr(self, "ml_signal_filter", None)
 
     @property
