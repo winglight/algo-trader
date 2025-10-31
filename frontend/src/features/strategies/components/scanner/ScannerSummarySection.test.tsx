@@ -85,6 +85,20 @@ const baseSummary: StrategyDetailSummary = {
       label: '仅主交易所',
       type: 'boolean',
       defaultValue: false
+    },
+    {
+      key: 'changePercAbove',
+      label: 'Change % Above',
+      type: 'number',
+      min: 0,
+      max: 100
+    },
+    {
+      key: 'afterHoursChangePercAbove',
+      label: 'After Hours Change % Above',
+      type: 'number',
+      min: -100,
+      max: 100
     }
   ],
   childStrategyType: 'swing-child',
@@ -164,6 +178,20 @@ const metadataReadyState = {
           { label: '科技', value: 'technology' },
           { label: '金融', value: 'finance' }
         ]
+      },
+      {
+        key: 'changePercAbove',
+        label: 'Change % Above',
+        type: 'number',
+        min: 0,
+        max: 100
+      },
+      {
+        key: 'afterHoursChangePercAbove',
+        label: 'After Hours Change % Above',
+        type: 'number',
+        min: -100,
+        max: 100
       }
     ]
   },
@@ -507,6 +535,22 @@ await (async () => {
       datalist?.querySelector('option[value="sector"]'),
       'filter combobox should surface matching definition entries'
     );
+    await user.clear(firstFilterInput);
+    await user.type(firstFilterInput, 'change');
+    await waitFor(() => {
+      const optionList = within(filterEditor).getByRole('listbox');
+      const optionLabels = within(optionList)
+        .getAllByRole('option')
+        .map((option) => option.textContent?.trim() ?? '');
+      assert(
+        optionLabels.includes('Change % Above'),
+        'filter combobox should include change percentage suggestion'
+      );
+      assert(
+        optionLabels.includes('After Hours Change % Above'),
+        'filter combobox should include after-hours change percentage suggestion'
+      );
+    });
     assert(
       within(filterEditor).getByText('字段 marketCap 暂不受支持，请重新选择。'),
       'unsupported marketCap key should render inline guidance'

@@ -18,6 +18,13 @@ const aliasEntries = [
 
 const resolveWithExtension = (filePath) => {
   if (fs.existsSync(filePath)) {
+    const stats = fs.statSync(filePath);
+    if (stats.isDirectory()) {
+      const withIndex = path.join(filePath, 'index.js');
+      if (fs.existsSync(withIndex)) {
+        return withIndex;
+      }
+    }
     return filePath;
   }
   if (path.extname(filePath)) {
