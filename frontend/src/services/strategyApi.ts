@@ -1332,7 +1332,9 @@ const toScannerFilterOptions = (value: unknown): ScannerFilterDefinition['option
   return options.length ? options : null;
 };
 
-const mapScannerFilterDefinitionEntry = (entry: unknown): ScannerFilterDefinition | null => {
+export const mapScannerFilterDefinitionEntry = (
+  entry: unknown
+): ScannerFilterDefinition | null => {
   if (!entry || typeof entry !== 'object') {
     return null;
   }
