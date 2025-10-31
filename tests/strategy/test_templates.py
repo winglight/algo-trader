@@ -97,7 +97,11 @@ def test_dom_momentum_strategy_generates_signal():
     assert snapshot["summary"]["threshold_hits"] == 1
     assert snapshot["summary"]["buy_signals"] == 1
     log_entry = next(
-        (entry for entry in snapshot["logs"] if entry["message"] == "Momentum signal generated"),
+        (
+            entry
+            for entry in snapshot["logs"]
+            if entry["message"] == "Adaptive momentum threshold triggered"
+        ),
         None,
     )
     assert log_entry is not None
@@ -146,7 +150,9 @@ def test_dom_momentum_strategy_uses_cached_telemetry_identifier():
     assert snapshot["summary"]["threshold_hits"] == 2
     assert snapshot["summary"]["buy_signals"] == 2
     momentum_logs = [
-        entry for entry in snapshot["logs"] if entry["message"] == "Momentum signal generated"
+        entry
+        for entry in snapshot["logs"]
+        if entry["message"] == "Adaptive momentum threshold triggered"
     ]
     assert len(momentum_logs) == 2
 
