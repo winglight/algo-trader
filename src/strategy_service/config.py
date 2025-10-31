@@ -84,6 +84,9 @@ class StrategyServiceSettings:
     strategy_package: str = "src.strategies"
     scanner_children_channel: str = "scanner_children"
     scanner_results_channel: str = "scanner_results"
+    scanner_metadata_cache_path: str | None = str(
+        (Path.home() / ".cache" / "algo-trader" / "scanner_metadata.json")
+    )
     market_data_channel_prefix: str | None = None
     market_data_dom_channel: str | None = None
     market_data_ticker_channel: str | None = None
@@ -724,6 +727,20 @@ def load_strategy_service_settings(
     scanner_results_channel = _coerce_optional_str(
         env_map.get("STRATEGY_SCANNER_RESULTS_CHANNEL")
     ) or defaults.scanner_results_channel
+    scanner_metadata_cache_path_value = _coerce_optional_str(
+        env_map.get("STRATEGY_SCANNER_METADATA_CACHE_PATH")
+    )
+    if scanner_metadata_cache_path_value:
+        scanner_metadata_cache_path = str(
+            Path(scanner_metadata_cache_path_value).expanduser()
+        )
+    else:
+        default_cache_path = defaults.scanner_metadata_cache_path
+        scanner_metadata_cache_path = (
+            str(Path(default_cache_path).expanduser())
+            if default_cache_path
+            else None
+        )
 
     predictive_settings = _build_predictive_settings(
         config_data.get("predictive") if isinstance(config_data, Mapping) else None,
@@ -754,6 +771,7 @@ def load_strategy_service_settings(
         strategy_package=strategy_package,
         scanner_children_channel=scanner_children_channel,
         scanner_results_channel=scanner_results_channel,
+        scanner_metadata_cache_path=scanner_metadata_cache_path,
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,

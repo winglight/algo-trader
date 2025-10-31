@@ -138,6 +138,7 @@ celerybeat.pid
 .env
 *.env
 .envrc
+config/scanner_metadata.xml
 .venv
 env/
 venv/

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.strategy.scanner.engine import IBScannerClient
+from src.strategy.scanner.engine import IBScannerClient, parse_scanner_metadata_xml
 from src.strategy.scanner import engine
 from src.strategy.scanner.models import ScannerSubscriptionSpec
 
@@ -288,7 +288,7 @@ def test_parse_scanner_parameters_handles_default_namespace() -> None:
 </ib:Parameters>
 """
 
-    metadata = client._parse_scanner_parameters(xml_payload)
+    metadata = parse_scanner_metadata_xml(xml_payload)
 
     assert metadata["instruments"] == ["FUT", "STK"]
     assert metadata["locations"] == ["STK.US.EUROPE", "STK.US.MAJOR"]
@@ -339,7 +339,7 @@ def test_parse_scanner_parameters_reads_nested_elements() -> None:
 </Parameters>
 """
 
-    metadata = client._parse_scanner_parameters(xml_payload)
+    metadata = parse_scanner_metadata_xml(xml_payload)
 
     assert metadata["instruments"] == ["FUT", "STK"]
     assert metadata["locations"] == ["STK.US.MAJOR", "STK.US.MINOR"]
@@ -352,7 +352,7 @@ def test_parse_scanner_parameters_supports_filter_attribute_keys() -> None:
     fixture_path = Path(__file__).with_name("metadata_with_filter_id.xml")
     xml_payload = fixture_path.read_text(encoding="utf-8")
 
-    metadata = client._parse_scanner_parameters(xml_payload)
+    metadata = parse_scanner_metadata_xml(xml_payload)
 
     definitions = metadata["filterDefinitions"]
     keys = [entry["key"] for entry in definitions]
@@ -374,7 +374,7 @@ def test_parse_scanner_parameters_supports_tag_key_names() -> None:
     fixture_path = Path(__file__).with_name("metadata_with_tag_filters.xml")
     xml_payload = fixture_path.read_text(encoding="utf-8")
 
-    metadata = client._parse_scanner_parameters(xml_payload)
+    metadata = parse_scanner_metadata_xml(xml_payload)
 
     definitions = metadata["filterDefinitions"]
     keys = {entry["key"] for entry in definitions}
@@ -387,6 +387,32 @@ def test_parse_scanner_parameters_supports_tag_key_names() -> None:
     assert percent_change["type"] == "double"
     assert percent_change["min"] == 0
     assert percent_change["max"] == 25
+
+    float_shares = next(entry for entry in definitions if entry["key"] == "floatSharesBelow")
+    assert float_shares["label"] == "Float Shares Below"
+    assert float_shares["type"] == "integer"
+    assert float_shares["min"] == 0
+    assert float_shares["max"] == 100000000
+
+
+def test_parse_scanner_parameters_supports_abstract_fields() -> None:
+    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
+
+    fixture_path = Path(__file__).with_name("metadata_with_abstract_fields.xml")
+    xml_payload = fixture_path.read_text(encoding="utf-8")
+
+    metadata = client._parse_scanner_parameters(xml_payload)
+
+    definitions = metadata["filterDefinitions"]
+    keys = {entry["key"] for entry in definitions}
+    assert {"percentChangeAbove", "floatSharesBelow", "changePercAbove"} <= keys
+
+    percent_change = next(entry for entry in definitions if entry["key"] == "percentChangeAbove")
+    assert percent_change["label"] == "Percent Change Above"
+    assert percent_change["type"] == "double"
+    assert percent_change["min"] == 0
+    assert percent_change["max"] == 100
+    assert percent_change["step"] == 0.5
 
     float_shares = next(entry for entry in definitions if entry["key"] == "floatSharesBelow")
     assert float_shares["label"] == "Float Shares Below"

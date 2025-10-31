@@ -2279,6 +2279,10 @@ class StrategyServiceResources:
             "logger": LOGGER.getChild("scanner.ib"),
             "monitor": self.monitor,
         }
+        if settings.scanner_metadata_cache_path:
+            candidates["metadata_cache_path"] = Path(
+                settings.scanner_metadata_cache_path
+            ).expanduser()
         return self._instantiate_scanner_component(cls, candidates)
 
     def _build_scanner_scheduler(
