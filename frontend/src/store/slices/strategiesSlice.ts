@@ -165,6 +165,8 @@ const createStrategyItem = (
 const toStrategyKey = (value: string | number): string =>
   typeof value === 'string' ? value : String(value);
 
+const normalizeStrategyId = (value: string | number): string => toStrategyKey(value);
+
 const mergeStrategyItem = (
   existing: StrategyItem | undefined,
   changes: Partial<StrategyItem> & { id: string }
@@ -482,8 +484,13 @@ const strategiesSlice = createSlice({
       }>
     ) {
       const { id, runtime, selections, overrides, refreshedAt } = action.payload;
-      const previous = state.scannerSelections[id];
-      state.scannerSelections[id] = {
+      const metaArg = (action as typeof action & {
+        meta?: { arg?: { strategyId?: string | number } };
+      }).meta?.arg?.strategyId;
+      const targetId =
+        metaArg !== undefined && metaArg !== null ? normalizeStrategyId(metaArg) : id;
+      const previous = state.scannerSelections[targetId] ?? state.scannerSelections[id];
+      state.scannerSelections[targetId] = {
         runtime,
         selections,
         overrides: overrides ?? previous?.overrides ?? [],
@@ -494,13 +501,20 @@ const strategiesSlice = createSlice({
         submitStatus: previous?.submitStatus ?? 'idle',
         submitError: previous?.submitError
       };
+      const existingRuntime = state.runtime[targetId] ?? state.runtime[id];
       const mergedRuntime = mergeRuntimeScannerSnapshot(
-        state.runtime[id],
-        id,
+        existingRuntime,
+        targetId,
         runtime,
         refreshedAt ?? null
       );
-      state.runtime[id] = mergedRuntime;
+      state.runtime[targetId] = mergedRuntime;
+      if (targetId !== id) {
+        state.scannerSelections[id] = state.scannerSelections[targetId];
+      }
+      if (targetId !== id) {
+        state.runtime[id] = mergedRuntime;
+      }
     }
   },
   extraReducers: (builder) => {
@@ -826,11 +840,16 @@ const strategiesSlice = createSlice({
       })
       .addCase(loadScannerSelections.fulfilled, (state, action) => {
         const { id, runtime, selections, overrides, refreshedAt } = action.payload;
-        const previous = state.scannerSelections[id];
-        state.scannerSelections[id] = {
+        const requestedId = action.meta?.arg?.strategyId;
+        const targetId =
+          requestedId !== undefined && requestedId !== null
+            ? normalizeStrategyId(requestedId)
+            : id;
+        const previous = state.scannerSelections[targetId] ?? state.scannerSelections[id];
+        state.scannerSelections[targetId] = {
           runtime,
           selections,
-          overrides,
+          overrides: overrides ?? previous?.overrides ?? [],
           refreshedAt: refreshedAt ?? null,
           status: 'succeeded',
           error: undefined,
@@ -838,13 +857,18 @@ const strategiesSlice = createSlice({
           submitStatus: previous?.submitStatus ?? 'idle',
           submitError: previous?.submitError
         };
+        const existingRuntime = state.runtime[targetId] ?? state.runtime[id];
         const mergedRuntime = mergeRuntimeScannerSnapshot(
-          state.runtime[id],
-          id,
+          existingRuntime,
+          targetId,
           runtime,
           refreshedAt ?? null
         );
-        state.runtime[id] = mergedRuntime;
+        state.runtime[targetId] = mergedRuntime;
+        if (targetId !== id) {
+          state.scannerSelections[id] = state.scannerSelections[targetId];
+          state.runtime[id] = mergedRuntime;
+        }
       })
       .addCase(loadScannerSelections.rejected, (state, action) => {
         const id = action.meta.arg.strategyId;
