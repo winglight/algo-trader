@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -20,6 +21,7 @@ from src.ai_model_ops.dependencies import (
     get_scheduler,
     get_settings,
     get_resource_template_repository,
+    get_trend_model_registry,
 )
 
 
@@ -567,3 +569,93 @@ def test_jobs_and_registry_overview_endpoints() -> None:
     assert registry_response.status_code == 200
     registry_payload = registry_response.json()
     assert registry_payload["registry"]
+
+
+def test_model_catalog_endpoint_combines_configuration_and_registry(monkeypatch, tmp_path):
+    catalog_definition = [
+        {
+            "key": "trend_probability",
+            "display_name": "Trend Probability",
+            "family": "timeseries",
+            "granularity": "1h",
+            "default_converter": "RawForwardFill",
+            "supported": True,
+            "capabilities": [
+                {"key": "timeseries", "label": "Time-series"},
+                "explainable",
+            ],
+            "compatibility": {
+                "timeframes": ["1h"],
+                "min_sequence_length": 256,
+                "feature_modes": ["tabular"],
+                "label_types": ["classification"],
+                "supported_converters": ["RawForwardFill"],
+            },
+        },
+        {
+            "key": "deeplob",
+            "display_name": "DeepLOB",
+            "family": "high-frequency",
+            "granularity": "1m",
+            "default_converter": "LOBAssembler",
+            "supported": False,
+            "compatibility": {
+                "timeframes": ["1m"],
+                "min_sequence_length": 120,
+                "feature_modes": ["lob"],
+                "label_types": ["classification"],
+                "supported_converters": ["LOBAssembler"],
+            },
+        },
+    ]
+
+    monkeypatch.setenv("AI_MODEL_OPS_MODEL_CATALOG", json.dumps(catalog_definition))
+    monkeypatch.setenv("AI_MODEL_OPS_ARTIFACT_BASE_PATH", str(tmp_path / "artifacts"))
+    dependencies_module._get_container.cache_clear()
+
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _reset_registry()
+
+    registry = get_trend_model_registry()
+    completed_at = datetime.now(tz=timezone.utc).isoformat()
+    registry.register_model(
+        model_name="trend_probability",
+        job_id="job-cat-001",
+        metrics={"accuracy": 0.91},
+        metadata={
+            "completed_at": completed_at,
+            "status": "succeeded",
+            "dataset_id": "btc-1h",
+            "preferred_converter": "RawForwardFill",
+            "artifact_path": "/tmp/model.pt",
+        },
+    )
+
+    response = client.get("/ai-model-ops/model_catalog")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 2
+    entries = {entry["key"]: entry for entry in payload["models"]}
+    assert "trend_probability" in entries
+    trend_entry = entries["trend_probability"]
+    assert trend_entry["display_name"] == "Trend Probability"
+    assert trend_entry["granularity"] == "1h"
+    assert trend_entry["status"] == "production"
+    assert trend_entry["compatibility"]["timeframes"] == ["1h"]
+    assert trend_entry["latest_training"]["version"].endswith("-v1")
+    assert trend_entry["latest_training"]["metrics"]["accuracy"] == pytest.approx(0.91)
+    assert trend_entry["latest_training"]["dataset_id"] == "btc-1h"
+    assert trend_entry["latest_training"]["preferred_converter"] == "RawForwardFill"
+    assert entries["deeplob"]["supported"] is False
+    assert entries["deeplob"]["latest_training"] is None
+
+    supported_response = client.get(
+        "/ai-model-ops/model_catalog", params={"supported": "true"}
+    )
+    assert supported_response.status_code == 200
+    supported_payload = supported_response.json()
+    assert supported_payload["total"] == 1
+    assert supported_payload["models"][0]["key"] == "trend_probability"
