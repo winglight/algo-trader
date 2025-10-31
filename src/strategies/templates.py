@@ -144,6 +144,11 @@ class StrategyTemplate(BaseStrategy):
                 setattr(self, name, default)
             elif current is None:
                 setattr(self, name, default)
+        if hasattr(self, "order_quantity"):
+            normalised_quantity = self._normalise_order_quantity(
+                getattr(self, "order_quantity")
+            )
+            setattr(self, "order_quantity", normalised_quantity)
 
     def describe(self) -> Dict[str, Any]:  # type: ignore[override]
         base = super().describe()
@@ -159,7 +164,36 @@ class StrategyTemplate(BaseStrategy):
             if isinstance(value, str):
                 return value.strip().upper()
             return str(value).upper()
+        if name == "order_quantity":
+            return self._normalise_order_quantity(value)
         return super()._normalise_parameter_value(name, value)
+
+    @staticmethod
+    def _coerce_order_quantity_components(value: Any) -> tuple[int, float]:
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return 0, 0.0
+        if not math.isfinite(numeric):
+            return 0, 0.0
+        quantity = int(numeric)
+        if quantity < 0:
+            return 0, 0.0
+        discarded = numeric - quantity
+        if discarded < 0.0:
+            discarded = 0.0
+        if 0.0 < discarded < 1e-09:
+            discarded = 0.0
+        return quantity, discarded
+
+    def _normalise_order_quantity(self, value: Any) -> int:
+        quantity, _ = self._coerce_order_quantity_components(value)
+        return quantity
+
+    def _resolve_order_quantity(self, value: Any | None = None) -> tuple[int, float]:
+        source = value if value is not None else getattr(self, "order_quantity", 0)
+        quantity, discarded = self._coerce_order_quantity_components(source)
+        return quantity, discarded
 
 
 @dataclass
@@ -2261,9 +2295,10 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "description": "Upper clamp applied after adaptive scaling; null disables the ceiling.",
         },
         "order_quantity": {
-            "type": "float",
-            "default": 1.0,
-            "min": 0.1,
+            "type": "int",
+            "default": 1,
+            "min": 1,
+            "step": 1,
             "description": "Base order quantity per signal.",
         },
         "cooldown_seconds": {
@@ -2323,7 +2358,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "volatility_smoothing": 0.2,
         "min_pressure_threshold": None,
         "max_pressure_threshold": None,
-        "order_quantity": 1.0,
+        "order_quantity": 1,
         "cooldown_seconds": 5,
         "use_relative_imbalance": False,
         "min_total_depth": 0.0,
@@ -2377,7 +2412,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         self.ml_timeout = self._normalise_ml_timeout(getattr(self, "ml_timeout", 0.3))
         self.ml_features = self._normalise_ml_features(getattr(self, "ml_features", None))
-        if self.ml_signal_filter is None:
+        if getattr(self, "ml_signal_filter", None) is None:
             setattr(self, "ml_signal_filter", None)
 
     @property
@@ -2654,7 +2689,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 return
 
         base_threshold = float(getattr(self, "pressure_threshold", 0.0))
-        quantity = float(getattr(self, "order_quantity", 0.0))
+        raw_quantity = getattr(self, "order_quantity", 0)
+        quantity, fractional_quantity = self._resolve_order_quantity(raw_quantity)
 
         min_threshold = self._normalise_optional_threshold(
             getattr(self, "min_pressure_threshold", None)
@@ -2826,31 +2862,32 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 )
                 telemetry_candidates = ()
         actual_quantity = quantity
-        try:
-            configured_quantity = float(getattr(self, "order_quantity", actual_quantity))
-        except (TypeError, ValueError):
-            configured_quantity = actual_quantity
+        configured_quantity = self._normalise_order_quantity(raw_quantity)
         quantity_scale = 1.0
         if configured_quantity > 0:
             quantity_scale = max(0.0, actual_quantity / configured_quantity)
+
+        metadata: Dict[str, Any] = {
+            "imbalance": imbalance,
+            "bid_volume": bid_pressure,
+            "ask_volume": ask_pressure,
+            "normalized_imbalance": normalised_imbalance,
+            "total_depth": total_depth,
+            "adaptive_threshold": adaptive_threshold,
+            "volatility_scale": volatility_scale,
+            "volatility_regime": regime,
+            "threshold_multiplier": threshold_multiplier,
+            "quantity_scale": quantity_scale,
+            **contract_metadata,
+        }
+        if fractional_quantity > 0.0:
+            metadata["quantity_fractional_discarded"] = fractional_quantity
 
         signal = StrategySignal(
             side=side,
             quantity=actual_quantity,
             reason="dom-pressure",
-            metadata={
-                "imbalance": imbalance,
-                "bid_volume": bid_pressure,
-                "ask_volume": ask_pressure,
-                "normalized_imbalance": normalised_imbalance,
-                "total_depth": total_depth,
-                "adaptive_threshold": adaptive_threshold,
-                "volatility_scale": volatility_scale,
-                "volatility_regime": regime,
-                "threshold_multiplier": threshold_multiplier,
-                "quantity_scale": quantity_scale,
-                **contract_metadata,
-            },
+            metadata=metadata,
         )
         if ml_probability is not None:
             signal.metadata["ml_probability"] = ml_probability
@@ -2910,6 +2947,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "threshold_multiplier": threshold_multiplier,
                 "quantity_scale": quantity_scale,
             }
+            if fractional_quantity > 0.0:
+                log_details["quantity_fractional_discarded"] = fractional_quantity
             _run_telemetry(
                 lambda candidate: telemetry.log_event(
                     candidate,
@@ -2939,6 +2978,14 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                     or self.symbol,
                 },
             )
+            if fractional_quantity > 0.0:
+                self.logger.debug(
+                    "Discarded fractional quantity",  # pragma: no cover - debug log
+                    extra={
+                        "fractional_quantity": fractional_quantity,
+                        "raw_quantity": raw_quantity,
+                    },
+                )
         self._signals.append(signal)
         self._last_signal_time = now
 
@@ -2982,9 +3029,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "description": "Z-score threshold for trade exits.",
         },
         "order_quantity": {
-            "type": "float",
-            "default": 1.0,
-            "min": 0.1,
+            "type": "int",
+            "default": 1,
+            "min": 1,
+            "step": 1,
             "description": "Order quantity when entering/exiting positions.",
         },
     }
@@ -2993,7 +3041,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         "lookback": 20,
         "entry_zscore": 1.5,
         "exit_zscore": 0.5,
-        "order_quantity": 1.0,
+        "order_quantity": 1,
     }
 
     def __post_init__(self) -> None:
@@ -3040,10 +3088,21 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         entry_threshold = float(getattr(self, "entry_zscore", 1.5))
         exit_threshold = float(getattr(self, "exit_zscore", 0.5))
-        quantity = float(getattr(self, "order_quantity", 0.0))
+        raw_quantity = getattr(self, "order_quantity", 0)
+        quantity, fractional_quantity = self._resolve_order_quantity(raw_quantity)
 
         if quantity <= 0:
             return
+
+        def build_metadata() -> Dict[str, Any]:
+            metadata = {
+                "zscore": zscore,
+                "price": price_value,
+                "symbol": getattr(self, "symbol", "") or "",
+            }
+            if fractional_quantity > 0.0:
+                metadata["quantity_fractional_discarded"] = fractional_quantity
+            return metadata
 
         def enqueue_signal(
             signal: StrategySignal,
@@ -3104,11 +3163,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         side="SELL",
                         quantity=quantity,
                         reason="mean-reversion-entry",
-                        metadata={
-                            "zscore": zscore,
-                            "price": price_value,
-                            "symbol": getattr(self, "symbol", "") or "",
-                        },
+                        metadata=build_metadata(),
                     ),
                     event="entry",
                     tone="positive",
@@ -3120,11 +3175,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         side="BUY",
                         quantity=quantity,
                         reason="mean-reversion-entry",
-                        metadata={
-                            "zscore": zscore,
-                            "price": price_value,
-                            "symbol": getattr(self, "symbol", "") or "",
-                        },
+                        metadata=build_metadata(),
                     ),
                     event="entry",
                     tone="positive",
@@ -3136,11 +3187,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     side="SELL",
                     quantity=quantity,
                     reason="mean-reversion-exit",
-                    metadata={
-                        "zscore": zscore,
-                        "price": price_value,
-                        "symbol": getattr(self, "symbol", "") or "",
-                    },
+                    metadata=build_metadata(),
                 ),
                 event="exit",
                 tone="neutral",
@@ -3152,11 +3199,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     side="BUY",
                     quantity=quantity,
                     reason="mean-reversion-exit",
-                    metadata={
-                        "zscore": zscore,
-                        "price": price_value,
-                        "symbol": getattr(self, "symbol", "") or "",
-                    },
+                    metadata=build_metadata(),
                 ),
                 event="exit",
                 tone="neutral",
