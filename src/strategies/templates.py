@@ -15,6 +15,7 @@ from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
 from src.market_data.dom_metrics import DOMAnalyticsProcessor
+from src.strategies.adaptive_threshold import AdaptiveThresholdState
 
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
@@ -172,6 +173,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     ofi_threshold: float = 6.0
     obi_long_threshold: float = 0.58
     obi_short_threshold: float = 0.42
+    volatility_window_seconds: float = 30.0
+    volatility_scale_bounds: tuple[float, float] = (0.75, 1.5)
     fake_breakout_max: float | None = 0.6
     momentum_tick_threshold: float = 0.25
 
@@ -310,6 +313,21 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "label": "Short OBI Threshold",
             "description": "Maximum order book imbalance ratio permitted when entering short positions.",
         },
+        "volatility_window_seconds": {
+            "type": "float",
+            "default": 30.0,
+            "min": 1.0,
+            "max": 600.0,
+            "step": 1.0,
+            "label": "Volatility Window (s)",
+            "description": "Lookback window for measuring mid-price volatility in seconds.",
+        },
+        "volatility_scale_bounds": {
+            "type": "tuple",
+            "default": (0.75, 1.5),
+            "label": "Volatility Scale Bounds",
+            "description": "Minimum and maximum multipliers applied to adaptive thresholds.",
+        },
         "fake_breakout_max": {
             "type": "float",
             "allow_null": True,
@@ -355,6 +373,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "ofi_threshold": 6.0,
         "obi_long_threshold": 0.58,
         "obi_short_threshold": 0.42,
+        "volatility_window_seconds": 30.0,
+        "volatility_scale_bounds": (0.75, 1.5),
         "fake_breakout_max": 0.6,
         "momentum_tick_threshold": 0.25,
     }
@@ -398,6 +418,10 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     _latest_metrics: Dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
+    _adaptive_threshold: AdaptiveThresholdState = field(
+        default_factory=AdaptiveThresholdState, init=False, repr=False
+    )
+    _last_volatility_scale: float = field(default=1.0, init=False, repr=False)
     _momentum_ready: bool = field(default=False, init=False, repr=False)
     _last_mid_price: float | None = field(default=None, init=False, repr=False)
     _last_process_monotonic: float = field(default=0.0, init=False, repr=False)
@@ -446,9 +470,18 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self.ofi_threshold = max(0.0, float(self.ofi_threshold))
         self.obi_long_threshold = max(0.0, min(1.0, float(self.obi_long_threshold)))
         self.obi_short_threshold = max(0.0, min(1.0, float(self.obi_short_threshold)))
+        self.volatility_window_seconds = max(1.0, float(self.volatility_window_seconds))
+        self.volatility_scale_bounds = self._normalise_volatility_bounds(
+            self.volatility_scale_bounds
+        )
         if self.fake_breakout_max is not None:
             self.fake_breakout_max = max(0.0, min(1.0, float(self.fake_breakout_max)))
         self.momentum_tick_threshold = max(0.0, float(self.momentum_tick_threshold))
+        self._adaptive_threshold = AdaptiveThresholdState(
+            window_seconds=self.volatility_window_seconds,
+            scale_bounds=self.volatility_scale_bounds,
+        )
+        self._last_volatility_scale = self._adaptive_threshold.volatility_scale
         self._ensure_analytics(reset=True)
         self._momentum_ready = False
 
@@ -1012,10 +1045,13 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         cutoff = timestamp - self.structure_window_seconds
         while self._structure_window and self._structure_window[0][0] < cutoff:
             self._structure_window.popleft()
+        scale = self._adaptive_threshold.update(mid_price, timestamp)
+        self._last_volatility_scale = scale
         self._recent_metrics.append(
             {
                 "timestamp": timestamp,
                 "mid_price": mid_price,
+                "volatility_scale": scale,
             }
         )
 
@@ -1101,6 +1137,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                     continue
             if normalised:
                 self._latest_metrics.update(normalised)
+        self._latest_metrics["volatility_scale"] = float(self._last_volatility_scale)
         return dict(self._latest_metrics)
 
     # ------------------------------------------------------------------
@@ -1117,18 +1154,27 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         tick = self._tick_size()
         results: Dict[str, bool] = {"zone_match": True}
         stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
-        stacking_threshold = self.stacking_intensity_threshold
+        adaptive = self._adaptive_threshold
+        stacking_threshold = adaptive.scale_threshold(
+            self.stacking_intensity_threshold, minimum=0.0
+        )
         if stacking_threshold > 0.0:
             stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
             results["stacking_condition"] = stacking_value >= stacking_threshold
         else:
             results["stacking_condition"] = True
         obi_value = float(metrics.get("obi", 0.5) or 0.5)
+        obi_long_threshold = adaptive.scale_threshold(
+            self.obi_long_threshold, minimum=0.0, maximum=1.0
+        )
+        obi_short_threshold = adaptive.scale_threshold(
+            self.obi_short_threshold, minimum=0.0, maximum=1.0
+        )
         if zone == "support":
-            results["obi_condition"] = obi_value >= self.obi_long_threshold
+            results["obi_condition"] = obi_value >= obi_long_threshold
         else:
-            results["obi_condition"] = obi_value <= self.obi_short_threshold
-        ofi_threshold = self.ofi_threshold
+            results["obi_condition"] = obi_value <= obi_short_threshold
+        ofi_threshold = adaptive.scale_threshold(self.ofi_threshold, minimum=0.0)
         if ofi_threshold > 0.0:
             ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
             results["ofi_condition"] = (
@@ -1178,6 +1224,18 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             self.obi_long_threshold = max(0.0, min(1.0, float(self.obi_long_threshold)))
         if "obi_short_threshold" in applied:
             self.obi_short_threshold = max(0.0, min(1.0, float(self.obi_short_threshold)))
+        if "volatility_window_seconds" in applied:
+            self.volatility_window_seconds = max(1.0, float(self.volatility_window_seconds))
+        if "volatility_scale_bounds" in applied:
+            self.volatility_scale_bounds = self._normalise_volatility_bounds(
+                self.volatility_scale_bounds
+            )
+        if set(applied) & {"volatility_window_seconds", "volatility_scale_bounds"}:
+            self._adaptive_threshold.configure(
+                window_seconds=self.volatility_window_seconds,
+                scale_bounds=self.volatility_scale_bounds,
+            )
+            self._last_volatility_scale = self._adaptive_threshold.volatility_scale
         if "fake_breakout_max" in applied and self.fake_breakout_max is not None:
             self.fake_breakout_max = max(
                 0.0, min(1.0, float(self.fake_breakout_max))
@@ -1233,6 +1291,24 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     # ------------------------------------------------------------------
     def _tick_size(self) -> float:
         return float(self._TICK_SIZES.get(self.symbol.upper(), 0.25))
+
+    # ------------------------------------------------------------------
+    def _normalise_volatility_bounds(
+        self, bounds: Sequence[float] | tuple[float, float]
+    ) -> tuple[float, float]:
+        try:
+            low, high = bounds  # type: ignore[misc]
+        except Exception:
+            low, high = 0.75, 1.5
+        low = max(0.0, float(low))
+        high = float(high)
+        if high < low:
+            low, high = high, low
+        if high <= 0.0:
+            high = 1.0
+        if low == high:
+            high = low if low > 0.0 else 1.0
+        return float(low), float(max(high, low))
 
 class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     """DOM pressure based momentum strategy."""
