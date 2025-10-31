@@ -5,12 +5,12 @@ from __future__ import annotations
 import os
 import json
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock
-from typing import Any, Dict, Iterable, Mapping, MutableMapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, MutableMapping, Optional
 from uuid import uuid4
 
 try:
@@ -23,6 +23,9 @@ from fastapi import Depends
 from . import schemas
 from .news_integration import NewsActivationBridge, NewsModelCatalog
 from .runtime.event_publisher import InMemoryEventPublisher, StructuredEventPublisher
+
+if TYPE_CHECKING:  # pragma: no cover - imported for type checking only.
+    from src.ai.trend_probability.registry import TrendModelRegistry
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,68 @@ class IntegrationSettings:
 
 
 @dataclass(frozen=True)
+class ModelCatalogCapabilitySettings:
+    """Capability tag configuration sourced from static settings."""
+
+    key: str
+    label: str
+    description: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ModelCatalogCompatibilitySettings:
+    """Compatibility constraints advertised for a catalogued model."""
+
+    timeframes: tuple[str, ...] = ()
+    min_sequence_length: Optional[int] = None
+    feature_modes: tuple[str, ...] = ()
+    label_types: tuple[str, ...] = ()
+    supported_converters: tuple[str, ...] = ()
+    notes: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ModelConverterSettings:
+    """Dataset converter metadata shared across the catalog."""
+
+    key: str
+    label: str
+    description: Optional[str] = None
+    output_granularity: Optional[str] = None
+    supported_granularities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ModelFamilySettings:
+    """High-level grouping metadata for catalogued models."""
+
+    key: str
+    label: str
+    description: Optional[str] = None
+    default_converter: Optional[str] = None
+    converters: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ModelCatalogEntrySettings:
+    """Static configuration describing a model exposed via the catalog."""
+
+    key: str
+    display_name: str
+    family: str
+    granularity: str
+    status: str = "production"
+    default_converter: Optional[str] = None
+    documentation_url: Optional[str] = None
+    supported: bool = True
+    capabilities: tuple[ModelCatalogCapabilitySettings, ...] = ()
+    compatibility: ModelCatalogCompatibilitySettings = field(
+        default_factory=ModelCatalogCompatibilitySettings
+    )
+    registry_model_name: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class AiModelOpsSettings:
     """Settings container for the AI Model Ops service."""
 
@@ -101,11 +166,43 @@ class AiModelOpsSettings:
     default_resource_template: str = "standard-gpu"
     default_hyperparam_algorithm: str = "bayesian"
     resource_templates_path: str = "data/ai_model_ops/resource_templates.json"
+    model_catalog: tuple[ModelCatalogEntrySettings, ...] = ()
+    model_families: tuple[ModelFamilySettings, ...] = ()
+    dataset_converters: tuple[ModelConverterSettings, ...] = ()
     data: DataSettings = DataSettings()
     registry: RegistrySettings = RegistrySettings()
     news_integration: NewsIntegrationSettings = NewsIntegrationSettings()
     integration: IntegrationSettings = IntegrationSettings()
     service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
+
+    @property
+    def catalog_models(self) -> tuple[ModelCatalogEntrySettings, ...]:
+        """Expose the configured catalog entries in declaration order."""
+
+        return self.model_catalog
+
+    @property
+    def supported_model_families(self) -> tuple[str, ...]:
+        """Return families that have at least one supported model."""
+
+        families = {
+            entry.family
+            for entry in self.model_catalog
+            if entry.supported and entry.family
+        }
+        return tuple(sorted(families))
+
+    @property
+    def model_families_map(self) -> Mapping[str, ModelFamilySettings]:
+        """Return catalogued families keyed by identifier."""
+
+        return {family.key: family for family in self.model_families}
+
+    @property
+    def dataset_converters_map(self) -> Mapping[str, ModelConverterSettings]:
+        """Return dataset converters keyed by identifier."""
+
+        return {converter.key: converter for converter in self.dataset_converters}
 
 
 class TemplateAlreadyExistsError(Exception):
@@ -299,6 +396,479 @@ def _default_resource_template_seeds(
     return templates
 
 
+def _coerce_bool_like(value: object, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    if text in {"1", "true", "yes", "on", "supported", "active"}:
+        return True
+    if text in {"0", "false", "no", "off", "unsupported", "inactive", "deprecated"}:
+        return False
+    return default
+
+
+def _normalise_text_sequence(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        text = value.strip()
+        return (text,) if text else ()
+    if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
+        result: list[str] = []
+        for entry in value:
+            if isinstance(entry, str):
+                text = entry.strip()
+                if text:
+                    result.append(text)
+            elif isinstance(entry, (int, float)):
+                result.append(str(entry))
+        return tuple(result)
+    return ()
+
+
+def _coerce_optional_int(value: object) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _iter_capability_entries(value: object) -> Iterable[object]:
+    if value is None:
+        return ()
+    if isinstance(value, Mapping):
+        return tuple(value.values())
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
+        return tuple(value)
+    return ()
+
+
+@dataclass(frozen=True)
+class ParsedModelCatalogConfiguration:
+    """Container bundling parsed catalog metadata."""
+
+    models: tuple[ModelCatalogEntrySettings, ...]
+    families: tuple[ModelFamilySettings, ...]
+    converters: tuple[ModelConverterSettings, ...]
+
+
+_UNSUPPORTED_STATUSES = {"deprecated", "retired", "inactive"}
+
+
+def _normalise_status(value: object) -> str:
+    if value is None:
+        return "production"
+    if isinstance(value, str):
+        text = value.strip()
+    else:
+        text = str(value).strip()
+    if not text:
+        return "production"
+    lower = text.lower()
+    alias_map = {
+        "prod": "production",
+        "ga": "production",
+        "stable": "production",
+        "active": "production",
+        "supported": "production",
+        "preview": "preview",
+        "beta": "beta",
+        "experimental": "experimental",
+        "research": "experimental",
+        "alpha": "experimental",
+        "deprecated": "deprecated",
+        "retired": "retired",
+        "inactive": "inactive",
+        "unsupported": "inactive",
+    }
+    return alias_map.get(lower, lower)
+
+
+def _parse_model_catalog_entries(
+    catalog_config: object,
+    *,
+    default_granularity: str,
+    default_registry_name: str,
+) -> tuple[ModelCatalogEntrySettings, ...]:
+    if catalog_config is None:
+        return ()
+
+    if isinstance(catalog_config, Mapping):
+        raw_entries = catalog_config.get("models")
+        if raw_entries is None:
+            return ()
+    else:
+        raw_entries = catalog_config
+
+    if isinstance(raw_entries, (str, bytes)):
+        raise ValueError("model_catalog configuration must be a sequence of mappings")
+    if not isinstance(raw_entries, Iterable):
+        raise ValueError("model_catalog configuration must be a sequence of mappings")
+
+    entries: list[ModelCatalogEntrySettings] = []
+    for index, raw_entry in enumerate(raw_entries):
+        if not isinstance(raw_entry, Mapping):
+            raise ValueError(
+                f"model_catalog entry at index {index} must be a mapping",
+            )
+
+        key = str(
+            raw_entry.get("key")
+            or raw_entry.get("model_key")
+            or raw_entry.get("id")
+            or ""
+        ).strip()
+        if not key:
+            raise ValueError(
+                f"model_catalog entry at index {index} must define a non-empty 'key'",
+            )
+
+        display_value = raw_entry.get("display_name") or raw_entry.get("name") or key
+        display_name = str(display_value).strip() or key
+        family_value = raw_entry.get("family") or raw_entry.get("group") or "general"
+        family = str(family_value).strip() or "general"
+        granularity_value = (
+            raw_entry.get("granularity")
+            or raw_entry.get("timeframe")
+            or raw_entry.get("required_granularity")
+            or default_granularity
+        )
+        granularity = str(granularity_value).strip() or default_granularity
+
+        status = _normalise_status(raw_entry.get("status") or raw_entry.get("lifecycle"))
+
+        default_converter_value = (
+            raw_entry.get("default_converter")
+            or raw_entry.get("preferred_converter")
+        )
+        default_converter = (
+            str(default_converter_value).strip()
+            if isinstance(default_converter_value, str)
+            and default_converter_value.strip()
+            else None
+        )
+
+        documentation_value = (
+            raw_entry.get("documentation")
+            or raw_entry.get("documentation_url")
+            or raw_entry.get("docs")
+        )
+        documentation_url = None
+        if isinstance(documentation_value, str):
+            documentation_url = documentation_value.strip() or None
+
+        registry_value = (
+            raw_entry.get("registry_model_name")
+            or raw_entry.get("registry_name")
+            or raw_entry.get("registry_model")
+        )
+        registry_model_name = None
+        if registry_value is not None:
+            registry_text = str(registry_value).strip()
+            if registry_text:
+                registry_model_name = registry_text
+
+        supported_default = status not in _UNSUPPORTED_STATUSES
+        supported = _coerce_bool_like(raw_entry.get("supported"), supported_default)
+        if not supported and status not in _UNSUPPORTED_STATUSES:
+            status = "inactive"
+
+        capabilities: list[ModelCatalogCapabilitySettings] = []
+        for cap_entry in _iter_capability_entries(raw_entry.get("capabilities")):
+            if isinstance(cap_entry, Mapping):
+                cap_key = str(cap_entry.get("key") or cap_entry.get("id") or "").strip()
+                if not cap_key:
+                    continue
+                label_value = (
+                    cap_entry.get("label")
+                    or cap_entry.get("name")
+                    or cap_key.replace("_", " ").title()
+                )
+                label = str(label_value).strip() or cap_key.replace("_", " ").title()
+                description_value = cap_entry.get("description")
+                description = (
+                    str(description_value).strip()
+                    if isinstance(description_value, str)
+                    and description_value.strip()
+                    else None
+                )
+                capabilities.append(
+                    ModelCatalogCapabilitySettings(
+                        key=cap_key,
+                        label=label,
+                        description=description,
+                    )
+                )
+            elif isinstance(cap_entry, str):
+                slug = cap_entry.strip()
+                if slug:
+                    label = slug.replace("_", " ").title()
+                    capabilities.append(
+                        ModelCatalogCapabilitySettings(key=slug, label=label)
+                    )
+
+        compatibility_mapping = raw_entry.get("compatibility")
+        if isinstance(compatibility_mapping, Mapping):
+            compat_timeframes = _normalise_text_sequence(
+                compatibility_mapping.get("timeframes")
+            )
+            if not compat_timeframes:
+                compat_timeframes = _normalise_text_sequence(
+                    compatibility_mapping.get("granularities")
+                )
+            feature_modes = _normalise_text_sequence(
+                compatibility_mapping.get("feature_modes")
+                or compatibility_mapping.get("modes")
+            )
+            label_types = _normalise_text_sequence(
+                compatibility_mapping.get("label_types")
+                or compatibility_mapping.get("labels")
+            )
+            converters = _normalise_text_sequence(
+                compatibility_mapping.get("supported_converters")
+                or compatibility_mapping.get("converters")
+            )
+            notes_value = compatibility_mapping.get("notes")
+        else:
+            compat_timeframes = ()
+            feature_modes = ()
+            label_types = ()
+            converters = ()
+            notes_value = None
+            compatibility_mapping = {}
+
+        if not compat_timeframes:
+            compat_timeframes = (granularity,)
+
+        min_sequence = compatibility_mapping.get("min_sequence_length")
+        if min_sequence is None:
+            min_sequence = compatibility_mapping.get("min_sequence")
+        min_sequence_length = _coerce_optional_int(min_sequence)
+
+        notes = (
+            str(notes_value).strip()
+            if isinstance(notes_value, str) and notes_value.strip()
+            else None
+        )
+
+        entries.append(
+            ModelCatalogEntrySettings(
+                key=key,
+                display_name=display_name,
+                family=family,
+                granularity=granularity,
+                status=status,
+                default_converter=default_converter,
+                documentation_url=documentation_url,
+                supported=supported,
+                capabilities=tuple(capabilities),
+                compatibility=ModelCatalogCompatibilitySettings(
+                    timeframes=tuple(compat_timeframes),
+                    min_sequence_length=min_sequence_length,
+                    feature_modes=tuple(feature_modes),
+                    label_types=tuple(label_types),
+                    supported_converters=tuple(converters),
+                    notes=notes,
+                ),
+                registry_model_name=registry_model_name,
+            )
+        )
+
+    return tuple(entries)
+
+
+def _parse_model_family_entries(
+    families_config: object,
+) -> tuple[ModelFamilySettings, ...]:
+    if families_config is None:
+        return ()
+
+    if isinstance(families_config, Mapping):
+        raw_entries = (
+            families_config.get("items")
+            or families_config.get("families")
+            or families_config
+        )
+        if isinstance(raw_entries, Mapping):
+            entries_iterable = []
+            for key, value in raw_entries.items():
+                if isinstance(value, Mapping):
+                    payload = dict(value)
+                else:
+                    payload = {"label": str(value)}
+                payload.setdefault("key", key)
+                entries_iterable.append(payload)
+            raw_entries = entries_iterable
+    else:
+        raw_entries = families_config
+
+    if isinstance(raw_entries, (str, bytes)):
+        raise ValueError("model_catalog families must be a sequence of mappings")
+    if not isinstance(raw_entries, Iterable):
+        raise ValueError("model_catalog families must be a sequence of mappings")
+
+    families: list[ModelFamilySettings] = []
+    for index, raw_entry in enumerate(raw_entries):
+        if not isinstance(raw_entry, Mapping):
+            raise ValueError(
+                f"model_catalog family entry at index {index} must be a mapping",
+            )
+
+        key = str(raw_entry.get("key") or raw_entry.get("id") or "").strip()
+        if not key:
+            raise ValueError(
+                f"model_catalog family entry at index {index} must define a non-empty 'key'",
+            )
+
+        label_value = raw_entry.get("label") or raw_entry.get("name") or key
+        label = str(label_value).strip() or key
+        description_value = raw_entry.get("description")
+        description = (
+            str(description_value).strip()
+            if isinstance(description_value, str) and description_value.strip()
+            else None
+        )
+
+        default_converter_value = raw_entry.get("default_converter")
+        if isinstance(default_converter_value, str):
+            default_converter = default_converter_value.strip() or None
+        else:
+            default_converter = None
+
+        converters = _normalise_text_sequence(raw_entry.get("converters"))
+
+        families.append(
+            ModelFamilySettings(
+                key=key,
+                label=label,
+                description=description,
+                default_converter=default_converter,
+                converters=tuple(converters),
+            )
+        )
+
+    return tuple(families)
+
+
+def _parse_dataset_converter_entries(
+    converters_config: object,
+) -> tuple[ModelConverterSettings, ...]:
+    if converters_config is None:
+        return ()
+
+    if isinstance(converters_config, Mapping):
+        raw_entries = (
+            converters_config.get("items")
+            or converters_config.get("converters")
+            or converters_config
+        )
+        if isinstance(raw_entries, Mapping):
+            entries_iterable = []
+            for key, value in raw_entries.items():
+                if isinstance(value, Mapping):
+                    payload = dict(value)
+                else:
+                    payload = {"label": str(value)}
+                payload.setdefault("key", key)
+                entries_iterable.append(payload)
+            raw_entries = entries_iterable
+    else:
+        raw_entries = converters_config
+
+    if isinstance(raw_entries, (str, bytes)):
+        raise ValueError("model_catalog converters must be a sequence of mappings")
+    if not isinstance(raw_entries, Iterable):
+        raise ValueError("model_catalog converters must be a sequence of mappings")
+
+    converters: list[ModelConverterSettings] = []
+    for index, raw_entry in enumerate(raw_entries):
+        if not isinstance(raw_entry, Mapping):
+            raise ValueError(
+                f"model_catalog converter entry at index {index} must be a mapping",
+            )
+
+        key = str(raw_entry.get("key") or raw_entry.get("id") or "").strip()
+        if not key:
+            raise ValueError(
+                f"model_catalog converter entry at index {index} must define a non-empty 'key'",
+            )
+
+        label_value = raw_entry.get("label") or raw_entry.get("name") or key
+        label = str(label_value).strip() or key
+        description_value = raw_entry.get("description")
+        description = (
+            str(description_value).strip()
+            if isinstance(description_value, str) and description_value.strip()
+            else None
+        )
+
+        output_granularity_value = raw_entry.get("output_granularity")
+        if isinstance(output_granularity_value, str):
+            output_granularity = output_granularity_value.strip() or None
+        else:
+            output_granularity = None
+
+        supported_granularities = _normalise_text_sequence(
+            raw_entry.get("supported_granularities")
+            or raw_entry.get("granularities")
+        )
+
+        converters.append(
+            ModelConverterSettings(
+                key=key,
+                label=label,
+                description=description,
+                output_granularity=output_granularity,
+                supported_granularities=tuple(supported_granularities),
+            )
+        )
+
+    return tuple(converters)
+
+
+def _parse_model_catalog_configuration(
+    catalog_config: object,
+    *,
+    default_granularity: str,
+    default_registry_name: str,
+) -> ParsedModelCatalogConfiguration:
+    if catalog_config is None:
+        return ParsedModelCatalogConfiguration(models=(), families=(), converters=())
+
+    if isinstance(catalog_config, Mapping):
+        families_config = catalog_config.get("families")
+        converters_config = catalog_config.get("converters")
+    else:
+        families_config = None
+        converters_config = None
+
+    families = _parse_model_family_entries(families_config)
+    converters = _parse_dataset_converter_entries(converters_config)
+    models = _parse_model_catalog_entries(
+        catalog_config,
+        default_granularity=default_granularity,
+        default_registry_name=default_registry_name,
+    )
+    return ParsedModelCatalogConfiguration(
+        models=models,
+        families=families,
+        converters=converters,
+    )
+
+
 class InMemoryModelRegistry:
     """Placeholder Model Registry used by the API during development."""
 
@@ -418,6 +988,164 @@ class ActivationRecord:
     metadata: Mapping[str, Any]
 
 
+class ModelCatalogError(Exception):
+    """Raised when the model catalog cannot be assembled."""
+
+
+class ModelCatalogService:
+    """Service responsible for assembling catalog entries from configuration and registry data."""
+
+    def __init__(self, settings: AiModelOpsSettings, registry: "TrendModelRegistry") -> None:
+        self._settings = settings
+        self._registry = registry
+
+    def list_models(self) -> schemas.ModelCatalogResponse:
+        models = [self._build_model(entry) for entry in self._settings.catalog_models]
+        models.sort(key=lambda model: model.display_name.lower())
+        return schemas.ModelCatalogResponse(models=models, total=len(models))
+
+    def list_supported_models(self) -> schemas.ModelCatalogResponse:
+        models = [
+            self._build_model(entry)
+            for entry in self._settings.catalog_models
+            if entry.supported
+        ]
+        models.sort(key=lambda model: model.display_name.lower())
+        return schemas.ModelCatalogResponse(models=models, total=len(models))
+
+    def _build_model(self, entry: ModelCatalogEntrySettings) -> schemas.CatalogModel:
+        capabilities = [
+            schemas.ModelCapabilityTag(
+                key=cap.key,
+                label=cap.label,
+                description=cap.description,
+            )
+            for cap in entry.capabilities
+        ]
+        timeframes = list(entry.compatibility.timeframes)
+        if not timeframes:
+            timeframes = [entry.granularity]
+        compatibility = schemas.ModelCompatibility(
+            timeframes=timeframes,
+            min_sequence_length=entry.compatibility.min_sequence_length,
+            feature_modes=list(entry.compatibility.feature_modes),
+            label_types=list(entry.compatibility.label_types),
+            supported_converters=list(entry.compatibility.supported_converters),
+            notes=entry.compatibility.notes,
+        )
+        latest_training = self._resolve_latest_training(entry)
+        return schemas.CatalogModel(
+            key=entry.key,
+            display_name=entry.display_name,
+            family=entry.family,
+            granularity=entry.granularity,
+            status=entry.status,
+            default_converter=entry.default_converter,
+            supported=entry.supported,
+            documentation_url=entry.documentation_url,
+            capabilities=capabilities,
+            compatibility=compatibility,
+            latest_training=latest_training,
+        )
+
+    def _resolve_latest_training(
+        self, entry: ModelCatalogEntrySettings
+    ) -> Optional[schemas.ModelLatestTraining]:
+        model_name = entry.registry_model_name or entry.key
+        try:
+            versions = self._registry.list_versions(model_name)
+        except Exception as exc:  # pragma: no cover - defensive guard around registry I/O
+            raise ModelCatalogError(f"failed to read versions for '{model_name}'") from exc
+
+        if not versions:
+            return None
+
+        latest = versions[-1]
+        metadata_raw = latest.metadata if isinstance(latest.metadata, Mapping) else {}
+        metadata = dict(metadata_raw)
+        metrics_raw = latest.metrics if isinstance(latest.metrics, Mapping) else {}
+        metrics: Dict[str, float] = {}
+        for name, value in metrics_raw.items():
+            try:
+                metrics[name] = float(value)
+            except (TypeError, ValueError):
+                continue
+
+        completed_at = self._parse_datetime(
+            metadata.get("completed_at")
+            or metadata.get("generated_at")
+            or metadata.get("registered_at")
+            or metadata.get("submitted_at")
+        )
+        status_value = metadata.get("status") or metadata.get("result") or metadata.get("state")
+        status = (
+            str(status_value).strip()
+            if isinstance(status_value, str) and status_value.strip()
+            else None
+        )
+        dataset_value = metadata.get("dataset_id") or metadata.get("dataset") or metadata.get("dataset_name")
+        dataset_id = (
+            str(dataset_value).strip()
+            if isinstance(dataset_value, str) and dataset_value.strip()
+            else None
+        )
+        converter_value = (
+            metadata.get("preferred_converter")
+            or metadata.get("default_converter")
+            or metadata.get("converter_id")
+            or metadata.get("converter")
+        )
+        preferred_converter = (
+            str(converter_value).strip()
+            if isinstance(converter_value, str) and converter_value.strip()
+            else None
+        )
+        notes_value = metadata.get("notes") or metadata.get("comment")
+        notes = (
+            str(notes_value).strip()
+            if isinstance(notes_value, str) and notes_value.strip()
+            else None
+        )
+        artifact_value = (
+            metadata.get("artifact_path")
+            or metadata.get("artifact_uri")
+            or metadata.get("artifact")
+        )
+        artifact_path = (
+            str(artifact_value).strip()
+            if isinstance(artifact_value, str) and artifact_value.strip()
+            else None
+        )
+
+        return schemas.ModelLatestTraining(
+            version=latest.version,
+            job_id=latest.job_id,
+            status=status,
+            completed_at=completed_at,
+            metrics=metrics,
+            dataset_id=dataset_id,
+            preferred_converter=preferred_converter,
+            notes=notes,
+            artifact_path=artifact_path,
+        )
+
+    @staticmethod
+    def _parse_datetime(value: object) -> Optional[datetime]:
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                return datetime.fromisoformat(text)
+            except ValueError:
+                return None
+        return None
+
+
 class InMemoryScheduler:
     """Scheduler client used to emulate asynchronous job submission."""
 
@@ -490,6 +1218,8 @@ class _Container:
     news_catalog: NewsModelCatalog
     news_bridge: NewsActivationBridge
     resource_templates: ResourceTemplateRepository
+    trend_registry: "TrendModelRegistry"
+    model_catalog_service: ModelCatalogService
 
 
 def _load_settings_from_file(path: Path) -> Mapping[str, Any]:
@@ -706,25 +1436,64 @@ def _build_settings() -> AiModelOpsSettings:
         or "data/ai_model_ops/resource_templates.json"
     )
 
+    artifact_base_path_config = file_data.get("artifact_base_path")
+    if not isinstance(artifact_base_path_config, str):
+        artifact_base_path_config = None
+    env_artifact_base_path = _env("AI_MODEL_OPS_ARTIFACT_BASE_PATH")
+    artifact_base_path = (
+        env_artifact_base_path or artifact_base_path_config or "artifacts"
+    )
+
+    data_settings = DataSettings(
+        cache_path=data_config.get("cache_path", "data/cache/trend"),
+        default_symbol=data_config.get("default_symbol", "BTC-USDT"),
+        default_interval=data_config.get("default_interval", "1h"),
+        sequence_length=int(data_config.get("sequence_length", 256)),
+    )
+
+    registry_settings = RegistrySettings(
+        tracking_uri=model_registry_config.get("tracking_uri", "file:mlruns"),
+        registry_uri=model_registry_config.get("registry_uri", "file:mlruns"),
+        model_name=model_registry_config.get("model_name", "trend_probability"),
+    )
+
+    env_catalog_json = os.getenv("AI_MODEL_OPS_MODEL_CATALOG")
+    if env_catalog_json:
+        try:
+            catalog_config = json.loads(env_catalog_json)
+        except json.JSONDecodeError as exc:  # pragma: no cover - input validation
+            raise ValueError("AI_MODEL_OPS_MODEL_CATALOG must contain valid JSON") from exc
+    else:
+        catalog_config = file_data.get("model_catalog")
+        if catalog_config is None:
+            catalog_path = (
+                Path(__file__).resolve().parents[2]
+                / "config"
+                / "models"
+                / "model_catalog.yaml"
+            )
+            if catalog_path.exists():
+                catalog_config = _load_settings_from_file(catalog_path)
+
+    parsed_catalog = _parse_model_catalog_configuration(
+        catalog_config,
+        default_granularity=data_settings.default_interval,
+        default_registry_name=registry_settings.model_name,
+    )
+
     settings_data = {
         "namespace": file_data.get("namespace", "ai_model_ops"),
         "progress_channel": file_data.get("progress_channel", "ai_model_ops.progress"),
         "result_channel": file_data.get("result_channel", "ai_model_ops.result"),
-        "artifact_base_path": file_data.get("artifact_base_path", "artifacts"),
+        "artifact_base_path": artifact_base_path,
         "default_resource_template": file_data.get("default_resource_template", "standard-gpu"),
         "default_hyperparam_algorithm": file_data.get("default_hyperparam_algorithm", "bayesian"),
         "resource_templates_path": resource_templates_path,
-        "data": DataSettings(
-            cache_path=data_config.get("cache_path", "data/cache/trend"),
-            default_symbol=data_config.get("default_symbol", "BTC-USDT"),
-            default_interval=data_config.get("default_interval", "1h"),
-            sequence_length=int(data_config.get("sequence_length", 256)),
-        ),
-        "registry": RegistrySettings(
-            tracking_uri=model_registry_config.get("tracking_uri", "file:mlruns"),
-            registry_uri=model_registry_config.get("registry_uri", "file:mlruns"),
-            model_name=model_registry_config.get("model_name", "trend_probability"),
-        ),
+        "model_catalog": parsed_catalog.models,
+        "model_families": parsed_catalog.families,
+        "dataset_converters": parsed_catalog.converters,
+        "data": data_settings,
+        "registry": registry_settings,
         "news_integration": NewsIntegrationSettings(
             activation_channel=news_config.get("activation_channel", "news_service.model.activated"),
             default_latency_ms=int(news_config.get("default_latency_ms", 250)),
@@ -758,6 +1527,10 @@ def _get_container() -> _Container:
         default_template=settings.default_resource_template,
         seed_templates=_default_resource_template_seeds(settings.default_resource_template),
     )
+    from src.ai.trend_probability.registry import TrendModelRegistry as _TrendModelRegistry
+
+    trend_registry = _TrendModelRegistry.from_settings(settings)
+    model_catalog_service = ModelCatalogService(settings=settings, registry=trend_registry)
     return _Container(
         settings=settings,
         scheduler=scheduler,
@@ -766,6 +1539,8 @@ def _get_container() -> _Container:
         news_catalog=news_catalog,
         news_bridge=news_bridge,
         resource_templates=template_repository,
+        trend_registry=trend_registry,
+        model_catalog_service=model_catalog_service,
     )
 
 
@@ -797,6 +1572,14 @@ def get_resource_template_repository() -> ResourceTemplateRepository:
     return _get_container().resource_templates
 
 
+def get_trend_model_registry() -> "TrendModelRegistry":
+    return _get_container().trend_registry
+
+
+def get_model_catalog_service() -> ModelCatalogService:
+    return _get_container().model_catalog_service
+
+
 SettingsDependency = Depends(get_settings)
 SchedulerDependency = Depends(get_scheduler)
 EventPublisherDependency = Depends(get_event_publisher)
@@ -804,3 +1587,5 @@ ModelRegistryDependency = Depends(get_model_registry)
 NewsCatalogDependency = Depends(get_news_model_catalog)
 NewsActivationBridgeDependency = Depends(get_news_activation_bridge)
 ResourceTemplateRepositoryDependency = Depends(get_resource_template_repository)
+TrendModelRegistryDependency = Depends(get_trend_model_registry)
+ModelCatalogServiceDependency = Depends(get_model_catalog_service)
