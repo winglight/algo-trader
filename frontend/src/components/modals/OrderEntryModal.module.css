@@ -118,6 +118,134 @@
   gap: 0.85rem;
 }
 
+.marketPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  box-shadow: 0 12px 22px rgba(15, 23, 42, 0.04);
+}
+
+.priceTicker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.priceHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.priceSymbol {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(71, 85, 105, 0.9);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.priceValue {
+  font-size: 1.45rem;
+  font-weight: 600;
+  color: rgba(15, 23, 42, 0.95);
+  line-height: 1;
+}
+
+.priceValuePositive {
+  color: #16a34a;
+}
+
+.priceValueNegative {
+  color: #dc2626;
+}
+
+.priceValueNeutral {
+  color: rgba(15, 23, 42, 0.95);
+}
+
+.priceMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  color: rgba(71, 85, 105, 0.85);
+}
+
+.priceDelta {
+  font-weight: 600;
+}
+
+.priceDeltaPositive {
+  color: #16a34a;
+}
+
+.priceDeltaNegative {
+  color: #dc2626;
+}
+
+.priceStatus {
+  color: rgba(71, 85, 105, 0.75);
+}
+
+.priceStatusError {
+  color: #dc2626;
+  font-weight: 500;
+}
+
+.miniChart {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #f8fafc;
+  padding: 0.35rem 0.4rem;
+  min-height: 160px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.miniChart > * {
+  width: 100%;
+}
+
+.chartSkeleton {
+  width: 100%;
+  height: 160px;
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    rgba(226, 232, 240, 0.4) 0%,
+    rgba(203, 213, 225, 0.65) 50%,
+    rgba(226, 232, 240, 0.4) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+.chartPlaceholder {
+  font-size: 0.75rem;
+  color: rgba(71, 85, 105, 0.75);
+  text-align: center;
+  padding: 0.5rem 0.25rem;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 .summaryCard {
   background: #f8fafc;
   border: 1px solid rgba(148, 163, 184, 0.35);
