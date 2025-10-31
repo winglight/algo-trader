@@ -346,6 +346,54 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             "label": "Momentum Threshold (ticks)",
             "description": "Required mid-price change (in ticks) since the previous snapshot.",
         },
+        "target_ofi_quantile": {
+            "type": "float",
+            "allow_null": True,
+            "default": None,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Target OFI Quantile",
+            "description": "Desired rolling quantile for the order flow imbalance magnitude.",
+        },
+        "target_stacking_quantile": {
+            "type": "float",
+            "allow_null": True,
+            "default": None,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Target Stacking Quantile",
+            "description": "Desired rolling quantile for stacking intensity on the active side.",
+        },
+        "target_obi_long_quantile": {
+            "type": "float",
+            "allow_null": True,
+            "default": None,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Target Long OBI Quantile",
+            "description": "Rolling quantile target for order book imbalance when going long.",
+        },
+        "target_obi_short_quantile": {
+            "type": "float",
+            "allow_null": True,
+            "default": None,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Target Short OBI Quantile",
+            "description": "Rolling quantile target for order book imbalance when going short.",
+        },
+        "recent_metrics_maxlen": {
+            "type": "int",
+            "default": 128,
+            "min": 1,
+            "max": 4096,
+            "label": "Recent Metrics Window",
+            "description": "Number of normalised metric snapshots retained for quantile blending.",
+        },
     }
 
     parameter_definitions = {
@@ -377,6 +425,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         "volatility_scale_bounds": (0.75, 1.5),
         "fake_breakout_max": 0.6,
         "momentum_tick_threshold": 0.25,
+        "target_ofi_quantile": None,
+        "target_stacking_quantile": None,
+        "target_obi_long_quantile": None,
+        "target_obi_short_quantile": None,
+        "recent_metrics_maxlen": 128,
     }
     default_parameters = {
         **COMMON_DEFAULTS,
@@ -477,10 +530,23 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         if self.fake_breakout_max is not None:
             self.fake_breakout_max = max(0.0, min(1.0, float(self.fake_breakout_max)))
         self.momentum_tick_threshold = max(0.0, float(self.momentum_tick_threshold))
+        self.recent_metrics_maxlen = max(1, int(getattr(self, "recent_metrics_maxlen", 128)))
+        self._recent_metrics = deque(self._recent_metrics, maxlen=self.recent_metrics_maxlen)
+        for attr in (
+            "target_ofi_quantile",
+            "target_stacking_quantile",
+            "target_obi_long_quantile",
+            "target_obi_short_quantile",
+        ):
+            value = getattr(self, attr, None)
+            if value is None:
+                continue
+            setattr(self, attr, max(0.0, min(1.0, float(value))))
         self._adaptive_threshold = AdaptiveThresholdState(
             window_seconds=self.volatility_window_seconds,
             scale_bounds=self.volatility_scale_bounds,
         )
+        self._adaptive_threshold.set_metrics_window(self._recent_metrics)
         self._last_volatility_scale = self._adaptive_threshold.volatility_scale
         self._ensure_analytics(reset=True)
         self._momentum_ready = False
@@ -1128,8 +1194,8 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             metrics = analytics.update(payload)
         except Exception:
             metrics = {}
+        normalised: Dict[str, float] = {}
         if metrics:
-            normalised: Dict[str, float] = {}
             for key, value in metrics.items():
                 try:
                     normalised[key] = float(value)  # type: ignore[arg-type]
@@ -1137,6 +1203,15 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                     continue
             if normalised:
                 self._latest_metrics.update(normalised)
+                tracked_keys = (
+                    "obi",
+                    "ofi",
+                    "stacking_intensity_buy",
+                    "stacking_intensity_sell",
+                )
+                tracked = {key: normalised[key] for key in tracked_keys if key in normalised}
+                if tracked:
+                    self._recent_metrics.append(tracked)
         self._latest_metrics["volatility_scale"] = float(self._last_volatility_scale)
         return dict(self._latest_metrics)
 
@@ -1155,26 +1230,50 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         results: Dict[str, bool] = {"zone_match": True}
         stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
         adaptive = self._adaptive_threshold
-        stacking_threshold = adaptive.scale_threshold(
-            self.stacking_intensity_threshold, minimum=0.0
-        )
+        stacking_base = float(self.stacking_intensity_threshold)
+        stacking_target = getattr(self, "target_stacking_quantile", None)
+        if stacking_target is not None:
+            quantile_value = adaptive.quantile_adjust(stacking_key, stacking_target)
+            if quantile_value is not None:
+                stacking_base = (stacking_base + max(0.0, float(quantile_value))) / 2.0
+        stacking_threshold = adaptive.scale_threshold(stacking_base, minimum=0.0)
         if stacking_threshold > 0.0:
             stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
             results["stacking_condition"] = stacking_value >= stacking_threshold
         else:
             results["stacking_condition"] = True
         obi_value = float(metrics.get("obi", 0.5) or 0.5)
+        obi_long_base = float(self.obi_long_threshold)
+        long_target = getattr(self, "target_obi_long_quantile", None)
+        if long_target is not None:
+            quantile_value = adaptive.quantile_adjust("obi", long_target)
+            if quantile_value is not None:
+                adjusted = max(0.0, min(1.0, float(quantile_value)))
+                obi_long_base = (obi_long_base + adjusted) / 2.0
         obi_long_threshold = adaptive.scale_threshold(
-            self.obi_long_threshold, minimum=0.0, maximum=1.0
+            min(1.0, max(0.0, obi_long_base)), minimum=0.0, maximum=1.0
         )
+        obi_short_base = float(self.obi_short_threshold)
+        short_target = getattr(self, "target_obi_short_quantile", None)
+        if short_target is not None:
+            quantile_value = adaptive.quantile_adjust("obi", short_target)
+            if quantile_value is not None:
+                adjusted = max(0.0, min(1.0, float(quantile_value)))
+                obi_short_base = (obi_short_base + adjusted) / 2.0
         obi_short_threshold = adaptive.scale_threshold(
-            self.obi_short_threshold, minimum=0.0, maximum=1.0
+            min(1.0, max(0.0, obi_short_base)), minimum=0.0, maximum=1.0
         )
         if zone == "support":
             results["obi_condition"] = obi_value >= obi_long_threshold
         else:
             results["obi_condition"] = obi_value <= obi_short_threshold
-        ofi_threshold = adaptive.scale_threshold(self.ofi_threshold, minimum=0.0)
+        ofi_base = float(self.ofi_threshold)
+        ofi_target = getattr(self, "target_ofi_quantile", None)
+        if ofi_base > 0.0 and ofi_target is not None:
+            quantile_value = adaptive.quantile_adjust("ofi", ofi_target)
+            if quantile_value is not None:
+                ofi_base = (ofi_base + abs(float(quantile_value))) / 2.0
+        ofi_threshold = adaptive.scale_threshold(ofi_base, minimum=0.0)
         if ofi_threshold > 0.0:
             ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
             results["ofi_condition"] = (
@@ -1224,6 +1323,23 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             self.obi_long_threshold = max(0.0, min(1.0, float(self.obi_long_threshold)))
         if "obi_short_threshold" in applied:
             self.obi_short_threshold = max(0.0, min(1.0, float(self.obi_short_threshold)))
+        if "recent_metrics_maxlen" in applied:
+            self.recent_metrics_maxlen = max(1, int(self.recent_metrics_maxlen))
+            self._recent_metrics = deque(
+                self._recent_metrics, maxlen=self.recent_metrics_maxlen
+            )
+            self._adaptive_threshold.set_metrics_window(self._recent_metrics)
+        for attr in (
+            "target_ofi_quantile",
+            "target_stacking_quantile",
+            "target_obi_long_quantile",
+            "target_obi_short_quantile",
+        ):
+            if attr in applied:
+                value = getattr(self, attr)
+                if value is None:
+                    continue
+                setattr(self, attr, max(0.0, min(1.0, float(value))))
         if "volatility_window_seconds" in applied:
             self.volatility_window_seconds = max(1.0, float(self.volatility_window_seconds))
         if "volatility_scale_bounds" in applied:
@@ -1235,6 +1351,7 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 window_seconds=self.volatility_window_seconds,
                 scale_bounds=self.volatility_scale_bounds,
             )
+            self._adaptive_threshold.set_metrics_window(self._recent_metrics)
             self._last_volatility_scale = self._adaptive_threshold.volatility_scale
         if "fake_breakout_max" in applied and self.fake_breakout_max is not None:
             self.fake_breakout_max = max(
