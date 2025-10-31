@@ -436,6 +436,11 @@ class ProtectiveStopHandler:
                 "Skipping protective stop for %s; no tracked state", strategy_id
             )
             return
+        if bool(state.get("suspended")):
+            self._logger.info(
+                "Skipping protective stop for %s; strategy is suspended", strategy_id
+            )
+            return
         try:
             net_position = float(state.get("net_position", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -2533,8 +2538,19 @@ class StrategyServiceResources:
         self.risk_manager.configure_strategies(configs)
         self._refresh_risk_symbol_index()
 
-    def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
-        return self._strategy_configs.get(strategy_id)
+    def get_strategy_config(
+        self, strategy_id: StrategyIdentifier | str
+    ) -> StrategyConfigModel | None:
+        key = str(strategy_id)
+        config = self._strategy_configs.get(key)
+        if config is not None:
+            return config
+
+        normalised = normalize_strategy_identifier(strategy_id)
+        if normalised is None:
+            return None
+
+        return self._strategy_configs_by_id.get(normalised)
 
     def get_strategy_db_id(self, strategy_id: str) -> StrategyIdentifier | None:
         return self._strategy_db_ids.get(strategy_id)

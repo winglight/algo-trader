@@ -893,6 +893,7 @@ class StrategyRiskManager:
             if state.loss_breach_started_at
             else None,
             "last_unrealized_pnl": state.last_unrealized_pnl,
+            "suspended": state.suspended,
         }
 
     @staticmethod
