@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
-from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
 from .types import StrategyIdentifier
@@ -37,6 +37,9 @@ class BaseStrategy:
     active: bool = False
     identifier: StrategyIdentifier | None = None
     strategy_manager: "StrategyManager" | None = field(default=None, init=False, repr=False)
+    ml_signal_filter: Callable[[Mapping[str, Any]], Awaitable[float] | float] | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if not self.description:
@@ -65,6 +68,8 @@ class BaseStrategy:
             return
         self._dependencies.update(dependencies)
         for key, value in dependencies.items():
+            if key == "ml_signal_filter" and value is not None and not callable(value):
+                raise TypeError("ml_signal_filter dependency must be callable")
             setattr(self, key, value)
 
     # ------------------------------------------------------------------
