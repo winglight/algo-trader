@@ -4640,8 +4640,7 @@ function StrategyDetailPanel({
                     <th>Created At</th>
                     <th>PnL</th>
                     <th>Commission</th>
-                    <th>Source</th>
-                    <th>Actions</th>
+                    <th>Notes</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -4681,13 +4680,13 @@ function StrategyDetailPanel({
                         order.commission === null || order.commission === undefined
                           ? '—'
                           : formatCurrency(order.commission);
-                      const rawOrderSource = order.orderSource ?? order.metadata?.source;
-                      const orderSource =
-                        rawOrderSource === null || rawOrderSource === undefined
+                      const rawOrderNotes = order.notes ?? order.metadata?.notes;
+                      const orderNotes =
+                        rawOrderNotes === null || rawOrderNotes === undefined
                           ? '—'
-                          : typeof rawOrderSource === 'string'
-                            ? rawOrderSource
-                            : String(rawOrderSource);
+                          : typeof rawOrderNotes === 'string'
+                            ? rawOrderNotes
+                            : String(rawOrderNotes);
                       return (
                         <tr key={order.id}>
                           <td>{order.id}</td>
@@ -4703,14 +4702,13 @@ function StrategyDetailPanel({
                               : formatCurrency(resolvedPnl)}
                           </td>
                           <td>{commissionDisplay}</td>
-                          <td>{orderSource}</td>
-                          <td>—</td>
+                          <td>{orderNotes}</td>
                         </tr>
                       );
                     })
                   ) : (
                     <tr>
-                      <td colSpan={11} className={styles.emptyBody}>
+                      <td colSpan={10} className={styles.emptyBody}>
                         {ordersSectionError
                           ? `加载订单失败：${ordersSectionError}`
                           : ordersSectionLoading
