@@ -4,6 +4,7 @@ import pytest
 
 from src.orders.models import OrderSide
 from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
+from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import ProtectiveStopHandler, StrategyServiceResources
 
 
@@ -125,3 +126,51 @@ async def test_protective_stop_handler_applies_contract_metadata() -> None:
     assert submission.multiplier == "5"
     assert submission.last_trade_date == "20241213"
     assert submission.strategy_name == "Gamma Futures"
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_handler_skips_suspended_strategy() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(StrategyRiskConfig(strategy_id="delta"))
+    await manager.record_execution("delta", symbol="CL", net_position=2.0)
+    await manager.suspend_strategy("delta")
+    state = manager.current_state("delta")
+    assert state is not None and state["suspended"] is True
+
+    client = _StubOrdersClient()
+    handler = ProtectiveStopHandler(manager, client)
+
+    await handler.trigger_stop("delta", "CL", "loss_duration_breach")
+
+    assert not client.submissions
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_handler_uses_configured_strategy_name() -> None:
+    manager = StrategyRiskManager()
+    client = _StubOrdersClient()
+    resources = StrategyServiceResources(risk_manager=manager, orders_client=client)
+
+    resources.initialise()
+
+    config = StrategyConfigModel(
+        id=3,
+        strategy_type="demo",
+        title="Strategy 3",
+        description="Alpha Strategy",
+    )
+    resources._strategy_configs["Strategy 3"] = config
+    resources._index_strategy_config(config)
+    assert resources.get_strategy_config(3) is config
+
+    manager.register_strategy(StrategyRiskConfig(strategy_id=3))
+    await manager.record_execution(3, symbol="MES", net_position=1.0)
+
+    handler = resources.stop_handler
+    assert handler is not None
+
+    await handler.trigger_stop(3, "MES", "loss_duration_breach")
+
+    assert len(client.submissions) == 1
+    submission = client.submissions[0]
+    assert submission.strategy_name == "Alpha Strategy"
