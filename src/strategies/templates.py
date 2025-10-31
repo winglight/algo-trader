@@ -528,6 +528,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     _latest_adaptive_thresholds: Dict[str, Dict[str, float | bool]] = field(
         default_factory=dict, init=False, repr=False
     )
+    _adaptive_threshold_overrides: Dict[str, float] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _adaptive_threshold: AdaptiveThresholdState = field(
         default_factory=AdaptiveThresholdState, init=False, repr=False
     )
@@ -811,11 +814,20 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         telemetry = self._telemetry()
         if telemetry is None:
             return
+        details_payload = self._compose_detail_payload()
         candidates = self._telemetry_candidates()
         last_error: KeyError | None = None
         for candidate in candidates:
             try:
                 telemetry.record_threshold_hit(candidate)
+                if details_payload:
+                    telemetry.log_event(
+                        candidate,
+                        "Signal threshold reached",
+                        level="INFO",
+                        tone="neutral",
+                        details=dict(details_payload),
+                    )
             except KeyError as exc:
                 last_error = exc
                 continue
@@ -871,22 +883,10 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             log_level = getattr(logging, str(level).upper())
         except AttributeError:
             log_level = logging.INFO
-        context = getattr(self, "_regime_runtime_context", {})
         details_payload: Dict[str, Any] = {}
         if details is not None:
             details_payload.update(details)
-        if isinstance(context, Mapping):
-            regime = context.get("regime")
-            if regime is not None and "regime" not in details_payload:
-                details_payload["regime"] = regime
-            settings = context.get("settings")
-            if isinstance(settings, Mapping) and "regime_settings" not in details_payload:
-                details_payload["regime_settings"] = dict(settings)
-            for key in ("volatility", "volatility_scale", "trend_score"):
-                value = context.get(key)
-                if value is not None and key not in details_payload:
-                    details_payload[key] = value
-        details_payload = {k: v for k, v in details_payload.items() if v is not None}
+        details_payload = self._compose_detail_payload(details_payload)
         extra: dict[str, Any] = {
             "event": "strategy.telemetry",
             "strategy": self.name,
@@ -1101,11 +1101,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         }
         if self._latest_adaptive_thresholds:
             metadata["adaptive_thresholds"] = {
-                key: {
-                    "raw": float(detail.get("raw", 0.0)),
-                    "smoothed": float(detail.get("smoothed", detail.get("raw", 0.0))),
-                    "hysteresis_applied": bool(detail.get("hysteresis_applied", False)),
-                }
+                key: self._format_adaptive_detail(detail, include_hysteresis=True)
+                for key, detail in self._latest_adaptive_thresholds.items()
+            }
+            metadata["adaptive_debug"] = {
+                key: self._format_adaptive_detail(detail, include_hysteresis=False)
                 for key, detail in self._latest_adaptive_thresholds.items()
             }
         if contract_metadata:
@@ -1271,8 +1271,16 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         volatility_detail = self._adaptive_threshold.smoothing_results.get(
             "volatility_scale"
         )
-        if volatility_detail is not None:
-            self._latest_adaptive_thresholds["volatility_scale"] = dict(volatility_detail)
+        if isinstance(volatility_detail, Mapping):
+            detail_payload = {
+                "raw": float(volatility_detail.get("raw", scale)),
+                "smoothed": float(volatility_detail.get("smoothed", scale)),
+                "hysteresis_applied": bool(
+                    volatility_detail.get("hysteresis_applied", False)
+                ),
+                "quantile": None,
+            }
+            self._latest_adaptive_thresholds["volatility_scale"] = detail_payload
         self._recent_metrics.append(
             {
                 "timestamp": timestamp,
@@ -1392,23 +1400,64 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         adaptive = self._adaptive_threshold
         smoothing_factor = self.adaptive_threshold_smoothing
         hysteresis_ticks = self.adaptive_threshold_hysteresis_ticks
-        adaptive_snapshots: Dict[str, Dict[str, float | bool]] = {}
+        adaptive_snapshots: Dict[str, Dict[str, float | bool | None]] = {}
+
+        def _coerce_override(
+            key: str,
+            *,
+            minimum: float | None = None,
+            maximum: float | None = None,
+        ) -> tuple[float | None, bool]:
+            value = self._adaptive_threshold_overrides.get(key)
+            if value is None:
+                return None, False
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                return None, False
+            if minimum is not None:
+                numeric = max(minimum, numeric)
+            if maximum is not None:
+                numeric = min(maximum, numeric)
+            return numeric, True
+
         stacking_base = float(self.stacking_intensity_threshold)
         stacking_target = getattr(self, "target_stacking_quantile", None)
+        stacking_quantile: float | None = None
         if stacking_target is not None:
             quantile_value = adaptive.quantile_adjust(stacking_key, stacking_target)
             if quantile_value is not None:
-                stacking_base = (stacking_base + max(0.0, float(quantile_value))) / 2.0
+                stacking_quantile = float(quantile_value)
+                stacking_base = (stacking_base + max(0.0, stacking_quantile)) / 2.0
         stacking_raw = adaptive.scale_threshold(stacking_base, minimum=0.0)
+        stacking_override, stacking_override_applied = _coerce_override(
+            stacking_key, minimum=0.0
+        )
+        if stacking_override is not None:
+            stacking_raw = stacking_override
         stacking_result = adaptive.smooth(
             {stacking_key: stacking_raw}, smoothing_factor, hysteresis_ticks
         )
         stacking_snapshot = stacking_result.get(stacking_key)
         if stacking_snapshot is not None:
-            adaptive_snapshots[stacking_key] = dict(stacking_snapshot)
             stacking_threshold = float(stacking_snapshot["smoothed"])
+            hysteresis_applied = bool(
+                stacking_snapshot.get("hysteresis_applied", False)
+            )
+            raw_value = float(stacking_snapshot.get("raw", stacking_raw))
         else:
             stacking_threshold = stacking_raw
+            hysteresis_applied = False
+            raw_value = float(stacking_raw)
+        detail = {
+            "raw": raw_value,
+            "smoothed": stacking_threshold,
+            "hysteresis_applied": hysteresis_applied,
+            "quantile": stacking_quantile,
+        }
+        if stacking_override_applied:
+            detail["override_applied"] = True
+        adaptive_snapshots[stacking_key] = detail
         if stacking_threshold > 0.0:
             stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
             results["stacking_condition"] = stacking_value >= stacking_threshold
@@ -1417,24 +1466,36 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         obi_value = float(metrics.get("obi", 0.5) or 0.5)
         obi_long_base = float(self.obi_long_threshold)
         long_target = getattr(self, "target_obi_long_quantile", None)
+        long_quantile: float | None = None
         if long_target is not None:
             quantile_value = adaptive.quantile_adjust("obi", long_target)
             if quantile_value is not None:
-                adjusted = max(0.0, min(1.0, float(quantile_value)))
-                obi_long_base = (obi_long_base + adjusted) / 2.0
+                long_quantile = max(0.0, min(1.0, float(quantile_value)))
+                obi_long_base = (obi_long_base + long_quantile) / 2.0
         obi_long_raw = adaptive.scale_threshold(
             min(1.0, max(0.0, obi_long_base)), minimum=0.0, maximum=1.0
         )
+        obi_long_override, obi_long_override_applied = _coerce_override(
+            "obi_long_threshold", minimum=0.0, maximum=1.0
+        )
+        if obi_long_override is not None:
+            obi_long_raw = obi_long_override
         obi_short_base = float(self.obi_short_threshold)
         short_target = getattr(self, "target_obi_short_quantile", None)
+        short_quantile: float | None = None
         if short_target is not None:
             quantile_value = adaptive.quantile_adjust("obi", short_target)
             if quantile_value is not None:
-                adjusted = max(0.0, min(1.0, float(quantile_value)))
-                obi_short_base = (obi_short_base + adjusted) / 2.0
+                short_quantile = max(0.0, min(1.0, float(quantile_value)))
+                obi_short_base = (obi_short_base + short_quantile) / 2.0
         obi_short_raw = adaptive.scale_threshold(
             min(1.0, max(0.0, obi_short_base)), minimum=0.0, maximum=1.0
         )
+        obi_short_override, obi_short_override_applied = _coerce_override(
+            "obi_short_threshold", minimum=0.0, maximum=1.0
+        )
+        if obi_short_override is not None:
+            obi_short_raw = obi_short_override
         obi_results = adaptive.smooth(
             {
                 "obi_long_threshold": obi_long_raw,
@@ -1445,36 +1506,84 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         )
         obi_long_snapshot = obi_results.get("obi_long_threshold")
         if obi_long_snapshot is not None:
-            adaptive_snapshots["obi_long_threshold"] = dict(obi_long_snapshot)
             obi_long_threshold = float(obi_long_snapshot["smoothed"])
+            long_raw = float(obi_long_snapshot.get("raw", obi_long_raw))
+            long_hysteresis = bool(
+                obi_long_snapshot.get("hysteresis_applied", False)
+            )
         else:
             obi_long_threshold = obi_long_raw
+            long_raw = float(obi_long_raw)
+            long_hysteresis = False
+        long_detail = {
+            "raw": long_raw,
+            "smoothed": obi_long_threshold,
+            "hysteresis_applied": long_hysteresis,
+            "quantile": long_quantile,
+        }
+        if obi_long_override_applied:
+            long_detail["override_applied"] = True
+        adaptive_snapshots["obi_long_threshold"] = long_detail
+
         obi_short_snapshot = obi_results.get("obi_short_threshold")
         if obi_short_snapshot is not None:
-            adaptive_snapshots["obi_short_threshold"] = dict(obi_short_snapshot)
             obi_short_threshold = float(obi_short_snapshot["smoothed"])
+            short_raw = float(obi_short_snapshot.get("raw", obi_short_raw))
+            short_hysteresis = bool(
+                obi_short_snapshot.get("hysteresis_applied", False)
+            )
         else:
             obi_short_threshold = obi_short_raw
+            short_raw = float(obi_short_raw)
+            short_hysteresis = False
+        short_detail = {
+            "raw": short_raw,
+            "smoothed": obi_short_threshold,
+            "hysteresis_applied": short_hysteresis,
+            "quantile": short_quantile,
+        }
+        if obi_short_override_applied:
+            short_detail["override_applied"] = True
+        adaptive_snapshots["obi_short_threshold"] = short_detail
         if zone == "support":
             results["obi_condition"] = obi_value >= obi_long_threshold
         else:
             results["obi_condition"] = obi_value <= obi_short_threshold
         ofi_base = float(self.ofi_threshold)
         ofi_target = getattr(self, "target_ofi_quantile", None)
+        ofi_quantile: float | None = None
         if ofi_base > 0.0 and ofi_target is not None:
             quantile_value = adaptive.quantile_adjust("ofi", ofi_target)
             if quantile_value is not None:
-                ofi_base = (ofi_base + abs(float(quantile_value))) / 2.0
+                ofi_quantile = abs(float(quantile_value))
+                ofi_base = (ofi_base + ofi_quantile) / 2.0
         ofi_raw = adaptive.scale_threshold(ofi_base, minimum=0.0)
+        ofi_override, ofi_override_applied = _coerce_override(
+            "ofi_threshold", minimum=0.0
+        )
+        if ofi_override is not None:
+            ofi_raw = ofi_override
         ofi_result = adaptive.smooth(
             {"ofi_threshold": ofi_raw}, smoothing_factor, hysteresis_ticks
         )
         ofi_snapshot = ofi_result.get("ofi_threshold")
         if ofi_snapshot is not None:
-            adaptive_snapshots["ofi_threshold"] = dict(ofi_snapshot)
             ofi_threshold = float(ofi_snapshot["smoothed"])
+            ofi_raw_value = float(ofi_snapshot.get("raw", ofi_raw))
+            ofi_hysteresis = bool(ofi_snapshot.get("hysteresis_applied", False))
         else:
             ofi_threshold = ofi_raw
+            ofi_raw_value = float(ofi_raw)
+            ofi_hysteresis = False
+        ofi_detail = {
+            "raw": ofi_raw_value,
+            "smoothed": ofi_threshold,
+            "hysteresis_applied": ofi_hysteresis,
+            "quantile": ofi_quantile,
+        }
+        if ofi_override_applied:
+            ofi_detail["override_applied"] = True
+        adaptive_snapshots["ofi_threshold"] = ofi_detail
         if ofi_threshold > 0.0:
             ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
             results["ofi_condition"] = (
@@ -1515,8 +1624,133 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         return results
 
     # ------------------------------------------------------------------
+    def _format_adaptive_detail(
+        self, detail: Mapping[str, Any], *, include_hysteresis: bool
+    ) -> Dict[str, Any]:
+        raw = detail.get("raw")
+        smoothed = detail.get("smoothed", raw)
+        quantile = detail.get("quantile")
+        formatted: Dict[str, Any] = {
+            "raw": float(raw) if raw is not None else None,
+            "smoothed": float(smoothed) if smoothed is not None else None,
+            "quantile": float(quantile) if quantile is not None else None,
+        }
+        if include_hysteresis:
+            formatted["hysteresis_applied"] = bool(
+                detail.get("hysteresis_applied", False)
+            )
+            if "override_applied" in detail:
+                formatted["override_applied"] = bool(detail.get("override_applied"))
+        return formatted
+
+    # ------------------------------------------------------------------
+    def _compose_detail_payload(
+        self, details: Mapping[str, Any] | None = None
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {}
+        if details:
+            payload.update(details)
+        context = getattr(self, "_regime_runtime_context", {})
+        if isinstance(context, Mapping):
+            regime = context.get("regime")
+            if regime is not None and "regime" not in payload:
+                payload["regime"] = regime
+            settings = context.get("settings")
+            if isinstance(settings, Mapping) and "regime_settings" not in payload:
+                payload["regime_settings"] = dict(settings)
+            for key in ("volatility", "volatility_scale", "trend_score"):
+                value = context.get(key)
+                if value is not None and key not in payload:
+                    payload[key] = value
+        if "volatility_scale" not in payload:
+            payload["volatility_scale"] = self._adaptive_threshold.volatility_scale
+        if "regime" not in payload:
+            payload["regime"] = getattr(self, "_current_regime", None)
+        if self._latest_adaptive_thresholds and "adaptive_thresholds" not in payload:
+            payload["adaptive_thresholds"] = {
+                key: self._format_adaptive_detail(detail, include_hysteresis=True)
+                for key, detail in self._latest_adaptive_thresholds.items()
+            }
+        if self._latest_adaptive_thresholds and "adaptive_debug" not in payload:
+            payload["adaptive_debug"] = {
+                key: self._format_adaptive_detail(detail, include_hysteresis=False)
+                for key, detail in self._latest_adaptive_thresholds.items()
+            }
+        return {k: v for k, v in payload.items() if v is not None}
+
+    # ------------------------------------------------------------------
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
-        applied = super().apply_parameter_updates(updates)
+        if not updates:
+            return {}
+
+        mutable_updates = dict(updates)
+        override_payload = mutable_updates.pop("adaptive_threshold_override", None)
+        reset_payload = mutable_updates.pop("reset_adaptive_state", None)
+
+        applied = super().apply_parameter_updates(mutable_updates)
+
+        reset_requested = False
+        if reset_payload is not None:
+            if isinstance(reset_payload, str):
+                reset_requested = reset_payload.strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
+            else:
+                reset_requested = bool(reset_payload)
+        if reset_requested:
+            self._adaptive_threshold.reset()
+            self._recent_metrics.clear()
+            self._latest_adaptive_thresholds.clear()
+            self._adaptive_threshold_overrides.clear()
+            self._adaptive_threshold.set_metrics_window(self._recent_metrics)
+            self._last_volatility_scale = self._adaptive_threshold.volatility_scale
+            if isinstance(self._regime_runtime_context, dict):
+                self._regime_runtime_context["volatility_scale"] = (
+                    self._adaptive_threshold.volatility_scale
+                )
+                self._regime_runtime_context["volatility"] = (
+                    self._adaptive_threshold.volatility
+                )
+            applied["reset_adaptive_state"] = True
+
+        if override_payload is not None:
+            override_mapping = (
+                override_payload if isinstance(override_payload, Mapping) else None
+            )
+            if override_mapping:
+                applied_overrides = self._adaptive_threshold.apply_overrides(
+                    override_mapping
+                )
+                if applied_overrides:
+                    self._adaptive_threshold_overrides.update(applied_overrides)
+                    merged = dict(self._latest_adaptive_thresholds)
+                    for key, value in applied_overrides.items():
+                        merged[key] = {
+                            "raw": float(value),
+                            "smoothed": float(value),
+                            "hysteresis_applied": False,
+                            "quantile": None,
+                            "override_applied": True,
+                        }
+                    self._latest_adaptive_thresholds = merged
+                    self._last_volatility_scale = (
+                        self._adaptive_threshold.volatility_scale
+                    )
+                    if isinstance(self._regime_runtime_context, dict):
+                        self._regime_runtime_context["volatility_scale"] = (
+                            self._adaptive_threshold.volatility_scale
+                        )
+                    applied["adaptive_threshold_override"] = dict(
+                        self._adaptive_threshold_overrides
+                    )
+            else:
+                if self._adaptive_threshold_overrides:
+                    self._adaptive_threshold_overrides.clear()
+                    applied["adaptive_threshold_override"] = {}
+
         if "depth_levels" in applied:
             self.depth_levels = max(1, int(self.depth_levels))
             self._ensure_analytics(reset=True)
