@@ -126,3 +126,39 @@ def test_predictive_strategy_updates_on_new_activation():
     assert second_orders, "updated model should emit an order"
     assert second_orders[0]["side"] == "SELL"
     assert second_orders[0]["metadata"]["model_version"] == "trend-v2"
+
+
+def test_predictive_strategy_clamps_fractional_default_quantity():
+    repository = PredictiveModelRepository()
+    repository.upsert(
+        PredictiveModelState(
+            version="trend-v1",
+            posterior_mean=0.2,
+            posterior_std=0.1,
+            policy_score=0.6,
+            fusion_config=schemas.FusionConfig(enable_news_features=False),
+        )
+    )
+    repository.activate("trend-v1")
+
+    strategy = PredictiveStrategy(name="predictive")
+    strategy.symbol = "ETHUSDT"
+    strategy.timeframe = "1h"
+    strategy.default_quantity = 2.75
+    assert strategy.default_quantity == 2
+    strategy.set_dependencies(predictive_model_repository=repository)
+
+    orders = asyncio.run(
+        _run_strategy(
+            strategy,
+            [
+                {"timestamp": 1, "price": 1000.0},
+                {"timestamp": 2, "price": 1100.0},
+            ],
+        )
+    )
+
+    assert orders, "expected predictive strategy to emit an order"
+    order = orders[0]
+    assert order["quantity"] == 2
+    assert order["metadata"]["default_quantity_raw"] == 2.75
