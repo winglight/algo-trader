@@ -119,3 +119,42 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
     'runtime snapshot should provide a summary object for downstream consumers'
   );
 })();
+
+(() => {
+  const baseState = createBaseState();
+  const uiStrategyId = 'scanner-ui';
+  const apiStrategyId = 'scanner-api';
+  const selections = [{ symbol: 'AAPL', rank: 1 }];
+  const runtime = {
+    status: 'ready',
+    selections,
+    total_candidates: 5
+  };
+  const refreshedAt = '2024-06-14T12:15:00.000Z';
+
+  const nextState = reducer(
+    baseState,
+    loadScannerSelections.fulfilled(
+      {
+        id: apiStrategyId,
+        runtime,
+        selections,
+        overrides: [],
+        refreshedAt
+      },
+      'request-3',
+      { strategyId: uiStrategyId }
+    )
+  );
+
+  const runtimeEntry = nextState.runtime[uiStrategyId];
+  assert(runtimeEntry, 'runtime should be available under the requested ui strategy id');
+  assert(
+    runtimeEntry?.snapshot.scanner?.selections?.[0]?.symbol === 'AAPL',
+    'runtime snapshot should expose selections for the ui strategy id'
+  );
+  assert(
+    nextState.runtime[apiStrategyId] === runtimeEntry,
+    'runtime should maintain an alias for the api strategy id to avoid orphan data'
+  );
+})();
