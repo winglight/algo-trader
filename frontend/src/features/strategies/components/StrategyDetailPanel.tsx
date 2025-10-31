@@ -4680,7 +4680,7 @@ function StrategyDetailPanel({
                         order.commission === null || order.commission === undefined
                           ? '—'
                           : formatCurrency(order.commission);
-                      const rawOrderNotes = order.notes ?? order.metadata?.notes;
+                      const rawOrderNotes = order.metadata?.notes;
                       const orderNotes =
                         rawOrderNotes === null || rawOrderNotes === undefined
                           ? '—'
