@@ -9,12 +9,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 
 from . import schemas
 from .dependencies import (
     EventPublisherDependency,
+    ModelCatalogError,
+    ModelCatalogServiceDependency,
     ModelRegistryDependency,
     NewsActivationBridgeDependency,
     NewsCatalogDependency,
@@ -499,6 +501,29 @@ def activate_model(
         },
     )
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.get("/model_catalog", response_model=schemas.ModelCatalogResponse)
+def list_model_catalog(
+    supported: bool | None = Query(
+        default=None,
+        description="When true only models marked as supported are returned.",
+    ),
+    service=ModelCatalogServiceDependency,
+) -> schemas.ModelCatalogResponse:
+    """Return catalogued models combining configuration and registry metadata."""
+
+    try:
+        if supported is True:
+            response = service.list_supported_models()
+        else:
+            response = service.list_models()
+    except ModelCatalogError as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    return response
 
 
 @router.get("/models", response_model=schemas.ModelRegistryResponse)
