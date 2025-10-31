@@ -93,7 +93,7 @@ function useMarketPreview(
       return;
     }
     const key = `${activeSymbol}__${timeframe}`;
-    if (requestKeyRef.current === key && status === 'loading') {
+    if (requestKeyRef.current === key && (status === 'loading' || status === 'failed')) {
       return;
     }
     requestKeyRef.current = key;
