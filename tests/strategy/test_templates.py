@@ -2,6 +2,8 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Mapping
 
+import pytest
+
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.templates import DomMomentumStrategy, MeanReversionStrategy
 
@@ -109,6 +111,37 @@ def test_dom_momentum_strategy_generates_signal():
     assert log_entry["details"]["bid_volume"] == 300.0
     assert log_entry["details"]["ask_volume"] == 50.0
     assert log_entry["details"]["symbol"] == "ESM4"
+
+
+def test_dom_momentum_strategy_truncates_fractional_quantity():
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    strategy = DomMomentumStrategy(name="dom-fractional")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy.order_quantity = 2.75
+    strategy_id = strategy._telemetry_strategy_id()
+    telemetry.start_session(strategy_id, symbol=strategy.symbol)
+
+    async def scenario():
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 300,
+                "ask_volume": 50,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders = asyncio.run(scenario())
+    assert len(orders) == 1
+    order = orders[0]
+    assert isinstance(order["quantity"], int)
+    assert order["quantity"] == 2
+    discarded = order["metadata"].get("quantity_fractional_discarded")
+    assert discarded is not None
+    assert discarded == pytest.approx(0.75)
 
 
 def test_dom_momentum_strategy_uses_cached_telemetry_identifier():
