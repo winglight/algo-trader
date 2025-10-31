@@ -1663,6 +1663,147 @@
   font-size: 0.95rem;
 }
 
+.modalForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modalFieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modalFieldRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.modalFieldLabel {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.modalFieldInput {
+  flex: 0 0 160px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: #ffffff;
+  color: var(--color-text-primary);
+}
+
+.modalError {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  color: #f87171;
+  font-size: 0.85rem;
+}
+
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.modalButton {
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  border: none;
+  font-weight: 600;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.modalButtonSecondary {
+  background: transparent;
+  color: var(--color-text-secondary);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+
+.modalButtonSecondary:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.modalButtonPrimary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.modalButtonPrimary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.modalButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.modalCheckboxGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modalCheckboxOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #ffffff;
+}
+
+.modalCheckboxOption input {
+  margin-top: 4px;
+}
+
+.modalCheckboxLabelGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.modalCheckboxLabel {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.modalCheckboxDescription {
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
+
+.modalTagList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.modalTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.15);
+  color: #2563eb;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.modalEmptyTagHint {
+  font-size: 0.85rem;
+  color: var(--color-text-tertiary);
+}
+
 @media (max-width: 960px) {
   .summaryGrid {
     grid-template-columns: 1fr;
