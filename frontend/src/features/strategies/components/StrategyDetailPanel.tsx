@@ -1176,10 +1176,24 @@ const optionValueToString = (value: string | number | boolean): string => {
   return String(value);
 };
 
+const MAPPING_TYPE_KEYWORDS = ['dict', 'mapping', 'map', 'object', 'json'];
+
+const parameterTypeIndicatesMapping = (rawType: string): boolean => {
+  if (!rawType.trim()) {
+    return false;
+  }
+  const normalized = rawType.trim().toLowerCase();
+  return MAPPING_TYPE_KEYWORDS.some((keyword) => normalized.includes(keyword));
+};
+
 const normalizeParameterType = (definition: StrategyParameterConfig): string => {
   const explicit = definition.type;
   if (typeof explicit === 'string' && explicit.trim()) {
-    return explicit.trim().toLowerCase();
+    const normalizedExplicit = explicit.trim().toLowerCase();
+    if (parameterTypeIndicatesMapping(normalizedExplicit)) {
+      return 'mapping';
+    }
+    return normalizedExplicit;
   }
   const candidate = definition.value ?? definition.defaultValue ?? null;
   if (typeof candidate === 'number') {
@@ -1187,6 +1201,9 @@ const normalizeParameterType = (definition: StrategyParameterConfig): string => 
   }
   if (typeof candidate === 'boolean') {
     return 'boolean';
+  }
+  if (candidate && typeof candidate === 'object') {
+    return 'mapping';
   }
   return 'string';
 };
@@ -1204,6 +1221,13 @@ const toParameterInputString = (value: unknown): string => {
     }
     return String(value);
   }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '';
+    }
+  }
   return String(value);
 };
 
@@ -1217,13 +1241,12 @@ const formatParameterValueDisplay = (value: unknown): string => {
   if (typeof value === 'number') {
     return Number.isInteger(value) ? formatNumber(value, 0) : formatNumber(value, 4);
   }
-  if (Array.isArray(value)) {
-    if (!value.length) {
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
       return '—';
     }
-    return value
-      .map((entry) => (entry === null || entry === undefined ? '—' : String(entry)))
-      .join(', ');
   }
   return String(value);
 };
@@ -1272,6 +1295,17 @@ const parseParameterInputValue = (
   }
 
   const normalizedType = normalizeParameterType(definition);
+  if (parameterTypeIndicatesMapping(normalizedType)) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('请输入有效的 JSON 对象');
+      }
+      return parsed;
+    } catch (error) {
+      throw new Error('请输入有效的 JSON 对象');
+    }
+  }
   if (normalizedType.includes('bool')) {
     const lowered = trimmed.toLowerCase();
     if (['true', '1', 'yes', 'y', 'on'].includes(lowered)) {
