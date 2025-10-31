@@ -333,7 +333,7 @@ function OrderEntryModal({
     return entries;
   }, [symbols]);
 
-  const { currentPrice } = useOrderPreviewMarketData(formValues.symbol, open);
+  const { currentPrice: orderPreviewPrice } = useOrderPreviewMarketData(formValues.symbol, open);
 
   useEffect(() => {
     if (!open) {

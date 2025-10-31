@@ -368,19 +368,22 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
             return;
           }
           if (normalized?.bar) {
-            setState((previous) => {
-              const merged = mergeBars(previous.bars, normalized.bar);
-              const closePrice = normalized.bar.close;
-              const nextPrice =
-                typeof closePrice === 'number' && Number.isFinite(closePrice)
-                  ? closePrice
-                  : previous.currentPrice;
-              return {
-                ...previous,
-                bars: merged,
-                currentPrice: nextPrice
-              };
-            });
+            const { bar } = normalized;
+            if (bar) {
+              setState((previous) => {
+                const merged = mergeBars(previous.bars, bar);
+                const closePrice = bar.close;
+                const nextPrice =
+                  typeof closePrice === 'number' && Number.isFinite(closePrice)
+                    ? closePrice
+                    : previous.currentPrice;
+                return {
+                  ...previous,
+                  bars: merged,
+                  currentPrice: nextPrice
+                };
+              });
+            }
           }
         }
       },
