@@ -466,7 +466,7 @@ const strategiesSlice = createSlice({
       state.scannerChildren[id] = {
         items: children,
         parent: parent ?? null,
-        refreshedAt: refreshedAt ?? null,
+        refreshedAt: refreshedAt ?? previous?.refreshedAt ?? null,
         total: typeof total === 'number' && Number.isFinite(total) ? total : children.length,
         status: 'succeeded',
         error: undefined,
@@ -490,11 +490,39 @@ const strategiesSlice = createSlice({
       const targetId =
         metaArg !== undefined && metaArg !== null ? normalizeStrategyId(metaArg) : id;
       const previous = state.scannerSelections[targetId] ?? state.scannerSelections[id];
+      const runtimeSelections =
+        Array.isArray(runtime?.selections) && runtime.selections.length > 0
+          ? runtime.selections
+          : null;
+      const previousSelections =
+        Array.isArray(previous?.selections) && previous.selections.length > 0
+          ? previous.selections
+          : null;
+      const nextSelections =
+        selections.length > 0
+          ? selections
+          : runtimeSelections
+            ? runtimeSelections.slice()
+            : previousSelections
+              ? previousSelections.slice()
+              : selections;
+      const baseRuntime = runtime ?? previous?.runtime ?? null;
+      const nextRuntime =
+        baseRuntime && nextSelections.length > 0
+          ? {
+              ...baseRuntime,
+              selections:
+                Array.isArray(baseRuntime.selections) && baseRuntime.selections.length > 0
+                  ? baseRuntime.selections
+                  : nextSelections
+            }
+          : baseRuntime;
+      const effectiveRefreshedAt = refreshedAt ?? previous?.refreshedAt ?? null;
       state.scannerSelections[targetId] = {
-        runtime,
-        selections,
+        runtime: nextRuntime,
+        selections: nextSelections,
         overrides: overrides ?? previous?.overrides ?? [],
-        refreshedAt: refreshedAt ?? null,
+        refreshedAt: effectiveRefreshedAt,
         status: 'succeeded',
         error: undefined,
         initialized: true,
@@ -505,8 +533,8 @@ const strategiesSlice = createSlice({
       const mergedRuntime = mergeRuntimeScannerSnapshot(
         existingRuntime,
         targetId,
-        runtime,
-        refreshedAt ?? null
+        nextRuntime,
+        effectiveRefreshedAt
       );
       state.runtime[targetId] = mergedRuntime;
       if (targetId !== id) {

@@ -485,8 +485,12 @@ export class StrategyRealtimeClient {
           : null);
       const runtime = mapScannerRuntimeState(runtimeInput);
       const rawSelections = record['selections'];
-      const selectionsInput = Array.isArray(rawSelections) ? rawSelections : [];
-      const selections = mapScannerSelections(selectionsInput) ?? [];
+      const selectionsInput = Array.isArray(rawSelections)
+        ? rawSelections
+        : runtime?.selections && Array.isArray(runtime.selections)
+          ? runtime.selections
+          : [];
+      const selections = mapScannerSelections(selectionsInput) ?? (runtime?.selections ?? []);
       const refreshedAtRaw = (record['refreshed_at'] ?? record['refreshedAt']);
       const refreshedAt = typeof refreshedAtRaw === 'string' ? refreshedAtRaw : null;
       this.dispatch(
