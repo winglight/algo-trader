@@ -83,6 +83,12 @@ const assert = (condition: unknown, message: string): void => {
     isKlineStrategy: true
   };
 
+  const regimeOverrides = {
+    calm: { required_hits: 2, cooldown_seconds: 30, default_quantity: 0.5 },
+    normal: { required_hits: 3, cooldown_seconds: 15, default_quantity: 1 },
+    volatile: { required_hits: 4, cooldown_seconds: 45, default_quantity: 0.75 }
+  } as const;
+
   const parameterDefinitions: StrategyParameterConfig[] = [
     {
       name: 'bar_interval',
@@ -149,6 +155,15 @@ const assert = (condition: unknown, message: string): void => {
       step: 60,
       defaultValue: 120,
       description: 'Minimum wall-clock spacing between queued orders.'
+    },
+    {
+      name: 'regime_condition_overrides',
+      label: 'Regime Overrides',
+      type: 'dict',
+      value: regimeOverrides,
+      defaultValue: regimeOverrides,
+      description:
+        'Per-regime overrides for required_hits, cooldown_seconds, and default_quantity.'
     }
   ];
 
@@ -166,7 +181,8 @@ const assert = (condition: unknown, message: string): void => {
       aggregation: 'VWAP',
       cooldown_seconds: 15,
       max_loss_streak: 3,
-      signal_frequency_seconds: 120
+      signal_frequency_seconds: 120,
+      regime_condition_overrides: regimeOverrides
     },
     parameterDefinitions
   };
@@ -315,6 +331,37 @@ const assert = (condition: unknown, message: string): void => {
     await user.type(frequencyInput, '600');
     await user.keyboard('{Escape}');
     assert(updateCalls.length === 5, 'escape should cancel frequency update');
+
+    const overridesRow = screen.getByText('Regime Overrides').closest('tr');
+    assert(overridesRow, 'regime overrides row should render');
+    const overridesCells = within(overridesRow as HTMLTableRowElement).getAllByRole('cell');
+    const overridesValueCell = overridesCells[1] as HTMLElement;
+    within(overridesValueCell).getByText((content) => content.includes('"calm"'));
+    await user.dblClick(overridesValueCell);
+    const overridesInput = within(overridesValueCell).getByRole('textbox');
+    await user.clear(overridesInput);
+    await user.paste('{"calm":{"required_hits":5,"cooldown_seconds":25,"default_quantity":0.4}}');
+    await user.keyboard('{Enter}');
+    assert(updateCalls.length === 6, 'overrides save should dispatch update');
+    const overridesPayload = updateCalls[5]?.parameters['regime_condition_overrides'] as
+      | Record<string, unknown>
+      | undefined;
+    assert(overridesPayload, 'overrides payload should exist');
+    assert(
+      typeof overridesPayload === 'object' && !Array.isArray(overridesPayload),
+      'overrides payload should be an object'
+    );
+    const calmOverrides = (overridesPayload as {
+      calm?: { required_hits?: number; cooldown_seconds?: number; default_quantity?: number };
+    }).calm;
+    assert(calmOverrides, 'calm overrides should exist on payload');
+    assert(calmOverrides?.required_hits === 5, 'calm required_hits should update to 5');
+    assert(calmOverrides?.cooldown_seconds === 25, 'calm cooldown_seconds should update to 25');
+    assert(calmOverrides?.default_quantity === 0.4, 'calm default_quantity should update to 0.4');
+    assert(
+      Object.keys(overridesPayload as Record<string, unknown>).length === 1,
+      'overrides payload should only include calm regime'
+    );
   } finally {
     cleanup();
     container.remove();
