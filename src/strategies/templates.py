@@ -1267,10 +1267,21 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         while self._structure_window and self._structure_window[0][0] < cutoff:
             self._structure_window.popleft()
         scale = self._adaptive_threshold.update(mid_price, timestamp)
+        override_applied = False
+        override_value = self._adaptive_threshold_overrides.get("volatility_scale")
+        if override_value is not None:
+            applied_override = self._adaptive_threshold.apply_overrides(
+                {"volatility_scale": override_value}
+            )
+            override_numeric = applied_override.get("volatility_scale")
+            if override_numeric is not None:
+                scale = float(override_numeric)
+                override_applied = True
         self._last_volatility_scale = scale
         volatility_detail = self._adaptive_threshold.smoothing_results.get(
             "volatility_scale"
         )
+        detail_payload: Dict[str, float | bool | None]
         if isinstance(volatility_detail, Mapping):
             detail_payload = {
                 "raw": float(volatility_detail.get("raw", scale)),
@@ -1280,7 +1291,16 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
                 ),
                 "quantile": None,
             }
-            self._latest_adaptive_thresholds["volatility_scale"] = detail_payload
+        else:
+            detail_payload = {
+                "raw": float(scale),
+                "smoothed": float(scale),
+                "hysteresis_applied": False,
+                "quantile": None,
+            }
+        if override_applied:
+            detail_payload["override_applied"] = True
+        self._latest_adaptive_thresholds["volatility_scale"] = detail_payload
         self._recent_metrics.append(
             {
                 "timestamp": timestamp,
