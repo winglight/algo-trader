@@ -46,6 +46,7 @@
     "src/store/slices/ordersSlice.test.ts",
     "src/store/slices/accountSlice.test.ts",
     "src/store/slices/strategiesSlice.detail.test.ts",
+    "src/store/slices/strategiesSlice.test.ts",
     "src/store/slices/monitorSlice.test.ts",
     "src/features/optimizer/components/OptimizerJobList.test.tsx",
     "src/features/optimizer/components/OptimizerJobDetail.test.tsx",
