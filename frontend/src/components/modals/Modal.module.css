@@ -27,6 +27,8 @@
   background: transparent;
   box-shadow: none;
   border-radius: 0;
+  width: 100%;
+  max-width: none;
 }
 
 .sizeMd {
