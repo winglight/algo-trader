@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from collections import deque
 from dataclasses import dataclass, field
@@ -2143,6 +2144,20 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             raw_scale = base_scale**exponent
         return self._clamp_scale(raw_scale, self.cooldown_scale_bounds)
 
+    @staticmethod
+    def _coerce_probability(value: Any) -> float | None:
+        try:
+            probability = float(value)
+        except (TypeError, ValueError):
+            return None
+        if probability != probability:  # NaN guard
+            return None
+        if probability < 0.0:
+            probability = 0.0
+        if probability > 1.0:
+            probability = 1.0
+        return probability
+
 class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     """DOM pressure based momentum strategy."""
 
@@ -2240,6 +2255,33 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "min": 0.0,
             "description": "Minimum combined DOM depth required to consider signals.",
         },
+        "ml_probability_threshold": {
+            "type": "float",
+            "default": 0.55,
+            "min": 0.0,
+            "max": 1.0,
+            "description": "Minimum probability required from the ML signal filter to trade.",
+        },
+        "ml_features": {
+            "type": "list",
+            "allow_null": True,
+            "default": (
+                "imbalance",
+                "normalized_imbalance",
+                "adaptive_threshold",
+                "volatility_scale",
+                "threshold_multiplier",
+                "quantity_scale",
+                "total_depth",
+            ),
+            "description": "Ordered collection of feature names passed to the ML filter.",
+        },
+        "ml_timeout": {
+            "type": "float",
+            "default": 0.3,
+            "min": 0.0,
+            "description": "Timeout in seconds for awaiting ML signal filter responses.",
+        },
     }
     default_parameters = {
         "symbol": "ES",
@@ -2257,6 +2299,17 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "cooldown_seconds": 5,
         "use_relative_imbalance": False,
         "min_total_depth": 0.0,
+        "ml_probability_threshold": 0.55,
+        "ml_features": (
+            "imbalance",
+            "normalized_imbalance",
+            "adaptive_threshold",
+            "volatility_scale",
+            "threshold_multiplier",
+            "quantity_scale",
+            "total_depth",
+        ),
+        "ml_timeout": 0.3,
     }
 
     _volatility_regime_breakpoints: tuple[float, float] = (0.9, 1.2)
@@ -2291,6 +2344,13 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         except (TypeError, ValueError):
             base_threshold = 0.0
         self._last_dynamic_threshold: float = max(0.0, base_threshold)
+        self.ml_probability_threshold = self._normalise_probability_threshold(
+            getattr(self, "ml_probability_threshold", 0.55)
+        )
+        self.ml_timeout = self._normalise_ml_timeout(getattr(self, "ml_timeout", 0.3))
+        self.ml_features = self._normalise_ml_features(getattr(self, "ml_features", None))
+        if self.ml_signal_filter is None:
+            setattr(self, "ml_signal_filter", None)
 
     @property
     def last_dynamic_threshold(self) -> float:
@@ -2381,6 +2441,65 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             if name:
                 cleaned.add(name)
         return cleaned
+
+    @staticmethod
+    def _normalise_probability_threshold(value: Any) -> float:
+        try:
+            threshold = float(value)
+        except (TypeError, ValueError):
+            threshold = 0.55
+        if threshold != threshold:  # NaN guard
+            threshold = 0.55
+        return min(1.0, max(0.0, threshold))
+
+    @staticmethod
+    def _normalise_ml_timeout(value: Any) -> float:
+        try:
+            timeout = float(value)
+        except (TypeError, ValueError):
+            timeout = 0.3
+        if timeout != timeout:  # NaN guard
+            timeout = 0.3
+        return max(0.0, timeout)
+
+    @staticmethod
+    def _normalise_ml_features(value: Any) -> tuple[str, ...]:
+        if value is None:
+            return (
+                "imbalance",
+                "normalized_imbalance",
+                "adaptive_threshold",
+                "volatility_scale",
+                "threshold_multiplier",
+                "quantity_scale",
+                "total_depth",
+            )
+        if isinstance(value, Mapping):
+            items = value.keys()
+        elif isinstance(value, str):
+            items = [value]
+        else:
+            try:
+                items = list(value)
+            except TypeError:
+                items = []
+        cleaned: list[str] = []
+        for item in items:
+            name = str(item).strip()
+            if not name:
+                continue
+            cleaned.append(name)
+        if not cleaned:
+            return (
+                "imbalance",
+                "normalized_imbalance",
+                "adaptive_threshold",
+                "volatility_scale",
+                "threshold_multiplier",
+                "quantity_scale",
+                "total_depth",
+            )
+        return tuple(cleaned)
 
     def _refresh_volatility_regime_settings(self) -> None:
         breakpoints = self._normalise_regime_breakpoints(
@@ -2577,6 +2696,78 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             return
 
         side = "BUY" if imbalance > 0 else "SELL"
+        ml_probability: float | None = None
+        ml_features_used: dict[str, float] | None = None
+        ml_filter = getattr(self, "ml_signal_filter", None)
+        if callable(ml_filter):
+            available_features: dict[str, float] = {
+                "imbalance": float(imbalance),
+                "normalized_imbalance": float(normalised_imbalance),
+                "adaptive_threshold": float(adaptive_threshold),
+                "volatility_scale": float(volatility_scale),
+                "threshold_multiplier": float(threshold_multiplier),
+                "quantity_scale": float(quantity_scale),
+                "total_depth": float(total_depth),
+                "regime_low": 1.0 if regime == "low" else 0.0,
+                "regime_normal": 1.0 if regime == "normal" else 0.0,
+                "regime_high": 1.0 if regime == "high" else 0.0,
+                "side_sign": 1.0 if side == "BUY" else -1.0,
+            }
+            configured_features = tuple(getattr(self, "ml_features", ()))
+            if configured_features:
+                features_payload = {
+                    name: available_features[name]
+                    for name in configured_features
+                    if name in available_features
+                }
+            else:
+                features_payload = dict(available_features)
+            if not features_payload:
+                features_payload = dict(available_features)
+            try:
+                result = ml_filter(features_payload)
+                if inspect.isawaitable(result):
+                    if self.ml_timeout > 0.0:
+                        result = await asyncio.wait_for(result, timeout=self.ml_timeout)
+                    else:
+                        result = await result
+            except asyncio.TimeoutError:
+                self.logger.warning(
+                    "ML signal filter timed out; skipping trade",
+                    extra={
+                        "timeout": self.ml_timeout,
+                        "features": features_payload,
+                        "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                    },
+                )
+                return
+            except Exception:
+                self.logger.exception(
+                    "ML signal filter execution failed; skipping trade",
+                    extra={"features": features_payload},
+                )
+                return
+            probability_value = self._coerce_probability(result)
+            if probability_value is None:
+                self.logger.warning(
+                    "ML signal filter returned invalid probability; skipping trade",
+                    extra={"result": result, "features": features_payload},
+                )
+                return
+            ml_probability = probability_value
+            if ml_probability < self.ml_probability_threshold:
+                self.logger.info(
+                    "ML probability below threshold; skipping trade",
+                    extra={
+                        "probability": ml_probability,
+                        "threshold": self.ml_probability_threshold,
+                        "features": features_payload,
+                        "symbol": event.get("symbol") or getattr(self, "symbol", None),
+                    },
+                )
+                return
+            ml_features_used = dict(features_payload)
+
         snapshot_metadata: Mapping[str, Any] | None = None
         snapshot_payload = event.get("snapshot")
         if isinstance(snapshot_payload, Mapping):
@@ -2633,6 +2824,11 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 **contract_metadata,
             },
         )
+        if ml_probability is not None:
+            signal.metadata["ml_probability"] = ml_probability
+            signal.metadata["ml_probability_threshold"] = self.ml_probability_threshold
+            if ml_features_used:
+                signal.metadata["ml_features_used"] = ml_features_used
         if metadata_symbol:
             signal.metadata.setdefault("symbol", metadata_symbol)
         if telemetry is not None and telemetry_candidates:
