@@ -1,4 +1,4 @@
-import { type ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OrderItem } from '@features/dashboard/types';
 import OrderDetailModal from '@components/modals/OrderDetailModal';
 import OrderEntryModal from '@components/modals/OrderEntryModal';
@@ -52,6 +52,7 @@ function OrdersPage() {
   const [orderEntryOpen, setOrderEntryOpen] = useState(false);
   const [orderEntrySymbol, setOrderEntrySymbol] = useState('');
   const [inspectedOrder, setInspectedOrder] = useState<OrderItem | null>(null);
+  const orderEntrySubmissionRef = useRef(false);
 
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
 
@@ -72,13 +73,16 @@ function OrdersPage() {
   }, [ordersState.filters.source]);
 
   useEffect(() => {
-    if (!orderEntryOpen) {
+    if (!orderEntryOpen || !orderEntrySubmissionRef.current) {
       return;
     }
     if (ordersState.createStatus === 'succeeded') {
       setOrderEntryOpen(false);
       setOrderEntrySymbol('');
+      orderEntrySubmissionRef.current = false;
       dispatch(resetOrderCreation());
+    } else if (ordersState.createStatus === 'failed') {
+      orderEntrySubmissionRef.current = false;
     }
   }, [dispatch, orderEntryOpen, ordersState.createStatus]);
 
@@ -192,11 +196,13 @@ function OrdersPage() {
   const handleCloseOrderEntry = useCallback(() => {
     setOrderEntryOpen(false);
     setOrderEntrySymbol('');
+    orderEntrySubmissionRef.current = false;
     dispatch(resetOrderCreation());
   }, [dispatch]);
 
   const handleSubmitOrder = useCallback(
     (payload: CreateOrderArgs) => {
+      orderEntrySubmissionRef.current = true;
       void dispatch(submitOrder(payload));
     },
     [dispatch]
