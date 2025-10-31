@@ -264,6 +264,7 @@ def test_predictive_stack_runs_end_to_end(tmp_path: Path) -> None:
 
     strategy = PredictiveStrategy(name="predictive")
     strategy.symbol = "BTC-USDT"
+    strategy.default_quantity = 3.6
     manager.register(strategy)
 
     runner.repository.activate("trend-v1")
@@ -290,6 +291,8 @@ def test_predictive_stack_runs_end_to_end(tmp_path: Path) -> None:
     order = captured_orders[0]
     assert order["metadata"]["model_version"] == "trend-v1"
     assert order["metadata"]["news_model_version"] == "news-v1"
+    assert order["quantity"] == 3
+    assert order["metadata"]["default_quantity_raw"] == 3.6
 
     overview_response = ai_client.get("/ai-model-ops/overview")
     assert overview_response.status_code == 200
