@@ -99,7 +99,9 @@ class PredictiveStrategy(StrategyTemplate):
     )
     symbol: str = ""
     timeframe: str = "1h"
-    default_quantity: float = 1.0
+    _DEFAULT_QUANTITY = 1
+    _default_quantity: int = _DEFAULT_QUANTITY
+    _raw_default_quantity: float = float(_DEFAULT_QUANTITY)
     cooldown_seconds: float = 60.0
 
     strategy_type = "predictive"
@@ -118,9 +120,9 @@ class PredictiveStrategy(StrategyTemplate):
             "description": "Market data timeframe expected by the predictive model.",
         },
         "default_quantity": {
-            "type": "float",
-            "default": 1.0,
-            "min": 0.001,
+            "type": "int",
+            "default": _DEFAULT_QUANTITY,
+            "min": 1,
             "label": "Order Quantity",
             "description": "Base quantity emitted with generated orders.",
         },
@@ -128,6 +130,9 @@ class PredictiveStrategy(StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        self.default_quantity = getattr(
+            self, "_raw_default_quantity", float(self._DEFAULT_QUANTITY)
+        )
         self._model_state = PredictiveModelState.empty()
         self._repository: PredictiveModelRepository | None = None
         self._fusion_defaults = schemas.FusionConfig()
@@ -135,6 +140,25 @@ class PredictiveStrategy(StrategyTemplate):
         self._last_price: Optional[float] = None
         self._pending_orders: list[Mapping[str, object]] = []
         self._last_news_payload: Mapping[str, object] | None = None
+
+    # ------------------------------------------------------------------
+    @property
+    def default_quantity(self) -> int:
+        return self._default_quantity
+
+    @default_quantity.setter
+    def default_quantity(self, value: object) -> None:
+        try:
+            raw = float(value)
+        except (TypeError, ValueError):
+            raw = float(self._DEFAULT_QUANTITY)
+        if not math.isfinite(raw):
+            raw = float(self._DEFAULT_QUANTITY)
+        quantity = int(raw)
+        if quantity < 0:
+            quantity = 0
+        self._raw_default_quantity = raw
+        self._default_quantity = quantity
 
     # ------------------------------------------------------------------
     def set_dependencies(self, **dependencies: object) -> None:
@@ -337,6 +361,7 @@ class PredictiveStrategy(StrategyTemplate):
     def _build_order(
         self, side: str, confidence: float, news_confidence: float
     ) -> Mapping[str, object]:
+        quantity = self.default_quantity
         metadata = {
             "probability": round(confidence, 6),
             "model_version": self._model_state.version,
@@ -345,12 +370,13 @@ class PredictiveStrategy(StrategyTemplate):
             "news_enabled": self._model_state.fusion_config.enable_news_features,
             "news_model_version": self._model_state.fusion_config.news_model_version,
             "news_confidence": round(news_confidence, 6),
+            "default_quantity_raw": self._raw_default_quantity,
         }
         if self._last_news_payload:
             metadata.update(self._last_news_payload)
         signal = StrategySignal.from_probability(
             side,
-            float(self.default_quantity),
+            float(quantity),
             confidence,
             reason=f"predictive-{side.lower()}",
             metadata=metadata,
