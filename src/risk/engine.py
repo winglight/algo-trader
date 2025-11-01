@@ -31,6 +31,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 TRAILING_TRIGGER_TOLERANCE = 0.5
+FORCED_REDUCTION_TARGET_RATIO = 0.5
 
 
 @dataclass(slots=True)
@@ -60,10 +61,12 @@ class PositionRiskContext:
     realized_pnl: float | None = None
     account_equity: float | None = None
     atr_value: float | None = None
+    daily_atr: float | None = None
     adx: float | None = None
     atr_ratio: float | None = None
     bullish_fractal_count: int | None = None
     bearish_fractal_count: int | None = None
+    session_progress: float | None = None
 
 
 @dataclass(slots=True)
@@ -93,6 +96,7 @@ class _RuleState:
     stop_ceiling: float | None = None
     trailing_stop_has_trailed: bool = False
     trailing_stop_last_update_price: float | None = None
+    forced_reduction_triggered: bool = False
 
     def reset(self) -> None:
         self.peak_price = None
@@ -109,6 +113,7 @@ class _RuleState:
         self.stop_ceiling = None
         self.trailing_stop_has_trailed = False
         self.trailing_stop_last_update_price = None
+        self.forced_reduction_triggered = False
 
 
 class RiskEngine:
@@ -542,7 +547,7 @@ class RiskEngine:
             )
         )
         if static_exit_configured:
-            event = self._check_static_exits(rule, context, now)
+            event = self._check_static_exits(rule, context, state, now)
             if event:
                 events.append(event)
         if should_check_trailing and is_atr_trailing:
@@ -667,6 +672,7 @@ class RiskEngine:
         self,
         rule: RiskRule,
         context: PositionRiskContext,
+        state: _RuleState,
         now: datetime,
     ) -> RiskEvent | None:
         price = context.market_price
@@ -687,6 +693,31 @@ class RiskEngine:
         take_profit_price = rule.take_profit_price
         quantity = context.quantity
         tolerance = 1e-9
+        dynamic_take_offset, dynamic_reduce_offset = self._resolve_dynamic_profit_offsets(
+            rule, context
+        )
+        dynamic_take_price = None
+        dynamic_reduce_price = None
+        if dynamic_take_offset is not None:
+            dynamic_take_price = self._apply_directional_offset(
+                context.avg_cost, dynamic_take_offset, quantity
+            )
+        if (
+            dynamic_reduce_offset is not None
+            and not state.forced_reduction_triggered
+        ):
+            dynamic_reduce_price = self._apply_directional_offset(
+                context.avg_cost, dynamic_reduce_offset, quantity
+            )
+
+        session_progress = self._clamp_session_progress(context.session_progress)
+        base_metrics = {
+            "daily_atr": context.daily_atr,
+            "dynamic_take_profit_offset": dynamic_take_offset,
+            "dynamic_forced_reduction_offset": dynamic_reduce_offset,
+            "session_progress": session_progress,
+        }
+
         if quantity > 0:
             stop_candidates: list[float] = []
             stop_from_offset = self._apply_directional_offset(
@@ -721,10 +752,12 @@ class RiskEngine:
                         context,
                         now,
                         message,
+                        extra_metrics={**base_metrics, "stop_threshold": threshold},
                     )
                     if event is not None:
                         return event
             profit_candidates: list[float] = []
+            reduction_candidates: list[float] = []
             profit_from_offset = self._apply_directional_offset(
                 context.avg_cost, offset_profit, quantity
             )
@@ -732,6 +765,10 @@ class RiskEngine:
                 profit_candidates.append(profit_from_offset)
             if take_profit_price is not None:
                 profit_candidates.append(take_profit_price)
+            if dynamic_take_price is not None:
+                profit_candidates.append(dynamic_take_price)
+            if dynamic_reduce_price is not None:
+                reduction_candidates.append(dynamic_reduce_price)
             if profit_candidates:
                 threshold = min(profit_candidates)
                 triggered = price >= threshold - tolerance
@@ -746,20 +783,85 @@ class RiskEngine:
                 )
                 if triggered:
                     difference = max(price - threshold, 0.0)
-                    message = (
-                        f"Price {price:.2f} reached take-profit price {threshold:.2f}"
-                        if take_profit_price is not None
-                        and math.isclose(threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9)
-                        else f"Price {price:.2f} gained {difference:.2f} above take-profit threshold {threshold:.2f}"
+                    is_dynamic = (
+                        dynamic_take_price is not None
+                        and math.isclose(
+                            threshold,
+                            dynamic_take_price,
+                            rel_tol=1e-9,
+                            abs_tol=1e-9,
+                        )
                     )
+                    if take_profit_price is not None and math.isclose(
+                        threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9
+                    ):
+                        message = (
+                            f"Price {price:.2f} reached take-profit price {threshold:.2f}"
+                        )
+                    elif is_dynamic:
+                        message = (
+                            f"Price {price:.2f} reached dynamic take-profit level {threshold:.2f}"
+                        )
+                    else:
+                        message = (
+                            f"Price {price:.2f} gained {difference:.2f} above take-profit threshold {threshold:.2f}"
+                        )
+                    metrics = {
+                        **base_metrics,
+                        "take_profit_threshold": threshold,
+                    }
                     event = self._build_close_event(
                         rule,
                         context,
                         now,
                         message,
                         level=self.settings.warning_event_level,
+                        extra_metrics=metrics,
                     )
                     if event is not None:
+                        return event
+            if (
+                reduction_candidates
+                and not state.forced_reduction_triggered
+            ):
+                threshold = min(reduction_candidates)
+                triggered = price > threshold + tolerance
+                logger.debug(
+                    "Static forced-reduction check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
+                    rule.id,
+                    context.symbol,
+                    price,
+                    threshold,
+                    reduction_candidates,
+                    triggered,
+                )
+                if triggered:
+                    target_position = quantity * FORCED_REDUCTION_TARGET_RATIO
+                    message = (
+                        f"Price {price:.2f} reached dynamic forced reduction level {threshold:.2f}"
+                        if dynamic_reduce_price is not None
+                        and math.isclose(
+                            threshold,
+                            dynamic_reduce_price,
+                            rel_tol=1e-9,
+                            abs_tol=1e-9,
+                        )
+                        else f"Price {price:.2f} reached forced reduction threshold {threshold:.2f}"
+                    )
+                    metrics = {
+                        **base_metrics,
+                        "forced_reduction_threshold": threshold,
+                    }
+                    event = self._build_reduce_event(
+                        rule,
+                        context,
+                        now,
+                        message=message,
+                        reduce_to=target_position,
+                        extra_metrics=metrics,
+                    )
+                    if event is not None:
+                        state.forced_reduction_triggered = True
                         return event
         else:
             stop_candidates = []
@@ -795,10 +897,12 @@ class RiskEngine:
                         context,
                         now,
                         message,
+                        extra_metrics={**base_metrics, "stop_threshold": threshold},
                     )
                     if event is not None:
                         return event
             profit_candidates = []
+            reduction_candidates = []
             profit_from_offset = self._apply_directional_offset(
                 context.avg_cost, offset_profit, quantity
             )
@@ -806,6 +910,10 @@ class RiskEngine:
                 profit_candidates.append(profit_from_offset)
             if take_profit_price is not None:
                 profit_candidates.append(take_profit_price)
+            if dynamic_take_price is not None:
+                profit_candidates.append(dynamic_take_price)
+            if dynamic_reduce_price is not None:
+                reduction_candidates.append(dynamic_reduce_price)
             if profit_candidates:
                 threshold = max(profit_candidates)
                 triggered = price <= threshold + tolerance
@@ -820,20 +928,85 @@ class RiskEngine:
                 )
                 if triggered:
                     difference = max(threshold - price, 0.0)
-                    message = (
-                        f"Price {price:.2f} reached take-profit price {threshold:.2f}"
-                        if take_profit_price is not None
-                        and math.isclose(threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9)
-                        else f"Price {price:.2f} retreated {difference:.2f} past take-profit threshold {threshold:.2f}"
+                    is_dynamic = (
+                        dynamic_take_price is not None
+                        and math.isclose(
+                            threshold,
+                            dynamic_take_price,
+                            rel_tol=1e-9,
+                            abs_tol=1e-9,
+                        )
                     )
+                    if take_profit_price is not None and math.isclose(
+                        threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9
+                    ):
+                        message = (
+                            f"Price {price:.2f} reached take-profit price {threshold:.2f}"
+                        )
+                    elif is_dynamic:
+                        message = (
+                            f"Price {price:.2f} reached dynamic take-profit level {threshold:.2f}"
+                        )
+                    else:
+                        message = (
+                            f"Price {price:.2f} retreated {difference:.2f} past take-profit threshold {threshold:.2f}"
+                        )
+                    metrics = {
+                        **base_metrics,
+                        "take_profit_threshold": threshold,
+                    }
                     event = self._build_close_event(
                         rule,
                         context,
                         now,
                         message,
                         level=self.settings.warning_event_level,
+                        extra_metrics=metrics,
                     )
                     if event is not None:
+                        return event
+            if (
+                reduction_candidates
+                and not state.forced_reduction_triggered
+            ):
+                threshold = max(reduction_candidates)
+                triggered = price < threshold - tolerance
+                logger.debug(
+                    "Static forced-reduction check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
+                    rule.id,
+                    context.symbol,
+                    price,
+                    threshold,
+                    reduction_candidates,
+                    triggered,
+                )
+                if triggered:
+                    target_position = quantity * FORCED_REDUCTION_TARGET_RATIO
+                    message = (
+                        f"Price {price:.2f} reached dynamic forced reduction level {threshold:.2f}"
+                        if dynamic_reduce_price is not None
+                        and math.isclose(
+                            threshold,
+                            dynamic_reduce_price,
+                            rel_tol=1e-9,
+                            abs_tol=1e-9,
+                        )
+                        else f"Price {price:.2f} reached forced reduction threshold {threshold:.2f}"
+                    )
+                    metrics = {
+                        **base_metrics,
+                        "forced_reduction_threshold": threshold,
+                    }
+                    event = self._build_reduce_event(
+                        rule,
+                        context,
+                        now,
+                        message=message,
+                        reduce_to=target_position,
+                        extra_metrics=metrics,
+                    )
+                    if event is not None:
+                        state.forced_reduction_triggered = True
                         return event
         return None
 
@@ -858,6 +1031,16 @@ class RiskEngine:
         percent_ratio = self._coerce_positive(trailing.percent)
         events: list[RiskEvent] = []
         tolerance = 1e-9
+        dynamic_take_offset, dynamic_reduce_offset = self._resolve_dynamic_profit_offsets(
+            rule, context
+        )
+        session_progress = self._clamp_session_progress(context.session_progress)
+        base_metrics = {
+            "daily_atr": context.daily_atr,
+            "dynamic_take_profit_offset": dynamic_take_offset,
+            "dynamic_forced_reduction_offset": dynamic_reduce_offset,
+            "session_progress": session_progress,
+        }
 
         if quantity > 0:
             if state.peak_price is None or price > state.peak_price:
@@ -881,6 +1064,7 @@ class RiskEngine:
                 rule.take_profit_offset,
                 trailing.price_distance,
                 percent_candidate,
+                dynamic_take_offset,
             )
             logger.debug(
                 "Trailing threshold resolved | rule=%s symbol=%s side=long price=%s loss_threshold=%s profit_threshold=%s percent_candidate=%s",
@@ -922,6 +1106,37 @@ class RiskEngine:
                 if take_profit is None or candidate_take_profit > take_profit + tolerance:
                     take_profit = candidate_take_profit
                 state.trailing_take_profit_price = take_profit
+
+            if (
+                dynamic_reduce_offset is not None
+                and not state.forced_reduction_triggered
+            ):
+                reduction_price = self._apply_directional_offset(
+                    context.avg_cost,
+                    dynamic_reduce_offset,
+                    quantity,
+                )
+                if reduction_price is not None and price > reduction_price + tolerance:
+                    target_position = quantity * FORCED_REDUCTION_TARGET_RATIO
+                    metrics = {
+                        **base_metrics,
+                        "forced_reduction_threshold": reduction_price,
+                        "trailing_loss_threshold": loss_threshold,
+                        "trailing_profit_threshold": profit_threshold,
+                    }
+                    event = self._build_reduce_event(
+                        rule,
+                        context,
+                        now,
+                        message=(
+                            f"Price {price:.2f} reached dynamic forced reduction level {reduction_price:.2f}"
+                        ),
+                        reduce_to=target_position,
+                        extra_metrics=metrics,
+                    )
+                    if event is not None:
+                        events.append(event)
+                        state.forced_reduction_triggered = True
 
             stop_price = state.trailing_stop_price
             last_update_price = state.trailing_stop_last_update_price
@@ -968,6 +1183,9 @@ class RiskEngine:
                     "trailing_loss_threshold": loss_threshold,
                     "trailing_profit_threshold": profit_threshold,
                 }
+                for key, value in base_metrics.items():
+                    if value is not None:
+                        metrics[key] = value
                 event = self._build_close_event(
                     rule,
                     context,
@@ -999,6 +1217,7 @@ class RiskEngine:
                 rule.take_profit_offset,
                 trailing.price_distance,
                 percent_candidate,
+                dynamic_take_offset,
             )
             logger.debug(
                 "Trailing threshold resolved | rule=%s symbol=%s side=short price=%s loss_threshold=%s profit_threshold=%s percent_candidate=%s",
@@ -1040,6 +1259,37 @@ class RiskEngine:
                 if take_profit is None or candidate_take_profit < take_profit - tolerance:
                     take_profit = candidate_take_profit
                 state.trailing_take_profit_price = take_profit
+
+            if (
+                dynamic_reduce_offset is not None
+                and not state.forced_reduction_triggered
+            ):
+                reduction_price = self._apply_directional_offset(
+                    context.avg_cost,
+                    dynamic_reduce_offset,
+                    quantity,
+                )
+                if reduction_price is not None and price < reduction_price - tolerance:
+                    target_position = quantity * FORCED_REDUCTION_TARGET_RATIO
+                    metrics = {
+                        **base_metrics,
+                        "forced_reduction_threshold": reduction_price,
+                        "trailing_loss_threshold": loss_threshold,
+                        "trailing_profit_threshold": profit_threshold,
+                    }
+                    event = self._build_reduce_event(
+                        rule,
+                        context,
+                        now,
+                        message=(
+                            f"Price {price:.2f} reached dynamic forced reduction level {reduction_price:.2f}"
+                        ),
+                        reduce_to=target_position,
+                        extra_metrics=metrics,
+                    )
+                    if event is not None:
+                        events.append(event)
+                        state.forced_reduction_triggered = True
 
             stop_price = state.trailing_stop_price
             last_update_price = state.trailing_stop_last_update_price
@@ -1086,6 +1336,9 @@ class RiskEngine:
                     "trailing_loss_threshold": loss_threshold,
                     "trailing_profit_threshold": profit_threshold,
                 }
+                for key, value in base_metrics.items():
+                    if value is not None:
+                        metrics[key] = value
                 event = self._build_close_event(
                     rule,
                     context,
@@ -1321,6 +1574,45 @@ class RiskEngine:
         )
         return candidate
 
+    def _clamp_session_progress(self, progress: float | int | None) -> float | None:
+        value = self._coerce_float(progress)
+        if value is None:
+            return None
+        return min(max(value, 0.0), 1.0)
+
+    def _resolve_session_factor(
+        self, rule: RiskRule, context: PositionRiskContext
+    ) -> float:
+        decay = self._coerce_positive(rule.session_decay)
+        if decay is None:
+            return 1.0
+        progress = self._clamp_session_progress(context.session_progress)
+        if progress is None:
+            return 1.0
+        scaled = 1.0 - min(decay * progress, 1.0)
+        if scaled <= 0:
+            return 0.0
+        return scaled
+
+    def _resolve_dynamic_profit_offsets(
+        self, rule: RiskRule, context: PositionRiskContext
+    ) -> tuple[float | None, float | None]:
+        atr_ratio = self._coerce_positive(rule.atr_day_percentage)
+        daily_atr = self._coerce_positive(context.daily_atr)
+        if atr_ratio is None or daily_atr is None:
+            return (None, None)
+        base_offset = daily_atr * atr_ratio
+        if base_offset <= 0:
+            return (None, None)
+        factor = self._resolve_session_factor(rule, context)
+        dynamic_take = base_offset * factor
+        if dynamic_take <= 0:
+            return (None, None)
+        dynamic_reduce = dynamic_take * FORCED_REDUCTION_TARGET_RATIO
+        if dynamic_reduce <= 0:
+            dynamic_reduce = None
+        return (dynamic_take, dynamic_reduce)
+
     @staticmethod
     def _project_position(context: OrderEvaluationContext) -> float:
         if context.side is OrderSide.BUY:
@@ -1344,6 +1636,7 @@ class RiskEngine:
         *,
         message: str,
         reduce_to: float,
+        extra_metrics: Mapping[str, float | int | str | None] | None = None,
     ) -> RiskEvent | None:
         epsilon = self._position_epsilon
         quantity = context.quantity
@@ -1367,6 +1660,11 @@ class RiskEngine:
             "target_position": desired,
             "excess": excess,
         }
+        if extra_metrics:
+            for key, value in extra_metrics.items():
+                if value is None:
+                    continue
+                metrics[key] = value
         return RiskEvent(
             rule_id=rule.id,
             symbol=context.symbol,

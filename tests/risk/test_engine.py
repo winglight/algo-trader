@@ -853,6 +853,108 @@ def test_absolute_take_profit_triggers_warning_for_shorts() -> None:
     assert "take-profit price" in event.message
 
 
+def test_dynamic_take_profit_tightens_with_session_progress() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        id="dynamic-progress",
+        symbol="ES",
+        take_profit_offset=8.0,
+        atr_day_percentage=1.0,
+        session_decay=0.5,
+    )
+    engine.upsert_rule(rule)
+
+    early = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=102.0,
+        daily_atr=4.0,
+        session_progress=0.0,
+    )
+    assert engine.evaluate_position(early) == ()
+
+    late = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=102.0,
+        daily_atr=4.0,
+        session_progress=1.0,
+    )
+    events = engine.evaluate_position(late)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics is not None
+    assert event.metrics.get("take_profit_threshold") == pytest.approx(102.0)
+    assert event.metrics.get("dynamic_take_profit_offset") == pytest.approx(2.0)
+
+
+def test_dynamic_take_profit_tightens_with_lower_atr() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        id="dynamic-atr",
+        symbol="ES",
+        take_profit_offset=8.0,
+        atr_day_percentage=1.0,
+    )
+    engine.upsert_rule(rule)
+
+    high_vol = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=102.0,
+        daily_atr=6.0,
+        session_progress=0.0,
+    )
+    assert engine.evaluate_position(high_vol) == ()
+
+    low_vol = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=102.0,
+        daily_atr=2.0,
+        session_progress=0.0,
+    )
+    events = engine.evaluate_position(low_vol)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics is not None
+    assert event.metrics.get("dynamic_take_profit_offset") == pytest.approx(2.0)
+
+
+def test_dynamic_forced_reduction_triggers_before_take_profit() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        id="dynamic-reduce",
+        symbol="ES",
+        take_profit_offset=8.0,
+        atr_day_percentage=1.0,
+        session_decay=0.5,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=2.0,
+        avg_cost=100.0,
+        market_price=101.1,
+        daily_atr=4.0,
+        session_progress=1.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.REDUCE_POSITION
+    assert "forced reduction" in event.message.lower()
+    assert event.metrics is not None
+    assert event.metrics.get("forced_reduction_threshold") == pytest.approx(101.0)
+
+
 def test_time_span_limit_triggers_close_for_longs() -> None:
     engine = RiskEngine()
     rule = RiskRule(

@@ -181,6 +181,8 @@ class RiskRuleRepository(BaseRepository):
             "trailing_stop = ?, "
             "auto_trailing = ?, "
             "atr_params = ?, "
+            "atr_day_percentage = ?, "
+            "session_decay = ?, "
             "rule_type = ?, "
             "min_adx = ?, "
             "max_adx = ?, "
@@ -206,6 +208,8 @@ class RiskRuleRepository(BaseRepository):
             payload["trailing_stop"],
             payload["auto_trailing"],
             payload["atr_params"],
+            payload["atr_day_percentage"],
+            payload["session_decay"],
             payload["rule_type"],
             payload["min_adx"],
             payload["max_adx"],
@@ -242,9 +246,10 @@ class RiskRuleRepository(BaseRepository):
             "symbol, enabled, position_limit, loss_limit, "
             "stop_loss_offset, take_profit_offset, stop_loss_price, take_profit_price, "
             "max_loss_percent, max_time_span, trailing_stop, auto_trailing, atr_params, "
+            "atr_day_percentage, session_decay, "
             "rule_type, min_adx, max_adx, min_atr_ratio, max_atr_ratio, max_bullish_fractals, "
             "max_bearish_fractals, notes"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         insert_params = [
             payload["symbol"],
@@ -260,6 +265,8 @@ class RiskRuleRepository(BaseRepository):
             payload["trailing_stop"],
             payload["auto_trailing"],
             payload["atr_params"],
+            payload["atr_day_percentage"],
+            payload["session_decay"],
             payload["rule_type"],
             payload["min_adx"],
             payload["max_adx"],
@@ -305,6 +312,8 @@ class RiskRuleRepository(BaseRepository):
             "trailing_stop": _serialize_dataclass(rule.trailing_stop),
             "auto_trailing": 1 if rule.auto_trailing else 0,
             "atr_params": _serialize_atr_params(rule.atr_params),
+            "atr_day_percentage": rule.atr_day_percentage,
+            "session_decay": rule.session_decay,
             "rule_type": (rule.rule_type or "fixed").lower(),
             "min_adx": rule.min_adx,
             "max_adx": rule.max_adx,
@@ -344,6 +353,8 @@ class RiskRuleRepository(BaseRepository):
             trailing_stop=_deserialize_trailing_stop(data.get("trailing_stop")),
             auto_trailing=auto_trailing,
             atr_params=_deserialize_atr_params(data.get("atr_params")),
+            atr_day_percentage=_coerce_float(data.get("atr_day_percentage")),
+            session_decay=_coerce_float(data.get("session_decay")),
             rule_type=(data.get("rule_type") or "fixed").lower(),
             min_adx=_coerce_float(data.get("min_adx")),
             max_adx=_coerce_float(data.get("max_adx")),
