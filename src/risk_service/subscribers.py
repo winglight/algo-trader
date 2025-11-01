@@ -168,6 +168,10 @@ class RiskDataMonitor:
             avg_cost=position.avg_cost,
             market_price=market_price,
             unrealized_pnl=unrealized,
+            adx=position.adx,
+            atr_ratio=position.atr_ratio,
+            bullish_fractal_count=position.bullish_fractal_count,
+            bearish_fractal_count=position.bearish_fractal_count,
         )
         if market_price is not None:
             LOGGER.debug(

@@ -81,6 +81,12 @@ class RiskRule:
     atr_params: Mapping[str, Any] | AtrTrailingConfig | None = None
     rule_type: str = "fixed"
     notes: str | None = None
+    min_adx: float | None = None
+    max_adx: float | None = None
+    min_atr_ratio: float | None = None
+    max_atr_ratio: float | None = None
+    max_bullish_fractals: int | None = None
+    max_bearish_fractals: int | None = None
     db_id: int | None = None
 
     def matches(self, symbol: str) -> bool:

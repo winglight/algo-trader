@@ -44,6 +44,51 @@ def test_order_blocked_by_position_limit() -> None:
     assert "exceeds" in event.message
 
 
+def test_order_blocked_by_adx_threshold() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(id="adx-guard", symbol="NQ", min_adx=25.0)
+    engine.upsert_rule(rule)
+
+    context = OrderEvaluationContext(
+        symbol="NQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        current_position=0.0,
+        adx=18.5,
+    )
+
+    decision = engine.evaluate_order(context)
+    assert not decision.permitted
+    assert decision.events
+    event = decision.events[0]
+    assert event.actions[0].action is RiskActionType.BLOCK_ORDER
+    assert "ADX" in event.message
+    assert event.metrics["min_adx"] == pytest.approx(25.0)
+    assert event.metrics["adx"] == pytest.approx(18.5)
+
+
+def test_order_blocked_by_atr_ratio_ceiling() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(id="atr-guard", symbol="ES", max_atr_ratio=2.0)
+    engine.upsert_rule(rule)
+
+    context = OrderEvaluationContext(
+        symbol="ES",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        current_position=0.0,
+        atr_ratio=2.75,
+    )
+
+    decision = engine.evaluate_order(context)
+    assert not decision.permitted
+    assert decision.events
+    event = decision.events[0]
+    assert event.actions[0].action is RiskActionType.BLOCK_ORDER
+    assert event.metrics["max_atr_ratio"] == pytest.approx(2.0)
+    assert event.metrics["atr_ratio"] == pytest.approx(2.75)
+
+
 def test_position_loss_limit_triggers_close() -> None:
     engine = RiskEngine()
     rule = RiskRule(
@@ -66,6 +111,30 @@ def test_position_loss_limit_triggers_close() -> None:
     assert event.level is RiskEventLevel.CRITICAL
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert event.metrics["unrealized_pnl"] == pytest.approx(-250.0)
+
+
+def test_position_blocks_on_fractal_threshold() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        id="fractals",
+        symbol="CL",
+        max_bearish_fractals=3,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="CL",
+        quantity=2.0,
+        avg_cost=75.0,
+        bearish_fractal_count=5,
+    )
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.BLOCK_ORDER
+    assert event.metrics["bearish_fractal_count"] == 5
+    assert event.metrics["max_bearish_fractals"] == 3
 
 
 def test_stop_loss_prefers_live_bid_over_stale_close() -> None:
