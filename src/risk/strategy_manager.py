@@ -22,6 +22,7 @@ __all__ = [
     "ACCOUNT_POSITION_UNAVAILABLE_CODE",
     "ACCOUNT_POSITION_UNAVAILABLE_MESSAGE",
     "StrategyRiskConfig",
+    "StrategyRiskTierConfig",
     "StrategyOrderRequest",
     "StrategyRiskEvaluationResult",
     "StrategyRiskDecision",
@@ -39,6 +40,48 @@ class StopHandler(Protocol):  # pragma: no cover - typing helper
 
 
 @dataclass(slots=True)
+class StrategyRiskTierConfig:
+    """Tiered scaling definition for a strategy."""
+
+    name: str | None
+    position_cap: float
+    lot_size: float | None = None
+    atr_target: float | None = None
+
+    def __post_init__(self) -> None:
+        name = self.name
+        if name is not None:
+            name = str(name).strip() or None
+        self.name = name
+
+        self.position_cap = float(self.position_cap)
+        if self.position_cap <= 0.0:
+            raise ValueError("tier position cap must be positive")
+
+        lot_size = self.lot_size
+        if lot_size is not None:
+            lot_size = abs(float(lot_size))
+            if lot_size <= 0.0:
+                raise ValueError("tier lot size must be positive when provided")
+        self.lot_size = lot_size
+
+        atr_target = self.atr_target
+        if atr_target is not None:
+            atr_target = abs(float(atr_target))
+            if atr_target <= 0.0:
+                raise ValueError("tier ATR target must be positive when provided")
+        self.atr_target = atr_target
+
+    def snapshot(self) -> Mapping[str, float | str | None]:
+        return {
+            "name": self.name,
+            "position_cap": self.position_cap,
+            "lot_size": self.lot_size,
+            "atr_target": self.atr_target,
+        }
+
+
+@dataclass(slots=True)
 class StrategyRiskConfig:
     """Configuration applied to a single strategy instance."""
 
@@ -49,6 +92,78 @@ class StrategyRiskConfig:
     allow_add_ons: bool = True
     stop_timeout: float | None = None  # maximum loss duration in seconds before forcing a stop
     stop_reason: str = "scheduled_stop_timeout"
+    tiers: tuple[StrategyRiskTierConfig, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        tiers: list[StrategyRiskTierConfig] = list(self.tiers)
+        tiers.sort(key=lambda tier: tier.position_cap)
+        self.tiers = tuple(tiers)
+
+        if self.tiers:
+            if self.max_position is None:
+                self.max_position = self.tiers[-1].position_cap
+            if self.max_trade_quantity is None:
+                for tier in self.tiers:
+                    if tier.lot_size is not None:
+                        self.max_trade_quantity = tier.lot_size
+                        break
+
+    @property
+    def initial_tier_index(self) -> int | None:
+        if not self.tiers:
+            return None
+        return 0
+
+    @property
+    def max_tier_index(self) -> int | None:
+        if not self.tiers:
+            return None
+        return len(self.tiers) - 1
+
+    def tier_index_for_exposure(self, exposure: float) -> int | None:
+        if not self.tiers:
+            return None
+        try:
+            value = abs(float(exposure))
+        except (TypeError, ValueError):
+            return None
+        tolerance = 1e-9
+        for index, tier in enumerate(self.tiers):
+            if value <= tier.position_cap + tolerance:
+                return index
+        return None
+
+    def resolve_tier_index(
+        self, tier: int | str | StrategyRiskTierConfig | None
+    ) -> int | None:
+        if not self.tiers:
+            return None
+        if tier is None:
+            return None
+        if isinstance(tier, int):
+            max_index = len(self.tiers) - 1
+            if tier < 0:
+                tier = max_index + 1 + tier
+            if 0 <= tier <= max_index:
+                return tier
+            raise ValueError("tier index out of range")
+        if isinstance(tier, StrategyRiskTierConfig):
+            for index, candidate in enumerate(self.tiers):
+                if candidate is tier:
+                    return index
+                if candidate.name and tier.name and candidate.name == tier.name:
+                    return index
+            raise ValueError("tier not present in configuration")
+        name = str(tier).strip().lower()
+        if not name:
+            raise ValueError("tier name cannot be empty")
+        for index, candidate in enumerate(self.tiers):
+            if candidate.name and candidate.name.lower() == name:
+                return index
+        raise ValueError(f"unknown tier name '{tier}'")
+
+    def tiers_snapshot(self) -> Sequence[Mapping[str, float | str | None]]:
+        return [tier.snapshot() for tier in self.tiers]
 
 
 @dataclass(slots=True)
@@ -119,6 +234,10 @@ class _StrategyState:
     loss_breach_started_at: datetime | None = None
     last_unrealized_pnl: float = 0.0
     suspended: bool = False
+    max_unlocked_tier_index: int | None = None
+    active_tier_index: int | None = None
+    tier_exit_targets: dict[int, float] = field(default_factory=dict)
+    tier_exit_scheduled: set[int] = field(default_factory=set)
 
     def cancel_stop(self) -> None:
         task = self.stop_task
@@ -145,8 +264,8 @@ class StrategyRiskManager:
         key = self._normalise_id(config.strategy_id)
         config.strategy_id = key
         self._configs[key] = config
-        if key not in self._state:
-            self._state[key] = _StrategyState()
+        state = self._state.setdefault(key, _StrategyState())
+        self._apply_tier_defaults(state, config)
 
     def unregister_strategy(self, strategy_id: StrategyIdentifier) -> None:
         """Remove the configuration for ``strategy_id`` if it exists."""
@@ -171,6 +290,9 @@ class StrategyRiskManager:
             self._state.pop(strategy_id, None)
         for strategy_id in self._configs.keys() - self._state.keys():
             self._state[strategy_id] = _StrategyState()
+        for strategy_id, config in self._configs.items():
+            state = self._state.setdefault(strategy_id, _StrategyState())
+            self._apply_tier_defaults(state, config)
 
     def set_stop_handler(self, handler: StopHandler | None) -> None:
         """Inject the async handler used for scheduled protective stops."""
@@ -202,6 +324,7 @@ class StrategyRiskManager:
             if not state.suspended:
                 state.suspended = True
                 self._reset_loss_state(state)
+                self._reset_tier_state(state)
 
     async def resume_strategy(self, strategy_id: StrategyIdentifier) -> None:
         """Re-enable automated stop handling for ``strategy_id``."""
@@ -210,6 +333,52 @@ class StrategyRiskManager:
         async with self._lock:
             state = self._state.setdefault(key, _StrategyState())
             state.suspended = False
+
+    def declare_tier_progression(
+        self,
+        strategy_id: StrategyIdentifier,
+        tier: int | str | StrategyRiskTierConfig | None = None,
+    ) -> StrategyRiskTierConfig | None:
+        """Unlock the next tier (or a specific tier) for ``strategy_id``."""
+
+        key = self._normalise_id(strategy_id)
+        config = self._configs.get(key)
+        if config is None or not config.tiers:
+            return None
+
+        state = self._state.setdefault(key, _StrategyState())
+        self._apply_tier_defaults(state, config)
+
+        current = state.max_unlocked_tier_index
+        if current is None:
+            current = config.initial_tier_index or 0
+        target = current
+        max_index = len(config.tiers) - 1
+
+        if tier is None:
+            target = min(current + 1, max_index)
+        else:
+            resolved = config.resolve_tier_index(tier)
+            if resolved is not None:
+                target = min(max(resolved, current), max_index)
+
+        state.max_unlocked_tier_index = target
+        return config.tiers[target]
+
+    def reset_tier_progression(self, strategy_id: StrategyIdentifier) -> None:
+        """Reset tier progression to the initial tier for ``strategy_id``."""
+
+        key = self._normalise_id(strategy_id)
+        config = self._configs.get(key)
+        if config is None:
+            return
+
+        state = self._state.setdefault(key, _StrategyState())
+        if config.tiers:
+            state.max_unlocked_tier_index = config.initial_tier_index
+        else:
+            state.max_unlocked_tier_index = None
+        self._reset_tier_state(state)
 
     def assess_order(
         self, strategy_id: StrategyIdentifier, request: StrategyOrderRequest
@@ -229,11 +398,14 @@ class StrategyRiskManager:
                 "allow_add_ons": config.allow_add_ons,
                 "stop_timeout": config.stop_timeout,
                 "stop_reason": config.stop_reason,
+                "tiers": tuple(config.tiers_snapshot()),
             }
 
         violations: list[StrategyViolation] = []
         evaluations: list[StrategyRiskEvaluationResult] = []
         state = self._state.setdefault(key, _StrategyState())
+        if config is not None:
+            self._apply_tier_defaults(state, config)
         state.symbol = request.symbol
         try:
             state.net_position = float(request.current_position)
@@ -285,8 +457,74 @@ class StrategyRiskManager:
                 config_snapshot=config_snapshot,
             )
 
-        if config.max_trade_quantity is not None:
-            limit = float(config.max_trade_quantity)
+        projected = request.current_position
+        if request.side is OrderSide.BUY:
+            projected += quantity
+        else:
+            projected -= quantity
+        projected_abs = abs(projected)
+
+        active_tier: StrategyRiskTierConfig | None = None
+        active_tier_index: int | None = None
+        tier_position_limit: float | None = None
+
+        if config.tiers:
+            highest_cap = config.tiers[-1].position_cap
+            tier_index = config.tier_index_for_exposure(projected_abs)
+            unlocked_index = state.max_unlocked_tier_index
+            tier_details: dict[str, Any] = {
+                "projected_position": projected,
+                "current_position": request.current_position,
+                "max_tier_index": len(config.tiers) - 1,
+                "unlocked_tier_index": unlocked_index,
+            }
+
+            if tier_index is None:
+                tier_position_limit = highest_cap
+                tier_message = (
+                    f"Projected position {projected_abs:.4f} exceeds highest tier limit {highest_cap:.4f}"
+                )
+                tier_passed = False
+                tier_code = "tier_limit"
+            else:
+                active_tier_index = tier_index
+                active_tier = config.tiers[tier_index]
+                tier_position_limit = active_tier.position_cap
+                tier_details["tier_index"] = tier_index
+                tier_details["tier_name"] = active_tier.name
+                if unlocked_index is not None and tier_index > unlocked_index:
+                    tier_passed = False
+                    tier_code = "tier_locked"
+                    tier_message = (
+                        f"Projected position {projected_abs:.4f} requires tier {tier_index} but only tiers up to {unlocked_index} are unlocked"
+                    )
+                else:
+                    tier_passed = True
+                    tier_code = "tier_selection"
+                    tier_message = (
+                        f"Projected position {projected_abs:.4f} uses tier {tier_index} with limit {tier_position_limit:.4f}"
+                    )
+
+            evaluations.append(
+                StrategyRiskEvaluationResult(
+                    code="tier_selection",
+                    passed=tier_passed,
+                    message=tier_message,
+                    current_value=projected_abs,
+                    threshold=tier_position_limit,
+                    details=tier_details,
+                )
+            )
+
+            if not tier_passed:
+                violations.append(StrategyViolation(code=tier_code, message=tier_message))
+
+        limit_value = config.max_trade_quantity
+        if active_tier is not None and active_tier.lot_size is not None:
+            limit_value = active_tier.lot_size
+
+        if limit_value is not None:
+            limit = float(limit_value)
             passed = quantity <= limit + tolerance
             message = (
                 f"Order quantity {quantity:.4f} within max trade quantity {limit:.4f}"
@@ -306,14 +544,10 @@ class StrategyRiskManager:
             if not passed:
                 violations.append(StrategyViolation(code="max_trade_quantity", message=message))
 
-        projected = request.current_position
-        if request.side is OrderSide.BUY:
-            projected += quantity
-        else:
-            projected -= quantity
-
         if config.max_position is not None:
             limit = float(config.max_position)
+            if tier_position_limit is not None:
+                limit = float(tier_position_limit)
             projected_abs = abs(projected)
             passed = projected_abs <= limit + tolerance
             message = (
@@ -580,7 +814,7 @@ class StrategyRiskManager:
         if config is None:
             return None
 
-        trigger: tuple[StopHandler, StrategyIdentifier, str, str] | None = None
+        triggers: list[tuple[StopHandler, StrategyIdentifier, str, str]] = []
 
         async with self._lock:
             state = self._state.setdefault(key, _StrategyState())
@@ -598,6 +832,7 @@ class StrategyRiskManager:
 
             if state.suspended:
                 self._reset_loss_state(state)
+                self._reset_tier_state(state)
                 return None
 
             # Temporarily disable auto close requests when the max position limit is breached.
@@ -608,10 +843,16 @@ class StrategyRiskManager:
                 # place so we can re-enable the behaviour without rediscovering the touchpoint.
                 pass
 
+            tier_triggers = self._update_tier_state_locked(
+                key, config, state, symbol=symbol
+            )
+            triggers.extend(tier_triggers)
+
             if abs(state.net_position) < 1e-9:
                 state.position_stop_requested = False
                 state.loss_duration = 0.0
                 self._reset_loss_state(state)
+                self._reset_tier_state(state)
                 return None
 
             max_loss = config.max_unrealized_loss
@@ -627,7 +868,7 @@ class StrategyRiskManager:
                         loss_duration_hint=loss_duration,
                     )
                     if loss_trigger is not None:
-                        trigger = trigger or loss_trigger
+                        triggers.append(loss_trigger)
                 else:
                     self._reset_loss_state(state)
             else:
@@ -647,14 +888,13 @@ class StrategyRiskManager:
                         and not state.duration_stop_requested
                     ):
                         state.duration_stop_requested = True
-                        trigger = trigger or (handler, key, symbol, "loss_duration_breach")
+                        triggers.append((handler, key, symbol, "loss_duration_breach"))
                 else:
                     state.duration_stop_requested = False
             else:
                 state.duration_stop_requested = False
 
-        if trigger is not None:
-            handler, strategy_key, stop_symbol, reason = trigger
+        for handler, strategy_key, stop_symbol, reason in triggers:
             await self._trigger_stop_safely(handler, strategy_key, stop_symbol, reason)
 
     def _request_loss_stop_from_assessment(
@@ -869,6 +1109,77 @@ class StrategyRiskManager:
         state.duration_stop_requested = False
         state.loss_breach_started_at = None
 
+    @staticmethod
+    def _reset_tier_state(state: _StrategyState) -> None:
+        state.active_tier_index = None
+        state.tier_exit_targets.clear()
+        state.tier_exit_scheduled.clear()
+
+    @staticmethod
+    def _apply_tier_defaults(state: _StrategyState, config: StrategyRiskConfig) -> None:
+        if not config.tiers:
+            state.max_unlocked_tier_index = None
+            StrategyRiskManager._reset_tier_state(state)
+            return
+
+        if state.max_unlocked_tier_index is None:
+            state.max_unlocked_tier_index = config.initial_tier_index or 0
+        elif state.max_unlocked_tier_index >= len(config.tiers):
+            state.max_unlocked_tier_index = len(config.tiers) - 1
+
+    def _update_tier_state_locked(
+        self,
+        strategy_id: StrategyIdentifier,
+        config: StrategyRiskConfig,
+        state: _StrategyState,
+        *,
+        symbol: str | None,
+    ) -> list[tuple[StopHandler, StrategyIdentifier, str, str]]:
+        triggers: list[tuple[StopHandler, StrategyIdentifier, str, str]] = []
+
+        if not config.tiers:
+            self._reset_tier_state(state)
+            return triggers
+
+        exposure = abs(state.net_position)
+        tolerance = 1e-9
+        if exposure < tolerance:
+            self._reset_tier_state(state)
+            return triggers
+
+        tier_index = config.tier_index_for_exposure(exposure)
+        state.active_tier_index = tier_index
+        state.tier_exit_targets.clear()
+
+        if tier_index is None:
+            state.tier_exit_scheduled.clear()
+            return triggers
+
+        max_index = len(config.tiers) - 1
+        tier_index = min(tier_index, max_index)
+        unlocked = state.max_unlocked_tier_index
+        if unlocked is not None:
+            tier_index = min(tier_index, unlocked)
+
+        if state.tier_exit_scheduled:
+            state.tier_exit_scheduled = {
+                idx for idx in state.tier_exit_scheduled if idx <= tier_index
+            }
+
+        handler = self._stop_handler
+        for idx in range(tier_index + 1):
+            tier = config.tiers[idx]
+            if tier.atr_target is None:
+                continue
+            state.tier_exit_targets[idx] = float(tier.atr_target)
+            if idx not in state.tier_exit_scheduled and handler is not None and symbol:
+                state.tier_exit_scheduled.add(idx)
+                reason_suffix = tier.name or str(idx)
+                reason = f"tier_exit_target_{reason_suffix}"
+                triggers.append((handler, strategy_id, symbol, reason))
+
+        return triggers
+
     def current_state(
         self, strategy_id: StrategyIdentifier
     ) -> Mapping[str, object] | None:
@@ -894,6 +1205,9 @@ class StrategyRiskManager:
             else None,
             "last_unrealized_pnl": state.last_unrealized_pnl,
             "suspended": state.suspended,
+            "active_tier_index": state.active_tier_index,
+            "unlocked_tier_index": state.max_unlocked_tier_index,
+            "tier_exit_targets": dict(state.tier_exit_targets),
         }
 
     @staticmethod
