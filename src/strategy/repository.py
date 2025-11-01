@@ -26,6 +26,8 @@ __all__ = [
 ]
 LOGGER = logging.getLogger(__name__)
 
+_MISSING_TIMEZONE_WARNING_EMITTED = False
+
 STRATEGIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -363,13 +365,16 @@ def _deserialize_schedule(raw: Any) -> StrategyScheduleModel | None:
         timezone_value: str | None = timezone_raw.strip()
         timezone_notice: str | None = None
     else:
-        timezone_value = None
+        timezone_value = DEFAULT_TIMEZONE
         timezone_notice = (
             "Schedule timezone defaulted to %s; please verify configured windows." % DEFAULT_TIMEZONE
         )
-        LOGGER.warning(
-            "Persisted strategy schedule missing timezone; defaulting to %s", DEFAULT_TIMEZONE
-        )
+        global _MISSING_TIMEZONE_WARNING_EMITTED
+        if not _MISSING_TIMEZONE_WARNING_EMITTED:
+            LOGGER.warning(
+                "Persisted strategy schedule missing timezone; defaulting to %s", DEFAULT_TIMEZONE
+            )
+            _MISSING_TIMEZONE_WARNING_EMITTED = True
     return StrategyScheduleModel(
         skip_weekends=skip_weekends,
         windows=windows,
