@@ -173,6 +173,12 @@
   justify-content: flex-end;
 }
 
+.actionsSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
 .actionButton {
   flex: 1 1 0;
   padding: 8px 12px;
@@ -214,4 +220,27 @@
 .secondaryButton:hover:not(:disabled) {
   background: rgba(148, 163, 184, 0.24);
   border-color: rgba(148, 163, 184, 0.5);
+}
+
+.operationError {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.32);
+}
+
+.operationErrorLabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fca5a5;
+  letter-spacing: 0.02em;
+}
+
+.operationErrorMessage {
+  font-size: 0.75rem;
+  color: rgba(248, 250, 252, 0.85);
+  line-height: 1.4;
 }

@@ -61,7 +61,8 @@ import {
   type ScannerProfileUpdateParams,
   type ScannerChildConfigUpdateParams,
   fetchScannerMetadata,
-  type ScannerMetadataPayload
+  type ScannerMetadataPayload,
+  StrategyApiError
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -523,8 +524,25 @@ export const startStrategy = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法启动策略');
   }
-  const record = await startStrategyRequest(token, params);
-  return mapRecordToItem(record);
+  try {
+    const record = await startStrategyRequest(token, params);
+    return mapRecordToItem(record);
+  } catch (error) {
+    let message = '启动策略失败';
+    if (error instanceof StrategyApiError && error.message) {
+      message = error.message;
+    } else if (error instanceof Error && error.message) {
+      message = error.message;
+    }
+    thunkAPI.dispatch(
+      addToast({
+        message: `启动策略失败：${message}`,
+        variant: 'error',
+        preventDuplicates: true
+      })
+    );
+    throw error;
+  }
 });
 
 export const stopStrategy = createAsyncThunk<
