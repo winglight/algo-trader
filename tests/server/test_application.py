@@ -166,8 +166,10 @@ def test_create_app_initializes_resources() -> None:
 
     with TestClient(app) as client:
         health_response = client.get("/healthz")
+        metrics_response = client.get("/metrics")
 
     assert health_response.status_code == 200
+    assert metrics_response.status_code == 200
     assert redis_manager.initialized is True
     assert redis_manager.closed is True
     assert engine.disposed is True
@@ -180,6 +182,9 @@ def test_create_app_initializes_resources() -> None:
     assert dependencies["database"] is True
     assert dependencies["queues"] is True
     assert isinstance(payload["timestamp"], str)
+    assert isinstance(payload["metrics"], dict)
+
+    assert "# HELP backtest_run_latency_seconds" in metrics_response.text
 
 
 @pytest.mark.asyncio

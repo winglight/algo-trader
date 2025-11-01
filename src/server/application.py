@@ -41,6 +41,13 @@ else:  # pragma: no cover - fallback when executed as part of the src package
     from src.queue_manager.queue import TaskQueue
     from src.queue_manager.settings import QueueSettings, RetryPolicy
 
+if find_spec("src.shared.metrics") is not None:
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
+elif find_spec("shared.metrics") is not None:  # pragma: no cover - installed package path
+    from shared.metrics import ObservabilityMetrics, get_metrics
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
+
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
 from .orders_stream import OrdersSnapshotBroadcaster
@@ -482,6 +489,8 @@ def create_app(
     if resources.ai_model_ops_event_store is None:
         resources.ai_model_ops_event_store = JobEventStore()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
+    metrics: ObservabilityMetrics = resources.metrics or get_metrics()
+    resources.metrics = metrics
     _auto_configure_redis_manager(resources, os.environ)
 
     base_settings = settings if settings is not None else load_app_settings()
@@ -629,6 +638,8 @@ def create_app(
         nonlocal settings, discovered_services, pending_discovery_task, deferred_managed_refresh
         register_asyncio_loop(asyncio.get_running_loop())
         logger = None
+        queue_metrics_task: asyncio.Task | None = None
+        queue_metrics_stop = asyncio.Event()
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
             app.state.logger = logger
@@ -640,6 +651,30 @@ def create_app(
                 raise RuntimeError("Redis support is required but not installed") from exc
 
         app.state.queues = dict(queue_map)
+
+        async def _collect_queue_metrics() -> None:
+            interval = max(float(getattr(settings, "metrics_queue_poll_interval", 5.0)), 0.5)
+            try:
+                while True:
+                    for name, queue in app.state.queues.items():
+                        try:
+                            metrics.update_queue_depth(
+                                name,
+                                depth=queue.size(),
+                                inflight=queue.inflight(),
+                            )
+                        except Exception:  # pragma: no cover - defensive metrics collection
+                            continue
+                    try:
+                        await asyncio.wait_for(queue_metrics_stop.wait(), timeout=interval)
+                    except asyncio.TimeoutError:
+                        continue
+                    break
+            except asyncio.CancelledError:  # pragma: no cover - cleanup path
+                raise
+
+        if app.state.queues:
+            queue_metrics_task = asyncio.create_task(_collect_queue_metrics())
 
         database_engine = None
         session_factory = None
@@ -793,6 +828,11 @@ def create_app(
         try:
             yield
         finally:
+            if queue_metrics_task is not None:
+                queue_metrics_stop.set()
+                queue_metrics_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await queue_metrics_task
             if database_engine is not None:
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
@@ -860,6 +900,7 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.service_discovery_snapshot = discovery_snapshot
+    app.state.metrics = metrics
 
     hub = resources.websocket_hub or WebSocketHub()
 

@@ -4,11 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from importlib.util import find_spec
+from time import perf_counter
 from typing import Callable, Mapping, Protocol
 
 from src.database.repository import BaseRepository
 
 from ..exceptions import BacktestError
+
+if find_spec("src.shared.metrics") is not None:
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
+elif find_spec("shared.metrics") is not None:  # pragma: no cover
+    from shared.metrics import ObservabilityMetrics, get_metrics
+else:  # pragma: no cover - fallback when executed within the src package
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
 
 __all__ = [
     "BacktestOrder",
@@ -141,12 +150,14 @@ class OrderMatcher:
         slippage_bps: float = 0.0,
         fee_rate: float = 0.0,
         clock: Callable[[], datetime] | None = None,
+        observability: ObservabilityMetrics | None = None,
     ) -> None:
         self._repository = FillRepository(session_factory)
         self._publisher = publisher
         self._slippage_bps = slippage_bps
         self._fee_rate = fee_rate
         self._clock = clock or _default_clock
+        self._observability = observability or get_metrics()
 
     async def match_order(
         self,
@@ -166,6 +177,7 @@ class OrderMatcher:
         if quantity <= 0:
             return []
 
+        started_at = perf_counter()
         base_price = self._resolve_base_price(order, price)
         execution_price = self._apply_slippage(order.side, base_price)
         if order.order_type.upper() == "LIMIT" and order.limit_price is not None:
@@ -199,6 +211,11 @@ class OrderMatcher:
             order.status = "PARTIALLY_FILLED"
 
         await self._publish_fill(order, fill)
+        if self._observability is not None:
+            self._observability.observe_matching_duration(
+                order.symbol,
+                perf_counter() - started_at,
+            )
         return [fill]
 
     async def cancel_order(self, order: BacktestOrder, *, reason: str) -> None:
