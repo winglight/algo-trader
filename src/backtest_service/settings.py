@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
@@ -24,6 +25,7 @@ class BacktestAppSettings:
     redis_channel_prefix: str = "backtest:runs"
     docs_url: str | None = "/docs"
     openapi_url: str | None = "/openapi.json"
+    artifacts_root: Path = Path("data/backtest")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "BacktestAppSettings":
@@ -40,6 +42,7 @@ class BacktestAppSettings:
         prefix = source.get("BACKTEST_REDIS_STATE_PREFIX", "backtest:runs")
         docs_url = source.get("BACKTEST_DOCS_URL", "/docs")
         openapi_url = source.get("BACKTEST_OPENAPI_URL", "/openapi.json")
+        artifacts_root = Path(source.get("BACKTEST_ARTIFACT_ROOT", "data/backtest"))
 
         return cls(
             database=database,
@@ -49,6 +52,7 @@ class BacktestAppSettings:
             redis_channel_prefix=prefix,
             docs_url=docs_url,
             openapi_url=openapi_url,
+            artifacts_root=artifacts_root,
         )
 
 

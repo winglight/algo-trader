@@ -7,10 +7,17 @@ import logging
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import AsyncIterator, Dict, Iterable
+from typing import AsyncIterator, Dict, Iterable, Mapping, Sequence
 
 from .exceptions import RunConflictError, RunNotFoundError
-from .models import BacktestCreateRequest, BacktestRun, RunRecord
+from .metrics import MetricsEngine
+from .models import (
+    BacktestArtifactsResponse,
+    BacktestCreateRequest,
+    BacktestRun,
+    RunRecord,
+)
+from .persistence import PersistenceManager
 from .publisher import RunStatePublisher
 from .repository import RunRepository
 from .state import RunStateMachine, RunStatus
@@ -30,6 +37,9 @@ class BacktestService:
         state_machine: RunStateMachine,
         task_registry: BacktestTaskRegistry,
         state_publisher: RunStatePublisher,
+        *,
+        metrics_engine: MetricsEngine | None = None,
+        persistence_manager: PersistenceManager | None = None,
     ) -> None:
         self._repository = repository
         self._state_machine = state_machine
@@ -37,6 +47,8 @@ class BacktestService:
         self._publisher = state_publisher
         self._subscriber_lock = asyncio.Lock()
         self._subscribers: Dict[str, set[asyncio.Queue[dict[str, object]]]] = defaultdict(set)
+        self._metrics = metrics_engine
+        self._persistence = persistence_manager
 
     async def create_run(self, payload: BacktestCreateRequest) -> BacktestRun:
         run_id = uuid.uuid4().hex
@@ -154,3 +166,43 @@ class BacktestService:
                     queue.put_nowait(payload)
                 except asyncio.QueueFull:
                     LOGGER.debug("Dropping backtest update for %s due to slow subscriber", run_id)
+
+    async def compute_metrics(
+        self, run_id: str, *, periods: Sequence[str] | None = None
+    ) -> Mapping[str, Mapping[str, object]]:
+        record = await self._repository.fetch(run_id)
+        if record is None:
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+        if self._metrics is None:
+            raise RuntimeError("Metrics engine has not been configured")
+        return await self._metrics.compute_periodic(run_id, periods=periods)
+
+    async def metrics_snapshot(
+        self, run_id: str, *, period: str | None = None
+    ) -> Mapping[str, object]:
+        record = await self._repository.fetch(run_id)
+        if record is None:
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+        if self._metrics is None:
+            raise RuntimeError("Metrics engine has not been configured")
+        return await self._metrics.get_snapshot(run_id, period=period)
+
+    async def iter_metrics_updates(
+        self, run_id: str
+    ) -> AsyncIterator[Mapping[str, object]]:
+        record = await self._repository.fetch(run_id)
+        if record is None:
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+        if self._metrics is None:
+            raise RuntimeError("Metrics engine has not been configured")
+        async for payload in self._metrics.stream_updates(run_id):
+            yield payload
+
+    async def list_artifacts(self, run_id: str) -> BacktestArtifactsResponse:
+        record = await self._repository.fetch(run_id)
+        if record is None:
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+        if self._persistence is None:
+            raise RuntimeError("Persistence manager has not been configured")
+        items = self._persistence.list_artifacts(run_id)
+        return BacktestArtifactsResponse(run_id=run_id, artifacts=items)
