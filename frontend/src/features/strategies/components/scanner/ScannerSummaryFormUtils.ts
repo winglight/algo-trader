@@ -10,7 +10,7 @@ import type {
 } from '@services/strategyApi';
 
 export const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-export const DEFAULT_TIMEZONE = 'UTC';
+export const DEFAULT_TIMEZONE = 'America/New_York';
 
 const FREQUENCY_ALIASES: Record<string, string> = {
   hourly: 'hourly',

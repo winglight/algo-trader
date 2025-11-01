@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 
@@ -330,11 +330,18 @@ class BaseStrategy:
             "active": self.active,
             "skip_weekends": schedule.skip_weekends,
             "windows": schedule.describe(),
+            "timezone": schedule.timezone,
             "parameters": self.describe_parameters(),
             "symbol": getattr(self, "symbol", None),
             "instrument": getattr(self, "instrument", None),
             "file_path": getattr(self, "file_path", None),
         }
+
+        if schedule.was_timezone_inferred():
+            payload["timezone_notice"] = (
+                "Schedule timezone defaulted to %s; please verify configured windows."
+                % schedule.timezone
+            )
 
         optional_fields = (
             "is_kline_strategy",
@@ -356,10 +363,12 @@ class StrategyManager:
         self,
         *,
         dependencies: Optional[Dict[str, Any]] = None,
-        clock: Callable[[], datetime] = datetime.now,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._strategies: Dict[str, BaseStrategy] = {}
         self._dependencies = dict(dependencies or {})
+        if clock is None:
+            clock = lambda: datetime.now(timezone.utc)
         self._clock = clock
         self._logger = logging.getLogger("strategy.manager")
 
@@ -456,10 +465,11 @@ class StrategyManager:
         *,
         windows: Iterable[TimeWindow | Sequence[Any]] | None = None,
         skip_weekends: Optional[bool] = None,
+        timezone: Optional[str] = None,
     ) -> None:
         strategy = self.get(name)
         strategy.runtime_config.update_schedule(
-            windows=windows, skip_weekends=skip_weekends
+            windows=windows, skip_weekends=skip_weekends, timezone=timezone
         )
 
     # ------------------------------------------------------------------
