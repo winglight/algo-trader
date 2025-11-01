@@ -33,6 +33,10 @@ class PositionState:
     updated_at: datetime | None = None
     price_scale: float | None = None
     price_scale_source: str | None = None
+    adx: float | None = None
+    atr_ratio: float | None = None
+    bullish_fractal_count: int | None = None
+    bearish_fractal_count: int | None = None
 
 
 @dataclass(slots=True)
@@ -124,6 +128,14 @@ class RiskStateStore:
                 updated_at=timestamp,
                 price_scale=normalization.context.scale,
                 price_scale_source=normalization.context.source,
+                adx=_coerce_float(item.get("adx")),
+                atr_ratio=_coerce_float(item.get("atr_ratio")),
+                bullish_fractal_count=_coerce_int(
+                    item.get("bullish_fractals") or item.get("bullishFractals")
+                ),
+                bearish_fractal_count=_coerce_int(
+                    item.get("bearish_fractals") or item.get("bearishFractals")
+                ),
             )
             updated[state.symbol] = state
         async with self._lock:
@@ -194,6 +206,15 @@ def _coerce_float(value: object) -> float | None:
         return None
     try:
         return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_int(value: object) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
     except (TypeError, ValueError):
         return None
 

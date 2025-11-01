@@ -150,6 +150,24 @@ class RiskRulePayload(BaseModel):
     )
     rule_type: str = Field("fixed", description="Rule classification, e.g. fixed or trailing")
     notes: str | None = None
+    min_adx: float | None = Field(
+        None, description="Minimum ADX required before orders are permitted"
+    )
+    max_adx: float | None = Field(
+        None, description="Maximum ADX tolerated before orders are blocked"
+    )
+    min_atr_ratio: float | None = Field(
+        None, description="Lower bound for acceptable ATR to price ratio"
+    )
+    max_atr_ratio: float | None = Field(
+        None, description="Upper bound for acceptable ATR to price ratio"
+    )
+    max_bullish_fractals: int | None = Field(
+        None, description="Maximum bullish fractal count allowed for short bias"
+    )
+    max_bearish_fractals: int | None = Field(
+        None, description="Maximum bearish fractal count allowed for long bias"
+    )
     db_id: int | None = Field(
         None,
         description="Database-generated identifier for the persisted rule",
@@ -184,6 +202,12 @@ class RiskRulePayload(BaseModel):
             atr_params=self.atr_params.to_domain() if self.atr_params else None,
             rule_type=self.rule_type,
             notes=self.notes,
+            min_adx=self.min_adx,
+            max_adx=self.max_adx,
+            min_atr_ratio=self.min_atr_ratio,
+            max_atr_ratio=self.max_atr_ratio,
+            max_bullish_fractals=self.max_bullish_fractals,
+            max_bearish_fractals=self.max_bearish_fractals,
             db_id=db_identifier,
         )
 
@@ -206,6 +230,12 @@ class RiskRulePayload(BaseModel):
             atr_params=AtrTrailingConfigModel.from_domain(rule.atr_params),
             rule_type=rule.rule_type,
             notes=rule.notes,
+            min_adx=rule.min_adx,
+            max_adx=rule.max_adx,
+            min_atr_ratio=rule.min_atr_ratio,
+            max_atr_ratio=rule.max_atr_ratio,
+            max_bullish_fractals=rule.max_bullish_fractals,
+            max_bearish_fractals=rule.max_bearish_fractals,
             db_id=rule.db_id,
         )
 
@@ -240,6 +270,10 @@ class OrderEvaluationPayload(BaseModel):
     quantity: float
     current_position: float | None = None
     account_equity: float | None = None
+    adx: float | None = None
+    atr_ratio: float | None = None
+    bullish_fractal_count: int | None = None
+    bearish_fractal_count: int | None = None
 
     def to_context(self, *, fallback_position: float | None = None) -> OrderEvaluationContext:
         current_position = self.current_position
@@ -251,6 +285,10 @@ class OrderEvaluationPayload(BaseModel):
             quantity=self.quantity,
             current_position=current_position,
             account_equity=self.account_equity,
+            adx=self.adx,
+            atr_ratio=self.atr_ratio,
+            bullish_fractal_count=self.bullish_fractal_count,
+            bearish_fractal_count=self.bearish_fractal_count,
         )
 
 
@@ -316,6 +354,10 @@ class PositionEvaluationPayload(BaseModel):
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None
+    adx: float | None = None
+    atr_ratio: float | None = None
+    bullish_fractal_count: int | None = None
+    bearish_fractal_count: int | None = None
 
     def to_context(
         self,
@@ -337,6 +379,10 @@ class PositionEvaluationPayload(BaseModel):
             unrealized_pnl=unrealized,
             realized_pnl=self.realized_pnl,
             account_equity=self.account_equity,
+            adx=self.adx,
+            atr_ratio=self.atr_ratio,
+            bullish_fractal_count=self.bullish_fractal_count,
+            bearish_fractal_count=self.bearish_fractal_count,
         )
 
 
