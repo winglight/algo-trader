@@ -168,6 +168,11 @@ class OrderMatcher:
 
         base_price = self._resolve_base_price(order, price)
         execution_price = self._apply_slippage(order.side, base_price)
+        if order.order_type.upper() == "LIMIT" and order.limit_price is not None:
+            if order.side.upper() == "BUY":
+                execution_price = min(execution_price, order.limit_price)
+            else:
+                execution_price = max(execution_price, order.limit_price)
         fee = self._calculate_fee(execution_price, quantity)
         slippage_value = (execution_price - base_price) * quantity
         timestamp = self._clock()
