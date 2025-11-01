@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Deque, Iterable, Mapping, MutableMapping, Protocol, Sequence
 
+from ..news_service.client import NewsImpactFlag
 from ..orders.models import OrderSide, OrderSource
 from .config import RiskEngineSettings
 from .engine import (
@@ -26,6 +27,7 @@ from .models import (
 __all__ = [
     "AtrTrailingConfig",
     "CircuitBreakerConfig",
+    "NewsHaltConfig",
     "RiskManagerSettings",
     "RiskOrderRequest",
     "OrderExecutor",
@@ -50,12 +52,27 @@ class CircuitBreakerConfig:
 
 
 @dataclass(slots=True)
+class NewsHaltConfig:
+    """Configuration describing how news driven halts should behave."""
+
+    enabled: bool = False
+    sentiment_threshold: float = 0.8
+    lookback_minutes: int = 30
+    persistence_minutes: int = 15
+    refresh_interval_seconds: float = 30.0
+
+    def normalized_sentiment_threshold(self) -> float:
+        return abs(self.sentiment_threshold)
+
+
+@dataclass(slots=True)
 class RiskManagerSettings:
     """Runtime settings used by :class:`RiskManager`."""
 
     engine_settings: RiskEngineSettings = field(default_factory=RiskEngineSettings)
     atr_trailing: AtrTrailingConfig = field(default_factory=AtrTrailingConfig)
     circuit_breaker: CircuitBreakerConfig = field(default_factory=CircuitBreakerConfig)
+    news_halt: NewsHaltConfig = field(default_factory=NewsHaltConfig)
     risk_per_trade_r: float = 0.005
     leverage_default: float = 20.0
     leverage_micro_default: float = 10.0
@@ -84,6 +101,24 @@ class OrderExecutor(Protocol):
         """Submit an order request. Return ``True`` when accepted."""
 
 
+class NewsImpactClientProtocol(Protocol):
+    """Protocol describing the subset of the news client used by the manager."""
+
+    def get_high_impact_flags(
+        self, *, symbol: str | None = None
+    ) -> Sequence[NewsImpactFlag]:
+        """Return the current high impact flags."""
+
+
+@dataclass(slots=True)
+class _NewsHaltState:
+    expires_at: datetime
+    reason: str
+
+
+_GLOBAL_NEWS_KEY = "__GLOBAL__"
+
+
 class RiskManager:
     """High level coordinator that extends :class:`RiskEngine` with automation.
 
@@ -97,6 +132,7 @@ class RiskManager:
         self,
         *,
         settings: RiskManagerSettings | None = None,
+        news_client: "NewsImpactClientProtocol | None" = None,
     ) -> None:
         self.settings = settings or RiskManagerSettings()
         self.engine = RiskEngine(settings=self.settings.engine_settings)
@@ -110,6 +146,10 @@ class RiskManager:
         self._equity_last = 0.0
         self._equity_peak = 0.0
         self._session_date: date | None = None
+        self._news_client = news_client
+        self._news_halts: dict[str, _NewsHaltState] = {}
+        self._last_news_refresh: datetime | None = None
+        self._symbol_news_refresh: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------
     # Leverage management helpers
@@ -281,6 +321,10 @@ class RiskManager:
     def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
         """Evaluate an order request, respecting the circuit breaker."""
 
+        self._refresh_news_halts(context.symbol)
+        news_reason = self._news_halt_reason(context.symbol)
+        if news_reason:
+            return RiskDecision(permitted=False, reason=news_reason)
         if self._circuit_active:
             return RiskDecision(permitted=False, reason=self._circuit_reason)
         decision = self.engine.evaluate_order(context)
@@ -328,6 +372,85 @@ class RiskManager:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+    def set_news_client(self, client: NewsImpactClientProtocol | None) -> None:
+        """Update the news client dependency used for high impact halts."""
+
+        self._news_client = client
+        self._news_halts.clear()
+        self._last_news_refresh = None
+        self._symbol_news_refresh.clear()
+
+    def _refresh_news_halts(self, symbol: str | None = None) -> None:
+        settings = self.settings.news_halt
+        if not settings.enabled or not self._news_client:
+            return
+        now = datetime.now(timezone.utc)
+        self._prune_expired_news_halts(now)
+        if symbol is None:
+            if (
+                self._last_news_refresh is not None
+                and (now - self._last_news_refresh).total_seconds() < settings.refresh_interval_seconds
+            ):
+                return
+        else:
+            key = symbol.upper()
+            last_refresh = self._symbol_news_refresh.get(key)
+            if (
+                last_refresh is not None
+                and (now - last_refresh).total_seconds() < settings.refresh_interval_seconds
+            ):
+                return
+
+        flags = self._news_client.get_high_impact_flags(symbol=symbol)
+        threshold = settings.normalized_sentiment_threshold()
+        persistence = max(settings.persistence_minutes, 0)
+        expiry_delta = timedelta(minutes=persistence)
+        lookback_minutes = max(settings.lookback_minutes, 0)
+        cutoff = now - timedelta(minutes=lookback_minutes) if lookback_minutes else None
+        for flag in flags:
+            impact_score = abs(flag.impact_score)
+            if not flag.scheduled_event and threshold and impact_score < threshold:
+                continue
+            if cutoff and flag.published_at < cutoff:
+                continue
+            start = max(now, flag.published_at)
+            expires_at = start + expiry_delta if persistence else now
+            reason_parts: list[str] = ["High impact news"]
+            if flag.scheduled_event:
+                reason_parts.append(f"event: {flag.scheduled_event}")
+            if flag.sentiment is not None and threshold:
+                reason_parts.append(f"sentiment {flag.sentiment:+.2f}")
+            if flag.headline:
+                reason_parts.append(flag.headline)
+            reason = " | ".join(reason_parts)
+            key = flag.symbol.upper() if flag.symbol else _GLOBAL_NEWS_KEY
+            self._news_halts[key] = _NewsHaltState(expires_at=expires_at, reason=reason)
+
+        if symbol is None:
+            self._last_news_refresh = now
+        else:
+            self._symbol_news_refresh[symbol.upper()] = now
+
+    def _news_halt_reason(self, symbol: str) -> str | None:
+        settings = self.settings.news_halt
+        if not settings.enabled:
+            return None
+        now = datetime.now(timezone.utc)
+        self._prune_expired_news_halts(now)
+        symbol_key = symbol.upper()
+        state = self._news_halts.get(symbol_key)
+        if state and state.expires_at >= now:
+            return state.reason
+        global_state = self._news_halts.get(_GLOBAL_NEWS_KEY)
+        if global_state and global_state.expires_at >= now:
+            return global_state.reason
+        return None
+
+    def _prune_expired_news_halts(self, now: datetime) -> None:
+        expired = [key for key, state in self._news_halts.items() if state.expires_at < now]
+        for key in expired:
+            self._news_halts.pop(key, None)
+
     def _enqueue_actions(self, symbol: str, events: Sequence[RiskEvent]) -> None:
         for event in events:
             for action in event.actions:
