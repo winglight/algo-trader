@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, time
+import logging
 from typing import Iterable, List, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 __all__ = ["TimeWindow", "StrategySchedule", "StrategyRuntimeConfig"]
+
+
+LOGGER = logging.getLogger(__name__)
+
+DEFAULT_TIMEZONE = "UTC"
 
 
 def _coerce_time(value: time | str) -> time:
@@ -61,6 +68,9 @@ class StrategySchedule:
 
     windows: List[TimeWindow] = field(default_factory=lambda: [TimeWindow.full_day()])
     skip_weekends: bool = True
+    timezone: str | None = DEFAULT_TIMEZONE
+    _tzinfo: ZoneInfo | None = field(default=None, init=False, repr=False, compare=False)
+    _timezone_inferred: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         coerced = [self._coerce_window(window) for window in self.windows]
@@ -68,6 +78,7 @@ class StrategySchedule:
             coerced = [TimeWindow.full_day()]
         coerced.sort(key=lambda window: window.start)
         self.windows = coerced
+        self._apply_timezone(self.timezone)
 
     @staticmethod
     def _coerce_window(window: TimeWindow | Sequence[time | str]) -> TimeWindow:
@@ -90,6 +101,11 @@ class StrategySchedule:
 
         if self.skip_weekends and moment.weekday() >= 5:
             return False
+        tzinfo = self.get_tzinfo()
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=tzinfo)
+        else:
+            moment = moment.astimezone(tzinfo)
         current_time = moment.time()
         return any(window.contains(current_time) for window in self.windows)
 
@@ -106,6 +122,63 @@ class StrategySchedule:
             )
         return description
 
+    def get_tzinfo(self) -> ZoneInfo:
+        tzinfo = self._tzinfo
+        if tzinfo is not None:
+            return tzinfo
+        timezone_name = self.timezone
+        if not isinstance(timezone_name, str) or not timezone_name.strip():
+            self._apply_timezone(None)
+            return self._tzinfo  # type: ignore[return-value]
+        try:
+            tzinfo = self._load_zoneinfo(timezone_name.strip())
+        except ZoneInfoNotFoundError:
+            LOGGER.warning(
+                "Unknown timezone '%s'; defaulting strategy schedule to UTC", timezone_name
+            )
+            self._apply_timezone(None)
+            return self._tzinfo  # type: ignore[return-value]
+        self._tzinfo = tzinfo
+        return tzinfo
+
+    def set_timezone(self, timezone_name: str | None) -> None:
+        """Update the timezone used by the schedule."""
+
+        self._apply_timezone(timezone_name)
+
+    # ------------------------------------------------------------------
+    def was_timezone_inferred(self) -> bool:
+        """Return ``True`` if the timezone fell back to the default value."""
+
+        return self._timezone_inferred
+
+    def _apply_timezone(self, timezone_name: str | None) -> None:
+        cleaned = self._normalise_timezone(timezone_name)
+        inferred = cleaned != (timezone_name or "").strip()
+        try:
+            tzinfo = self._load_zoneinfo(cleaned)
+        except ZoneInfoNotFoundError:
+            LOGGER.warning(
+                "Unknown timezone '%s'; defaulting strategy schedule to UTC", cleaned
+            )
+            cleaned = DEFAULT_TIMEZONE
+            tzinfo = self._load_zoneinfo(cleaned)
+            inferred = True
+        self.timezone = cleaned
+        self._tzinfo = tzinfo
+        self._timezone_inferred = inferred
+
+    @staticmethod
+    def _normalise_timezone(timezone_name: str | None) -> str:
+        if timezone_name is None:
+            return DEFAULT_TIMEZONE
+        text = timezone_name.strip()
+        return text or DEFAULT_TIMEZONE
+
+    @staticmethod
+    def _load_zoneinfo(timezone_name: str) -> ZoneInfo:
+        return ZoneInfo(timezone_name)
+
 
 @dataclass(slots=True)
 class StrategyRuntimeConfig:
@@ -113,11 +186,28 @@ class StrategyRuntimeConfig:
 
     name: str
     schedule: StrategySchedule = field(default_factory=StrategySchedule)
+    timezone: str | None = DEFAULT_TIMEZONE
+    _tzinfo: ZoneInfo | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.schedule, StrategySchedule):
+            self.schedule = StrategySchedule()
+        if self.timezone is None:
+            self.timezone = self.schedule.timezone
+        else:
+            self.schedule.set_timezone(self.timezone)
+            self.timezone = self.schedule.timezone
 
     def is_available(self, moment: datetime | None = None) -> bool:
         """Return True if the strategy may start at *moment* (default now)."""
 
-        moment = moment or datetime.now()
+        tzinfo = self.get_tzinfo()
+        if moment is None:
+            moment = datetime.now(tzinfo)
+        elif moment.tzinfo is None:
+            moment = moment.replace(tzinfo=tzinfo)
+        else:
+            moment = moment.astimezone(tzinfo)
         return self.schedule.is_active_at(moment)
 
     def update_schedule(
@@ -125,6 +215,7 @@ class StrategyRuntimeConfig:
         *,
         windows: Iterable[TimeWindow | Sequence[time | str]] | None = None,
         skip_weekends: bool | None = None,
+        timezone: str | None = None,
     ) -> None:
         """Update the configured schedule in-place."""
 
@@ -134,3 +225,34 @@ class StrategyRuntimeConfig:
             self.schedule.windows = coerced or [TimeWindow.full_day()]
         if skip_weekends is not None:
             self.schedule.skip_weekends = bool(skip_weekends)
+        if timezone is not None:
+            self.set_timezone(timezone)
+
+    def get_tzinfo(self) -> ZoneInfo:
+        tzinfo = self._tzinfo
+        if tzinfo is not None:
+            return tzinfo
+        if self.schedule is not None:
+            if self.timezone is not None and self.schedule.timezone != self.timezone:
+                self.schedule.set_timezone(self.timezone)
+            tzinfo = self.schedule.get_tzinfo()
+            self.timezone = self.schedule.timezone
+            self._tzinfo = tzinfo
+            return tzinfo
+        cleaned = StrategySchedule._normalise_timezone(self.timezone)
+        try:
+            tzinfo = StrategySchedule._load_zoneinfo(cleaned)
+        except ZoneInfoNotFoundError:
+            LOGGER.warning(
+                "Unknown timezone '%s'; defaulting runtime config to UTC", cleaned
+            )
+            cleaned = DEFAULT_TIMEZONE
+            tzinfo = StrategySchedule._load_zoneinfo(cleaned)
+        self.timezone = cleaned
+        self._tzinfo = tzinfo
+        return tzinfo
+
+    def set_timezone(self, timezone_name: str | None) -> None:
+        self.schedule.set_timezone(timezone_name)
+        self.timezone = self.schedule.timezone
+        self._tzinfo = self.schedule.get_tzinfo()

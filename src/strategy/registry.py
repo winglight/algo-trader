@@ -11,7 +11,7 @@ from typing import Any, Dict, Mapping, Type
 from pydantic import BaseModel, Field
 
 from .base import BaseStrategy, StrategyRegistrationError
-from .schedule import StrategyRuntimeConfig, StrategySchedule
+from .schedule import DEFAULT_TIMEZONE, StrategyRuntimeConfig, StrategySchedule
 
 __all__ = [
     "StrategyTemplateInfo",
@@ -33,6 +33,14 @@ class TimeWindowModel(BaseModel):
 class StrategyScheduleModel(BaseModel):
     skip_weekends: bool = True
     windows: list[TimeWindowModel] = Field(default_factory=list)
+    timezone: str | None = Field(
+        DEFAULT_TIMEZONE,
+        description="IANA timezone name for the schedule (None indicates fallback to default)",
+    )
+    timezone_notice: str | None = Field(
+        None,
+        description="Optional human-readable notice about inferred timezone handling",
+    )
 
 
 class StrategyConfigModel(BaseModel):
@@ -204,4 +212,5 @@ class StrategyRegistry:
         return StrategySchedule(
             windows=windows,
             skip_weekends=model.skip_weekends,
+            timezone=model.timezone,
         )
