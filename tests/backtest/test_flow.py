@@ -4,8 +4,12 @@ from datetime import datetime, timezone
 
 import pytest
 
+from pathlib import Path
+
 from src.backtest_service.accounts import AccountLedger
-from src.backtest_service.matching import BacktestOrder, OrderMatcher
+from src.backtest_service.matching import BacktestOrder, MatchedFill, OrderMatcher
+from src.backtest_service.persistence.manager import PersistenceManager
+from src.backtest_service.validation import compare_orders_csv_to_db
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
 
@@ -66,8 +70,10 @@ async def resources():
 
 
 @pytest.mark.anyio
-async def test_end_to_end_order_flow(resources) -> None:
+async def test_end_to_end_order_flow(resources, tmp_path: Path) -> None:
     session_factory, matcher, ledger, publisher = resources
+
+    recorded_fills: list[MatchedFill] = []
 
     buy_order = BacktestOrder(
         run_id="run-flow",
@@ -81,11 +87,13 @@ async def test_end_to_end_order_flow(resources) -> None:
 
     fills = await matcher.match_order(buy_order, price=100.0, liquidity=6)
     for fill in fills:
+        recorded_fills.append(fill)
         await ledger.apply_fill(fill)
     assert buy_order.status == "PARTIALLY_FILLED"
 
     fills = await matcher.match_order(buy_order, price=100.0, liquidity=10)
     for fill in fills:
+        recorded_fills.append(fill)
         await ledger.apply_fill(fill)
     assert buy_order.status == "FILLED"
 
@@ -102,6 +110,7 @@ async def test_end_to_end_order_flow(resources) -> None:
     )
     fills = await matcher.match_order(sell_order, price=100.0, liquidity=20)
     for fill in fills:
+        recorded_fills.append(fill)
         await ledger.apply_fill(fill)
 
     await ledger.mark_to_market({"AAPL": 100.0})
@@ -113,6 +122,28 @@ async def test_end_to_end_order_flow(resources) -> None:
         result = await session.execute("SELECT COUNT(1) FROM fills")
         count = result.fetchone()[0]
     assert count == 3  # two buy fills (partial + completion) and one sell fill
+
+    persistence = PersistenceManager(tmp_path)
+    orders_payload = [
+        {
+            "order_id": fill.order_id,
+            "symbol": fill.symbol,
+            "side": fill.side,
+            "quantity": fill.quantity,
+            "price": fill.price,
+            "fee": fill.fee,
+            "slippage": fill.slippage,
+            "timestamp": fill.timestamp.isoformat(),
+            "pnl": 0.0,
+        }
+        for fill in recorded_fills
+    ]
+    orders_path = await persistence.write_orders_csv("run-flow", orders_payload)
+
+    # ensure the exported orders CSV matches the canonical database contents
+    mismatches = await compare_orders_csv_to_db(session_factory, "run-flow", orders_path)
+    assert not mismatches
+
 
     order_events = [event for event in publisher.events if event[0].endswith(".orders")]
     account_events = [event for event in publisher.events if event[0].endswith(".account")]
