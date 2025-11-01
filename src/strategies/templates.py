@@ -8,6 +8,7 @@ import logging
 import math
 from collections import deque
 import functools
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import mean
@@ -2443,12 +2444,33 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
 
     # ------------------------------------------------------------------
     def _normalise_regime_overrides(
-        self, overrides: Mapping[str, Mapping[str, Any]] | None
+        self, overrides: Mapping[str, Mapping[str, Any]] | str | None
     ) -> Dict[str, Dict[str, Any]]:
         if not overrides:
             return {}
+        if isinstance(overrides, str):
+            data = overrides.strip()
+            if not data:
+                return {}
+            try:
+                overrides_obj = json.loads(data)
+            except json.JSONDecodeError:
+                return {}
+            overrides = overrides_obj if isinstance(overrides_obj, Mapping) else {}
+        if not isinstance(overrides, Mapping):
+            return {}
+        overrides = dict(overrides)
         normalised: Dict[str, Dict[str, Any]] = {}
         for regime, settings in overrides.items():
+            if isinstance(settings, str):
+                parsed = settings.strip()
+                if parsed:
+                    try:
+                        settings_obj = json.loads(parsed)
+                    except json.JSONDecodeError:
+                        settings_obj = None
+                    if isinstance(settings_obj, Mapping):
+                        settings = settings_obj
             if not isinstance(settings, Mapping):
                 continue
             key = str(regime).strip().lower()
