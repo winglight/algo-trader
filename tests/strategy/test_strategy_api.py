@@ -614,7 +614,7 @@ def test_start_strategy_returns_400_when_outside_schedule(strategy_settings_fact
             create_payload = {
                 "strategy_type": "test_dom_1",
                 "title": "DOM Strategy",
-                "enabled": True,
+                "enabled": False,
                 "parameters": {"trend_threshold": 0.8},
                 "auto_start": False,
             }
@@ -626,6 +626,12 @@ def test_start_strategy_returns_400_when_outside_schedule(strategy_settings_fact
             response = client.post(f"/strategies/{strategy_id}/start")
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert response.json()["detail"] == "周末不能执行策略"
+
+            detail = client.get(f"/strategies/{strategy_id}")
+            assert detail.status_code == status.HTTP_200_OK
+            payload = detail.json()
+            config = payload.get("config", {})
+            assert config.get("enabled") is False
     finally:
         manager._clock = original_clock
         asyncio.run(runner.shutdown())
