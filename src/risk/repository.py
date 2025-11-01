@@ -182,6 +182,12 @@ class RiskRuleRepository(BaseRepository):
             "auto_trailing = ?, "
             "atr_params = ?, "
             "rule_type = ?, "
+            "min_adx = ?, "
+            "max_adx = ?, "
+            "min_atr_ratio = ?, "
+            "max_atr_ratio = ?, "
+            "max_bullish_fractals = ?, "
+            "max_bearish_fractals = ?, "
             "notes = ?, "
             "updated_at = CURRENT_TIMESTAMP "
             "WHERE id = ?"
@@ -201,6 +207,12 @@ class RiskRuleRepository(BaseRepository):
             payload["auto_trailing"],
             payload["atr_params"],
             payload["rule_type"],
+            payload["min_adx"],
+            payload["max_adx"],
+            payload["min_atr_ratio"],
+            payload["max_atr_ratio"],
+            payload["max_bullish_fractals"],
+            payload["max_bearish_fractals"],
             payload["notes"],
         ]
 
@@ -230,8 +242,9 @@ class RiskRuleRepository(BaseRepository):
             "symbol, enabled, position_limit, loss_limit, "
             "stop_loss_offset, take_profit_offset, stop_loss_price, take_profit_price, "
             "max_loss_percent, max_time_span, trailing_stop, auto_trailing, atr_params, "
-            "rule_type, notes"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "rule_type, min_adx, max_adx, min_atr_ratio, max_atr_ratio, max_bullish_fractals, "
+            "max_bearish_fractals, notes"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         insert_params = [
             payload["symbol"],
@@ -248,6 +261,12 @@ class RiskRuleRepository(BaseRepository):
             payload["auto_trailing"],
             payload["atr_params"],
             payload["rule_type"],
+            payload["min_adx"],
+            payload["max_adx"],
+            payload["min_atr_ratio"],
+            payload["max_atr_ratio"],
+            payload["max_bullish_fractals"],
+            payload["max_bearish_fractals"],
             payload["notes"],
         ]
         await self.execute(insert_sql, insert_params)
@@ -287,6 +306,12 @@ class RiskRuleRepository(BaseRepository):
             "auto_trailing": 1 if rule.auto_trailing else 0,
             "atr_params": _serialize_atr_params(rule.atr_params),
             "rule_type": (rule.rule_type or "fixed").lower(),
+            "min_adx": rule.min_adx,
+            "max_adx": rule.max_adx,
+            "min_atr_ratio": rule.min_atr_ratio,
+            "max_atr_ratio": rule.max_atr_ratio,
+            "max_bullish_fractals": rule.max_bullish_fractals,
+            "max_bearish_fractals": rule.max_bearish_fractals,
             "notes": rule.notes,
         }
 
@@ -320,6 +345,16 @@ class RiskRuleRepository(BaseRepository):
             auto_trailing=auto_trailing,
             atr_params=_deserialize_atr_params(data.get("atr_params")),
             rule_type=(data.get("rule_type") or "fixed").lower(),
+            min_adx=_coerce_float(data.get("min_adx")),
+            max_adx=_coerce_float(data.get("max_adx")),
+            min_atr_ratio=_coerce_float(data.get("min_atr_ratio")),
+            max_atr_ratio=_coerce_float(data.get("max_atr_ratio")),
+            max_bullish_fractals=_coerce_optional_int(
+                data.get("max_bullish_fractals")
+            ),
+            max_bearish_fractals=_coerce_optional_int(
+                data.get("max_bearish_fractals")
+            ),
             notes=data.get("notes") or None,
             db_id=_coerce_optional_int(data.get("id")),
         )
