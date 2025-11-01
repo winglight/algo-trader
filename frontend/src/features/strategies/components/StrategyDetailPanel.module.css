@@ -1228,6 +1228,10 @@
   color: #34d399;
 }
 
+.statusWarning {
+  color: #fbbf24;
+}
+
 .statusError {
   color: #f87171;
 }

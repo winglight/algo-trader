@@ -710,7 +710,12 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       data_source: 'market-data:push',
       trigger_count: 0,
       last_triggered_at: '2024-05-01T00:00:00Z',
-      schedule: { skip_weekends: false, windows: [] },
+      schedule: {
+        skip_weekends: false,
+        windows: [],
+        timezone: 'America/New_York',
+        timezone_notice: null
+      },
       parameters: {},
       parameter_definitions: [],
       strategy_type: 'scanner_orders_guard',
