@@ -2550,13 +2550,49 @@ class StrategyServiceResources:
     async def refresh_risk_settings(self) -> None:
         if self.risk_repository is None or self.risk_manager is None:
             return
+        active_identifiers: set[StrategyIdentifier] = set()
+        try:
+            strategies: Iterable[BaseStrategy] = self.manager.iter_strategies()
+        except Exception:  # pragma: no cover - defensive attribute access
+            strategies = ()
+
+        for strategy in strategies:
+            try:
+                identifier = self._resolve_strategy_risk_identifier(strategy)
+            except Exception:  # pragma: no cover - defensive resolution
+                LOGGER.debug(
+                    "Failed to resolve risk identifier for strategy %s during refresh",
+                    getattr(strategy, "name", strategy),
+                    exc_info=True,
+                )
+                continue
+            normalised = normalize_strategy_identifier(identifier)
+            if normalised is None:
+                fallback = normalize_strategy_identifier(getattr(strategy, "name", None))
+                normalised = fallback if fallback is not None else str(identifier)
+            if getattr(strategy, "active", False):
+                active_identifiers.add(normalised)
         records = await self.risk_repository.list()
         configs: list[StrategyRiskConfig] = []
         for record in records:
             if record is None:
                 continue
             configs.append(_record_to_risk_config(record))
-        self.risk_manager.configure_strategies(configs)
+        risk_manager = self.risk_manager
+        risk_manager.configure_strategies(configs)
+        for config in configs:
+            identifier = normalize_strategy_identifier(config.strategy_id)
+            target_identifier: StrategyIdentifier = (
+                identifier if identifier is not None else config.strategy_id
+            )
+            if target_identifier not in active_identifiers:
+                try:
+                    await risk_manager.suspend_strategy(target_identifier)
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.exception(
+                        "Failed to suspend risk supervision for inactive strategy %s",
+                        target_identifier,
+                    )
         self._refresh_risk_symbol_index()
 
     def get_strategy_config(
