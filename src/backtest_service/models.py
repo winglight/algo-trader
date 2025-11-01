@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validato
 from .state import RunStatus
 
 __all__ = [
+    "BacktestArtifact",
+    "BacktestArtifactsResponse",
     "BacktestCreateRequest",
     "BacktestRun",
     "BacktestRunUpdateRequest",
@@ -50,6 +52,27 @@ class BacktestRun(BaseModel):
     created_at: datetime
     updated_at: datetime
     config: dict[str, Any]
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BacktestArtifact(BaseModel):
+    """Metadata describing a persisted artefact for a backtest run."""
+
+    path: str
+    size: int
+    modified_at: datetime | None = None
+    content_type: str | None = None
+    download_url: str | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BacktestArtifactsResponse(BaseModel):
+    """Payload returned by the artefact listing endpoint."""
+
+    run_id: str
+    artifacts: list[BacktestArtifact] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
