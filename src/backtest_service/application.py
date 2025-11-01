@@ -15,6 +15,8 @@ from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
 from ..server.middleware import AuthMiddleware, RequestIdMiddleware
+from .metrics import BacktestPerformanceRepository, MetricsEngine
+from .persistence import PersistenceManager
 from .publisher import RedisRunStatePublisher, RunStatePublisher
 from .repository import RunRepository
 from .service import BacktestService
@@ -22,6 +24,7 @@ from .settings import BacktestAppSettings
 from .state import RunStateMachine
 from .tasks import BacktestTaskRegistry
 from .routes import router, get_backtest_service_dependency
+from src.strategy.metrics import InMemoryMetricsStore, StrategyPerformanceService
 
 LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +44,9 @@ def create_app(
     task_registry: BacktestTaskRegistry | None = None,
     state_publisher: RunStatePublisher | None = None,
     service: BacktestService | None = None,
+    performance_service: StrategyPerformanceService | None = None,
+    metrics_engine: MetricsEngine | None = None,
+    persistence_manager: PersistenceManager | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI application instance."""
 
@@ -66,6 +72,39 @@ def create_app(
     if task_registry is None:
         task_registry = BacktestTaskRegistry()
 
+    if metrics_engine is None and service is not None:
+        metrics_engine = getattr(service, "_metrics", None)
+    if persistence_manager is None and service is not None:
+        persistence_manager = getattr(service, "_persistence", None)
+
+    if performance_service is None and metrics_engine is not None:
+        performance_service = getattr(metrics_engine, "_service", None)
+
+    metrics_store = None
+    performance_repository = None
+    if performance_service is None or metrics_engine is None:
+        metrics_store = InMemoryMetricsStore()
+        performance_repository = BacktestPerformanceRepository(
+            session_factory, retry_policy=db_settings.retry_policy
+        )
+    if performance_service is None:
+        if metrics_store is None or performance_repository is None:
+            metrics_store = metrics_store or InMemoryMetricsStore()
+            performance_repository = performance_repository or BacktestPerformanceRepository(
+                session_factory, retry_policy=db_settings.retry_policy
+            )
+        performance_service = StrategyPerformanceService(
+            metrics_store, performance_repository
+        )
+    if metrics_store is None and performance_service is not None:
+        metrics_store = getattr(performance_service, "_store", None)
+    if performance_repository is None and performance_service is not None:
+        performance_repository = getattr(performance_service, "_repository", None)
+    if metrics_engine is None:
+        metrics_engine = MetricsEngine(performance_service)
+    if persistence_manager is None:
+        persistence_manager = PersistenceManager(resolved_settings.artifacts_root)
+
     internal_redis_manager = redis_manager
     if state_publisher is None:
         internal_redis_manager = redis_manager or RedisClientManager(redis_conf)
@@ -75,7 +114,14 @@ def create_app(
         )
 
     if service is None:
-        service = BacktestService(repository, state_machine, task_registry, state_publisher)
+        service = BacktestService(
+            repository,
+            state_machine,
+            task_registry,
+            state_publisher,
+            metrics_engine=metrics_engine,
+            persistence_manager=persistence_manager,
+        )
 
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
@@ -106,6 +152,11 @@ def create_app(
     app.state.task_registry = task_registry
     app.state.state_publisher = state_publisher
     app.state.backtest_service = service
+    app.state.performance_service = performance_service
+    app.state.metrics_engine = metrics_engine
+    app.state.metrics_store = metrics_store
+    app.state.metrics_repository = performance_repository
+    app.state.persistence_manager = persistence_manager
 
     app.dependency_overrides[get_backtest_service_dependency] = lambda: service
 
