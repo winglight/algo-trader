@@ -6,48 +6,55 @@ FLUSH PRIVILEGES;
 
 USE backtest;
 
-CREATE TABLE IF NOT EXISTS backtest_runs (
-    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    scenario_id VARCHAR(64) NOT NULL,
+CREATE TABLE IF NOT EXISTS runs (
     run_id VARCHAR(64) NOT NULL,
     status VARCHAR(32) NOT NULL,
-    started_at DATETIME NOT NULL,
-    completed_at DATETIME NULL,
-    initial_cash DECIMAL(20,4) NOT NULL,
-    final_equity DECIMAL(20,4) NULL,
-    report_path VARCHAR(255) NULL,
-    metadata JSON NULL,
-    INDEX idx_runs_scenario (scenario_id),
-    UNIQUE KEY uq_runs (run_id)
+    strategy_id VARCHAR(128) NOT NULL,
+    strategy_version VARCHAR(64) NULL,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NOT NULL,
+    PRIMARY KEY (run_id),
+    INDEX idx_runs_created_at (created_at),
+    INDEX idx_runs_strategy (strategy_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS backtest_orders (
-    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS run_configs (
     run_id VARCHAR(64) NOT NULL,
-    filled_at DATETIME NOT NULL,
-    symbol VARCHAR(32) NOT NULL,
-    side ENUM('BUY','SELL') NOT NULL,
-    quantity DECIMAL(20,6) NOT NULL,
-    price DECIMAL(20,6) NOT NULL,
-    fees DECIMAL(20,6) DEFAULT 0,
-    INDEX idx_orders_run (run_id)
+    payload JSON NOT NULL,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NOT NULL,
+    PRIMARY KEY (run_id),
+    CONSTRAINT fk_run_configs_runs
+        FOREIGN KEY (run_id) REFERENCES runs(run_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS backtest_positions (
+CREATE TABLE IF NOT EXISTS fills (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     run_id VARCHAR(64) NOT NULL,
-    snapshot_at DATETIME NOT NULL,
-    symbol VARCHAR(32) NOT NULL,
-    quantity DECIMAL(20,6) NOT NULL,
-    market_value DECIMAL(20,6) NOT NULL,
-    INDEX idx_positions_run (run_id)
+    order_id VARCHAR(64) NULL,
+    symbol VARCHAR(64) NOT NULL,
+    side VARCHAR(8) NOT NULL,
+    quantity DECIMAL(24,10) NOT NULL,
+    price DECIMAL(24,10) NOT NULL,
+    fee DECIMAL(24,10) NOT NULL DEFAULT 0,
+    slippage DECIMAL(24,10) NOT NULL DEFAULT 0,
+    timestamp VARCHAR(32) NOT NULL,
+    INDEX idx_fills_run_timestamp (run_id, timestamp),
+    INDEX idx_fills_run_order (run_id, order_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS backtest_performance (
-    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS strategy_runs (
     run_id VARCHAR(64) NOT NULL,
-    metric VARCHAR(64) NOT NULL,
-    period VARCHAR(32) NOT NULL,
-    value DECIMAL(32,12) NOT NULL,
-    INDEX idx_performance_run_metric (run_id, metric)
+    strategy_id VARCHAR(128) NOT NULL,
+    mode VARCHAR(32) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    parameters JSON NOT NULL,
+    error TEXT NULL,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NOT NULL,
+    completed_at VARCHAR(32) NULL,
+    PRIMARY KEY (run_id),
+    INDEX idx_strategy_runs_strategy (strategy_id, created_at),
+    INDEX idx_strategy_runs_status (status, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
