@@ -352,14 +352,9 @@ def _build_contract_qualification_candidates(contract: Contract) -> list[Contrac
             continue
         variant = copy.copy(contract)
         variant.exchange = alt_exchange_upper
-        primary_exchange = getattr(contract, "exchange", None)
         existing_primary = getattr(contract, "primaryExchange", None)
-        if (
-            primary_exchange
-            and _string_upper(primary_exchange) != alt_exchange_upper
-            and not existing_primary
-        ):
-            variant.primaryExchange = primary_exchange  # type: ignore[attr-defined]
+        if not existing_primary:
+            variant.primaryExchange = None  # type: ignore[attr-defined]
         add_variations(variant)
 
     return candidates
