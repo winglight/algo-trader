@@ -84,6 +84,7 @@ interface StrategiesState {
   metrics: Record<string, StrategyMetricsSnapshot | null>;
   performance: Record<string, Record<string, StrategyPerformanceSnapshot | null>>;
   operations: Record<string, RequestStatus>;
+  operationErrors: Record<string, string | undefined>;
   fallbackMode: StrategyFallbackMode;
   templates: StrategyTemplateItem[];
   templatesStatus: RequestStatus;
@@ -256,6 +257,7 @@ const initialState: StrategiesState = {
   metrics: {},
   performance: {},
   operations: {},
+  operationErrors: {},
   fallbackMode: 'websocket',
   templates: [],
   templatesStatus: 'idle',
@@ -348,6 +350,7 @@ const strategiesSlice = createSlice({
       delete state.metrics[action.payload];
       delete state.performance[action.payload];
       delete state.operations[action.payload];
+      delete state.operationErrors[action.payload];
       delete state.details[action.payload];
       delete state.detailStatus[action.payload];
       delete state.detailError[action.payload];
@@ -1124,7 +1127,9 @@ const strategiesSlice = createSlice({
       })
       .addCase(startStrategy.pending, (state, action) => {
         if (action.meta.arg?.strategyId) {
-          state.operations[action.meta.arg.strategyId] = 'loading';
+          const strategyKey = normalizeStrategyId(action.meta.arg.strategyId);
+          state.operations[strategyKey] = 'loading';
+          delete state.operationErrors[strategyKey];
         }
       })
       .addCase(startStrategy.fulfilled, (state, action) => {
@@ -1136,12 +1141,25 @@ const strategiesSlice = createSlice({
           state.items[index] = mergeStrategyItem(state.items[index], strategy);
         }
         state.operations[strategy.id] = 'succeeded';
+        delete state.operationErrors[strategy.id];
       })
       .addCase(startStrategy.rejected, (state, action) => {
         const strategyId = action.meta.arg?.strategyId;
         if (strategyId) {
-          state.operations[strategyId] = 'failed';
+          const strategyKey = normalizeStrategyId(strategyId);
+          state.operations[strategyKey] = 'failed';
+          state.operationErrors[strategyKey] =
+            action.error.message ?? '启动策略失败，请稍后重试';
           state.error = action.error.message;
+          const index = state.items.findIndex((item) => item.id === strategyKey);
+          if (index !== -1) {
+            state.items[index] = mergeStrategyItem(state.items[index], {
+              id: strategyKey,
+              status: 'error',
+              enabled: false,
+              active: false
+            });
+          }
         }
       })
       .addCase(updateStrategy.pending, (state, action) => {
