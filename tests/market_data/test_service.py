@@ -447,10 +447,38 @@ def test_build_contract_qualification_candidates_includes_cfe_for_vix(
     exchanges = {getattr(candidate, "exchange", None) for candidate in candidates}
     assert "CFE" in exchanges
     assert any(
-        getattr(candidate, "primaryExchange", None) == exchange
+        (getattr(candidate, "primaryExchange", None) or "")
+        == (getattr(contract, "primaryExchange", None) or "")
         for candidate in candidates
         if getattr(candidate, "exchange", None) == "CFE"
     )
+
+
+def test_build_contract_qualification_candidates_index_future_primary_alignment() -> None:
+    contract = Future(
+        symbol="MNQ",
+        lastTradeDateOrContractMonth="202406",
+        exchange="CME",
+        currency="USD",
+    )
+
+    candidates = _build_contract_qualification_candidates(contract)
+
+    globex_candidates = [
+        candidate
+        for candidate in candidates
+        if getattr(candidate, "exchange", None) == "GLOBEX"
+    ]
+
+    assert globex_candidates, "Expected a GLOBEX variant to be generated"
+    assert all(
+        (
+            getattr(candidate, "primaryExchange", None) is None
+            or getattr(candidate, "primaryExchange", None)
+            == getattr(candidate, "exchange", None)
+        )
+        for candidate in globex_candidates
+    ), "Primary exchange should not contradict the exchange for index futures"
 
 
 @pytest.mark.anyio
