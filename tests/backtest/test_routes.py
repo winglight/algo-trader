@@ -9,6 +9,8 @@ from fastapi import FastAPI
 
 from src.backtest_service.application import create_app
 from src.backtest_service.models import BacktestCreateRequest
+from src.backtest_service.metrics import BacktestPerformanceRepository, MetricsEngine
+from src.backtest_service.persistence import PersistenceManager
 from src.backtest_service.repository import RunRepository
 from src.backtest_service.service import BacktestService
 from src.backtest_service.settings import BacktestAppSettings
@@ -17,6 +19,7 @@ from src.backtest_service.tasks import BacktestTaskRegistry
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
 from src.redis_client.settings import RedisSettings
+from src.strategy.metrics import InMemoryMetricsStore, StrategyPerformanceService
 
 
 class InMemoryStatePublisher:
@@ -38,7 +41,7 @@ class RecordingTaskRegistry(BacktestTaskRegistry):
 
 
 @pytest.fixture
-async def app() -> "FastAPI":
+async def app(tmp_path) -> "FastAPI":
     database_settings = DatabaseSettings(dsn="sqlite+memory://")
     redis_settings = RedisSettings()
     settings = BacktestAppSettings(
@@ -49,6 +52,7 @@ async def app() -> "FastAPI":
         redis_channel_prefix="backtest:test",
         docs_url=None,
         openapi_url="/openapi.json",
+        artifacts_root=tmp_path / "artifacts",
     )
 
     engine = create_async_engine(database_settings)
@@ -57,7 +61,23 @@ async def app() -> "FastAPI":
     publisher = InMemoryStatePublisher()
     task_registry = RecordingTaskRegistry()
     state_machine = RunStateMachine()
-    service = BacktestService(repository, state_machine, task_registry, publisher)
+    metrics_store = InMemoryMetricsStore()
+    performance_repository = BacktestPerformanceRepository(
+        session_factory, retry_policy=database_settings.retry_policy
+    )
+    performance_service = StrategyPerformanceService(
+        metrics_store, performance_repository
+    )
+    metrics_engine = MetricsEngine(performance_service)
+    persistence_manager = PersistenceManager(settings.artifacts_root)
+    service = BacktestService(
+        repository,
+        state_machine,
+        task_registry,
+        publisher,
+        metrics_engine=metrics_engine,
+        persistence_manager=persistence_manager,
+    )
 
     app = create_app(
         settings=settings,
@@ -69,6 +89,9 @@ async def app() -> "FastAPI":
         state_publisher=publisher,
         service=service,
         redis_manager=None,
+        performance_service=performance_service,
+        metrics_engine=metrics_engine,
+        persistence_manager=persistence_manager,
     )
 
     async with session_factory() as session:
@@ -93,6 +116,22 @@ async def app() -> "FastAPI":
                 payload TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        await session.execute(
+            """
+            CREATE TABLE fills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                order_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                quantity REAL NOT NULL,
+                price REAL NOT NULL,
+                fee REAL NOT NULL,
+                slippage REAL NOT NULL,
+                timestamp TEXT NOT NULL
             )
             """
         )
@@ -192,6 +231,21 @@ async def test_cancel_run_transitions_to_cancelled(app) -> None:
     registry = app.state.task_registry
     assert isinstance(registry, RecordingTaskRegistry)
     assert run_id in registry.cancelled
+
+
+@pytest.mark.anyio
+async def test_list_artifacts_returns_empty_payload(app) -> None:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        create = await client.post("/api/backtests", json=_example_payload())
+        run_id = create.json()["run_id"]
+
+        response = await client.get(f"/api/backtests/{run_id}/artifacts")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["run_id"] == run_id
+    assert payload["artifacts"] == []
 
 
 @pytest.mark.anyio
