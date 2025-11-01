@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
-from typing import Mapping, MutableMapping
+from typing import Literal, Mapping, MutableMapping, cast
 
 from .config import LoggingConfig
 
@@ -46,6 +47,15 @@ def _coerce_int(raw: str | None, default: int) -> int:
         return default
 
 
+def _coerce_protocol(raw: str | None, default: str = "tcp") -> str:
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"tcp", "udp"}:
+        return value
+    return default
+
+
 def build_logging_config(
     *,
     module_name: str | None = None,
@@ -79,6 +89,22 @@ def build_logging_config(
     retention_days = _coerce_int(env_mapping.get("LOG_RETENTION_DAYS"), 7)
     json_format = _coerce_bool(env_mapping.get("LOG_JSON"), True)
     stream = _coerce_bool(env_mapping.get("LOG_STREAM"), stream_default)
+    elk_enabled = _coerce_bool(env_mapping.get("ELK_ENABLED"), False)
+    elk_host = env_mapping.get("ELK_HOST")
+    elk_port_raw = env_mapping.get("ELK_PORT")
+    elk_port = _coerce_int(elk_port_raw, -1)
+    if elk_port <= 0:
+        elk_port = None
+    elk_protocol = cast(Literal["tcp", "udp"], _coerce_protocol(env_mapping.get("ELK_PROTOCOL"), "tcp"))
+    elk_extra_fields: MutableMapping[str, object] = {}
+    elk_static_fields = env_mapping.get("ELK_STATIC_FIELDS")
+    if elk_static_fields:
+        try:
+            parsed = json.loads(elk_static_fields)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, Mapping):
+            elk_extra_fields = {str(key): value for key, value in parsed.items()}
 
     formatter_kwargs: MutableMapping[str, object] = {}
     if not json_format:
@@ -98,5 +124,10 @@ def build_logging_config(
         json_format=json_format,
         stream=stream,
         formatter_kwargs=dict(formatter_kwargs),
+        elk_enabled=elk_enabled,
+        elk_host=elk_host,
+        elk_port=elk_port,
+        elk_protocol=elk_protocol,
+        elk_extra_fields=dict(elk_extra_fields),
     )
 
