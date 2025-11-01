@@ -13,8 +13,10 @@ from scripts._env_shared import _parse_env_file
 __all__ = [
     "BacktestSettings",
     "BacktestScenario",
+    "DataConfig",
     "MariaDbConfig",
     "RedisConfig",
+    "SchedulerConfig",
     "ScenarioValidator",
     "load_backtest_settings",
     "load_backtest_example_defaults",
@@ -69,6 +71,23 @@ class MariaDbConfig:
 
 
 @dataclass(slots=True, frozen=True)
+class DataConfig:
+    """Configuration controlling historical data loading."""
+
+    source: str = "service"
+    root: Path = Path("data/market-data")
+    interpolation: str = "forward_fill"
+
+
+@dataclass(slots=True, frozen=True)
+class SchedulerConfig:
+    """Runtime controls for the event scheduler."""
+
+    loop_tick_ms: int = 50
+    speed_multiplier: float = 1.0
+
+
+@dataclass(slots=True, frozen=True)
 class BacktestScenario:
     """High-level description of a backtest run."""
 
@@ -100,6 +119,8 @@ class BacktestSettings:
     environment: str = "local"
     redis: RedisConfig = field(default_factory=RedisConfig)
     mariadb: MariaDbConfig = field(default_factory=MariaDbConfig)
+    data: DataConfig = field(default_factory=DataConfig)
+    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     scenario: BacktestScenario = field(default_factory=BacktestScenario)
     env_file: Path | None = None
 
@@ -238,6 +259,11 @@ def load_backtest_example_defaults() -> dict[str, str]:
         "BACKTEST_MARIADB_PASSWORD": defaults.mariadb.password,
         "BACKTEST_MARIADB_DATABASE": defaults.mariadb.database,
         "BACKTEST_MARIADB_CONNECT_TIMEOUT": defaults.mariadb.connect_timeout,
+        "BACKTEST_DATA_SOURCE": defaults.data.source,
+        "BACKTEST_DATA_ROOT": defaults.data.root,
+        "BACKTEST_DATA_INTERPOLATION": defaults.data.interpolation,
+        "BACKTEST_EVENT_LOOP_TICK_MS": defaults.scheduler.loop_tick_ms,
+        "BACKTEST_EVENT_SPEED": defaults.scheduler.speed_multiplier,
         "BACKTEST_SCENARIO_ID": scenario.scenario_id,
         "BACKTEST_SCENARIO_NAME": scenario.name,
         "BACKTEST_SCENARIO_DESCRIPTION": scenario.description or "",
@@ -356,10 +382,51 @@ def load_backtest_settings(
         report_path=combined.get("BACKTEST_SCENARIO_REPORT_PATH", scenario_defaults.report_path),
     )
 
+    data_defaults = DataConfig()
+    data_source_raw = combined.get("BACKTEST_DATA_SOURCE", data_defaults.source)
+    data_source = (
+        data_source_raw.strip().lower()
+        if isinstance(data_source_raw, str) and data_source_raw.strip()
+        else data_defaults.source
+    )
+    data_root_raw = combined.get("BACKTEST_DATA_ROOT")
+    data_root = (
+        Path(data_root_raw).expanduser()
+        if isinstance(data_root_raw, str) and data_root_raw.strip()
+        else data_defaults.root
+    )
+    interpolation_raw = combined.get(
+        "BACKTEST_DATA_INTERPOLATION", data_defaults.interpolation
+    )
+    interpolation = (
+        interpolation_raw.strip().lower()
+        if isinstance(interpolation_raw, str) and interpolation_raw.strip()
+        else data_defaults.interpolation
+    )
+    data_config = DataConfig(
+        source=data_source,
+        root=data_root,
+        interpolation=interpolation,
+    )
+
+    scheduler_defaults = SchedulerConfig()
+    scheduler_config = SchedulerConfig(
+        loop_tick_ms=_coerce_int(
+            combined.get("BACKTEST_EVENT_LOOP_TICK_MS"),
+            default=scheduler_defaults.loop_tick_ms,
+        ),
+        speed_multiplier=_coerce_float(
+            combined.get("BACKTEST_EVENT_SPEED"),
+            default=scheduler_defaults.speed_multiplier,
+        ),
+    )
+
     settings = BacktestSettings(
         environment=environment,
         redis=redis,
         mariadb=mariadb,
+        data=data_config,
+        scheduler=scheduler_config,
         scenario=scenario,
         env_file=_ENV_FILE if env_file is None else env_file,
     )
