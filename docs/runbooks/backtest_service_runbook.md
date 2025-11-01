@@ -46,6 +46,28 @@
 
    启用后，`app_logging` 会通过 `SocketHandler/DatagramHandler` 直连 Logstash，并在日志中附带静态字段便于 Kibana 过滤。
 
+4. **初始化回测数据库**
+
+   回测服务依赖 MariaDB 中的 `runs`、`run_configs`、`fills`、`strategy_runs` 四张表。首次部署或需要重建结构时，使用 `mysql` 客户端导入初始化脚本：
+
+   ```bash
+   mysql -h <db_host> -u root -p < config/mariadb-backtest-init.sql
+   ```
+
+   导入完成后，可通过 `SHOW TABLES;` 和 `SHOW INDEX FROM <table>;` 核对表与索引是否创建成功：
+
+   ```bash
+   mysql -h <db_host> -u backtest -pbacktest backtest <<'SQL'
+   SHOW TABLES;
+   SHOW CREATE TABLE runs\G
+   SHOW CREATE TABLE run_configs\G
+   SHOW CREATE TABLE fills\G
+   SHOW CREATE TABLE strategy_runs\G
+   SQL
+   ```
+
+   日常排障时，也可借助 `SELECT COUNT(*) FROM <table>;` 快速确认数据是否持续写入。
+
 ## 运行健康检查
 
 ### FastAPI 健康探针
