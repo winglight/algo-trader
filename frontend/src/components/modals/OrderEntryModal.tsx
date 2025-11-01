@@ -5,7 +5,6 @@ import styles from './OrderEntryModal.module.css';
 import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import type { SymbolInfo } from '@features/dashboard/types';
-import useMarketPreview from '../../hooks/useMarketPreview';
 import useOrderPreviewMarketData from './hooks/useOrderPreviewMarketData';
 import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 
@@ -290,14 +289,66 @@ function OrderEntryModal({
   const {
     bars,
     currentPrice,
-    change: priceChange,
-    changePercent: priceChangePercent,
-    direction: priceDirection,
     loading: marketLoading,
     error: marketError
-  } = useMarketPreview(formValues.symbol);
+  } = useOrderPreviewMarketData(formValues.symbol, open);
 
-  const priceValueDisplay = useMemo(() => formatNumber(currentPrice), [currentPrice]);
+  const latestBar = useMemo(() => (bars.length ? bars[bars.length - 1] ?? null : null), [bars]);
+  const previousBar = useMemo(
+    () => (bars.length > 1 ? bars[bars.length - 2] ?? null : null),
+    [bars]
+  );
+
+  const priceValue = useMemo(() => {
+    if (typeof currentPrice === 'number' && Number.isFinite(currentPrice)) {
+      return currentPrice;
+    }
+    if (latestBar?.close != null && Number.isFinite(latestBar.close)) {
+      return latestBar.close;
+    }
+    if (latestBar?.open != null && Number.isFinite(latestBar.open)) {
+      return latestBar.open;
+    }
+    return null;
+  }, [currentPrice, latestBar]);
+
+  const referencePrice = useMemo(() => {
+    if (!previousBar) {
+      return null;
+    }
+    if (previousBar.close != null && Number.isFinite(previousBar.close)) {
+      return previousBar.close;
+    }
+    if (previousBar.open != null && Number.isFinite(previousBar.open)) {
+      return previousBar.open;
+    }
+    return null;
+  }, [previousBar]);
+
+  const priceChange = useMemo(() => {
+    if (priceValue == null || referencePrice == null) {
+      return null;
+    }
+    const delta = priceValue - referencePrice;
+    return Number.isFinite(delta) ? delta : null;
+  }, [priceValue, referencePrice]);
+
+  const priceChangePercent = useMemo(() => {
+    if (priceChange == null || referencePrice == null || referencePrice === 0) {
+      return null;
+    }
+    const percent = (priceChange / referencePrice) * 100;
+    return Number.isFinite(percent) ? percent : null;
+  }, [priceChange, referencePrice]);
+
+  const priceDirection: 'up' | 'down' | 'flat' = useMemo(() => {
+    if (priceChange == null || priceChange === 0) {
+      return 'flat';
+    }
+    return priceChange > 0 ? 'up' : 'down';
+  }, [priceChange]);
+
+  const priceValueDisplay = useMemo(() => formatNumber(priceValue), [priceValue]);
   const priceChangeDisplay = useMemo(() => {
     if (priceChange == null && priceChangePercent == null) {
       return null;
@@ -332,8 +383,6 @@ function OrderEntryModal({
     }
     return entries;
   }, [symbols]);
-
-  const { currentPrice: orderPreviewPrice } = useOrderPreviewMarketData(formValues.symbol, open);
 
   useEffect(() => {
     if (!open) {
@@ -442,9 +491,9 @@ function OrderEntryModal({
     if (formValues.type === 'market') {
       return null;
     }
-    const formatted = formatPriceForInput(currentPrice, formValues.symbol, symbolMap.get(formValues.symbol));
+    const formatted = formatPriceForInput(priceValue, formValues.symbol, symbolMap.get(formValues.symbol));
     return formatted;
-  }, [currentPrice, formValues.symbol, formValues.type, open, symbolMap]);
+  }, [priceValue, formValues.symbol, formValues.type, open, symbolMap]);
 
   useEffect(() => {
     if (!open) {
