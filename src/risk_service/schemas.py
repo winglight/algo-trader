@@ -148,6 +148,14 @@ class RiskRulePayload(BaseModel):
     atr_params: AtrTrailingConfigModel | None = Field(
         None, description="Optional ATR configuration blob for trailing rules"
     )
+    atr_day_percentage: float | None = Field(
+        None,
+        description="Daily ATR percentage used to tighten exits dynamically",
+    )
+    session_decay: float | None = Field(
+        None,
+        description="Multiplier applied to session progress when shrinking targets",
+    )
     rule_type: str = Field("fixed", description="Rule classification, e.g. fixed or trailing")
     notes: str | None = None
     min_adx: float | None = Field(
@@ -200,6 +208,8 @@ class RiskRulePayload(BaseModel):
             trailing_stop=self.trailing_stop.to_domain() if self.trailing_stop else None,
             auto_trailing=self.auto_trailing,
             atr_params=self.atr_params.to_domain() if self.atr_params else None,
+            atr_day_percentage=self.atr_day_percentage,
+            session_decay=self.session_decay,
             rule_type=self.rule_type,
             notes=self.notes,
             min_adx=self.min_adx,
@@ -228,6 +238,8 @@ class RiskRulePayload(BaseModel):
             max_time_span=rule.max_time_span,
             auto_trailing=rule.auto_trailing,
             atr_params=AtrTrailingConfigModel.from_domain(rule.atr_params),
+            atr_day_percentage=rule.atr_day_percentage,
+            session_decay=rule.session_decay,
             rule_type=rule.rule_type,
             notes=rule.notes,
             min_adx=rule.min_adx,
@@ -358,6 +370,8 @@ class PositionEvaluationPayload(BaseModel):
     atr_ratio: float | None = None
     bullish_fractal_count: int | None = None
     bearish_fractal_count: int | None = None
+    daily_atr: float | None = None
+    session_progress: float | None = None
 
     def to_context(
         self,
@@ -383,6 +397,8 @@ class PositionEvaluationPayload(BaseModel):
             atr_ratio=self.atr_ratio,
             bullish_fractal_count=self.bullish_fractal_count,
             bearish_fractal_count=self.bearish_fractal_count,
+            daily_atr=self.daily_atr,
+            session_progress=self.session_progress,
         )
 
 
