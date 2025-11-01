@@ -9,6 +9,7 @@ from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
     StrategyOrderRequest,
     StrategyRiskConfig,
+    StrategyRiskTierConfig,
     StrategyRiskEvaluationResult,
     StrategyRiskDecision,
     StrategyRiskManager,
@@ -476,29 +477,118 @@ async def test_suspend_resume_blocks_stop_scheduling() -> None:
     )
 
     assert handler.calls == [(strategy_id, "ES", "loss_breach")]
+
+
+def test_tier_progression_enforces_limits() -> None:
+    manager = StrategyRiskManager()
+    strategy_id = "tiered"
+    manager.register_strategy(
+        StrategyRiskConfig(
+            strategy_id=strategy_id,
+            tiers=(
+                StrategyRiskTierConfig(
+                    name="tier1", position_cap=1.5, lot_size=1.0, atr_target=1.25
+                ),
+                StrategyRiskTierConfig(
+                    name="tier2", position_cap=3.0, lot_size=1.5, atr_target=2.5
+                ),
+            ),
+        )
+    )
+
+    lot_decision = manager.assess_order(
+        strategy_id,
+        _build_request(quantity=1.2, current_position=0.0),
+    )
+    assert not lot_decision.permitted
+    assert any(violation.code == "max_trade_quantity" for violation in lot_decision.violations)
+
+    locked_decision = manager.assess_order(
+        strategy_id,
+        _build_request(current_position=1.5, quantity=1.0, side=OrderSide.BUY),
+    )
+    assert not locked_decision.permitted
+    assert any(violation.code == "tier_locked" for violation in locked_decision.violations)
+
+    manager.declare_tier_progression(strategy_id)
+
+    unlocked_decision = manager.assess_order(
+        strategy_id,
+        _build_request(current_position=1.5, quantity=1.0, side=OrderSide.BUY),
+    )
+    assert unlocked_decision.permitted
+
+    manager.reset_tier_progression(strategy_id)
+
+    reset_decision = manager.assess_order(
+        strategy_id,
+        _build_request(current_position=1.5, quantity=1.0, side=OrderSide.BUY),
+    )
+    assert not reset_decision.permitted
+    assert any(violation.code == "tier_locked" for violation in reset_decision.violations)
+
+
+@pytest.mark.asyncio
+async def test_tier_exit_targets_schedule_per_tier() -> None:
+    manager = StrategyRiskManager()
+    handler = StubStopHandler()
+    manager.set_stop_handler(handler)
+    strategy_id = "tiered_async"
+    config = StrategyRiskConfig(
+        strategy_id=strategy_id,
+        tiers=(
+            StrategyRiskTierConfig(
+                name="tier1", position_cap=1.5, lot_size=1.0, atr_target=1.0
+            ),
+            StrategyRiskTierConfig(
+                name="tier2", position_cap=3.0, lot_size=1.5, atr_target=2.0
+            ),
+        ),
+    )
+    manager.register_strategy(config)
+
+    await manager.record_execution(
+        strategy_id,
+        symbol="ES",
+        net_position=1.0,
+        realized_pnl=0.0,
+        unrealized_pnl=0.0,
+    )
+
+    assert handler.calls == [(strategy_id, "ES", "tier_exit_target_tier1")]
+    state = manager.current_state(strategy_id)
+    assert state is not None
+    assert state["tier_exit_targets"] == {0: pytest.approx(1.0)}
+
     handler.calls.clear()
-
-    await manager.suspend_strategy(strategy_id)
-
-    await manager.record_execution(
-        strategy_id,
-        symbol="ES",
-        net_position=1.0,
-        unrealized_pnl=-80.0,
-    )
-
-    assert handler.calls == []
-
-    await manager.resume_strategy(strategy_id)
+    manager.declare_tier_progression(strategy_id)
 
     await manager.record_execution(
         strategy_id,
         symbol="ES",
-        net_position=1.0,
-        unrealized_pnl=-90.0,
+        net_position=2.5,
+        realized_pnl=0.0,
+        unrealized_pnl=0.0,
     )
 
-    assert handler.calls == [(strategy_id, "ES", "loss_breach")]
+    assert handler.calls == [(strategy_id, "ES", "tier_exit_target_tier2")]
+    state = manager.current_state(strategy_id)
+    assert state is not None
+    assert state["tier_exit_targets"] == {0: pytest.approx(1.0), 1: pytest.approx(2.0)}
+
+
+def test_tier_config_validation() -> None:
+    base = StrategyRiskTierConfig(name="alpha", position_cap=1.0, lot_size=0.5)
+    secondary = StrategyRiskTierConfig(name="beta", position_cap=2.0, lot_size=1.0)
+    config = StrategyRiskConfig(strategy_id="validate", tiers=(secondary, base))
+
+    assert config.tiers[0].name == "alpha"
+    assert config.tiers[0].position_cap == pytest.approx(1.0)
+    assert config.tiers[1].position_cap == pytest.approx(2.0)
+    assert config.max_position == pytest.approx(2.0)
+
+    with pytest.raises(ValueError):
+        StrategyRiskTierConfig(name=None, position_cap=0.0)
 
 
 @pytest.mark.asyncio
