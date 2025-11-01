@@ -73,6 +73,16 @@ const aggregationOptions = [
       canEditSymbol={true}
       scheduleWindows={scheduleWindows}
       timezone="America/New_York"
+      timezoneOptions={[{ label: 'America/New_York', value: 'America/New_York' }]}
+      timezoneDraft="America/New_York"
+      isTimezoneEditing={false}
+      timezoneDisabled={false}
+      canEditTimezone={true}
+      onTimezoneStartEdit={() => undefined}
+      onTimezoneChange={() => undefined}
+      onTimezoneSave={() => undefined}
+      onTimezoneCancel={() => undefined}
+      timezoneSelectRef={createRef<HTMLSelectElement>()}
       description="测试策略描述"
       dataSourceLabel="Historical Feed"
       intervalLabel="1 Minute"
@@ -164,6 +174,16 @@ const aggregationOptions = [
       canEditSymbol={true}
       scheduleWindows={[]}
       timezone="UTC"
+      timezoneOptions={[{ label: 'UTC±00:00', value: 'UTC' }]}
+      timezoneDraft="UTC"
+      isTimezoneEditing={false}
+      timezoneDisabled={false}
+      canEditTimezone={true}
+      onTimezoneStartEdit={() => undefined}
+      onTimezoneChange={() => undefined}
+      onTimezoneSave={() => undefined}
+      onTimezoneCancel={() => undefined}
+      timezoneSelectRef={createRef<HTMLSelectElement>()}
       description=""
       dataSourceLabel=""
       intervalLabel={null}
@@ -311,6 +331,16 @@ const aggregationOptions = [
         canEditSymbol={false}
         scheduleWindows={scheduleWindows}
         timezone="America/New_York"
+        timezoneOptions={[{ label: 'America/New_York', value: 'America/New_York' }]}
+        timezoneDraft="America/New_York"
+        isTimezoneEditing={false}
+        timezoneDisabled={false}
+        canEditTimezone={true}
+        onTimezoneStartEdit={() => undefined}
+        onTimezoneChange={() => undefined}
+        onTimezoneSave={() => undefined}
+        onTimezoneCancel={() => undefined}
+        timezoneSelectRef={createRef<HTMLSelectElement>()}
         description="交互测试"
         dataSourceLabel="Historical Feed"
         intervalLabel={resolveLabel('interval', values.interval)}

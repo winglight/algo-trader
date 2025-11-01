@@ -29,6 +29,16 @@ interface KlineSummarySectionProps {
   scheduleWindows: StrategyScheduleWindow[];
   timezone: string;
   timezoneNotice?: string | null;
+  timezoneOptions: Array<{ label: string; value: string }>;
+  timezoneDraft: string;
+  isTimezoneEditing: boolean;
+  timezoneDisabled?: boolean;
+  canEditTimezone?: boolean;
+  onTimezoneStartEdit: () => void;
+  onTimezoneChange: (value: string) => void;
+  onTimezoneSave: () => void;
+  onTimezoneCancel: () => void;
+  timezoneSelectRef?: RefObject<HTMLSelectElement>;
   description: string;
   dataSourceLabel: string;
   intervalLabel?: string | null;
@@ -86,6 +96,16 @@ const KlineSummarySection = ({
   scheduleWindows,
   timezone,
   timezoneNotice = null,
+  timezoneOptions,
+  timezoneDraft,
+  isTimezoneEditing,
+  timezoneDisabled = false,
+  canEditTimezone = true,
+  onTimezoneStartEdit,
+  onTimezoneChange,
+  onTimezoneSave,
+  onTimezoneCancel,
+  timezoneSelectRef,
   description,
   dataSourceLabel,
   intervalLabel,
@@ -142,6 +162,7 @@ const KlineSummarySection = ({
       onCancel: () => void;
       testId: string;
       displayValue: string | null | undefined;
+      editorRef?: RefObject<HTMLSelectElement>;
     }
   ) => {
     const {
@@ -156,7 +177,8 @@ const KlineSummarySection = ({
       onSave,
       onCancel,
       testId,
-      displayValue
+      displayValue,
+      editorRef
     } = props;
     return (
       <div className={styles.field}>
@@ -172,6 +194,7 @@ const KlineSummarySection = ({
         >
           {isEditing ? (
             <select
+              ref={editorRef}
               className={panelStyles.detailInlineInput}
               value={value}
               onChange={(event: ChangeEvent<HTMLSelectElement>) => onChange(event.target.value)}
@@ -292,13 +315,24 @@ const KlineSummarySection = ({
           displayValue: aggregationLabel
         })}
         <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>交易时段</div>
-          <div className={panelStyles.detailValue}>{scheduleHint}</div>
-        </div>
-      <div className={styles.field}>
-        <div className={panelStyles.detailLabel}>Timezone</div>
-        <div className={panelStyles.detailValue}>{timezone}</div>
+        <div className={panelStyles.detailLabel}>交易时段</div>
+        <div className={panelStyles.detailValue}>{scheduleHint}</div>
       </div>
+      {renderEditableSelect({
+        label: 'Timezone',
+        value: timezoneDraft,
+        options: timezoneOptions,
+        disabled: timezoneDisabled,
+        isEditing: isTimezoneEditing,
+        canEdit: canEditTimezone,
+        onStartEdit: onTimezoneStartEdit,
+        onChange: onTimezoneChange,
+        onSave: onTimezoneSave,
+        onCancel: onTimezoneCancel,
+        testId: 'kline-timezone-select',
+        displayValue: timezone,
+        editorRef: timezoneSelectRef
+      })}
       {timezoneNotice ? (
         <div className={clsx(panelStyles.statusMessage, panelStyles.statusWarning)}>
           {timezoneNotice}

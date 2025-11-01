@@ -247,6 +247,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   let profilePendingCount = 0;
   let childPendingCount = 0;
   const schedulePayloads: ScannerScheduleUpdatePayload[] = [];
+  const summaryUpdatePayloads: Record<string, unknown>[] = [];
 
   const getCurrentDetail = (): StrategyDetailSummary | null => {
     const state = store.getState() as RootState;
@@ -925,6 +926,35 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       latestConfig = JSON.parse(JSON.stringify(summaryPayload));
       return jsonResponse({ summary: summaryPayload });
     }
+    if (method === 'POST' && target.pathname === `/strategy/${strategyId}/summary`) {
+      const summaryBody = parseJsonBody(init?.body ?? null);
+      summaryUpdatePayloads.push(summaryBody);
+      const summaryPayload = JSON.parse(JSON.stringify(latestConfig));
+      if (summaryBody.primary_symbol !== undefined) {
+        summaryPayload.primary_symbol = summaryBody.primary_symbol;
+      }
+      if (summaryBody.data_source !== undefined) {
+        summaryPayload.data_source = summaryBody.data_source;
+      }
+      if (summaryBody.trigger_count !== undefined) {
+        summaryPayload.trigger_count = summaryBody.trigger_count;
+      }
+      if (summaryBody.last_triggered_at !== undefined) {
+        summaryPayload.last_triggered_at = summaryBody.last_triggered_at;
+      }
+      if (summaryBody.strategy_origin !== undefined) {
+        summaryPayload.strategy_origin = summaryBody.strategy_origin;
+      }
+      if (summaryBody.schedule_timezone !== undefined) {
+        const existingSchedule = (summaryPayload.schedule ?? {}) as Record<string, unknown>;
+        summaryPayload.schedule = {
+          ...existingSchedule,
+          timezone: summaryBody.schedule_timezone ?? null
+        };
+      }
+      latestConfig = JSON.parse(JSON.stringify(summaryPayload));
+      return jsonResponse({ summary: summaryPayload });
+    }
     return jsonResponse({});
   };
 
@@ -963,6 +993,37 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     const frequencyMarkers = panel.queryAllByText('执行频率');
     assert(frequencyMarkers.length > 0, 'Scanner schedule card should display the frequency label');
     panel.getByText('最新扫描');
+
+    const klineCard = panel.getByText('K 线策略概览').closest('section');
+    assert(klineCard, 'K line summary card should exist');
+    const timezoneLabel = within(klineCard as HTMLElement).getByText('Timezone');
+    const timezoneField = timezoneLabel.parentElement?.parentElement ?? timezoneLabel.parentElement;
+    assert(timezoneField, 'Timezone field container should be available');
+    const timezoneValueDisplay = within(timezoneField as HTMLElement).getByText('America/New_York');
+    await act(async () => {
+      fireEvent.doubleClick(timezoneValueDisplay);
+    });
+    const summaryTimezoneSelect = within(timezoneField as HTMLElement).getByTestId(
+      'kline-timezone-select'
+    ) as HTMLSelectElement;
+    await act(async () => {
+      fireEvent.change(summaryTimezoneSelect, { target: { value: 'UTC' } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(summaryTimezoneSelect, { key: 'Enter' });
+    });
+    await waitFor(() => {
+      within(timezoneField as HTMLElement).getByText('UTC');
+    });
+    await waitFor(() => {
+      const detailState = store.getState() as RootState;
+      const scheduleEntry = detailState.strategies.details[strategyId]?.schedule ?? null;
+      assert(scheduleEntry?.timezone === 'UTC', 'Timezone save should update detail schedule timezone');
+    });
+    assert(
+      summaryUpdatePayloads.some((payload) => payload.schedule_timezone === 'UTC'),
+      'Summary update should submit schedule_timezone value'
+    );
 
     const scheduleCard = panel.getByText('Scanner 调度').closest('section');
     assert(scheduleCard, 'Scanner schedule card should exist');

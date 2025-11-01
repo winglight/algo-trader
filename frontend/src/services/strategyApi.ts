@@ -435,6 +435,7 @@ export interface StrategySummaryUpdateParams {
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
   strategyOrigin?: string | null;
+  scheduleTimezone?: string | null;
 }
 
 export interface StrategyParameterUpdateParams {
@@ -3184,6 +3185,9 @@ export const postStrategySummaryUpdate = async (
   }
   if (params.strategyOrigin !== undefined) {
     body.strategy_origin = params.strategyOrigin;
+  }
+  if (params.scheduleTimezone !== undefined) {
+    body.schedule_timezone = params.scheduleTimezone;
   }
   const strategyKey = ensureStrategyId(params.strategyId);
   return requestJson<StrategySummaryUpdateResponse>(
