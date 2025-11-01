@@ -2600,7 +2600,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         },
         "pressure_threshold": {
             "type": "float",
-            "default": 150.0,
+            "default": 130.0,
             "min": 0.0,
             "description": "Minimum DOM pressure difference to trigger trades.",
         },
@@ -2715,7 +2715,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     }
     default_parameters = {
         "symbol": "ES",
-        "pressure_threshold": 150.0,
+        "pressure_threshold": 130.0,
         "adaptive_threshold_enabled": False,
         "volatility_window_seconds": 30.0,
         "volatility_scale_bounds": (0.75, 1.5),
@@ -2750,6 +2750,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        self._retune_pressure_threshold(source="initialisation")
         self._last_signal_time: datetime | None = None
         self._signals: Deque[StrategySignal] = deque(maxlen=32)
         self._last_skip_message: str | None = None
@@ -2783,6 +2784,47 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         self.ml_features = self._normalise_ml_features(getattr(self, "ml_features", None))
         if not hasattr(self, "ml_signal_filter"):
             setattr(self, "ml_signal_filter", None)
+
+    def _baseline_pressure_threshold(self) -> float:
+        """Resolve the default pressure threshold for the current imbalance mode."""
+
+        use_relative = bool(getattr(self, "use_relative_imbalance", False))
+        return 0.65 if use_relative else 130.0
+
+    def _retune_pressure_threshold(self, *, source: str) -> float:
+        """Align the pressure threshold with the active imbalance mode."""
+
+        target = self._baseline_pressure_threshold()
+        previous_raw = getattr(self, "pressure_threshold", target)
+        try:
+            previous = float(previous_raw)
+        except (TypeError, ValueError):
+            previous = target
+        if not math.isfinite(previous):
+            previous = target
+        if abs(previous - target) > 1e-09:
+            self._telemetry_log(
+                "Pressure threshold auto-tuned",
+                details={
+                    "source": source,
+                    "mode": "relative" if self.use_relative_imbalance else "absolute",
+                    "previous": previous,
+                    "updated": target,
+                },
+            )
+        self.pressure_threshold = target
+        return target
+
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        applied = super().apply_parameter_updates(updates)
+        if not isinstance(applied, dict):
+            applied = dict(applied)
+
+        if "use_relative_imbalance" in updates:
+            tuned = self._retune_pressure_threshold(source="parameter_update")
+            applied["pressure_threshold"] = tuned
+
+        return applied
 
     @property
     def last_dynamic_threshold(self) -> float:
