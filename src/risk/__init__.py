@@ -26,6 +26,7 @@ __all__ = [
     "RiskRuleRepository",
     "StrategyOrderRequest",
     "StrategyRiskConfig",
+    "StrategyRiskTierConfig",
     "StrategyRiskEvaluationResult",
     "StrategyRiskDecision",
     "StrategyRiskManager",
@@ -69,6 +70,7 @@ _EXPORTS = {
     # strategy manager
     "StrategyOrderRequest": (".strategy_manager", "StrategyOrderRequest"),
     "StrategyRiskConfig": (".strategy_manager", "StrategyRiskConfig"),
+    "StrategyRiskTierConfig": (".strategy_manager", "StrategyRiskTierConfig"),
     "StrategyRiskEvaluationResult": (".strategy_manager", "StrategyRiskEvaluationResult"),
     "StrategyRiskDecision": (".strategy_manager", "StrategyRiskDecision"),
     "StrategyRiskManager": (".strategy_manager", "StrategyRiskManager"),
