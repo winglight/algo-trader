@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from src.orders import OrderSide
+from src.news_service.client import NewsImpactFlag
 from src.risk import (
     OrderEvaluationContext,
     PositionLimit,
@@ -135,4 +137,74 @@ def test_circuit_breaker_blocks_orders() -> None:
         reason="test",
     )
     assert not manager.enqueue_order(order)
+
+
+class _StaticNewsClient:
+    def __init__(self, flags: list[NewsImpactFlag]) -> None:
+        self._flags = tuple(flags)
+
+    def get_high_impact_flags(self, *, symbol: str | None = None):
+        if symbol is None:
+            return self._flags
+        upper = symbol.upper()
+        return tuple(
+            flag for flag in self._flags if flag.symbol is None or flag.symbol.upper() == upper
+        )
+
+
+def test_news_halt_blocks_order_when_flag_present() -> None:
+    settings = RiskManagerSettings()
+    settings.news_halt.enabled = True
+    settings.news_halt.sentiment_threshold = 0.6
+    settings.news_halt.refresh_interval_seconds = 0.0
+    now = datetime.now(UTC)
+    flags = [
+        NewsImpactFlag(
+            symbol="ES",
+            impact_score=0.8,
+            trigger="sentiment:0.80",
+            published_at=now,
+            headline="Earnings shock",
+            sentiment=0.8,
+            source="test",
+            scheduled_event=None,
+            metadata={},
+        )
+    ]
+    client = _StaticNewsClient(flags)
+    manager = RiskManager(settings=settings, news_client=client)
+
+    decision = manager.evaluate_order(
+        OrderEvaluationContext(symbol="ES", side=OrderSide.BUY, quantity=1.0)
+    )
+    assert not decision.permitted
+    assert "High impact news" in (decision.reason or "")
+
+
+def test_news_halt_ignores_stale_flags_outside_lookback() -> None:
+    settings = RiskManagerSettings()
+    settings.news_halt.enabled = True
+    settings.news_halt.lookback_minutes = 5
+    settings.news_halt.refresh_interval_seconds = 0.0
+    old_time = datetime.now(UTC) - timedelta(minutes=10)
+    flags = [
+        NewsImpactFlag(
+            symbol="NQ",
+            impact_score=1.0,
+            trigger="event:earnings",
+            published_at=old_time,
+            headline="Earnings later",
+            sentiment=0.2,
+            source="test",
+            scheduled_event="earnings",
+            metadata={},
+        )
+    ]
+    client = _StaticNewsClient(flags)
+    manager = RiskManager(settings=settings, news_client=client)
+
+    decision = manager.evaluate_order(
+        OrderEvaluationContext(symbol="NQ", side=OrderSide.SELL, quantity=1.0)
+    )
+    assert decision.permitted
 
