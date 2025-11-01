@@ -2151,6 +2151,7 @@ async def start_strategy(
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
+    original_config = record.to_config().model_copy(deep=True)
     try:
         strategy = manager.get(runtime_name)
     except StrategyRegistrationError as exc:
@@ -2188,6 +2189,23 @@ async def start_strategy(
                 detail = "周末不能执行策略"
             elif "outside configured schedule" in detail:
                 detail = "当前不在策略允许的运行时间内，请稍后再试"
+        if not original_config.enabled:
+            manager.disable(runtime_name)
+
+        restored_config = original_config
+        if repository is not None:
+            restored_record = await repository.save(original_config)
+            if restored_record is not None:
+                record = restored_record
+                restored_config = record.to_config()
+
+        runner.register_config(runtime_name, restored_config.model_dump())
+        if resources is not None:
+            resources.record_strategy_identity(
+                runtime_name,
+                restored_config.id,
+                config=restored_config,
+            )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=detail) from exc
 
     strategy = manager.get(runtime_name)
