@@ -76,6 +76,19 @@ async def update_backtest(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
+@router.post("/{run_id}/start", response_model=BacktestRun)
+async def start_backtest(
+    run_id: str,
+    service: BacktestService = Depends(get_backtest_service_dependency),
+) -> BacktestRun:
+    try:
+        return await service.start_run(run_id)
+    except RunNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidRunTransition as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
 @router.get("/{run_id}/artifacts", response_model=BacktestArtifactsResponse)
 async def list_backtest_artifacts(
     run_id: str,
