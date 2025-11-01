@@ -1,0 +1,1241 @@
+"""Dynamic Opening Range Breakout strategy built on candle subscriptions."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, time as dtime, timedelta, timezone
+from typing import Any, Dict, Mapping, Optional
+
+try:  # pragma: no cover - Python 3.8 fallback
+    from zoneinfo import ZoneInfo
+except Exception:  # pragma: no cover - fallback for systems without zoneinfo
+    from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
+
+from .candle import CandleSubscriptionStrategy
+from .templates import StrategyTemplate
+
+SESSION_PRESETS: Mapping[str, tuple[str, str]] = {
+    "Auto-Detect": ("0930-1600", "America/New_York"),
+    "New-York": ("0930-1600", "America/New_York"),
+    "London": ("0800-1630", "Europe/London"),
+    "Tokyo": ("0900-1500", "Asia/Tokyo"),
+    "Sydney": ("1000-1600", "Australia/Sydney"),
+    "Frankfurt": ("0900-1730", "Europe/Berlin"),
+    "Custom": ("0930-1600", "America/New_York"),
+}
+
+STAGE_CONFIG: tuple[tuple[str, int, str, str], ...] = (
+    ("ORB5", 5, "enable_orb5_signals", "orb5_line_color"),
+    ("ORB15", 15, "enable_orb15_signals", "orb15_line_color"),
+    ("ORB30", 30, "enable_orb30_signals", "orb30_line_color"),
+    ("ORB60", 60, "enable_orb60_signals", "orb60_line_color"),
+)
+
+INPUT_PARAMETER_METADATA = [
+    (
+        "show_edge_labels",
+        "bool",
+        "Show Edge Labels",
+        {},
+    ),
+    (
+        "label_format",
+        "string",
+        "Label Format",
+        {
+            "options": ["Simple", "Detailed"],
+        },
+    ),
+    (
+        "label_size",
+        "string",
+        "All Label Size",
+        {
+            "options": [
+                "Tiny",
+                "Small",
+                "Normal",
+                "Large",
+                "Huge",
+            ],
+        },
+    ),
+    (
+        "show_bg",
+        "bool",
+        "Show Background",
+        {},
+    ),
+    (
+        "fill_transparency",
+        "int",
+        "  | Transparency",
+        {
+            "min": 0,
+            "max": 100,
+            "step": 5,
+        },
+    ),
+    (
+        "enable_orb5_signals",
+        "bool",
+        "Enable ORB 5",
+        {},
+    ),
+    (
+        "orb5_line_color",
+        "color",
+        "Orb5 Line Color",
+        {},
+    ),
+    (
+        "enable_orb15_signals",
+        "bool",
+        "Enable ORB15",
+        {},
+    ),
+    (
+        "orb15_line_color",
+        "color",
+        "Orb15 Line Color",
+        {},
+    ),
+    (
+        "enable_orb30_signals",
+        "bool",
+        "Enable ORB30",
+        {},
+    ),
+    (
+        "orb30_line_color",
+        "color",
+        "Orb30 Line Color",
+        {},
+    ),
+    (
+        "enable_orb60_signals",
+        "bool",
+        "Enable ORB60",
+        {},
+    ),
+    (
+        "orb60_line_color",
+        "color",
+        "Orb60 Line Color",
+        {},
+    ),
+    (
+        "show_mid_line",
+        "bool",
+        "Mid-Range Line",
+        {},
+    ),
+    (
+        "session_mode",
+        "string",
+        "Session Mode",
+        {
+            "options": [
+                "Auto-Detect",
+                "New-York",
+                "London",
+                "Tokyo",
+                "Sydney",
+                "Frankfurt",
+                "Custom",
+            ],
+        },
+    ),
+    (
+        "custom_session",
+        "session",
+        "Custom Session Hours",
+        {},
+    ),
+    (
+        "enable_extended_hours",
+        "bool",
+        "Include Extended Hours",
+        {},
+    ),
+    (
+        "extended_pre_market",
+        "session",
+        "Pre-Market",
+        {},
+    ),
+    (
+        "extended_after_hours",
+        "session",
+        "After-Hours",
+        {},
+    ),
+    (
+        "enable_breakout",
+        "bool",
+        "Enable Breakout Detection",
+        {},
+    ),
+    (
+        "show_break_labels",
+        "bool",
+        "Show Breakout Labels",
+        {},
+    ),
+    (
+        "enable_retest",
+        "bool",
+        "Show Retest Labels",
+        {},
+    ),
+    (
+        "signal_mode",
+        "string",
+        "Signal Mode",
+        {
+            "options": ["First Only", "Track Cycles"],
+        },
+    ),
+    (
+        "max_cycles",
+        "int",
+        "Max Cycles",
+        {
+            "min": 1,
+            "max": 10,
+        },
+    ),
+    (
+        "breakout_buffer",
+        "float",
+        "Breakout Buffer (%)",
+        {
+            "min": 0,
+            "max": 5,
+            "step": 0.1,
+        },
+    ),
+    (
+        "retest_buffer",
+        "float",
+        "Retest Buffer (%)",
+        {
+            "min": 0,
+            "max": 5,
+            "step": 0.1,
+        },
+    ),
+    (
+        "min_retest_distance_pct",
+        "float",
+        "Min Distance for Retest (%)",
+        {
+            "min": 0.5,
+            "max": 10,
+            "step": 0.5,
+        },
+    ),
+    (
+        "min_bars_outside",
+        "int",
+        "Min Bars Outside ORB",
+        {
+            "min": 1,
+            "max": 10,
+        },
+    ),
+    (
+        "min_pullback_pct",
+        "float",
+        "Min Pullback for Re-break (%)",
+        {
+            "min": 0.1,
+            "max": 2,
+            "step": 0.1,
+        },
+    ),
+    (
+        "enable_fvg_filter",
+        "bool",
+        "Enable FVG Filter  | ",
+        {},
+    ),
+    (
+        "show_fvg",
+        "bool",
+        "Show FVG Boxes",
+        {},
+    ),
+    (
+        "max_fvg_to_keep",
+        "int",
+        "Max FVG",
+        {
+            "min": 1,
+            "max": 20,
+        },
+    ),
+    (
+        "fvg_proximity",
+        "float",
+        "FVG Proximity",
+        {
+            "min": 0.5,
+            "max": 5.0,
+            "step": 0.5,
+        },
+    ),
+    (
+        "fvg_transparency",
+        "int",
+        "Transparency",
+        {
+            "min": 0,
+            "max": 100,
+            "step": 5,
+        },
+    ),
+    (
+        "fvg_bull_color",
+        "color",
+        "Bullish FVG",
+        {},
+    ),
+    (
+        "fvg_bear_color",
+        "color",
+        "Bearish FVG",
+        {},
+    ),
+    (
+        "enable_pullback_filter",
+        "bool",
+        "Enable Pullback Filter",
+        {},
+    ),
+    (
+        "pullback_percent",
+        "float",
+        "Pullback Required (%)",
+        {
+            "min": 0.1,
+            "max": 2.0,
+            "step": 0.1,
+        },
+    ),
+    (
+        "pullback_timeout",
+        "int",
+        "Timeout (bars)",
+        {
+            "min": 3,
+            "max": 30,
+        },
+    ),
+    (
+        "enable_volume_filter",
+        "bool",
+        "Enable Volume Filter",
+        {},
+    ),
+    (
+        "volume_ma_length",
+        "int",
+        "| MA Length",
+        {
+            "min": 1,
+        },
+    ),
+    (
+        "volume_multiplier",
+        "float",
+        "Min Volume ×",
+        {
+            "min": 0.5,
+            "step": 0.1,
+        },
+    ),
+    (
+        "strong_volume_multiplier",
+        "float",
+        "Strong ×",
+        {
+            "min": 1.0,
+            "step": 0.1,
+        },
+    ),
+    (
+        "enable_trend_filter",
+        "bool",
+        "Enable Trend Filter",
+        {},
+    ),
+    (
+        "trend_mode",
+        "string",
+        "| Trend Mode",
+        {
+            "options": [
+                "VWAP",
+                "EMA",
+                "Custom EMA",
+                "SuperTrend",
+                "VWAP+EMA",
+                "VWAP+SuperTrend",
+            ],
+        },
+    ),
+    (
+        "custom_ema_length",
+        "int",
+        "Custom EMA Length",
+        {
+            "min": 1,
+        },
+    ),
+    (
+        "supertrend_period",
+        "int",
+        "SuperTrend Period",
+        {
+            "min": 1,
+        },
+    ),
+    (
+        "supertrend_mult",
+        "float",
+        "Mult",
+        {
+            "min": 0.1,
+            "step": 0.1,
+        },
+    ),
+    (
+        "enable_targets",
+        "bool",
+        "Enable Targets & Stop-Loss",
+        {},
+    ),
+    (
+        "show_tp1",
+        "bool",
+        "TP1 (1R)",
+        {},
+    ),
+    (
+        "show_tp1_5",
+        "bool",
+        "TP1.5 (1.5R)",
+        {},
+    ),
+    (
+        "show_tp2",
+        "bool",
+        "TP2 (2R)",
+        {},
+    ),
+    (
+        "show_tp3",
+        "bool",
+        "TP3 (3R)",
+        {},
+    ),
+    (
+        "stop_mode",
+        "string",
+        "Stop Method",
+        {
+            "options": ["ATR", "ORB %", "Swing", "Safer"],
+        },
+    ),
+    (
+        "atr_length",
+        "int",
+        "ATR",
+        {
+            "min": 5,
+            "max": 50,
+        },
+    ),
+    (
+        "atr_multiplier",
+        "float",
+        "×",
+        {
+            "min": 0.5,
+            "max": 3,
+            "step": 0.1,
+        },
+    ),
+    (
+        "stop_orb_fraction",
+        "float",
+        "ORB Stop %",
+        {
+            "min": 10,
+            "max": 50,
+            "step": 5,
+        },
+    ),
+    (
+        "swing_bars",
+        "int",
+        "Swing Bars",
+        {
+            "min": 1,
+            "max": 10,
+        },
+    ),
+    (
+        "show_tp_sl_lines",
+        "bool",
+        "Show TP/SL Lines on Chart",
+        {},
+    ),
+    (
+        "freeze_on_eod",
+        "bool",
+        "Freeze Lines at End of Day",
+        {},
+    ),
+    (
+        "show_dashboard",
+        "bool",
+        "Show Info Panel",
+        {},
+    ),
+    (
+        "dash_theme",
+        "string",
+        "| Theme",
+        {
+            "options": ["Dark", "Light"],
+        },
+    ),
+    (
+        "dash_pos",
+        "string",
+        "Position",
+        {
+            "options": [
+                "Top Left",
+                "Top Right",
+                "Bottom Left",
+                "Bottom Right",
+                "Middle Right",
+            ],
+        },
+    ),
+    (
+        "dash_size",
+        "string",
+        "Text Size",
+        {
+            "options": ["Auto", "Small", "Normal", "Large"],
+        },
+    ),
+    (
+        "show_stage",
+        "bool",
+        "Show Stage",
+        {},
+    ),
+    (
+        "show_range",
+        "bool",
+        "Show Range",
+        {},
+    ),
+    (
+        "show_status",
+        "bool",
+        "Show Status",
+        {},
+    ),
+    (
+        "show_vol",
+        "bool",
+        "Show Volume",
+        {},
+    ),
+    (
+        "show_trend",
+        "bool",
+        "Show Trend",
+        {},
+    ),
+    (
+        "show_risk",
+        "bool",
+        "Show Risk/Reward",
+        {},
+    ),
+    (
+        "show_volatility_meter",
+        "bool",
+        "Show Volatility Meter",
+        {},
+    ),
+    (
+        "show_daily_stats",
+        "bool",
+        "Show Daily Stats",
+        {},
+    ),
+    (
+        "enable_pos_sizing",
+        "bool",
+        "Calculate Position Size",
+        {},
+    ),
+    (
+        "risk_mode",
+        "string",
+        "Risk",
+        {
+            "options": ["$ Amount", "% of Account"],
+        },
+    ),
+    (
+        "fixed_risk",
+        "float",
+        "$",
+        {
+            "min": 10,
+            "max": 10000,
+        },
+    ),
+    (
+        "account_size",
+        "float",
+        "Account $",
+        {
+            "min": 1000,
+        },
+    ),
+    (
+        "risk_pct",
+        "float",
+        "Risk %",
+        {
+            "min": 0.1,
+            "max": 5,
+            "step": 0.1,
+        },
+    ),
+    (
+        "max_position_pct",
+        "float",
+        "Max Position %",
+        {
+            "min": 5,
+            "max": 100,
+            "step": 5,
+        },
+    ),
+    (
+        "enable_htf",
+        "bool",
+        "Check Daily Trend",
+        {},
+    ),
+    (
+        "htf_tf",
+        "string",
+        "Timeframe",
+        {
+            "options": ["15", "30", "60", "120", "240", "D", "W", "M"],
+        },
+    ),
+    (
+        "htf_method",
+        "string",
+        "Method",
+        {
+            "options": ["Price vs MA", "Candle Direction"],
+        },
+    ),
+    (
+        "htf_ema",
+        "int",
+        "MA",
+        {
+            "min": 5,
+            "max": 200,
+        },
+    ),
+    (
+        "htf_min_strength",
+        "float",
+        "Min Distance %",
+        {
+            "min": 0.0,
+            "max": 10.0,
+            "step": 0.5,
+        },
+    ),
+]
+
+
+@dataclass
+class ORBStageState:
+    """State container for a single ORB stage."""
+
+    name: str
+    minutes: int
+    color: str
+    enabled: bool = True
+    range_high: float | None = None
+    range_low: float | None = None
+    completed_at: datetime | None = None
+    deadline: datetime | None = None
+    breakout_direction: str | None = None
+    last_breakout_time: datetime | None = None
+    last_breakout_price: float | None = None
+    cycles: int = 0
+
+    def reset(self, *, enabled: bool, color: str, deadline: datetime | None) -> None:
+        self.enabled = bool(enabled)
+        self.color = color
+        self.deadline = deadline
+        self.range_high = None
+        self.range_low = None
+        self.completed_at = None
+        self.breakout_direction = None
+        self.last_breakout_time = None
+        self.last_breakout_price = None
+        self.cycles = 0
+
+    def update_range(self, high: float, low: float) -> None:
+        if not math.isfinite(high) or not math.isfinite(low):
+            return
+        self.range_high = (
+            high if self.range_high is None else max(self.range_high, high)
+        )
+        self.range_low = (
+            low if self.range_low is None else min(self.range_low, low)
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        return self.completed_at is not None
+
+    @property
+    def range_mid(self) -> float | None:
+        if self.range_high is None or self.range_low is None:
+            return None
+        return (self.range_high + self.range_low) / 2.0
+
+
+@dataclass
+class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
+    """Opening Range Breakout strategy with configurable multi-stage levels."""
+
+    name: str = "Dynamic ORB Breakout"
+    strategy_type: str = "dynamic_orb_breakout"
+    description: str = (
+        "跟踪5/15/30/60分钟开盘区间，监控突破方向并同步多种风控参数"
+    )
+    symbol: str = "SPY"
+    interval: str = "5m"
+    history_limit: int = 400
+    default_quantity: int = 1
+    cooldown_seconds: float = 60.0
+    signal_frequency_seconds: float = 180.0
+    max_loss_streak: int = 3
+    show_edge_labels: bool = True
+    label_format: str = "Detailed"
+    label_size: str = "Small"
+    show_bg: bool = True
+    fill_transparency: int = 95
+    enable_orb5_signals: bool = True
+    orb5_line_color: str = "#ffff00"
+    enable_orb15_signals: bool = True
+    orb15_line_color: str = "#00ff00"
+    enable_orb30_signals: bool = True
+    orb30_line_color: str = "#0000ff"
+    enable_orb60_signals: bool = True
+    orb60_line_color: str = "#800080"
+    show_mid_line: bool = True
+    session_mode: str = "Auto-Detect"
+    custom_session: str = "0930-1600"
+    enable_extended_hours: bool = False
+    extended_pre_market: str = "0400-0930"
+    extended_after_hours: str = "1600-2000"
+    enable_breakout: bool = True
+    show_break_labels: bool = True
+    enable_retest: bool = True
+    signal_mode: str = "Track Cycles"
+    max_cycles: int = 6
+    breakout_buffer: float = 0.2
+    retest_buffer: float = 0.0
+    min_retest_distance_pct: float = 0.5
+    min_bars_outside: int = 2
+    min_pullback_pct: float = 0.3
+    enable_fvg_filter: bool = False
+    show_fvg: bool = True
+    max_fvg_to_keep: int = 5
+    fvg_proximity: float = 2.0
+    fvg_transparency: int = 90
+    fvg_bull_color: str = "#00ff00"
+    fvg_bear_color: str = "#ffa500"
+    enable_pullback_filter: bool = False
+    pullback_percent: float = 0.3
+    pullback_timeout: int = 10
+    enable_volume_filter: bool = False
+    volume_ma_length: int = 20
+    volume_multiplier: float = 1.5
+    strong_volume_multiplier: float = 2.0
+    enable_trend_filter: bool = False
+    trend_mode: str = "VWAP"
+    custom_ema_length: int = 50
+    supertrend_period: int = 10
+    supertrend_mult: float = 3.0
+    enable_targets: bool = True
+    show_tp1: bool = True
+    show_tp1_5: bool = False
+    show_tp2: bool = True
+    show_tp3: bool = False
+    stop_mode: str = "ATR"
+    atr_length: int = 14
+    atr_multiplier: float = 1.5
+    stop_orb_fraction: float = 20.0
+    swing_bars: int = 3
+    show_tp_sl_lines: bool = True
+    freeze_on_eod: bool = True
+    show_dashboard: bool = True
+    dash_theme: str = "Dark"
+    dash_pos: str = "Bottom Left"
+    dash_size: str = "Auto"
+    show_stage: bool = True
+    show_range: bool = True
+    show_status: bool = True
+    show_vol: bool = True
+    show_trend: bool = True
+    show_risk: bool = True
+    show_volatility_meter: bool = True
+    show_daily_stats: bool = True
+    enable_pos_sizing: bool = True
+    risk_mode: str = "$ Amount"
+    fixed_risk: float = 150.0
+    account_size: float = 25000.0
+    risk_pct: float = 0.5
+    max_position_pct: float = 25.0
+    enable_htf: bool = True
+    htf_tf: str = "D"
+    htf_method: str = "Price vs MA"
+    htf_ema: int = 20
+    htf_min_strength: float = 2.0
+    _session_tz: ZoneInfo = field(init=False, repr=False)
+    _session_start: datetime | None = field(default=None, init=False, repr=False)
+    _session_end: datetime | None = field(default=None, init=False, repr=False)
+    _stage_states: Dict[str, ORBStageState] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _latest_levels: Dict[str, Dict[str, Any]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
+        super().__post_init__()
+        self.interval = (self.interval or "5m").lower()
+        self.default_quantity = max(1, int(self.default_quantity))
+        self.history_limit = max(50, int(self.history_limit))
+        self._session_tz = self._load_timezone(
+            SESSION_PRESETS["Auto-Detect"][1]
+        )
+        self._stage_states = {}
+        self._latest_levels = {}
+        if self.signal_mode not in {"First Only", "Track Cycles"}:
+            self.signal_mode = "Track Cycles"
+        self._sync_numeric_parameters()
+        self.summary_points = [
+            "订阅5分钟K线并实时维护多阶段开盘区间", 
+            "区间完成后按缓冲百分比跟踪突破方向和循环次数", 
+            "输出最新高低中位价供风控与前端展示", 
+        ]
+        self.file_path = "src/strategies/orb_dynamic.py"
+        self._initialise_session_state()
+        self._register_parameters()
+
+    def _register_parameters(self) -> None:
+        definitions: Dict[str, Dict[str, Any]] = {
+            "symbol": {
+                "type": "str",
+                "allow_null": True,
+                "default": (self.symbol or "").upper(),
+                "label": "Symbol",
+            },
+            "interval": {
+                "type": "str",
+                "default": self.interval,
+                "label": "Subscription Interval",
+            },
+            "history_limit": {
+                "type": "int",
+                "default": int(self.history_limit),
+                "min": 50,
+                "label": "History Limit",
+            },
+            "default_quantity": {
+                "type": "int",
+                "default": int(self.default_quantity),
+                "min": 1,
+                "label": "Order Quantity",
+            },
+        }
+        type_map = {
+            "string": "str",
+            "bool": "bool",
+            "int": "int",
+            "float": "float",
+            "color": "str",
+            "session": "str",
+        }
+        for name, param_type, label, extras in INPUT_PARAMETER_METADATA:
+            entry: Dict[str, Any] = {
+                "type": type_map.get(param_type, "str"),
+                "default": getattr(self, name),
+                "label": label,
+            }
+            entry.update(extras)
+            definitions[name] = entry
+        self.set_parameter_definitions(definitions)
+
+    def _sync_numeric_parameters(self) -> None:
+        def _coerce_int(value: Any, default: int, minimum: int | None = None) -> int:
+            try:
+                integer = int(value)
+            except (TypeError, ValueError):
+                return default
+            if minimum is not None:
+                integer = max(minimum, integer)
+            return integer
+
+        def _coerce_float(value: Any, default: float, minimum: float | None = None) -> float:
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                return default
+            if not math.isfinite(numeric):
+                return default
+            if minimum is not None:
+                numeric = max(minimum, numeric)
+            return numeric
+
+        self.max_cycles = _coerce_int(self.max_cycles, 6, 1)
+        self.min_bars_outside = _coerce_int(self.min_bars_outside, 2, 1)
+        self.pullback_timeout = _coerce_int(self.pullback_timeout, 10, 1)
+        self.volume_ma_length = _coerce_int(self.volume_ma_length, 20, 1)
+        self.custom_ema_length = _coerce_int(self.custom_ema_length, 50, 1)
+        self.supertrend_period = _coerce_int(self.supertrend_period, 10, 1)
+        self.atr_length = _coerce_int(self.atr_length, 14, 1)
+        self.swing_bars = _coerce_int(self.swing_bars, 3, 1)
+        self.breakout_buffer = _coerce_float(self.breakout_buffer, 0.2, 0.0)
+        self.retest_buffer = _coerce_float(self.retest_buffer, 0.0, 0.0)
+        self.min_retest_distance_pct = _coerce_float(
+            self.min_retest_distance_pct, 0.5, 0.0
+        )
+        self.min_pullback_pct = _coerce_float(self.min_pullback_pct, 0.3, 0.0)
+        self.pullback_percent = _coerce_float(self.pullback_percent, 0.3, 0.0)
+        self.volume_multiplier = _coerce_float(self.volume_multiplier, 1.5, 0.0)
+        self.strong_volume_multiplier = max(
+            self.volume_multiplier,
+            _coerce_float(self.strong_volume_multiplier, 2.0, 0.0),
+        )
+        self.fvg_proximity = _coerce_float(self.fvg_proximity, 2.0, 0.0)
+        self.fvg_transparency = _coerce_int(self.fvg_transparency, 90, 0)
+        self.atr_multiplier = _coerce_float(self.atr_multiplier, 1.5, 0.0)
+        self.stop_orb_fraction = _coerce_float(self.stop_orb_fraction, 20.0, 0.0)
+        self.fixed_risk = _coerce_float(self.fixed_risk, 150.0, 0.0)
+        self.account_size = _coerce_float(self.account_size, 25000.0, 0.0)
+        self.risk_pct = _coerce_float(self.risk_pct, 0.5, 0.0)
+        self.max_position_pct = _coerce_float(self.max_position_pct, 25.0, 0.0)
+        self.htf_ema = _coerce_int(self.htf_ema, 20, 1)
+        self.htf_min_strength = _coerce_float(self.htf_min_strength, 2.0, 0.0)
+
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        applied = super().apply_parameter_updates(updates)
+        if any(
+            key in applied
+            for key in {
+                "enable_orb5_signals",
+                "enable_orb15_signals",
+                "enable_orb30_signals",
+                "enable_orb60_signals",
+                "orb5_line_color",
+                "orb15_line_color",
+                "orb30_line_color",
+                "orb60_line_color",
+            }
+        ):
+            self._initialise_session_state()
+        if any(
+            key in applied
+            for key in {
+                "session_mode",
+                "custom_session",
+                "enable_extended_hours",
+                "extended_pre_market",
+                "extended_after_hours",
+            }
+        ):
+            self._session_start = None
+            self._session_end = None
+        if applied:
+            self._sync_numeric_parameters()
+            self._register_parameters()
+        return applied
+
+    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        if not bool(candle.get("is_closed", True)):
+            return
+        close_time = self._extract_close_time(candle)
+        if close_time is None:
+            return
+        self._ensure_session(close_time)
+        high = self._coerce_price(candle.get("high"))
+        low = self._coerce_price(candle.get("low"))
+        close = self._coerce_price(candle.get("close"))
+        if high is None or low is None or close is None:
+            return
+        tolerance_seconds = max(5.0, self._interval_delta.total_seconds() / 12.0)
+        tolerance = timedelta(seconds=tolerance_seconds)
+        for state in self._stage_states.values():
+            if not state.enabled:
+                continue
+            if state.deadline is None and self._session_start is not None:
+                state.deadline = self._session_start + timedelta(minutes=state.minutes)
+            include = (
+                state.deadline is None
+                or close_time <= state.deadline + tolerance
+            )
+            if include:
+                state.update_range(high, low)
+            if (
+                state.deadline is not None
+                and not state.is_complete
+                and close_time >= state.deadline
+            ):
+                state.completed_at = state.deadline
+                self.logger.debug(
+                    "%s range confirmed high=%.4f low=%.4f",
+                    state.name,
+                    state.range_high or float("nan"),
+                    state.range_low or float("nan"),
+                    extra={
+                        "event": "strategy.orb.range_complete",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "session_start": self._session_start.isoformat()
+                        if self._session_start
+                        else None,
+                    },
+                )
+            self._update_stage_levels(state)
+        if self.enable_breakout:
+            self._evaluate_breakouts(close_time, close)
+
+    def _update_stage_levels(self, state: ORBStageState) -> None:
+        if state.range_high is None or state.range_low is None:
+            return
+        entry: Dict[str, Any] = {
+            "high": float(state.range_high),
+            "low": float(state.range_low),
+            "mid": float(state.range_mid) if state.range_mid is not None else None,
+            "complete": state.is_complete,
+            "enabled": state.enabled,
+            "deadline": state.deadline.isoformat() if state.deadline else None,
+            "cycles": state.cycles,
+        }
+        if state.breakout_direction:
+            entry["last_breakout_direction"] = state.breakout_direction
+        if state.last_breakout_time is not None:
+            entry["last_breakout_time"] = state.last_breakout_time.isoformat()
+        if state.last_breakout_price is not None:
+            entry["last_breakout_price"] = float(state.last_breakout_price)
+        self._latest_levels[state.name] = entry
+
+    def get_latest_levels(self) -> Mapping[str, Mapping[str, Any]]:
+        return {key: dict(value) for key, value in self._latest_levels.items()}
+
+    def _evaluate_breakouts(self, close_time: datetime, close_price: float) -> None:
+        buffer_ratio = max(0.0, float(self.breakout_buffer)) / 100.0
+        for state in self._stage_states.values():
+            if not state.enabled or not state.is_complete:
+                continue
+            if state.range_high is None or state.range_low is None:
+                continue
+            if (
+                self.signal_mode == "Track Cycles"
+                and state.breakout_direction is not None
+                and state.range_low <= close_price <= state.range_high
+            ):
+                state.breakout_direction = None
+            upper = state.range_high * (1.0 + buffer_ratio)
+            lower = state.range_low * (1.0 - buffer_ratio)
+            direction: Optional[str] = None
+            if close_price >= upper:
+                direction = "UP"
+            elif close_price <= lower:
+                direction = "DOWN"
+            if direction is None:
+                continue
+            if self.signal_mode == "First Only" and state.cycles >= 1:
+                continue
+            if state.cycles >= self.max_cycles:
+                continue
+            if direction == state.breakout_direction:
+                continue
+            state.cycles += 1
+            state.breakout_direction = direction
+            state.last_breakout_time = close_time
+            state.last_breakout_price = close_price
+            self._handle_breakout(state, direction, close_price, close_time)
+            self._update_stage_levels(state)
+
+    def _handle_breakout(
+        self,
+        state: ORBStageState,
+        direction: str,
+        price: float,
+        close_time: datetime,
+    ) -> None:
+        self.logger.info(
+            "%s breakout %s @ %.4f",
+            state.name,
+            direction.lower(),
+            price,
+            extra={
+                "event": "strategy.orb.breakout",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "stage": state.name,
+                "direction": direction,
+                "price": price,
+                "cycles": state.cycles,
+                "timestamp": close_time.isoformat(),
+            },
+        )
+
+    def _initialise_session_state(self) -> None:
+        session_start = self._session_start
+        for name, minutes, flag_attr, color_attr in STAGE_CONFIG:
+            enabled = bool(getattr(self, flag_attr, False))
+            color = str(getattr(self, color_attr, "#33aaff"))
+            state = self._stage_states.get(name)
+            if state is None:
+                state = ORBStageState(name=name, minutes=minutes, color=color)
+                self._stage_states[name] = state
+            deadline = None
+            if session_start is not None:
+                deadline = session_start + timedelta(minutes=minutes)
+            state.reset(enabled=enabled, color=color, deadline=deadline)
+            if not enabled and name in self._latest_levels:
+                self._latest_levels.pop(name, None)
+
+    def _ensure_session(self, close_time: datetime) -> None:
+        start_clock, end_clock, tz_name = self._determine_session_template()
+        tz = self._load_timezone(tz_name)
+        local_dt = close_time.astimezone(tz)
+        base_date = local_dt.date()
+        start_local = datetime.combine(base_date, self._parse_clock(start_clock), tz)
+        end_local = datetime.combine(base_date, self._parse_clock(end_clock), tz)
+        if end_local <= start_local:
+            end_local += timedelta(days=1)
+        start_utc = start_local.astimezone(timezone.utc)
+        end_utc = end_local.astimezone(timezone.utc)
+        if (
+            self._session_start is None
+            or self._session_end is None
+            or close_time < self._session_start
+            or close_time >= self._session_end
+            or tz != self._session_tz
+        ):
+            self._session_tz = tz
+            self._session_start = start_utc
+            self._session_end = end_utc
+            self._initialise_session_state()
+
+    def _determine_session_template(self) -> tuple[str, str, str]:
+        mode = (self.session_mode or "Auto-Detect").strip() or "Auto-Detect"
+        range_str, tz_name = SESSION_PRESETS.get(
+            mode, SESSION_PRESETS["Auto-Detect"]
+        )
+        if mode == "Custom":
+            custom = (self.custom_session or range_str).strip()
+            if custom and "-" in custom:
+                range_str = custom
+        start_clock, _, end_clock = range_str.partition("-")
+        start_clock = start_clock or "0930"
+        end_clock = end_clock or "1600"
+        if self.enable_extended_hours:
+            pre_market = (self.extended_pre_market or "0400-0930").split("-", 1)[0]
+            after_hours = (self.extended_after_hours or "1600-2000").split("-", 1)[-1]
+            if pre_market:
+                start_clock = pre_market
+            if after_hours:
+                end_clock = after_hours
+        return start_clock, end_clock, tz_name
+
+    def _parse_clock(self, clock: str) -> dtime:
+        text = clock.replace(":", "").strip()
+        if len(text) != 4 or not text.isdigit():
+            return dtime(hour=9, minute=30)
+        hour = int(text[:2]) % 24
+        minute = int(text[2:]) % 60
+        return dtime(hour=hour, minute=minute)
+
+    def _load_timezone(self, name: str) -> ZoneInfo:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # pragma: no cover - fallback
+            self.logger.warning("Unknown timezone '%s', defaulting to UTC", name)
+            return ZoneInfo("UTC")
+
+    def _extract_close_time(self, candle: Mapping[str, Any]) -> Optional[datetime]:
+        for key in ("close_time", "end", "timestamp"):
+            candidate = candle.get(key)
+            parsed = self._parse_timestamp(candidate)
+            if parsed is not None:
+                return parsed
+        start_ts = self._parse_timestamp(candle.get("start"))
+        if start_ts is not None:
+            return start_ts + self._interval_delta
+        return None
+
+    def _parse_timestamp(self, value: Any) -> Optional[datetime]:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            ts = value
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                ts = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+        else:
+            try:
+                ts = datetime.fromtimestamp(float(value), tz=timezone.utc)
+            except Exception:
+                return None
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts.astimezone(timezone.utc)
+
+    def _coerce_price(self, value: Any) -> Optional[float]:
+        try:
+            price = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(price):
+            return None
+        return price
+
