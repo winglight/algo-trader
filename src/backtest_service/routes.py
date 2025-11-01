@@ -9,7 +9,12 @@ from fastapi import WebSocketException
 from starlette.websockets import WebSocketState
 
 from .exceptions import InvalidRunTransition, RunNotFoundError
-from .models import BacktestCreateRequest, BacktestRun, BacktestRunUpdateRequest
+from .models import (
+    BacktestArtifactsResponse,
+    BacktestCreateRequest,
+    BacktestRun,
+    BacktestRunUpdateRequest,
+)
 from .service import BacktestService
 from .state import RunStatus
 
@@ -69,6 +74,19 @@ async def update_backtest(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except InvalidRunTransition as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.get("/{run_id}/artifacts", response_model=BacktestArtifactsResponse)
+async def list_backtest_artifacts(
+    run_id: str,
+    service: BacktestService = Depends(get_backtest_service_dependency),
+) -> BacktestArtifactsResponse:
+    try:
+        return await service.list_artifacts(run_id)
+    except RunNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 @router.websocket("/{run_id}/stream")
