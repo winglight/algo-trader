@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from asyncio import Lock
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from ..database import BaseRepository
 from .registry import StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
+from .schedule import DEFAULT_TIMEZONE
 
 __all__ = [
     "StrategyRepository",
@@ -22,7 +24,7 @@ __all__ = [
     "StrategyRiskSettingsRecord",
     "StrategyRiskSettingsModel",
 ]
-
+LOGGER = logging.getLogger(__name__)
 
 STRATEGIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategies (
@@ -322,7 +324,12 @@ def _serialize_schedule(schedule: StrategyScheduleModel | None) -> str | None:
         start = window.start.strftime("%H:%M:%S") if hasattr(window.start, "strftime") else str(window.start)
         end = window.end.strftime("%H:%M:%S") if hasattr(window.end, "strftime") else str(window.end)
         windows.append({"start": start, "end": end})
-    payload = {"skip_weekends": schedule.skip_weekends, "windows": windows}
+    timezone_value = (schedule.timezone or DEFAULT_TIMEZONE).strip() or DEFAULT_TIMEZONE
+    payload = {
+        "skip_weekends": schedule.skip_weekends,
+        "windows": windows,
+        "timezone": timezone_value,
+    }
     return json.dumps(payload)
 
 
@@ -351,7 +358,24 @@ def _deserialize_schedule(raw: Any) -> StrategyScheduleModel | None:
                     end=str(entry.get("end", "23:59:59")),
                 )
             )
-    return StrategyScheduleModel(skip_weekends=skip_weekends, windows=windows)
+    timezone_raw = data.get("timezone")
+    if isinstance(timezone_raw, str) and timezone_raw.strip():
+        timezone_value: str | None = timezone_raw.strip()
+        timezone_notice: str | None = None
+    else:
+        timezone_value = None
+        timezone_notice = (
+            "Schedule timezone defaulted to %s; please verify configured windows." % DEFAULT_TIMEZONE
+        )
+        LOGGER.warning(
+            "Persisted strategy schedule missing timezone; defaulting to %s", DEFAULT_TIMEZONE
+        )
+    return StrategyScheduleModel(
+        skip_weekends=skip_weekends,
+        windows=windows,
+        timezone=timezone_value,
+        timezone_notice=timezone_notice,
+    )
 
 
 def _deserialize_datetime(raw: Any) -> datetime:

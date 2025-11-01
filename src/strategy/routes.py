@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
 from .runtime import DomRuntimeTelemetryService
 from .registry import StrategyConfigModel, StrategyRegistry, StrategyScheduleModel, TimeWindowModel
+from .schedule import DEFAULT_TIMEZONE
 from .repository import (
     StrategyRecord,
     StrategyRepository,
@@ -578,6 +579,7 @@ class ParameterUpdatePayload(BaseModel):
 class ScheduleUpdatePayload(BaseModel):
     skip_weekends: bool | None = None
     windows: list[TimeWindowModel] | None = None
+    timezone: str | None = Field(None, description="IANA timezone identifier for the schedule")
 
 
 class StrategySummaryUpdatePayload(BaseModel):
@@ -851,7 +853,12 @@ def _serialize_schedule_model(
     windows: list[dict[str, str]] = []
     for window in schedule.windows:
         windows.append({"start": str(window.start), "end": str(window.end)})
-    return {"skip_weekends": schedule.skip_weekends, "windows": windows}
+    return {
+        "skip_weekends": schedule.skip_weekends,
+        "windows": windows,
+        "timezone": schedule.timezone or DEFAULT_TIMEZONE,
+        "timezone_notice": schedule.timezone_notice,
+    }
 
 
 def _inject_template_metadata(
@@ -1661,7 +1668,17 @@ def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
         )
         for window in schedule.windows
     ]
-    return StrategyScheduleModel(skip_weekends=schedule.skip_weekends, windows=windows)
+    return StrategyScheduleModel(
+        skip_weekends=schedule.skip_weekends,
+        windows=windows,
+        timezone=schedule.timezone,
+        timezone_notice=(
+            "Schedule timezone defaulted to %s; please verify configured windows."
+            % schedule.timezone
+            if schedule.was_timezone_inferred()
+            else None
+        ),
+    )
 
 
 def _snapshot_scanner_profile(strategy: BaseStrategy) -> dict[str, Any] | None:
@@ -2334,6 +2351,7 @@ async def update_schedule(
     runtime_config.update_schedule(
         windows=windows_update,
         skip_weekends=payload.skip_weekends,
+        timezone=payload.timezone,
     )
 
     updated_schedule = _snapshot_schedule(strategy)

@@ -28,6 +28,7 @@ interface KlineSummarySectionProps {
   canEditSymbol: boolean;
   scheduleWindows: StrategyScheduleWindow[];
   timezone: string;
+  timezoneNotice?: string | null;
   description: string;
   dataSourceLabel: string;
   intervalLabel?: string | null;
@@ -84,6 +85,7 @@ const KlineSummarySection = ({
   canEditSymbol,
   scheduleWindows,
   timezone,
+  timezoneNotice = null,
   description,
   dataSourceLabel,
   intervalLabel,
@@ -293,10 +295,15 @@ const KlineSummarySection = ({
           <div className={panelStyles.detailLabel}>交易时段</div>
           <div className={panelStyles.detailValue}>{scheduleHint}</div>
         </div>
-        <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>Timezone</div>
-          <div className={panelStyles.detailValue}>{timezone}</div>
+      <div className={styles.field}>
+        <div className={panelStyles.detailLabel}>Timezone</div>
+        <div className={panelStyles.detailValue}>{timezone}</div>
+      </div>
+      {timezoneNotice ? (
+        <div className={clsx(panelStyles.statusMessage, panelStyles.statusWarning)}>
+          {timezoneNotice}
         </div>
+      ) : null}
       </div>
       <div className={styles.descriptionBlock}>
         <div className={panelStyles.detailLabel}>策略描述</div>

@@ -53,6 +53,7 @@ import DisabledRegimesModal from './DisabledRegimesModal';
 import KlineSummarySection from './kline/KlineSummarySection';
 import ScannerSummarySection from './scanner/ScannerSummarySection';
 import ScannerChildrenTab from './scanner/ScannerChildrenTab';
+import { DEFAULT_TIMEZONE as DEFAULT_SCHEDULE_TIMEZONE } from './scanner/ScannerSummaryFormUtils';
 import { useScannerChildren } from '../hooks/useScannerChildren';
 import {
   buildDomRuntimeMetrics,
@@ -3187,7 +3188,11 @@ function StrategyDetailPanel({
 
   const scheduleConfig = detail?.schedule ?? strategy?.schedule ?? null;
   const scheduleWindows = scheduleConfig?.windows ?? [];
-  const scheduleTimezone = scheduleConfig?.timezone ?? '本地时区';
+  const scheduleTimezone =
+    typeof scheduleConfig?.timezone === 'string' && scheduleConfig.timezone.trim()
+      ? scheduleConfig.timezone.trim()
+      : DEFAULT_SCHEDULE_TIMEZONE;
+  const scheduleTimezoneNotice = scheduleConfig?.timezoneNotice ?? null;
   const strategyDescription = detail?.description ?? strategy?.description ?? null;
 
   const parameterDefinitions = useMemo(() => {
@@ -4150,6 +4155,7 @@ function StrategyDetailPanel({
                   canEditSymbol={summaryEditAllowed}
                   scheduleWindows={scheduleWindows}
                   timezone={scheduleTimezone}
+                  timezoneNotice={scheduleTimezoneNotice}
                   description={strategyDescription ?? '暂无描述'}
                   dataSourceLabel={resolvedDataSourceLabel ?? 'Market Data Feed'}
                   intervalLabel={klineIntervalLabel}
@@ -4247,6 +4253,11 @@ function StrategyDetailPanel({
                       <div className={styles.detailLabel}>Timezone</div>
                       <div className={styles.detailValue}>{scheduleTimezone}</div>
                     </div>
+                    {scheduleTimezoneNotice ? (
+                      <div className={clsx(styles.statusMessage, styles.statusWarning)}>
+                        {scheduleTimezoneNotice}
+                      </div>
+                    ) : null}
                     <div>
                       <div className={styles.detailLabel}>Key Behaviors</div>
                       <div className={styles.detailValue}>{strategyDescription ?? '暂无描述'}</div>
