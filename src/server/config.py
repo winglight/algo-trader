@@ -135,6 +135,7 @@ class AppSettings:
     managed_services: Tuple[ManagedServiceConfig, ...] = field(default_factory=tuple)
     service_health_timeout: float = 2.0
     service_status_refresh_interval: float = 30.0
+    metrics_queue_poll_interval: float = 5.0
     service_restart_timeout: float = 30.0
     market_data_path: str = "data/market-data"
     market_data_preferred_symbol: str | None = None
@@ -685,6 +686,10 @@ def load_app_settings(
             str(defaults.service_status_refresh_interval),
         )
     )
+    metrics_queue_poll_interval = _coerce_float(
+        env.get("METRICS_QUEUE_POLL_INTERVAL"),
+        defaults.metrics_queue_poll_interval,
+    )
     service_restart_timeout = float(
         env.get("SERVICE_RESTART_TIMEOUT", str(defaults.service_restart_timeout))
     )
@@ -930,6 +935,7 @@ def load_app_settings(
         ),
         service_health_timeout=service_health_timeout,
         service_status_refresh_interval=service_status_refresh_interval,
+        metrics_queue_poll_interval=metrics_queue_poll_interval,
         service_restart_timeout=service_restart_timeout,
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,

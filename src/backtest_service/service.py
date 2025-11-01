@@ -7,7 +7,16 @@ import logging
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
+from importlib.util import find_spec
+from time import perf_counter
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Mapping, Sequence
+
+if find_spec("src.shared.metrics") is not None:
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
+elif find_spec("shared.metrics") is not None:  # pragma: no cover
+    from shared.metrics import ObservabilityMetrics, get_metrics
+else:  # pragma: no cover - fallback when executed within the src package
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
 
 from .exceptions import RunConflictError, RunNotFoundError
 from .metrics import MetricsEngine
@@ -49,6 +58,7 @@ class BacktestService:
         persistence_manager: PersistenceManager | None = None,
         strategy_control: StrategyControlClient | None = None,
         run_executor: Callable[[RunRecord], Awaitable[None]] | None = None,
+        observability: ObservabilityMetrics | None = None,
     ) -> None:
         self._repository = repository
         self._state_machine = state_machine
@@ -60,6 +70,9 @@ class BacktestService:
         self._persistence = persistence_manager
         self._strategy_control = strategy_control
         self._run_executor = run_executor or _default_run_executor
+        self._observability = observability or get_metrics()
+        if hasattr(self._task_registry, "attach_observability"):
+            self._task_registry.attach_observability(self._observability)
 
     async def create_run(self, payload: BacktestCreateRequest) -> BacktestRun:
         run_id = uuid.uuid4().hex
@@ -87,6 +100,10 @@ class BacktestService:
         target = self._state_machine.transition(record.status, RunStatus.RUNNING)
         if target == record.status:
             return record.to_response()
+
+        if self._observability is not None:
+            dispatch_delay = (datetime.now(timezone.utc) - record.created_at).total_seconds()
+            self._observability.observe_run_dispatch_delay(dispatch_delay)
 
         updated = await self._repository.update_status(run_id, target)
         if updated is None:  # pragma: no cover - defensive
@@ -125,6 +142,8 @@ class BacktestService:
             raise
 
         async def _run_wrapper() -> None:
+            status_label = "completed"
+            started_at = perf_counter()
             try:
                 if context is not None:
                     async with context:
@@ -132,11 +151,18 @@ class BacktestService:
                 else:
                     await self._run_executor(updated)
             except Exception:
+                status_label = "failed"
                 await self.update_run_status(run_id, RunStatus.FAILED)
                 LOGGER.exception("Backtest run %s failed", run_id)
                 return
             else:
                 await self.update_run_status(run_id, RunStatus.COMPLETED)
+            finally:
+                if self._observability is not None:
+                    self._observability.observe_run_latency(
+                        perf_counter() - started_at,
+                        status=status_label,
+                    )
 
         await self._task_registry.register(run_id, _run_wrapper)
         return response
