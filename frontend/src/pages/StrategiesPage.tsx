@@ -268,6 +268,7 @@ function StrategiesPage() {
           strategies={sortedStrategies}
           selectedId={selectedId}
           operations={operations}
+          operationErrorMessage={error}
           metricsById={metricsMap}
           performanceById={performanceMap}
           onSelect={(id) => dispatch(selectStrategy(id))}
