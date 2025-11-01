@@ -80,7 +80,11 @@ def __getattr__(name: str):
         raise AttributeError(f"module 'src.risk' has no attribute {name!r}")
     module_path, attr = module_attr
     # Import the submodule lazily and return the requested attribute
-    module = __import__(module_path, globals(), locals(), [attr], 1)
+    if module_path.startswith("."):
+        full_module = f"{__name__}{module_path}"
+    else:
+        full_module = module_path
+    module = __import__(full_module, globals(), locals(), [attr], 0)
     return getattr(module, attr)
 
 

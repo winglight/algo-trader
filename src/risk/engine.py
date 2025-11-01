@@ -42,6 +42,10 @@ class OrderEvaluationContext:
     quantity: float
     current_position: float = 0.0
     account_equity: float | None = None
+    adx: float | None = None
+    atr_ratio: float | None = None
+    bullish_fractal_count: int | None = None
+    bearish_fractal_count: int | None = None
 
 
 @dataclass(slots=True)
@@ -56,6 +60,10 @@ class PositionRiskContext:
     realized_pnl: float | None = None
     account_equity: float | None = None
     atr_value: float | None = None
+    adx: float | None = None
+    atr_ratio: float | None = None
+    bullish_fractal_count: int | None = None
+    bearish_fractal_count: int | None = None
 
 
 @dataclass(slots=True)
@@ -166,36 +174,46 @@ class RiskEngine:
     def _check_order_rule(
         self, rule: RiskRule, context: OrderEvaluationContext
     ) -> RiskEvent | None:
-        if rule.position_limit is None:
-            return None
         limit = rule.position_limit
-        projected = self._project_position(context)
-        max_net = limit.max_net
-        epsilon = self._position_epsilon
-        if max_net is not None and abs(projected) > max_net + epsilon:
-            return self._build_order_event(
-                rule,
-                context,
-                f"Projected position {projected:.2f} exceeds net limit {max_net:.2f}",
-            )
-        if context.side is OrderSide.BUY:
-            if limit.max_long is not None and projected > limit.max_long + epsilon:
+        if limit is not None:
+            projected = self._project_position(context)
+            max_net = limit.max_net
+            epsilon = self._position_epsilon
+            if max_net is not None and abs(projected) > max_net + epsilon:
                 return self._build_order_event(
                     rule,
                     context,
-                    f"Projected long position {projected:.2f} exceeds max long {limit.max_long:.2f}",
+                    f"Projected position {projected:.2f} exceeds net limit {max_net:.2f}",
                 )
-        else:
-            if (
-                limit.max_short is not None
-                and projected < -abs(limit.max_short) - epsilon
-            ):
-                return self._build_order_event(
-                    rule,
-                    context,
-                    f"Projected short position {projected:.2f} breaches max short {-abs(limit.max_short):.2f}",
-                )
-        return None
+            if context.side is OrderSide.BUY:
+                if limit.max_long is not None and projected > limit.max_long + epsilon:
+                    return self._build_order_event(
+                        rule,
+                        context,
+                        f"Projected long position {projected:.2f} exceeds max long {limit.max_long:.2f}",
+                    )
+            else:
+                if (
+                    limit.max_short is not None
+                    and projected < -abs(limit.max_short) - epsilon
+                ):
+                    return self._build_order_event(
+                        rule,
+                        context,
+                        f"Projected short position {projected:.2f} breaches max short {-abs(limit.max_short):.2f}",
+                    )
+        indicator_events = self._check_indicator_thresholds(
+            rule,
+            symbol=context.symbol,
+            adx=context.adx,
+            atr_ratio=context.atr_ratio,
+            bullish_fractals=context.bullish_fractal_count,
+            bearish_fractals=context.bearish_fractal_count,
+            direction=1 if context.side is OrderSide.BUY else -1,
+            side=context.side,
+            quantity=context.quantity,
+        )
+        return indicator_events[0] if indicator_events else None
 
     def _build_order_event(
         self,
@@ -226,6 +244,186 @@ class RiskEngine:
             actions=(action,),
         )
 
+    def _build_indicator_block_event(
+        self,
+        rule: RiskRule,
+        *,
+        symbol: str,
+        message: str,
+        metrics: Mapping[str, float | int | str | None],
+        now: datetime,
+        side: OrderSide | None = None,
+        quantity: float | None = None,
+    ) -> RiskEvent:
+        action = RiskAction(
+            action=RiskActionType.BLOCK_ORDER,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            description=message,
+        )
+        return RiskEvent(
+            rule_id=rule.id,
+            symbol=symbol,
+            message=message,
+            level=self.settings.violation_event_level,
+            created_at=now,
+            metrics=metrics,
+            actions=(action,),
+        )
+
+    def _check_indicator_thresholds(
+        self,
+        rule: RiskRule,
+        *,
+        symbol: str,
+        adx: float | None,
+        atr_ratio: float | None,
+        bullish_fractals: int | None,
+        bearish_fractals: int | None,
+        direction: int | None = None,
+        side: OrderSide | None = None,
+        quantity: float | None = None,
+        now: datetime | None = None,
+    ) -> Sequence[RiskEvent]:
+        checks: list[RiskEvent] = []
+        now = now or datetime.now(timezone.utc)
+        direction_label: str | None = None
+        if direction is not None:
+            direction_label = "long" if direction >= 0 else "short"
+
+        if rule.min_adx is not None and adx is not None and adx < rule.min_adx:
+            message = f"ADX {adx:.2f} below minimum threshold {rule.min_adx:.2f}"
+            metrics = {"adx": adx, "min_adx": rule.min_adx}
+            if direction_label:
+                metrics["exposure"] = direction_label
+            checks.append(
+                self._build_indicator_block_event(
+                    rule,
+                    symbol=symbol,
+                    message=message,
+                    metrics=metrics,
+                    now=now,
+                    side=side,
+                    quantity=quantity,
+                )
+            )
+
+        if rule.max_adx is not None and adx is not None and adx > rule.max_adx:
+            message = f"ADX {adx:.2f} exceeds maximum threshold {rule.max_adx:.2f}"
+            metrics = {"adx": adx, "max_adx": rule.max_adx}
+            if direction_label:
+                metrics["exposure"] = direction_label
+            checks.append(
+                self._build_indicator_block_event(
+                    rule,
+                    symbol=symbol,
+                    message=message,
+                    metrics=metrics,
+                    now=now,
+                    side=side,
+                    quantity=quantity,
+                )
+            )
+
+        if rule.min_atr_ratio is not None and atr_ratio is not None:
+            if atr_ratio < rule.min_atr_ratio:
+                message = (
+                    f"ATR ratio {atr_ratio:.2f} below minimum threshold "
+                    f"{rule.min_atr_ratio:.2f}"
+                )
+                metrics = {"atr_ratio": atr_ratio, "min_atr_ratio": rule.min_atr_ratio}
+                if direction_label:
+                    metrics["exposure"] = direction_label
+                checks.append(
+                    self._build_indicator_block_event(
+                        rule,
+                        symbol=symbol,
+                        message=message,
+                        metrics=metrics,
+                        now=now,
+                        side=side,
+                        quantity=quantity,
+                    )
+                )
+
+        if rule.max_atr_ratio is not None and atr_ratio is not None:
+            if atr_ratio > rule.max_atr_ratio:
+                message = (
+                    f"ATR ratio {atr_ratio:.2f} exceeds maximum threshold "
+                    f"{rule.max_atr_ratio:.2f}"
+                )
+                metrics = {"atr_ratio": atr_ratio, "max_atr_ratio": rule.max_atr_ratio}
+                if direction_label:
+                    metrics["exposure"] = direction_label
+                checks.append(
+                    self._build_indicator_block_event(
+                        rule,
+                        symbol=symbol,
+                        message=message,
+                        metrics=metrics,
+                        now=now,
+                        side=side,
+                        quantity=quantity,
+                    )
+                )
+
+        if rule.max_bearish_fractals is not None and bearish_fractals is not None:
+            should_check = direction is None or direction >= 0
+            if should_check and bearish_fractals > rule.max_bearish_fractals:
+                message = (
+                    "Bearish fractal count"
+                    f" {bearish_fractals} exceeds maximum {rule.max_bearish_fractals}"
+                )
+                if direction_label:
+                    message += f" for {direction_label} exposure"
+                metrics: dict[str, float | int | str | None] = {
+                    "bearish_fractal_count": bearish_fractals,
+                    "max_bearish_fractals": rule.max_bearish_fractals,
+                }
+                if direction_label:
+                    metrics["exposure"] = direction_label
+                checks.append(
+                    self._build_indicator_block_event(
+                        rule,
+                        symbol=symbol,
+                        message=message,
+                        metrics=metrics,
+                        now=now,
+                        side=side,
+                        quantity=quantity,
+                    )
+                )
+
+        if rule.max_bullish_fractals is not None and bullish_fractals is not None:
+            should_check = direction is None or direction <= 0
+            if should_check and bullish_fractals > rule.max_bullish_fractals:
+                message = (
+                    "Bullish fractal count"
+                    f" {bullish_fractals} exceeds maximum {rule.max_bullish_fractals}"
+                )
+                if direction_label:
+                    message += f" for {direction_label} exposure"
+                metrics = {
+                    "bullish_fractal_count": bullish_fractals,
+                    "max_bullish_fractals": rule.max_bullish_fractals,
+                }
+                if direction_label:
+                    metrics["exposure"] = direction_label
+                checks.append(
+                    self._build_indicator_block_event(
+                        rule,
+                        symbol=symbol,
+                        message=message,
+                        metrics=metrics,
+                        now=now,
+                        side=side,
+                        quantity=quantity,
+                    )
+                )
+
+        return tuple(checks)
+
     def _check_position_rule(
         self, rule: RiskRule, context: PositionRiskContext
     ) -> Sequence[RiskEvent]:
@@ -252,6 +450,18 @@ class RiskEngine:
         ):
             state.last_position_timestamp = now
         state.last_position_quantity = quantity
+
+        indicator_events = self._check_indicator_thresholds(
+            rule,
+            symbol=context.symbol,
+            adx=context.adx,
+            atr_ratio=context.atr_ratio,
+            bullish_fractals=context.bullish_fractal_count,
+            bearish_fractals=context.bearish_fractal_count,
+            direction=sign,
+            now=now,
+        )
+        events.extend(indicator_events)
 
         exit_cooldown_until = state.exit_cooldown_until
         if exit_cooldown_until is not None and now < exit_cooldown_until:
