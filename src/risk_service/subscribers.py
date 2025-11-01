@@ -162,6 +162,12 @@ class RiskDataMonitor:
             symbol=position.symbol,
             price_scale=position.price_scale,
         )
+        daily_atr = position.daily_atr
+        if daily_atr is None and price is not None:
+            daily_atr = price.daily_atr
+        session_progress = position.session_progress
+        if session_progress is None and price is not None:
+            session_progress = price.session_progress
         context = PositionRiskContext(
             symbol=position.symbol,
             quantity=position.quantity,
@@ -172,6 +178,8 @@ class RiskDataMonitor:
             atr_ratio=position.atr_ratio,
             bullish_fractal_count=position.bullish_fractal_count,
             bearish_fractal_count=position.bearish_fractal_count,
+            daily_atr=daily_atr,
+            session_progress=session_progress,
         )
         if market_price is not None:
             LOGGER.debug(

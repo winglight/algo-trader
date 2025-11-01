@@ -29,6 +29,8 @@ async def test_upsert_and_get_rule() -> None:
             max_time_span=90,
             auto_trailing=True,
             atr_params=AtrTrailingConfig(lookback=14, multiplier=3.0),
+            atr_day_percentage=0.3,
+            session_decay=0.4,
             rule_type="trailing",
             notes="initial",
         )
@@ -48,6 +50,8 @@ async def test_upsert_and_get_rule() -> None:
         assert isinstance(stored.atr_params, AtrTrailingConfig)
         assert stored.atr_params.lookback == 14
         assert stored.atr_params.multiplier == pytest.approx(3.0)
+        assert stored.atr_day_percentage == pytest.approx(0.3)
+        assert stored.session_decay == pytest.approx(0.4)
         assert stored.rule_type == "trailing"
         assert stored.db_id is not None
 
@@ -56,6 +60,8 @@ async def test_upsert_and_get_rule() -> None:
         assert fetched.notes == "initial"
         assert fetched.stop_loss_price == pytest.approx(98.5)
         assert fetched.auto_trailing is True
+        assert fetched.atr_day_percentage == pytest.approx(0.3)
+        assert fetched.session_decay == pytest.approx(0.4)
         assert fetched.db_id == stored.db_id
 
         updated_rule = RiskRule(
@@ -73,6 +79,8 @@ async def test_upsert_and_get_rule() -> None:
             max_time_span=120,
             auto_trailing=False,
             atr_params=AtrTrailingConfig(lookback=21),
+            atr_day_percentage=0.2,
+            session_decay=0.25,
             rule_type="fixed",
             notes="updated",
             db_id=stored.db_id,
@@ -81,6 +89,8 @@ async def test_upsert_and_get_rule() -> None:
         assert updated.notes == "updated"
         assert updated.take_profit_price == pytest.approx(115.0)
         assert updated.auto_trailing is False
+        assert updated.atr_day_percentage == pytest.approx(0.2)
+        assert updated.session_decay == pytest.approx(0.25)
         assert updated.rule_type == "fixed"
         assert updated.db_id == stored.db_id
 
@@ -88,6 +98,8 @@ async def test_upsert_and_get_rule() -> None:
         assert repeated.notes == "updated"
         assert isinstance(repeated.atr_params, AtrTrailingConfig)
         assert repeated.atr_params.lookback == 21
+        assert repeated.atr_day_percentage == pytest.approx(0.2)
+        assert repeated.session_decay == pytest.approx(0.25)
         assert repeated.db_id == stored.db_id
 
     finally:

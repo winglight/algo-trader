@@ -79,6 +79,8 @@ class RiskRule:
     trailing_stop: TrailingStopConfig | None = None
     auto_trailing: bool = False
     atr_params: Mapping[str, Any] | AtrTrailingConfig | None = None
+    atr_day_percentage: float | None = None
+    session_decay: float | None = None
     rule_type: str = "fixed"
     notes: str | None = None
     min_adx: float | None = None

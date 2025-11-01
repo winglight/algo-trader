@@ -37,6 +37,8 @@ class PositionState:
     atr_ratio: float | None = None
     bullish_fractal_count: int | None = None
     bearish_fractal_count: int | None = None
+    daily_atr: float | None = None
+    session_progress: float | None = None
 
 
 @dataclass(slots=True)
@@ -54,6 +56,8 @@ class PriceState:
     timestamp: datetime | None = None
     price_scale: float | None = None
     price_scale_source: str | None = None
+    daily_atr: float | None = None
+    session_progress: float | None = None
 
     def best_price(self) -> float | None:
         """Return the most suitable price for risk calculations."""
@@ -136,6 +140,12 @@ class RiskStateStore:
                 bearish_fractal_count=_coerce_int(
                     item.get("bearish_fractals") or item.get("bearishFractals")
                 ),
+                daily_atr=_coerce_float(
+                    item.get("daily_atr") or item.get("dailyAtr")
+                ),
+                session_progress=_coerce_float(
+                    item.get("session_progress") or item.get("sessionProgress")
+                ),
             )
             updated[state.symbol] = state
         async with self._lock:
@@ -161,6 +171,12 @@ class RiskStateStore:
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
             timestamp=_parse_datetime(payload.get("timestamp")),
+            daily_atr=_coerce_float(
+                payload.get("daily_atr") or payload.get("dailyAtr")
+            ),
+            session_progress=_coerce_float(
+                payload.get("session_progress") or payload.get("sessionProgress")
+            ),
         )
         async with self._lock:
             self._prices[symbol] = price

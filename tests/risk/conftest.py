@@ -39,6 +39,8 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
                 trailing_stop TEXT NULL,
                 auto_trailing INTEGER NOT NULL DEFAULT 0,
                 atr_params TEXT NULL,
+                atr_day_percentage REAL NULL,
+                session_decay REAL NULL,
                 rule_type TEXT NOT NULL DEFAULT 'fixed',
                 min_adx REAL NULL,
                 max_adx REAL NULL,
