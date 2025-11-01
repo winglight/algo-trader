@@ -33,6 +33,7 @@ __all__ = [
     "RiskManagerSettings",
     "AtrTrailingConfig",
     "CircuitBreakerConfig",
+    "NewsHaltConfig",
     "RiskOrderRequest",
     "OrderExecutor",
 ]
@@ -49,6 +50,7 @@ _EXPORTS = {
     # manager
     "AtrTrailingConfig": (".manager", "AtrTrailingConfig"),
     "CircuitBreakerConfig": (".manager", "CircuitBreakerConfig"),
+    "NewsHaltConfig": (".manager", "NewsHaltConfig"),
     "OrderExecutor": (".manager", "OrderExecutor"),
     "RiskManager": (".manager", "RiskManager"),
     "RiskManagerSettings": (".manager", "RiskManagerSettings"),
