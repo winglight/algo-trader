@@ -95,6 +95,8 @@ export interface StrategyRecordPayload {
   active: boolean;
   skip_weekends?: boolean | null;
   windows?: Array<Record<string, unknown>> | null;
+  timezone?: string | null;
+  timezone_notice?: string | null;
   parameters?: Array<Record<string, unknown>> | null;
   state?: string | null;
   mode?: string | null;
@@ -307,6 +309,8 @@ export interface StrategyConfigResponsePayload {
   schedule?: {
     skip_weekends?: boolean | null;
     windows?: Array<Record<string, unknown>> | null;
+    timezone?: string | null;
+    timezone_notice?: string | null;
   } | null;
   strategy_origin?: string | null;
   scanner_profile?: Record<string, unknown> | null;
@@ -548,10 +552,15 @@ const toStrategySchedule = (payload?: StrategyRecordPayload): StrategyScheduleCo
     })
     .filter((window): window is StrategyScheduleWindow => Boolean(window));
 
+  const timezone = typeof payload.timezone === 'string' ? payload.timezone.trim() : null;
+  const timezoneNotice =
+    typeof payload.timezone_notice === 'string' ? payload.timezone_notice : null;
+
   return {
     skipWeekends,
     windows,
-    timezone: null
+    timezone: timezone && timezone.length ? timezone : null,
+    timezoneNotice
   };
 };
 
@@ -1257,6 +1266,21 @@ const mapScheduleFromConfig = (
   const windowsPayload = Array.isArray(schedulePayload.windows)
     ? schedulePayload.windows
     : [];
+  const timezoneRaw =
+    (schedulePayload as Record<string, unknown>).timezone ??
+    (schedulePayload as Record<string, unknown>).time_zone;
+  const timezoneNoticeRaw = (schedulePayload as Record<string, unknown>).timezone_notice;
+  let timezone: string | null = null;
+  let timezoneNotice: string | null = null;
+  if (typeof timezoneRaw === 'string') {
+    const candidate = timezoneRaw.trim();
+    if (candidate) {
+      timezone = candidate;
+    }
+  }
+  if (typeof timezoneNoticeRaw === 'string' && timezoneNoticeRaw.trim()) {
+    timezoneNotice = timezoneNoticeRaw.trim();
+  }
   const windows: StrategyScheduleWindow[] = windowsPayload
     .map((entry) => {
       if (!entry) {
@@ -1273,7 +1297,8 @@ const mapScheduleFromConfig = (
   return {
     skipWeekends,
     windows,
-    timezone: null
+    timezone,
+    timezoneNotice
   };
 };
 

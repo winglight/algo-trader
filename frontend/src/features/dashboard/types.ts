@@ -123,6 +123,7 @@ export interface StrategyScheduleConfig {
   skipWeekends: boolean;
   windows: StrategyScheduleWindow[];
   timezone?: string | null;
+  timezoneNotice?: string | null;
 }
 
 export interface StrategyParameterOption {
