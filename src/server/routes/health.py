@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from importlib.util import find_spec
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import PlainTextResponse
+
+if find_spec("src.shared.metrics") is not None:
+    from src.shared.metrics import ObservabilityMetrics
+elif find_spec("shared.metrics") is not None:  # pragma: no cover
+    from shared.metrics import ObservabilityMetrics
+else:  # pragma: no cover - fallback when executed within the src package
+    from src.shared.metrics import ObservabilityMetrics
 
 router = APIRouter(tags=["health"])
 
@@ -16,6 +25,9 @@ async def health(request: Request) -> dict[str, object]:
     redis_ready = hasattr(request.app.state, "redis_client")
     database_ready = hasattr(request.app.state, "database_engine")
     queues_ready = bool(getattr(request.app.state, "queues", {}))
+    metrics_obj: ObservabilityMetrics | None = getattr(
+        request.app.state, "metrics", None
+    )
 
     dependencies: dict[str, object] = {
         "redis": redis_ready,
@@ -31,4 +43,25 @@ async def health(request: Request) -> dict[str, object]:
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "dependencies": dependencies,
+        "metrics": metrics_obj.snapshot() if metrics_obj is not None else None,
     }
+
+
+@router.get(
+    "/metrics",
+    summary="Prometheus metrics endpoint",
+    response_class=PlainTextResponse,
+)
+async def metrics_endpoint(request: Request) -> PlainTextResponse:
+    """Expose Prometheus metrics for scraping."""
+
+    metrics_obj: ObservabilityMetrics | None = getattr(
+        request.app.state, "metrics", None
+    )
+    if metrics_obj is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Metrics subsystem is not initialised",
+        )
+    payload = metrics_obj.render()
+    return PlainTextResponse(payload, media_type=metrics_obj.content_type)

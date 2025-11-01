@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from typing import Any, Callable
 
 from fastapi import FastAPI
@@ -25,6 +26,13 @@ from .state import RunStateMachine
 from .tasks import BacktestTaskRegistry
 from .routes import router, get_backtest_service_dependency
 from src.strategy.metrics import InMemoryMetricsStore, StrategyPerformanceService
+
+if find_spec("src.shared.metrics") is not None:
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
+elif find_spec("shared.metrics") is not None:  # pragma: no cover
+    from shared.metrics import ObservabilityMetrics, get_metrics
+else:  # pragma: no cover - fallback when executed within the src package
+    from src.shared.metrics import ObservabilityMetrics, get_metrics
 
 LOGGER = logging.getLogger(__name__)
 
@@ -69,8 +77,16 @@ def create_app(
         repository = RunRepository(session_factory, retry_policy=db_settings.retry_policy)
     if state_machine is None:
         state_machine = RunStateMachine()
+    observability: ObservabilityMetrics | None = None
+    if service is not None:
+        observability = getattr(service, "_observability", None)
+    if observability is None:
+        observability = get_metrics()
+
     if task_registry is None:
-        task_registry = BacktestTaskRegistry()
+        task_registry = BacktestTaskRegistry(observability=observability)
+    elif hasattr(task_registry, "attach_observability"):
+        task_registry.attach_observability(observability)
 
     if metrics_engine is None and service is not None:
         metrics_engine = getattr(service, "_metrics", None)
@@ -121,6 +137,7 @@ def create_app(
             state_publisher,
             metrics_engine=metrics_engine,
             persistence_manager=persistence_manager,
+            observability=observability,
         )
 
     @asynccontextmanager
@@ -150,6 +167,7 @@ def create_app(
     app.state.run_repository = repository
     app.state.state_machine = state_machine
     app.state.task_registry = task_registry
+    app.state.observability = observability
     app.state.state_publisher = state_publisher
     app.state.backtest_service = service
     app.state.performance_service = performance_service
