@@ -21,6 +21,13 @@ if find_spec("redis_client") is not None:
 else:  # pragma: no cover - fallback when executed as part of the src package
     from src.redis_client.manager import RedisClientManager
 
+if find_spec("src.shared.metrics") is not None:
+    from src.shared.metrics import ObservabilityMetrics
+elif find_spec("shared.metrics") is not None:  # pragma: no cover
+    from shared.metrics import ObservabilityMetrics
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.shared.metrics import ObservabilityMetrics
+
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
     from .notifications import NotificationManager
@@ -64,6 +71,7 @@ class AppResources:
     redis_manager: RedisClientManager | None = None
     database_factory: Callable[[], AsyncEngine] | None = None
     queues: Mapping[str, TaskQueue] = field(default_factory=dict)
+    metrics: ObservabilityMetrics | None = None
     websocket_hub: "WebSocketHub | None" = None
     notification_manager: "NotificationManager | None" = None
     notification_settings_manager: "NotificationSettingsManager | None" = None

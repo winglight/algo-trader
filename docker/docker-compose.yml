@@ -15,6 +15,11 @@ services:
       REDIS_URL: redis://:change_me@redis:6379/0
       SERVICE_DISCOVERY_ENABLED: "true"
       SERVICE_DISCOVERY_REGISTRY_KEY: services:registry
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"backend","component":"api-gateway"}'
 
     command: ["uvicorn", "server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
 
@@ -28,6 +33,11 @@ services:
       - "8100:8100"
     environment:
       ACCOUNT_SERVICE_REGISTRY_HOST: account-service
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"account","component":"account-service"}'
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -44,6 +54,11 @@ services:
       - "8101:8101"
     environment:
       ORDERS_SERVICE_REGISTRY_HOST: orders-service
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"orders","component":"orders-service"}'
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -60,6 +75,11 @@ services:
       - "8102:8102"
     environment:
       MARKET_DATA_SERVICE_REGISTRY_HOST: market-data-service
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"market-data","component":"market-data-service"}'
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -76,6 +96,11 @@ services:
       - "8103:8103"
     environment:
       RISK_SERVICE_REGISTRY_HOST: risk-service
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"risk","component":"risk-service"}'
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -92,6 +117,11 @@ services:
       - "8104:8104"
     environment:
       STRATEGY_SERVICE_REGISTRY_HOST: strategy-service
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"strategy","component":"strategy-service"}'
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -111,11 +141,42 @@ services:
       - "8105:8105"
     environment:
       OPTIMIZER_SERVICE_REGISTRY_HOST: optimizer-service
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"optimizer","component":"optimizer-service"}'
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/backend.sh", "--no-reload", "optimizer"]
+
+  # Backtest service
+  backtest-service:
+    build:
+      context: ..
+      dockerfile: docker/backtest_service.dockerfile
+    container_name: algo-trader-backtest
+    ports:
+      - "8108:8108"
+    environment:
+      REDIS_URL: redis://:change_me@redis:6379/0
+      BACKTEST_REDIS_URL: redis://:change_me@redis:6379/1
+      BACKTEST_JWT_SECRET: change-me
+      ELK_ENABLED: "${ELK_ENABLED:-false}"
+      ELK_HOST: "${ELK_HOST:-logstash}"
+      ELK_PORT: "${ELK_PORT:-5044}"
+      ELK_PROTOCOL: "${ELK_PROTOCOL:-tcp}"
+      ELK_STATIC_FIELDS: '{"service":"backtest","component":"backtest-service"}'
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+    command: ["uvicorn", "backtest_service.application:create_app", "--host", "0.0.0.0", "--port", "8108", "--factory"]
+    depends_on:
+      redis:
+        condition: service_started
 
   # Frontend service
   frontend:
@@ -132,7 +193,19 @@ services:
       backend:
         condition: service_started
 
+  redis:
+    image: redis:7-alpine
+    container_name: algo-trader-redis
+    command: ["redis-server", "--requirepass", "change_me", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
 networks:
   default:
     name: stack
     external: true
+
+volumes:
+  redis-data:
