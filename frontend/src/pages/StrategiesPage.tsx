@@ -36,6 +36,7 @@ function StrategiesPage() {
   const metricsMap = useAppSelector((state) => state.strategies.metrics);
   const performanceState = useAppSelector((state) => state.strategies.performance);
   const operations = useAppSelector((state) => state.strategies.operations);
+  const operationErrors = useAppSelector((state) => state.strategies.operationErrors);
   const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
   const strategyTemplates = useAppSelector((state) => state.strategies.templates);
   const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
@@ -268,7 +269,7 @@ function StrategiesPage() {
           strategies={sortedStrategies}
           selectedId={selectedId}
           operations={operations}
-          operationErrorMessage={error}
+          operationErrors={operationErrors}
           metricsById={metricsMap}
           performanceById={performanceMap}
           onSelect={(id) => dispatch(selectStrategy(id))}
