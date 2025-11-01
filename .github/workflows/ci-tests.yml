@@ -27,6 +27,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Run Ruff
+        run: |
+          ruff check \
+            src/backtest_service \
+            tests/backtest \
+            scripts/run_backtest_demo.py \
+            scripts/compare_backtest_artifacts.py
+
+      - name: Run mypy
+        run: |
+          mypy
+
       - name: Prepare minute pipeline datasets
         run: |
           python - <<'PY'
@@ -78,6 +90,14 @@ PY
           mkdir -p test-results/python
           pytest --junitxml=test-results/python/pytest-results.xml
 
+      - name: Verify backtest coverage
+        run: |
+          python scripts/check_backtest_coverage.py --threshold 80
+
+      - name: Backtest demo smoke test
+        run: |
+          python scripts/run_backtest_demo.py --output-dir data/backtest/demo-ci
+
       - name: Upload pytest results
         if: always()
         uses: actions/upload-artifact@v3
@@ -105,6 +125,12 @@ PY
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
 
       - name: Run unit tests (validates tsconfig.tests includes new files)
         env:

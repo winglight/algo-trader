@@ -35,6 +35,7 @@ from src.backtest_service.repository import RunRepository
 from src.backtest_service.service import BacktestService
 from src.backtest_service.state import RunStateMachine, RunStatus
 from src.backtest_service.tasks import BacktestTaskRegistry
+from src.backtest_service.validation import compare_orders_csv_to_db
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
 from src.strategy.base import BaseStrategy, StrategyManager
@@ -321,6 +322,12 @@ async def _run_executor(record: RunRecord, context: DemoContext) -> None:
         )
 
     orders_path = await persistence.write_orders_csv(run_id, fills_payload)
+    mismatches = await compare_orders_csv_to_db(
+        performance_repository.session_factory, run_id, orders_path
+    )
+    if mismatches:
+        details = "; ".join(mismatch.message for mismatch in mismatches)
+        raise RuntimeError(f"orders CSV mismatch detected: {details}")
     account_path = await persistence.write_account_curve(run_id, account_events)
     metrics_path = await persistence.write_metrics_json(
         run_id,
