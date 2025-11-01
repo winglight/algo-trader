@@ -18,6 +18,7 @@ interface StrategyListCardProps {
   strategies: StrategyItem[];
   selectedId: string | null;
   operations: Record<string, RequestStatus>;
+  operationErrorMessage?: string | null;
   metricsById?: Record<string, StrategyMetricsSnapshot | null>;
   performanceById?: Record<string, StrategyPerformanceSnapshot | null>;
   onSelect: (strategyId: string) => void;
@@ -80,6 +81,7 @@ function StrategyListCard({
   strategies,
   selectedId,
   operations,
+  operationErrorMessage = null,
   metricsById = {},
   performanceById = {},
   onSelect,
@@ -97,6 +99,7 @@ function StrategyListCard({
             const badge = statusBadge(strategy.status);
             const operationStatus = operations[strategy.id] ?? 'idle';
             const isLoading = operationStatus === 'loading';
+            const isFailed = operationStatus === 'failed';
             const isSelected = strategy.id === selectedId;
             const subscriptionType = resolveSubscriptionType(strategy);
             const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
@@ -172,23 +175,33 @@ function StrategyListCard({
                     </div>
                   </div>
                 </div>
-                <div className={styles.actionsRow}>
-                  <button
-                    type="button"
-                    className={`${styles.actionButton} ${styles.secondaryButton}`}
-                    onClick={handleEdit}
-                    disabled={isLoading}
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.actionButton} ${styles.primaryButton}`}
-                    onClick={handleStartStop}
-                    disabled={isLoading}
-                  >
-                    {isLoading ? '处理中...' : strategy.status === 'running' ? '停止' : '启动'}
-                  </button>
+                <div className={styles.actionsSection}>
+                  <div className={styles.actionsRow}>
+                    <button
+                      type="button"
+                      className={`${styles.actionButton} ${styles.secondaryButton}`}
+                      onClick={handleEdit}
+                      disabled={isLoading}
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.actionButton} ${styles.primaryButton}`}
+                      onClick={handleStartStop}
+                      disabled={isLoading}
+                    >
+                      {isLoading ? '处理中...' : strategy.status === 'running' ? '停止' : '启动'}
+                    </button>
+                  </div>
+                  {isFailed ? (
+                    <div className={styles.operationError} role="status" aria-live="polite">
+                      <span className={styles.operationErrorLabel}>操作失败</span>
+                      <span className={styles.operationErrorMessage}>
+                        {operationErrorMessage ?? '启动策略失败，请稍后重试'}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             );
