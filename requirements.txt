@@ -12,7 +12,10 @@ pyarrow>=21.0.0
 anyio>=4.11.0
 pytest>=8.4.2
 pytest-asyncio>=0.24.0
+pytest-cov>=5.0.0
 numpy>=1.26.0
 greenlet
 dask[distributed]
 prometheus-client>=0.20.0
+mypy==1.11.1
+ruff==0.6.8
