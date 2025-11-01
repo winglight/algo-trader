@@ -54,6 +54,7 @@ import KlineSummarySection from './kline/KlineSummarySection';
 import ScannerSummarySection from './scanner/ScannerSummarySection';
 import ScannerChildrenTab from './scanner/ScannerChildrenTab';
 import { DEFAULT_TIMEZONE as DEFAULT_SCHEDULE_TIMEZONE } from './scanner/ScannerSummaryFormUtils';
+import { getTimezoneOptions } from '../utils/timezoneOptions';
 import { useScannerChildren } from '../hooks/useScannerChildren';
 import {
   buildDomRuntimeMetrics,
@@ -1924,6 +1925,8 @@ function StrategyDetailPanel({
   const [summarySymbol, setSummarySymbol] = useState<string>('');
   const [isEditingSymbol, setIsEditingSymbol] = useState<boolean>(false);
   const [scannerStreaming, setScannerStreaming] = useState<boolean>(false);
+  const [isEditingScheduleTimezone, setIsEditingScheduleTimezone] = useState<boolean>(false);
+  const [scheduleTimezoneDraft, setScheduleTimezoneDraft] = useState<string>('');
 
   const [riskMaxPosition, setRiskMaxPosition] = useState<string>('');
   const [riskLossThreshold, setRiskLossThreshold] = useState<string>('');
@@ -1952,6 +1955,7 @@ function StrategyDetailPanel({
     });
   const parameterEditorRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   const symbolEditorRef = useRef<HTMLInputElement | null>(null);
+  const scheduleTimezoneEditorRef = useRef<HTMLSelectElement | null>(null);
   const lastSubmittedParameterRef = useRef<{ name: string; label: string } | null>(null);
   const previousParameterStatusRef = useRef<RequestStatus>(parameterStatus);
 
@@ -3195,6 +3199,84 @@ function StrategyDetailPanel({
   const scheduleTimezoneNotice = scheduleConfig?.timezoneNotice ?? null;
   const strategyDescription = detail?.description ?? strategy?.description ?? null;
 
+  useEffect(() => {
+    if (!strategy?.id) {
+      setIsEditingScheduleTimezone(false);
+      setScheduleTimezoneDraft(DEFAULT_SCHEDULE_TIMEZONE);
+      return;
+    }
+    if (!isEditingScheduleTimezone) {
+      setScheduleTimezoneDraft(scheduleTimezone);
+    }
+  }, [
+    strategy?.id,
+    isEditingScheduleTimezone,
+    scheduleTimezone
+  ]);
+
+  useEffect(() => {
+    if (isEditingScheduleTimezone && scheduleTimezoneEditorRef.current) {
+      scheduleTimezoneEditorRef.current.focus();
+    }
+  }, [isEditingScheduleTimezone]);
+
+  const scheduleTimezoneOptions = useMemo(
+    () => getTimezoneOptions(scheduleTimezoneDraft),
+    [scheduleTimezoneDraft]
+  );
+
+  const beginScheduleTimezoneEdit = useCallback(() => {
+    if (!strategy?.id || summarySaving || detailStatus === 'loading' || !summaryEditAllowed) {
+      return;
+    }
+    setScheduleTimezoneDraft(scheduleTimezone);
+    setIsEditingScheduleTimezone(true);
+  }, [
+    strategy?.id,
+    summarySaving,
+    detailStatus,
+    summaryEditAllowed,
+    scheduleTimezone
+  ]);
+
+  const handleScheduleTimezoneChange = useCallback((value: string) => {
+    setScheduleTimezoneDraft(value);
+  }, []);
+
+  const cancelScheduleTimezoneEdit = useCallback(() => {
+    setScheduleTimezoneDraft(scheduleTimezone);
+    setIsEditingScheduleTimezone(false);
+  }, [scheduleTimezone]);
+
+  const submitScheduleTimezone = useCallback(async () => {
+    if (!strategy?.id) {
+      return;
+    }
+    const trimmed = scheduleTimezoneDraft.trim();
+    const normalized = trimmed || DEFAULT_SCHEDULE_TIMEZONE;
+    if (normalized === scheduleTimezone) {
+      setScheduleTimezoneDraft(scheduleTimezone);
+      setIsEditingScheduleTimezone(false);
+      return;
+    }
+    try {
+      await dispatch(
+        updateStrategySummarySettings({
+          strategyId: strategy.id,
+          scheduleTimezone: normalized
+        })
+      ).unwrap();
+      setIsEditingScheduleTimezone(false);
+    } catch {
+      setIsEditingScheduleTimezone(true);
+    }
+  }, [
+    strategy?.id,
+    scheduleTimezoneDraft,
+    scheduleTimezone,
+    dispatch
+  ]);
+
   const parameterDefinitions = useMemo(() => {
     const definitions: StrategyParameterConfig[] | null =
       detail?.parameterDefinitions ?? strategy?.parameters ?? null;
@@ -4156,6 +4238,18 @@ function StrategyDetailPanel({
                   scheduleWindows={scheduleWindows}
                   timezone={scheduleTimezone}
                   timezoneNotice={scheduleTimezoneNotice}
+                  timezoneOptions={scheduleTimezoneOptions}
+                  timezoneDraft={scheduleTimezoneDraft}
+                  isTimezoneEditing={isEditingScheduleTimezone}
+                  timezoneDisabled={summarySaving}
+                  canEditTimezone={summaryEditAllowed}
+                  onTimezoneStartEdit={beginScheduleTimezoneEdit}
+                  onTimezoneChange={handleScheduleTimezoneChange}
+                  onTimezoneSave={() => {
+                    void submitScheduleTimezone();
+                  }}
+                  onTimezoneCancel={cancelScheduleTimezoneEdit}
+                  timezoneSelectRef={scheduleTimezoneEditorRef}
                   description={strategyDescription ?? '暂无描述'}
                   dataSourceLabel={resolvedDataSourceLabel ?? 'Market Data Feed'}
                   intervalLabel={klineIntervalLabel}
