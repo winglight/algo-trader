@@ -18,7 +18,7 @@ interface StrategyListCardProps {
   strategies: StrategyItem[];
   selectedId: string | null;
   operations: Record<string, RequestStatus>;
-  operationErrorMessage?: string | null;
+  operationErrors?: Record<string, string | undefined>;
   metricsById?: Record<string, StrategyMetricsSnapshot | null>;
   performanceById?: Record<string, StrategyPerformanceSnapshot | null>;
   onSelect: (strategyId: string) => void;
@@ -81,7 +81,7 @@ function StrategyListCard({
   strategies,
   selectedId,
   operations,
-  operationErrorMessage = null,
+  operationErrors = {},
   metricsById = {},
   performanceById = {},
   onSelect,
@@ -102,6 +102,7 @@ function StrategyListCard({
             const isFailed = operationStatus === 'failed';
             const isSelected = strategy.id === selectedId;
             const subscriptionType = resolveSubscriptionType(strategy);
+            const operationErrorMessage = operationErrors[strategy.id];
             const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
               metrics: metricsById[strategy.id] ?? null,
               performance: performanceById[strategy.id] ?? null
@@ -196,7 +197,7 @@ function StrategyListCard({
                   </div>
                   {isFailed ? (
                     <div className={styles.operationError} role="status" aria-live="polite">
-                      <span className={styles.operationErrorLabel}>操作失败</span>
+                      <span className={styles.operationErrorBadge}>启动失败</span>
                       <span className={styles.operationErrorMessage}>
                         {operationErrorMessage ?? '启动策略失败，请稍后重试'}
                       </span>
