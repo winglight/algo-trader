@@ -1,0 +1,46 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = [
+    "src",
+    "tests",
+    "scripts",
+]
+extend-exclude = [
+    "docs",
+    "frontend",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+]
+ignore = [
+    "E203",
+    "E266",
+    "E501",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["F401"]
+"scripts/*.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+files = [
+    "scripts/compare_backtest_artifacts.py",
+    "scripts/check_backtest_coverage.py",
+    "src/backtest_service/validation",
+    "tests/backtest/test_flow.py",
+]
+ignore_missing_imports = true
+follow_imports = "skip"
+warn_redundant_casts = true
+warn_unused_ignores = true
+pretty = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+warn_unused_ignores = false
