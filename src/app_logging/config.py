@@ -66,6 +66,11 @@ class LoggingConfig:
     stream: bool = False
     handler_logger_name: Optional[str] = None
     formatter_kwargs: dict[str, object] = field(default_factory=dict)
+    elk_enabled: bool = False
+    elk_host: Optional[str] = None
+    elk_port: Optional[int] = None
+    elk_protocol: Literal["tcp", "udp"] = "tcp"
+    elk_extra_fields: dict[str, object] = field(default_factory=dict)
 
     def resolve_log_path(self) -> Path:
         """Return the log file path for the configured module."""

@@ -6,7 +6,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping, Sequence
-from logging.handlers import TimedRotatingFileHandler
+from logging.handlers import DatagramHandler, SocketHandler, TimedRotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,20 @@ class JSONFormatter(logging.Formatter):
         return value
 
 
+class StaticFieldFilter(logging.Filter):
+    """Inject static fields into every log record."""
+
+    def __init__(self, fields: Mapping[str, object] | None = None) -> None:
+        super().__init__()
+        self._fields = dict(fields or {})
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401 - inherited
+        for key, value in self._fields.items():
+            if not hasattr(record, key):
+                setattr(record, key, value)
+        return True
+
+
 def _coerce_level(level: Any) -> int:
     if isinstance(level, str):
         return logging._nameToLevel.get(level.upper(), logging.INFO)
@@ -98,9 +112,11 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     request_id_filter = RequestIdFilter(manager)
     ib_filter = IBError300Filter()
     ib_cancel_filter = IBCancelMktDepthFilter()
+    static_field_filter = StaticFieldFilter(config.elk_extra_fields)
     handler.addFilter(request_id_filter)
     handler.addFilter(ib_filter)
     handler.addFilter(ib_cancel_filter)
+    handler.addFilter(static_field_filter)
 
     formatter: logging.Formatter
     if config.json_format:
@@ -156,15 +172,35 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         stream_handler.addFilter(request_id_filter)
         stream_handler.addFilter(ib_filter)
         stream_handler.addFilter(ib_cancel_filter)
+        stream_handler.addFilter(static_field_filter)
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
         root_logger.addHandler(stream_handler)
+
+    elk_handler: logging.Handler | None = None
+    if config.elk_enabled and config.elk_host and config.elk_port:
+        if config.elk_protocol == "udp":
+            elk_handler = DatagramHandler(config.elk_host, config.elk_port)
+        else:
+            elk_handler = SocketHandler(config.elk_host, config.elk_port)
+        elk_handler.setLevel(level)
+        elk_handler.addFilter(request_id_filter)
+        elk_handler.addFilter(ib_filter)
+        elk_handler.addFilter(ib_cancel_filter)
+        elk_handler.addFilter(static_field_filter)
+        elk_handler.setFormatter(formatter)
+        elk_handler._algo_trader_managed = True  # type: ignore[attr-defined]
+        root_logger.addHandler(elk_handler)
 
     extra = {
         "log_path": str(Path(log_path)),
         "level": logging.getLevelName(level),
         "stream_enabled": stream_handler is not None,
         "handler_logger": handler_logger_name,
+        "elk_enabled": elk_handler is not None,
+        "elk_endpoint": (
+            f"{config.elk_host}:{config.elk_port}" if elk_handler is not None else None
+        ),
     }
     logger.debug("Logger configured", extra=extra)
     return logger
