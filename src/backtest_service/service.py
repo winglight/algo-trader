@@ -7,7 +7,7 @@ import logging
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import AsyncIterator, Dict, Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Mapping, Sequence
 
 from .exceptions import RunConflictError, RunNotFoundError
 from .metrics import MetricsEngine
@@ -22,10 +22,17 @@ from .publisher import RunStatePublisher
 from .repository import RunRepository
 from .state import RunStateMachine, RunStatus
 from .tasks import BacktestTaskRegistry
+from .integration import StrategyControlClient
 
 LOGGER = logging.getLogger(__name__)
 
 __all__ = ["BacktestService"]
+
+
+async def _default_run_executor(record: RunRecord) -> None:
+    """Placeholder executor used when no run callback is provided."""
+
+    return None
 
 
 class BacktestService:
@@ -40,6 +47,8 @@ class BacktestService:
         *,
         metrics_engine: MetricsEngine | None = None,
         persistence_manager: PersistenceManager | None = None,
+        strategy_control: StrategyControlClient | None = None,
+        run_executor: Callable[[RunRecord], Awaitable[None]] | None = None,
     ) -> None:
         self._repository = repository
         self._state_machine = state_machine
@@ -49,6 +58,8 @@ class BacktestService:
         self._subscribers: Dict[str, set[asyncio.Queue[dict[str, object]]]] = defaultdict(set)
         self._metrics = metrics_engine
         self._persistence = persistence_manager
+        self._strategy_control = strategy_control
+        self._run_executor = run_executor or _default_run_executor
 
     async def create_run(self, payload: BacktestCreateRequest) -> BacktestRun:
         run_id = uuid.uuid4().hex
@@ -66,6 +77,68 @@ class BacktestService:
         stored = await self._repository.create(record)
         response = stored.to_response()
         await self._broadcast(response)
+        return response
+
+    async def start_run(self, run_id: str) -> BacktestRun:
+        record = await self._repository.fetch(run_id)
+        if record is None:
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+
+        target = self._state_machine.transition(record.status, RunStatus.RUNNING)
+        if target == record.status:
+            return record.to_response()
+
+        updated = await self._repository.update_status(run_id, target)
+        if updated is None:  # pragma: no cover - defensive
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+
+        response = updated.to_response()
+        await self._broadcast(response)
+
+        context = None
+        parameters: Mapping[str, Any] = {}
+        mode = "backtest"
+        orders_url: str | None = None
+        config = updated.config
+        if isinstance(config, Mapping):
+            raw_parameters = config.get("parameters")
+            if isinstance(raw_parameters, Mapping):
+                parameters = dict(raw_parameters)
+            raw_mode = config.get("mode")
+            if isinstance(raw_mode, str) and raw_mode.strip():
+                mode = raw_mode.strip()
+            raw_orders_url = config.get("orders_service_base_url")
+            if isinstance(raw_orders_url, str) and raw_orders_url.strip():
+                orders_url = raw_orders_url.strip()
+
+        try:
+            if self._strategy_control is not None:
+                context = self._strategy_control.prepare_strategy(
+                    run_id,
+                    updated.strategy_id,
+                    mode=mode,
+                    parameters=parameters,
+                    orders_url=orders_url,
+                )
+        except Exception:
+            await self.update_run_status(run_id, RunStatus.FAILED)
+            raise
+
+        async def _run_wrapper() -> None:
+            try:
+                if context is not None:
+                    async with context:
+                        await self._run_executor(updated)
+                else:
+                    await self._run_executor(updated)
+            except Exception:
+                await self.update_run_status(run_id, RunStatus.FAILED)
+                LOGGER.exception("Backtest run %s failed", run_id)
+                return
+            else:
+                await self.update_run_status(run_id, RunStatus.COMPLETED)
+
+        await self._task_registry.register(run_id, _run_wrapper)
         return response
 
     async def list_runs(self, *, limit: int = 50) -> list[BacktestRun]:
