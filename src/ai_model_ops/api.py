@@ -70,17 +70,16 @@ def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
         "fusion_strategy",
         "news_model_version",
     ]
-    split_id = (
-        f"{settings.data.default_symbol.lower()}-"
-        f"{settings.data.default_interval}-"
-        f"{settings.data.sequence_length}"
-    )
+    split_id = f"{settings.data.default_symbol.lower()}-{settings.data.default_interval}"
     start_at = now - timedelta(minutes=settings.data.sequence_length)
     summary = schemas.CachedDatasetSplit(
         id=split_id,
         symbol=settings.data.default_symbol,
         interval=settings.data.default_interval,
-        lookback_window=f"{settings.data.sequence_length} rows",
+        split="train",
+        lookback=settings.data.sequence_length,
+        synthetic=False,
+        lookback_window=f"{settings.data.sequence_length} bars",
         created_at=now,
         rows=settings.data.sequence_length,
         feature_count=len(default_features),
@@ -89,14 +88,16 @@ def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
         features=default_features,
     )
     _DATASET_SPLITS[summary.id] = summary
-    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(summary.rows)
+    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(summary.rows, summary.synthetic)
 
 
-def _generate_feature_statistics(row_count: int) -> list[schemas.FeatureStatistic]:
+def _generate_feature_statistics(
+    row_count: int, synthetic: bool
+) -> list[schemas.FeatureStatistic]:
     """Return placeholder feature statistics for cached dataset splits."""
 
     base = max(row_count, 1)
-    return [
+    statistics = [
         schemas.FeatureStatistic(
             feature="close",
             mean=0.0,
@@ -120,6 +121,18 @@ def _generate_feature_statistics(row_count: int) -> list[schemas.FeatureStatisti
             missing_ratio=0.02,
         ),
     ]
+    if synthetic:
+        statistics.append(
+            schemas.FeatureStatistic(
+                feature="gap_fill_ratio",
+                mean=0.12,
+                std=0.03,
+                min=0.05,
+                max=0.2,
+                missing_ratio=0.0,
+            )
+        )
+    return statistics
 
 
 def _register_dataset_split(
@@ -145,17 +158,17 @@ def _register_dataset_split(
         "fusion_strategy",
         "news_model_version",
     ]
-    identifier = (
-        f"{payload.symbol.lower()}-"
-        f"{payload.interval}-"
-        f"{payload.split}-"
-        f"{payload.lookback}-{int(created_at.timestamp())}"
-    )
+    identifier = f"{payload.symbol.lower()}-{payload.interval}"
+    if payload.synthetic:
+        default_features.append("gap_fill_ratio")
     summary = schemas.CachedDatasetSplit(
         id=identifier,
         symbol=payload.symbol,
         interval=payload.interval,
-        lookback_window=f"{payload.lookback} rows",
+        split=payload.split,
+        lookback=payload.lookback,
+        synthetic=payload.synthetic,
+        lookback_window=f"{payload.lookback} bars",
         created_at=created_at,
         rows=payload.lookback,
         feature_count=len(default_features),
@@ -164,7 +177,7 @@ def _register_dataset_split(
         features=default_features,
     )
     _DATASET_SPLITS[summary.id] = summary
-    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(payload.lookback)
+    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(payload.lookback, payload.synthetic)
     return summary
 
 
@@ -737,25 +750,36 @@ def get_split_features(split_id: str, settings=SettingsDependency) -> schemas.Fe
 
     _ensure_default_dataset(settings)
     statistics = _FEATURE_PREVIEWS.get(split_id)
+    summary = _DATASET_SPLITS.get(split_id)
+    if summary is None:
+        summary = schemas.CachedDatasetSplit(
+            id=split_id,
+            symbol=settings.data.default_symbol,
+            interval=settings.data.default_interval,
+            split="train",
+            lookback=settings.data.sequence_length,
+            synthetic=False,
+            lookback_window="256 bars",
+            created_at=datetime.now(UTC),
+            rows=settings.data.sequence_length,
+            feature_count=max(8, settings.data.sequence_length // 4),
+        )
+        _DATASET_SPLITS.setdefault(split_id, summary)
     if statistics is None:
-        summary = _DATASET_SPLITS.get(split_id)
-        if summary is None:
-            summary = schemas.CachedDatasetSplit(
-                id=split_id,
-                symbol=settings.data.default_symbol,
-                interval=settings.data.default_interval,
-                lookback_window="256 rows",
-                created_at=datetime.now(UTC),
-                rows=settings.data.sequence_length,
-                feature_count=max(8, settings.data.sequence_length // 4),
-            )
-            _DATASET_SPLITS.setdefault(split_id, summary)
-        statistics = _generate_feature_statistics(summary.rows)
+        statistics = _generate_feature_statistics(summary.rows, summary.synthetic)
         _FEATURE_PREVIEWS[split_id] = statistics
     warnings: list[str] = []
     if not statistics:
         warnings.append("No features available for the selected split.")
-    return schemas.FeaturePreviewResponse(statistics=list(statistics), warnings=warnings)
+    return schemas.FeaturePreviewResponse(
+        statistics=list(statistics),
+        warnings=warnings,
+        split=summary.split,
+        symbol=summary.symbol,
+        interval=summary.interval,
+        lookback=summary.lookback,
+        synthetic=summary.synthetic,
+    )
 
 
 @router.post("/datasets/synthetic")
