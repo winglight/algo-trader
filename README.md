@@ -31,6 +31,14 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 - 若使用 Parquet 读写功能需额外安装 `pyarrow`。
 - GPU/深度学习环境建议运行 `python scripts/generate_ai_model_ops_env.py --check` 收集硬件、服务与依赖状态，并根据报告补齐缺失模块或驱动。
 
+## OKX 配置
+
+OKX 子项目在 `algo-okx/config/settings.py` 中提供了集中式的 `Settings` 读取入口，会先加载根目录 `_env_shared.py` 提供的共享变量，再合并 `.env`、`algo-okx/config/core.env`（如存在）以及当前进程环境，最终生成 REST、WebSocket、限频与沙盒配置段。快速接入方式如下：
+
+1. 将 `algo-okx/config/core.env.example` 复制为 `algo-okx/config/core.env`，根据实际的 OKX API Key、WebSocket 入口与限频需求进行调整。
+2. 如需自动化初始化，可在自定义的 `scripts/setup_env.sh` 中调用上述示例文件（或在该脚本可用时直接运行它），统一生成 `.env` 与 OKX 子项目配置。
+3. 启动 OKX 相关服务或测试前调用 `Settings()`，即可在一个对象中获取 `api`、`websocket`、`rate_limit`、`sandbox` 等字段。
+
 ## 分钟级模型流水线
 - [分钟级趋势模型 Playbook](docs/minute_model_playbook.md)：涵盖 `minute_models` 管线步骤、样例数据生成、Runbook 索引与质量检查清单。
 - [分钟级模型 Runbook 集合](docs/runbooks/minute_models)：按模型拆分的运行手册，覆盖环境准备、训练命令、调优与回滚步骤。
