@@ -22,7 +22,9 @@
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
-    "src/**/__tests__/**"
+    "src/**/__tests__/**",
+    "src/**/*.stories.ts",
+    "src/**/*.stories.tsx"
   ],
   "references": [{ "path": "./tsconfig.node.json" }]
 }
