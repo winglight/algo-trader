@@ -19,3 +19,4 @@ dask[distributed]
 prometheus-client>=0.20.0
 mypy==1.11.1
 ruff==0.6.8
+PyYAML>=6.0
