@@ -40,8 +40,8 @@ SERVICE_LOG="${LOG_DIR}/backtest_service.log"
 STRATEGY_LOG="${LOG_DIR}/strategy_service.log"
 PID_FILE="${LOG_DIR}/backtest-stack.pids"
 
-declare -ga RECORDED_PIDS=()
-declare -ga RECORDED_NAMES=()
+declare -a RECORDED_PIDS=()
+declare -a RECORDED_NAMES=()
 STOP_USED_PID_FILE=0
 
 relative_to_root() {
@@ -73,7 +73,8 @@ load_env_file() {
 }
 
 parse_pid_file() {
-  declare -gA EXISTING_PIDS=()
+  EXISTING_BACKTEST_PID=""
+  EXISTING_STRATEGY_PID=""
   if [ ! -f "$PID_FILE" ]; then
     return 0
   fi
@@ -82,7 +83,11 @@ parse_pid_file() {
       continue
     fi
     if kill -0 "$pid" >/dev/null 2>&1; then
-      EXISTING_PIDS["$name"]="$pid"
+      if [ "$name" = "backtest_service" ]; then
+        EXISTING_BACKTEST_PID="$pid"
+      elif [ "$name" = "strategy_service" ]; then
+        EXISTING_STRATEGY_PID="$pid"
+      fi
     fi
   done <"$PID_FILE"
 }
@@ -112,7 +117,7 @@ start_service() {
 
 start_stack() {
   parse_pid_file
-  if [ -n "${EXISTING_PIDS[backtest_service]:-}" ] || [ -n "${EXISTING_PIDS[strategy_service]:-}" ]; then
+  if [ -n "${EXISTING_BACKTEST_PID:-}" ] || [ -n "${EXISTING_STRATEGY_PID:-}" ]; then
     echo "[run-backtest-stack] Services appear to be running already (PID file: $(relative_to_root "$PID_FILE"))" >&2
     echo "[run-backtest-stack] Use 'status' or 'stop' before starting again." >&2
     exit 1
@@ -132,6 +137,38 @@ start_stack() {
   start_service "strategy_service" "src.strategy_service.application:create_app" "$STRATEGY_HOST" "$STRATEGY_PORT" "$STRATEGY_LOG"
 
   write_pid_file
+
+  # Keep foreground and handle Ctrl-C / SIGTERM to stop children cleanly
+  stop_recorded_children() {
+    local i pid name
+    for ((i = 0; i < ${#RECORDED_PIDS[@]}; i++)); do
+      pid="${RECORDED_PIDS[$i]}"
+      name="${RECORDED_NAMES[$i]}"
+      if kill -0 "$pid" >/dev/null 2>&1; then
+        echo "[run-backtest-stack] Stopping $name (PID: $pid)"
+        kill "$pid" >/dev/null 2>&1 || true
+        wait_for_exit "$pid" "$name"
+      fi
+    done
+    rm -f "$PID_FILE" || true
+  }
+
+  trap 'echo "[run-backtest-stack] Received interrupt, shutting down services"; stop_recorded_children' INT TERM
+  echo "[run-backtest-stack] Stack running. Press Ctrl-C to stop."
+  # Wait for both services; this keeps the script in the foreground
+  local exit_status=0
+  local i pid
+  for ((i = 0; i < ${#RECORDED_PIDS[@]}; i++)); do
+    pid="${RECORDED_PIDS[$i]}"
+    if wait "$pid"; then
+      :
+    else
+      exit_status=$?
+    fi
+  done
+  trap - INT TERM
+  echo "[run-backtest-stack] Services exited"
+  exit "$exit_status"
 }
 
 wait_for_exit() {
@@ -196,15 +233,18 @@ stop_stack() {
 status_stack() {
   parse_pid_file
   local found=0
-  for name in backtest_service strategy_service; do
-    local pid="${EXISTING_PIDS[$name]:-}"
-    if [ -n "$pid" ]; then
-      echo "[run-backtest-stack] $name is running (PID: $pid)"
-      found=1
-    else
-      echo "[run-backtest-stack] $name is not running"
-    fi
-  done
+  if [ -n "${EXISTING_BACKTEST_PID:-}" ]; then
+    echo "[run-backtest-stack] backtest_service is running (PID: ${EXISTING_BACKTEST_PID})"
+    found=1
+  else
+    echo "[run-backtest-stack] backtest_service is not running"
+  fi
+  if [ -n "${EXISTING_STRATEGY_PID:-}" ]; then
+    echo "[run-backtest-stack] strategy_service is running (PID: ${EXISTING_STRATEGY_PID})"
+    found=1
+  else
+    echo "[run-backtest-stack] strategy_service is not running"
+  fi
   if [ "$found" -eq 0 ]; then
     # double-check via process list if pid file missing but process still running
     if pgrep -f "uvicorn.*src.backtest_service.application:create_app" >/dev/null 2>&1; then
