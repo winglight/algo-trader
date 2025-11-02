@@ -20,6 +20,10 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for source tree
     _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
     if str(_PACKAGE_ROOT) not in sys.path:
         sys.path.append(str(_PACKAGE_ROOT))
+
+    _SHARED_PACKAGES_ROOT = _PACKAGE_ROOT / "packages"
+    if _SHARED_PACKAGES_ROOT.is_dir() and str(_SHARED_PACKAGES_ROOT) not in sys.path:
+        sys.path.append(str(_SHARED_PACKAGES_ROOT))
     from config.settings import Settings  # type: ignore
 
 from .dependencies import AppDependencies
