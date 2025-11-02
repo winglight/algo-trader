@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "baseUrl": "./src",
+    "paths": {
+      "@pages/*": ["pages/*"],
+      "@router": ["router/index.tsx"],
+      "@router/*": ["router/*"],
+      "@store/*": ["store/*"],
+      "@styles/*": ["styles/*"],
+      "@features/*": ["features/*"],
+      "@services/*": ["services/*"],
+      "@ui-kit": ["../packages/ui-kit/src/index.ts"],
+      "@ui-kit/*": ["../packages/ui-kit/src/*"]
+    }
+  }
+}
