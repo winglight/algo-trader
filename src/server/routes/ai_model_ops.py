@@ -16,7 +16,9 @@ from pydantic import BaseModel, Field, ConfigDict
 
 from ..ai_model_ops import (
     ActivateModelRequest,
+    ActivationOverview,
     AiModelOpsOverviewResponse,
+    ModelCatalogResponse,
     JobAcceptedResponse,
     JobStatusResponse,
     ModelOpsServiceClient,
@@ -256,6 +258,51 @@ def _get_dataset_manager(request: Request) -> DatasetManager:
     manager = DatasetManager.from_settings(settings)
     request.app.state.dataset_manager = manager
     return manager
+
+
+@router.get("/model_catalog", response_model=ModelCatalogResponse)
+async def proxy_model_catalog(
+    request: Request,
+    supported: bool | None = Query(
+        default=None,
+        description="When true only supported models are returned.",
+    ),
+) -> ModelCatalogResponse:
+    """Proxy listing of catalogued models to the AI Model Ops service."""
+
+    client = _get_client(request)
+    try:
+        response = await client.list_model_catalog(supported=supported)
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc)
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    return response
+
+
+# Compatibility alias for older frontend paths
+@compat_router.get("/model_catalog", response_model=ModelCatalogResponse)
+async def compat_proxy_model_catalog(
+    request: Request,
+    supported: bool | None = Query(default=None),
+) -> ModelCatalogResponse:
+    return await proxy_model_catalog(request, supported)
+
+
+@router.post("/telemetry/events", status_code=status.HTTP_202_ACCEPTED)
+async def capture_telemetry_event(request: Request) -> Response:
+    """Accept telemetry events from clients. No-op to avoid 404s."""
+
+    try:
+        _ = await request.json()
+    except Exception:
+        pass
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@compat_router.post("/telemetry/events", status_code=status.HTTP_202_ACCEPTED)
+async def compat_capture_telemetry_event(request: Request) -> Response:
+    return await capture_telemetry_event(request)
 
 
 def _get_app_settings(request: Request) -> AiModelOpsSettings:
@@ -688,6 +735,33 @@ async def list_models(
         raise _handle_error(exc) from exc
 
 
+@router.get(
+    "/models/current",
+    response_model=Sequence[ActivationOverview],
+    summary="Fetch current active model",
+)
+async def get_current_model(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+    response: Response = Response(status_code=status.HTTP_200_OK),
+) -> Sequence[ActivationOverview]:
+    client = _get_client(request)
+    try:
+        overview = await client.get_overview()
+        if overview.active_model is None:
+            # Provide a clear hint to frontend while keeping empty-list payload
+            # HTTP headers must be ASCII; use an ASCII-safe message to avoid UnicodeEncodeError
+            response.headers["X-Error-Message"] = "No active model"
+            return []
+        return [overview.active_model]
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
 @compat_router.get(
     "/models",
     response_model=ModelRegistryResponse,
@@ -698,6 +772,19 @@ async def list_models_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> ModelRegistryResponse:
     return await list_models(request, user)
+
+
+@compat_router.get(
+    "/models/current",
+    response_model=Sequence[ActivationOverview],
+    include_in_schema=False,
+)
+async def get_current_model_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Sequence[ActivationOverview]:
+    # Reuse primary handler to ensure identical behavior and headers
+    return await get_current_model(request, user)
 
 
 @router.get("/registry", summary="Fetch registry overview")

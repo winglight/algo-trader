@@ -102,6 +102,24 @@ interface CurrentModelResponse {
   currentModel: CurrentModelInfo;
 }
 
+// Cached dataset split response from backend
+interface CachedDatasetSplit {
+  id: string;
+  symbol: string;
+  interval: string;
+  lookbackWindow: string;
+  createdAt: string;
+  rows: number;
+  featureCount: number;
+  startAt?: string;
+  endAt?: string;
+  features?: string[];
+}
+
+interface CachedDatasetSplitResponse {
+  splits: CachedDatasetSplit[];
+}
+
 interface DatasetRow extends DatasetRecord {
   compatibility: DatasetCompatibility;
 }
@@ -464,26 +482,50 @@ function DatasetWorkbench() {
     let cancelled = false;
     async function hydrate() {
       try {
-        const [modelResponse, datasetResponse] = await Promise.all([
-          modelOpsClient.get<CurrentModelResponse>('models/current'),
-          modelOpsClient.get<DatasetRegistryResponse>('datasets/registry')
+        const [modelResponse, splitsResponse] = await Promise.all([
+          // Backend returns a list for models/current; we only use it optionally
+          // Keep type broad to avoid runtime issues when mapping fields.
+          modelOpsClient.get<any>('models/current'),
+          modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits')
         ]);
 
         if (cancelled) {
           return;
         }
 
-        setCurrentModel(modelResponse.currentModel);
-        const normalised = (datasetResponse.datasets ?? []).map(normaliseDataset);
+        // Current model mapping (optional): many fields used for compatibility are
+        // unavailable from the activation overview; leave as null until extended.
+        setCurrentModel((modelResponse as CurrentModelResponse)?.currentModel ?? null);
+
+        // Map cached splits to DatasetRow for display in the table
+        const toDatasetRow = (split: CachedDatasetSplit): DatasetRow => {
+          const schema: FeatureField[] = (split.features ?? []).map((name) => ({ name, type: 'number' }));
+          const record: DatasetRecord = {
+            id: split.id,
+            name: `${split.symbol} • ${split.interval} • ${split.lookbackWindow}`,
+            symbol: split.symbol,
+            timeframe: split.interval,
+            sequenceLength: split.rows,
+            featureMode: 'tabular',
+            labelType: 'regression',
+            converterId: null,
+            converters: [],
+            schema,
+            multiscaleBuckets: []
+          };
+          return normaliseDataset(record);
+        };
+
+        const normalised = (splitsResponse.splits ?? []).map(toDatasetRow);
         setDatasets(normalised);
         if (normalised.length) {
           setSelectedDatasetId(normalised[0].id);
         }
         setError(null);
       } catch (err) {
-        console.warn('Failed to load dataset registry', err);
+        console.warn('Failed to load cached dataset splits', err);
         if (!cancelled) {
-          setError('无法加载数据集列表，请检查 Model Ops 服务。');
+          setError('无法加载数据集缓存列表，请检查 Model Ops 服务。');
           setDatasets([]);
         }
       } finally {
