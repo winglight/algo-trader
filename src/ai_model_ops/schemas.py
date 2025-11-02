@@ -695,6 +695,12 @@ class CachedDatasetSplit(BaseModel):
     id: str = Field(..., description="Dataset split identifier.")
     symbol: str = Field(..., description="Symbol associated with the dataset.")
     interval: str = Field(..., description="Interval associated with the cached dataset.")
+    split: str = Field(..., description="Name of the dataset split (e.g. train or validation).")
+    lookback: int = Field(..., ge=1, description="Lookback window used when generating the split.")
+    synthetic: bool = Field(
+        False,
+        description="Whether synthetic augmentation was applied when preparing the split.",
+    )
     lookback_window: str = Field(
         ..., serialization_alias="lookbackWindow", description="Lookback window summary."
     )
@@ -763,6 +769,10 @@ class DatasetSplitCreateRequest(BaseModel):
     interval: str = Field(..., description="Interval associated with the cached dataset.")
     lookback: int = Field(..., ge=1, description="Lookback window requested for the dataset.")
     split: str = Field(..., description="Target dataset split identifier (e.g. train).")
+    synthetic: bool = Field(
+        False,
+        description="Whether synthetic augmentation should be applied during generation.",
+    )
 
 
 class SyntheticToggleRequest(BaseModel):
@@ -796,6 +806,26 @@ class FeaturePreviewResponse(BaseModel):
     warnings: List[str] = Field(
         default_factory=list,
         description="Warnings generated while summarising the dataset split.",
+    )
+    split: Optional[str] = Field(
+        default=None,
+        description="Split identifier associated with the statistics response.",
+    )
+    symbol: Optional[str] = Field(
+        default=None,
+        description="Symbol associated with the cached dataset split.",
+    )
+    interval: Optional[str] = Field(
+        default=None,
+        description="Interval associated with the cached dataset split.",
+    )
+    lookback: Optional[int] = Field(
+        default=None,
+        description="Lookback window used when generating the cached dataset split.",
+    )
+    synthetic: Optional[bool] = Field(
+        default=None,
+        description="Whether synthetic augmentation was applied to the cached dataset split.",
     )
 
 
