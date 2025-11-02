@@ -119,6 +119,9 @@ class CachedDatasetSplit(BaseModel):
     id: str
     symbol: str
     interval: str
+    split: str
+    lookback: int
+    synthetic: bool = False
     lookback_window: str = Field(alias="lookbackWindow")
     rows: int
     feature_count: int = Field(alias="featureCount")
@@ -165,6 +168,11 @@ class DatasetSplitFeatureResponse(BaseModel):
 
     statistics: Sequence[DatasetSplitFeatureStatistic] = Field(default_factory=tuple)
     warnings: Sequence[str] = Field(default_factory=tuple)
+    split: str | None = None
+    symbol: str | None = None
+    interval: str | None = None
+    lookback: int | None = None
+    synthetic: bool | None = None
     model_config = ConfigDict(populate_by_name=True)
 
 
@@ -175,6 +183,7 @@ class DatasetSplitGenerationRequest(BaseModel):
     interval: str = Field(..., min_length=1, description="Timeframe of cached parquet data (e.g. '1h')")
     lookback: int = Field(256, ge=1, le=5000, description="Number of most recent rows to extract")
     split: DatasetSplit = DatasetSplit.TRAIN
+    synthetic: bool = False
 
 
 class SyntheticDatasetToggleRequest(BaseModel):
@@ -410,6 +419,7 @@ def _write_split_metadata(
     *,
     symbol: str,
     interval: str,
+    split: str,
     lookback: int,
     rows: int,
     feature_count: int,
@@ -417,11 +427,15 @@ def _write_split_metadata(
     start_at: datetime | None = None,
     end_at: datetime | None = None,
     features: Sequence[str] | None = None,
+    synthetic: bool = False,
 ) -> None:
     payload = {
-        "id": cache_path.stem,
+        "id": f"{symbol.lower()}-{interval}",
         "symbol": symbol,
         "interval": interval,
+        "split": split,
+        "lookback": lookback,
+        "synthetic": synthetic,
         "lookbackWindow": f"{lookback} bars",
         "rows": rows,
         "featureCount": feature_count,
@@ -1112,13 +1126,16 @@ async def list_dataset_splits(
             interval = str(records[0].get("interval", manager.default_interval)) if records else manager.default_interval
             stat_result = path.stat()
             created_at = datetime.fromtimestamp(stat_result.st_mtime, tz=timezone.utc)
-            lookback_window = f"{rows} rows"
+            lookback_window = f"{rows} bars"
             start_at, end_at = _infer_time_bounds(records)
             splits.append(
                 CachedDatasetSplit(
                     id=path.stem,
                     symbol=symbol,
                     interval=interval,
+                    split=DatasetSplit.TRAIN.value,
+                    lookback=rows,
+                    synthetic=False,
                     lookback_window=lookback_window,
                     rows=rows,
                     feature_count=feature_count,
@@ -1188,8 +1205,48 @@ async def get_dataset_split_features(
         warnings.append("Cached split does not contain any rows")
     elif not statistics:
         warnings.append("Cached split does not contain numeric features to summarise")
+    symbol: str | None = None
+    interval: str | None = None
+    lookback: int | None = len(records) or None
+    synthetic: bool | None = None
+    meta_path = _metadata_path(path)
+    if meta_path.exists():
+        try:
+            with meta_path.open("r", encoding="utf-8") as stream:
+                metadata = json.load(stream)
+        except (OSError, ValueError):  # pragma: no cover - best-effort metadata
+            metadata = None
+        if isinstance(metadata, Mapping):
+            raw_symbol = metadata.get("symbol")
+            if isinstance(raw_symbol, str) and raw_symbol:
+                symbol = raw_symbol
+            raw_interval = metadata.get("interval")
+            if isinstance(raw_interval, str) and raw_interval:
+                interval = raw_interval
+            raw_lookback = metadata.get("lookback")
+            if isinstance(raw_lookback, int) and raw_lookback > 0:
+                lookback = raw_lookback
+            raw_synthetic = metadata.get("synthetic")
+            if isinstance(raw_synthetic, bool):
+                synthetic = raw_synthetic
+    if symbol is None and records:
+        raw_symbol = records[0].get("symbol")
+        if isinstance(raw_symbol, str) and raw_symbol:
+            symbol = raw_symbol
+    if interval is None and records:
+        raw_interval = records[0].get("interval")
+        if isinstance(raw_interval, str) and raw_interval:
+            interval = raw_interval
 
-    return DatasetSplitFeatureResponse(statistics=statistics, warnings=tuple(warnings))
+    return DatasetSplitFeatureResponse(
+        statistics=statistics,
+        warnings=tuple(warnings),
+        split=dataset_split.value,
+        symbol=symbol,
+        interval=interval,
+        lookback=lookback,
+        synthetic=synthetic,
+    )
 
 
 @router.delete(
@@ -1374,6 +1431,7 @@ async def generate_dataset_split(
         cache_path,
         symbol=payload.symbol,
         interval=payload.interval,
+        split=payload.split.value,
         lookback=payload.lookback,
         rows=rows,
         feature_count=feature_count,
@@ -1381,12 +1439,16 @@ async def generate_dataset_split(
         start_at=start_at,
         end_at=end_at,
         features=feature_names,
+        synthetic=payload.synthetic,
     )
 
     return CachedDatasetSplit(
-        id=payload.split.value,
+        id=f"{payload.symbol.lower()}-{payload.interval}",
         symbol=payload.symbol,
         interval=payload.interval,
+        split=payload.split.value,
+        lookback=payload.lookback,
+        synthetic=payload.synthetic,
         lookback_window=f"{payload.lookback} bars",
         rows=rows,
         feature_count=feature_count,
