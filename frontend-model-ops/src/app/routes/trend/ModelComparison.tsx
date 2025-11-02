@@ -130,7 +130,9 @@ function updateLatestTraining(
     return {
       ...model,
       latestTraining: {
+        modelKey: summary.modelKey,
         jobId: summary.jobId,
+        datasetId: summary.datasetId,
         finishedAt: summary.finishedAt,
         status: summary.status,
         metrics: summary.metrics ?? {},
@@ -399,13 +401,19 @@ function ModelComparison() {
           activeJob: null,
           history: []
         };
+    const stageFromEvent =
+      event.type === 'training_progress_update' || event.type === 'training_stage_completed'
+        ? event.stage
+        : event.type === 'training_job_failed'
+        ? event.failureStage
+        : undefined;
     const job = baseSnapshot.activeJob && baseSnapshot.activeJob.jobId === event.jobId
       ? { ...baseSnapshot.activeJob }
       : {
           jobId: event.jobId,
           modelKey: event.modelKey,
           datasetId: event.datasetId,
-          currentStage: event.stage ?? baseSnapshot.activeJob?.currentStage ?? '准备中',
+          currentStage: stageFromEvent ?? baseSnapshot.activeJob?.currentStage ?? '准备中',
           status: 'running' as TrainingJobSummary['status'],
           progress: 0,
           elapsedSeconds: 0,
