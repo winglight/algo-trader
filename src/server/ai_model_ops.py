@@ -39,6 +39,11 @@ __all__ = [
     "ResourceTemplateListResponse",
     "NewsActivationWebhookPayload",
     "AiModelOpsOverviewResponse",
+    "ModelCapabilityTag",
+    "ModelCompatibility",
+    "ModelLatestTraining",
+    "CatalogModel",
+    "ModelCatalogResponse",
     "ModelOpsServiceClient",
     "ModelOpsServiceError",
     "ModelOpsServiceResponseError",
@@ -502,6 +507,72 @@ class AiModelOpsOverviewResponse(BaseModel):
     )
 
 
+class ModelCapabilityTag(BaseModel):
+    """Capability or trait exposed by a catalogued model."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    key: str
+    label: str
+    description: str | None = None
+
+
+class ModelCompatibility(BaseModel):
+    """Dataset compatibility requirements for a catalogued model."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    timeframes: Sequence[str] = Field(default_factory=tuple)
+    min_sequence_length: int | None = None
+    feature_modes: Sequence[str] = Field(default_factory=tuple)
+    label_types: Sequence[str] = Field(default_factory=tuple)
+    supported_converters: Sequence[str] = Field(default_factory=tuple)
+    notes: str | None = None
+
+
+class ModelLatestTraining(BaseModel):
+    """Summary of the latest recorded training job for a model."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    version: str
+    job_id: str | None = None
+    status: str | None = None
+    completed_at: str | None = None
+    metrics: Mapping[str, float] = Field(default_factory=dict)
+    dataset_id: str | None = None
+    preferred_converter: str | None = None
+    notes: str | None = None
+    artifact_path: str | None = None
+
+
+class CatalogModel(BaseModel):
+    """Aggregated catalog entry describing a model available to operators."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    key: str
+    display_name: str
+    family: str
+    granularity: str
+    status: str = "production"
+    default_converter: str | None = None
+    supported: bool = True
+    documentation_url: str | None = None
+    capabilities: Sequence[ModelCapabilityTag] = Field(default_factory=tuple)
+    compatibility: ModelCompatibility
+    latest_training: ModelLatestTraining | None = None
+
+
+class ModelCatalogResponse(BaseModel):
+    """Response payload returned when listing catalogued models."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    models: Sequence[CatalogModel] = Field(default_factory=tuple)
+    total: int = 0
+
+
 class ModelOpsServiceError(RuntimeError):
     """Base exception raised when the AI Model Ops service proxy fails."""
 
@@ -581,6 +652,15 @@ class ModelOpsServiceClient:
     async def list_models(self) -> ModelRegistryResponse:
         response = await self._request("GET", "/ai-model-ops/models")
         return ModelRegistryResponse.model_validate(response)
+
+    async def list_model_catalog(self, supported: bool | None = None) -> ModelCatalogResponse:
+        """List catalogued models, optionally filtering to supported ones."""
+
+        query = ""
+        if supported is not None:
+            query = f"?supported={'true' if supported else 'false'}"
+        response = await self._request("GET", f"/ai-model-ops/model_catalog{query}")
+        return ModelCatalogResponse.model_validate(response)
 
     async def list_model_versions(
         self, model_name: str
