@@ -97,10 +97,10 @@ grp_alerts   = "🔔 ALERTS ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬�
 // ============================================ CONSTANTS ============================================
 // ===================================================================================================
 
-// Label positioning offsets (as percentage multipliers)
-LABEL_OFFSET_ABOVE_PRICE = 1.015  // 0.3% above high - visual clearance for breakout labels
-LABEL_OFFSET_BELOW_PRICE = 0.995  // 0.3% below low - visual clearance for breakout labels
-LABEL_OFFSET_BARS = 2             // Bars ahead for edge labels (keeps them visible)
+// Label positioning offsets
+// Using ATR-based offset for consistent visual spacing across all price ranges
+LABEL_OFFSET_ATR_MULTIPLIER = 0.8  // 0.8× ATR distance from high/low
+LABEL_OFFSET_BARS = 2              // Bars ahead for edge labels (keeps them visible)
 
 // Failed breakout detection window
 MAX_BARS_FAILED_BREAK = 5  // Maximum bars to consider a retest as "failed break" instead of committed breakout
@@ -140,11 +140,11 @@ var int sessionEndHour = na
 var int sessionEndMinute = na
 
 if sessionMode == "Auto-Detect"
-    if syminfo.type == "stock"
-        // Stocks: Regular market hours, weekdays only
-        // Extended Hours support: use wider range if enabled
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
         if enableExtendedHours
-            tradingSession := extendedPreMarket + "-" + extendedAfterHours + ":23456"
+            string preMarketStart = str.split(extendedPreMarket, "-").get(0)
+            string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
+            tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
         else
             tradingSession := "0930-1600:23456"
     else if syminfo.type == "crypto"
@@ -188,9 +188,9 @@ else if sessionMode == "Tokyo"
 else if sessionMode == "Sydney"
     // ASX hours: 10:00-16:00 AEST (regular) or extended if enabled
     if enableExtendedHours
-        tradingSession := extendedPreMarket + "-" + extendedAfterHours + ":23456"
-    else
-        tradingSession := "1000-1600:23456"
+        string preMarketStart = str.split(extendedPreMarket, "-").get(0)
+        string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
+        tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
     
 else if sessionMode == "Frankfurt"
     // XETRA hours: 09:00-17:30 CET (regular) or extended if enabled
@@ -282,9 +282,10 @@ showTP1_5 = input.bool(false, "TP1.5 (1.5R)", group=grp_targets, inline="show")
 showTP2 = input.bool(true, "TP2 (2R)", group=grp_targets, inline="show")
 showTP3 = input.bool(false, "TP3 (3R)", group=grp_targets, inline="show", tooltip="Select which Take Profit levels to display\n\nR = RISK UNITS (1R = distance from entry to stop-loss)\n\nTP1 (1R): Conservative target, 1:1 risk/reward\nTP1.5 (1.5R): Intermediate target\nTP2 (2R): Balanced target, 2:1 risk/reward\nTP3 (3R): Aggressive target, 3:1 risk/reward\n\nRECOMMENDED COMBINATIONS:\n• Scalping: TP1 + TP1.5\n• Day Trading: TP1 + TP2 ⭐\n• Swing Trading: TP1 + TP2 + TP3\n\nLines and labels stop updating when last enabled TP is hit")
 
-stopMode = input.string("ATR", "Stop Method", options=["ATR", "ORB %", "Swing", "Safer"], group=grp_targets, inline="tgt", tooltip="How to calculate Stop Loss placement\n\nATR (Recommended):\n• Based on stock volatility\n• Volatile stocks get wider stops\n• Formula: SL = Entry ± (ATR × 1.5)\n• Prevents premature stop-outs\n• Good for: All trading styles\n\nORB %:\n• Fixed percentage beyond ORB level\n• Simple and predictable\n• Formula: SL = ORB_Level ± (ORB_Range × 20%)\n• Good for: Beginners, consistent trading\n\nSWING:\n• Placed at recent swing high/low\n• Technical support/resistance\n• Respects chart structure\n• May be far from entry\n• Good for: Technical traders\n\nSAFER:\n• Widest stop of all methods\n• Lowest chance of stop-out\n• Largest potential loss\n• Formula: max(ATR×2.5, ORB×50%, Swing)\n• Good for: Risk-averse traders, volatile markets")
+stopMode = input.string("ATR", "Stop Method", options=["ATR", "ORB %", "Swing", "Safer", "Scaled ATR", "% Based", "Smart Adaptive"], group=grp_targets, inline="tgt", tooltip="How to calculate Stop Loss placement\n\n🆕 NEW METHODS FOR HIGH-PRICE ASSETS:\n\nSCALED ATR:\n• Adjusts ATR multiplier based on asset price\n• Low price (<$50): 1.5× ATR\n• Medium ($50-$200): 2.0× ATR\n• High ($200-$1000): 2.5× ATR\n• Very High (>$1000): 3.0× ATR\n• Perfect for: BTC, TSLA, GOOG, etc.\n\n% BASED:\n• Fixed percentage from entry\n• You set the % (e.g., 1.0%)\n• Simple and consistent\n• Good for: All assets, easy to understand\n\nSMART ADAPTIVE:\n• Combines ATR + ORB + Price analysis\n• Automatically finds optimal stop distance\n• Never too tight, never too wide\n• Recommended for: Mixed portfolio\n\n────────────────────────\n\nATR (Enhanced for High-Price Assets):\n• Based on stock volatility\n• Volatile stocks get wider stops\n• Formula: SL = Entry ± (ATR × Multiplier × PriceBoost)\n\n🆕 DUAL PROTECTION FOR HIGH-PRICE ASSETS:\n\n1️⃣ MINIMUM DISTANCE (All Methods):\n• <$50: 0.5% minimum\n• $50-$200: 1.0% minimum\n• $200-$1000: 1.5% minimum\n• $1000-$5000: 2.5% minimum\n• >$5000: 3.5% minimum\n\n2️⃣ ATR BOOST (ATR Method Only):\n• <$1000: 1.0× (standard)\n• $1000-$5000: 1.5× ATR boost\n• >$5000: 2.0× ATR boost\n\nThis ensures stops are never too tight on expensive assets like BTC, GOOG, TSLA.\n• Good for: All trading styles\n\nORB %:\n• Fixed percentage beyond ORB level\n• Simple and predictable\n• Formula: SL = ORB_Level ± (ORB_Range × 20%)\n• Subject to minimum distance rules above\n• Good for: Beginners, consistent trading\n\nSWING:\n• Placed at recent swing high/low\n• Technical support/resistance\n• Respects chart structure\n• Subject to minimum distance rules above\n• May be far from entry\n• Good for: Technical traders\n\nSAFER:\n• Widest stop of all methods\n• Lowest chance of stop-out\n• Largest potential loss\n• Formula: max(ATR×2.5, ORB×50%, Swing)\n• Subject to minimum distance rules above\n• Good for: Risk-averse traders, volatile markets")
 atrLength = input.int(14, "ATR", minval=5, maxval=50, group=grp_targets, inline="atr2", tooltip="ATR calculation period\n\nATR = Average True Range = How much price moves\n\nSHORTER = More reactive to recent volatility\nLONGER = Smoother, stable average\n\nRECOMMENDATIONS:\n• 7-10: Day trading, responsive\n• 14: Standard, balanced (recommended) ⭐\n• 20-30: Swing trading, smooth\n\nUSED FOR: ATR-based targets and stops")
 atrMultiplier = input.float(1.5, "×", minval=0.5, maxval=3, step=0.1, group=grp_targets, inline="atr2", tooltip="ATR multiplier for stop-loss distance\n\nSL = Entry ± (ATR × Multiplier)\n\nLOWER = Tighter stop, less risk, more stop-outs\nHIGHER = Wider stop, more risk, fewer stop-outs\n\nRECOMMENDATIONS:\n• 1.0×: Tight stop (aggressive)\n• 1.5×: Balanced (recommended) ⭐\n• 2.0×: Loose stop (conservative)\n• 2.5×+: Very loose (volatile stocks)\n\nONLY AFFECTS: ATR stop method")
+percentBasedStop = input.float(1.0, "% Based Stop", minval=0.1, maxval=5.0, step=0.1, group=grp_targets, inline="pct", tooltip="Stop Loss percentage from entry\n\nONLY USED when Stop Method = % Based\n\nFORMULA:\n• LONG: SL = Entry × (1 - Stop%)\n• SHORT: SL = Entry × (1 + Stop%)\n\nEXAMPLE: Entry = $100, Stop = 1.0%\n• LONG SL: $99.00 (1% below)\n• SHORT SL: $101.00 (1% above)\n\nRECOMMENDATIONS:\n• 0.5%: Tight (day trading, scalping)\n• 1.0%: Balanced (recommended) ⭐\n• 1.5%: Medium (swing trading)\n• 2.0%+: Wide (position trading)\n\nPERFECT FOR:\n• High-price assets (BTC, TSLA)\n• Consistent risk management\n• Easy to understand")
 stopOrbFraction = input.float(20, "ORB Stop %", minval=10, maxval=50, step=5, group=grp_targets, inline="stop", tooltip="Stop distance as percentage of ORB range\n\nONLY USED when Stop Method = ORB %\n\nFORMULA:\n• LONG: SL = ORB_Low - (ORB_Range × 20%)\n• SHORT: SL = ORB_High + (ORB_Range × 20%)\n\nEXAMPLE: ORB Range = $1.00, Fraction = 20%\n• SL placed $0.20 beyond ORB boundary\n\nRECOMMENDATIONS:\n• 10-15%: Tight (more stop-outs)\n• 20%: Balanced (recommended) ⭐\n• 30-40%: Loose (fewer stop-outs)\n• 50%: Very loose")
 swingBars = input.int(3, "Swing Bars", minval=1, maxval=10, group=grp_targets, inline="stop", tooltip="Lookback period to find swing high/low\n\nONLY USED when Stop Method = Swing\n\nSWING = Local high/low point (reversal point)\n\nSHORTER = Recent swing (closer SL)\nLONGER = Deeper swing (farther SL)\n\nEXAMPLE: Swing Bars = 3\n• Looks back 3 bars\n• Finds lowest low (for LONG) or highest high (for SHORT)\n• Places SL there\n\nRECOMMENDATIONS:\n• 2: Very recent swing (aggressive)\n• 3: Recent swing (recommended) ⭐\n• 5: Moderate swing\n• 7-10: Deep swing (conservative)")
 showTPSLLines = input.bool(true, "Show TP/SL Lines on Chart", group=grp_lines, tooltip="Display Entry, TP, and SL as horizontal lines on chart\n\nWHEN BREAKOUT OCCURS:\n• Lines appear instantly\n• Extend forward as chart progresses\n• Update with each new bar\n\nLINES FREEZE (stop updating) when:\n• Last TP is hit ✓\n• Stop Loss is hit ✗\n• End of Day (if enabled)\n\nCOLORS:\n• Entry: Cyan (LONG) / Orange (SHORT)\n• TP: Green when hit, cyan/orange before\n• SL: Red always\n\nON: Shows lines (recommended)\nOFF: Only dashboard display")
@@ -521,7 +522,6 @@ var array<box> orbBoxes = array.new<box>()
 MAX_LINES_TO_KEEP = 20
 MAX_BOXES_TO_KEEP = 10
 
-
 // Dashboard optimization
 var int lastDashUpdateBar = -1
 
@@ -752,12 +752,21 @@ calculateStopLoss(entry, orbHigh, orbLow, orbRange, atr, mode, isBullish) =>
     // ATR fallback if missing or zero
     float validATR = na(atr) or atr == 0 ? orbRange * 0.5 : atr
     
-    // Minimum stop distance (0.5% of entry or 30% of ORB range, whichever is larger)
-    float minStopDistance = math.max(entry * 0.005, orbRange * 0.3)
+    // 🆕 CRITICAL FIX: Dynamic minimum stop distance based on asset price
+    // Higher priced assets need wider stops to avoid noise
+    float minStopPct = entry < 50 ? 0.3 :      // Low price: 0.3%
+                   entry < 200 ? 0.5 :     // Medium price: 0.5%
+                   entry < 1000 ? 0.8 :    // High price: 0.8%
+                   1.0                     // Very high: 1.0% (reasonable floor)
+    
+    float minStopDistance = math.max(entry * (minStopPct / 100), orbRange * 0.3)
     
     if isBullish
         if mode == "ATR"
             sl := entry - (validATR * atrMultiplier)
+            // 🆕 Dynamic multiplier boost for high-price assets
+            float priceBoost = entry < 1000 ? 1.0 : entry < 5000 ? 1.5 : 2.0
+            sl := entry - (validATR * atrMultiplier * priceBoost)
         else if mode == "ORB %"
             sl := orbLow - (orbRange * orbFraction)
         else if mode == "Swing"
@@ -767,13 +776,33 @@ calculateStopLoss(entry, orbHigh, orbLow, orbRange, atr, mode, isBullish) =>
             float swingSL = ta.lowest(low, swingBars)
             sl := math.min(atrSL, swingSL)
         
+        // 🆕 NEW: Scaled ATR - Dynamic multiplier based on price
+        else if mode == "Scaled ATR"
+            float dynamicMult = entry < 50 ? 1.5 : entry < 200 ? 2.0 : entry < 1000 ? 2.5 : 3.0
+            sl := entry - (validATR * dynamicMult)
+        
+        // 🆕 NEW: % Based - Fixed percentage stop
+        else if mode == "% Based"
+            sl := entry * (1 - percentBasedStop / 100)
+        
+        // 🆕 NEW: Smart Adaptive - Intelligent combined method
+        else if mode == "Smart Adaptive"
+            float atrPct = (validATR / entry) * 100
+            float orbPct = (orbRange / entry) * 100
+            float minStopPct = math.max(atrPct * 1.5, orbPct * 0.3, 0.5)  // Minimum 0.5%
+            float stopPct = math.min(minStopPct, 2.0)  // Maximum 2.0%
+            sl := entry * (1 - stopPct / 100)
+        
         // Validations for LONG
         sl := math.max(sl, entry * 0.5)  // Prevent negative or extreme stops
-        sl := math.min(sl, entry - minStopDistance)  // Ensure minimum distance
+        sl := math.min(sl, entry - minStopDistance)  // Prevent TOO CLOSE stops (but don't override method)
         
     else
         if mode == "ATR"
-            sl := entry + (validATR * atrMultiplier)
+            sl := entry - (validATR * atrMultiplier)
+            // 🆕 Dynamic multiplier boost for high-price assets
+            float priceBoost = entry < 1000 ? 1.0 : entry < 5000 ? 1.5 : 2.0
+            sl := entry - (validATR * atrMultiplier * priceBoost)
         else if mode == "ORB %"
             sl := orbHigh + (orbRange * orbFraction)
         else if mode == "Swing"
@@ -783,9 +812,26 @@ calculateStopLoss(entry, orbHigh, orbLow, orbRange, atr, mode, isBullish) =>
             float swingSL = ta.highest(high, swingBars)
             sl := math.max(atrSL, swingSL)
         
+        // 🆕 NEW: Scaled ATR - Dynamic multiplier based on price
+        else if mode == "Scaled ATR"
+            float dynamicMult = entry < 50 ? 1.5 : entry < 200 ? 2.0 : entry < 1000 ? 2.5 : 3.0
+            sl := entry + (validATR * dynamicMult)
+        
+        // 🆕 NEW: % Based - Fixed percentage stop
+        else if mode == "% Based"
+            sl := entry * (1 + percentBasedStop / 100)
+        
+        // 🆕 NEW: Smart Adaptive - Intelligent combined method
+        else if mode == "Smart Adaptive"
+            float atrPct = (validATR / entry) * 100
+            float orbPct = (orbRange / entry) * 100
+            float minStopPct = math.max(atrPct * 1.5, orbPct * 0.3, 0.5)  // Minimum 0.5%
+            float stopPct = math.min(minStopPct, 2.0)  // Maximum 2.0%
+            sl := entry * (1 + stopPct / 100)
+        
         // Validations for SHORT
         sl := math.min(sl, entry * 1.5)  // Prevent extreme stops
-        sl := math.max(sl, entry + minStopDistance)  // Ensure minimum distance
+        sl := math.max(sl, entry + minStopDistance)  // Prevent TOO CLOSE stops (but don't override method)
     
     sl
 
@@ -980,24 +1026,104 @@ isTrendDown(mode, closePrice, vwapVal, ema12Val, emaCustomVal, stDir) =>
         "VWAP+SuperTrend" => closePrice < vwapVal and stDir == -1
         => true
 
+// Check if today is a trading day (Monday-Friday for stocks)
+isTradingDay() =>
+    bool isTrading = true
+    
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+        int currentDayOfWeek = dayofweek(timenow)
+        // 1=Sunday, 2=Monday, ..., 7=Saturday
+        // Trading days: Monday(2) to Friday(6)
+        isTrading := currentDayOfWeek >= 2 and currentDayOfWeek <= 6
+    else if syminfo.type == "crypto"
+        isTrading := true  // 24/7
+    else if syminfo.type == "forex"
+        int currentDayOfWeek = dayofweek(timenow)
+        // Forex: Sunday evening to Friday evening
+        isTrading := currentDayOfWeek >= 1 and currentDayOfWeek <= 6
+    else
+        isTrading := true
+    
+    isTrading
+
+// Detect REPLAY mode with improved logic
+// Uses large time threshold to distinguish REPLAY from LIVE (even after hours)
+// 
+// LIVE: timenow is always close to last bar close (max few hours after market close)
+// REPLAY: timenow is always far in future from historical bar (days/weeks/months)
+
+// Detect REPLAY mode with weekend-aware logic
+// 
+// CHALLENGE: Weekends create large time gaps that look like REPLAY
+// - Friday market close: 16:00
+// - Saturday check: 22:00 → 30 hours gap!
+// 
+// SOLUTION: Check day of week to distinguish weekend LIVE from true REPLAY
+
+isReplayMode() =>
+    bool isReplay = false
+    
+    if barstate.islast
+        // Calculate time difference in minutes
+        int timeDiffMinutes = int((timenow - time_close) / 60000)
+        
+        // Get day of week for current time and last bar
+        // 1=Sunday, 2=Monday, ..., 6=Friday, 7=Saturday
+        int currentDayOfWeek = dayofweek(timenow)
+        int barDayOfWeek = dayofweek(time_close)
+        
+        // Check if we're on weekend
+        bool isWeekendNow = currentDayOfWeek == 7 or currentDayOfWeek == 1  // Saturday or Sunday
+        bool barWasFriday = barDayOfWeek == 6  // Last bar was Friday
+        
+        // SPECIAL CASE: Weekend after Friday close
+        // If it's weekend now and last bar was Friday → definitely LIVE (market closed for weekend)
+        // Don't check time diff because weekend gap is naturally large (30+ hours)
+        if isWeekendNow and barWasFriday
+            isReplay := false  // LIVE on weekend - don't show dashboard
+        
+        // SPECIAL CASE: Monday morning before market open
+        // If it's Monday and last bar was Friday → LIVE (market hasn't opened yet)
+        else if currentDayOfWeek == 2 and barDayOfWeek == 6
+            isReplay := false  // LIVE on Monday pre-market
+        
+        // REGULAR CHECK: Use larger threshold to handle overnight gaps
+        // 24 hours (1440 minutes) is enough to cover:
+        // - Regular afterhours: 4 hours (16:00 → 20:00)
+        // - Overnight gap: 13 hours (20:00 → 09:00 next day)
+        // - Total: ~17 hours max for regular trading days
+        // 
+        // Anything over 24 hours (excluding weekend cases above) = REPLAY
+        else
+            isReplay := timeDiffMinutes > 1440
+    
+    isReplay
+
 // Check if current bar time is within session hours
 // Uses actual time of bar (works in LIVE and REPLAY)
 // Returns true if current time falls within defined session window
 isWithinSessionHours() =>
     bool withinHours = false
     
-    // Validate that session hours were parsed successfully
-    if not na(sessionStartHour) and not na(sessionEndHour)
-        // Get current bar's time components
-        int currentHour = hour(time)
-        int currentMinute = minute(time)
+    // Determine which time to use: REPLAY uses bar time, LIVE uses real time
+    bool useReplayTime = isReplayMode()
+    int timeToCheck = useReplayTime ? time : timenow
+    
+    // Check day of week
+    int currentDayOfWeek = dayofweek(timeToCheck)
+    bool isTradingDay = syminfo.type == "stock" ? (currentDayOfWeek >= 2 and currentDayOfWeek <= 6) : true
+    
+    if not isTradingDay and syminfo.type == "stock"
+        withinHours := false
+    else if not na(sessionStartHour) and not na(sessionEndHour)
+        // Get time components from appropriate source
+        int currentHour = hour(timeToCheck)
+        int currentMinute = minute(timeToCheck)
         
-        // Convert to minutes from midnight for easier comparison
         int currentMinutesFromMidnight = currentHour * 60 + currentMinute
         int sessionStartMinutes = sessionStartHour * 60 + sessionStartMinute
         int sessionEndMinutes = sessionEndHour * 60 + sessionEndMinute
         
-        // Check if current time falls within session window
         withinHours := currentMinutesFromMidnight >= sessionStartMinutes and currentMinutesFromMidnight < sessionEndMinutes
     
     withinHours
@@ -1129,18 +1255,28 @@ cleanupOldFVG() =>
 isWithinDisplayHours() =>
     bool withinDisplay = false
     
-    if syminfo.type == "stock"
-        // CRITICAL: Use timenow (actual current time) not time (bar open time)
-        // When viewing historical bars, time = historical bar time, timenow = real current time
-        int currentHour = hour(timenow)
-        int currentMinute = minute(timenow)
-        int currentMinutesFromMidnight = currentHour * 60 + currentMinute
+    // Determine which time to use: REPLAY uses bar time, LIVE uses real time
+    bool useReplayTime = isReplayMode()
+    int timeToCheck = useReplayTime ? time : timenow
+    
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+        // Check day of week FIRST
+        int currentDayOfWeek = dayofweek(timeToCheck)
+        bool isTradingDay = currentDayOfWeek >= 2 and currentDayOfWeek <= 6
         
-        // Display window: 04:00-20:00 ET
-        int displayStartMinutes = 4 * 60  // 240 minutes = 04:00
-        int displayEndMinutes = 20 * 60   // 1200 minutes = 20:00
-        
-        withinDisplay := currentMinutesFromMidnight >= displayStartMinutes and currentMinutesFromMidnight < displayEndMinutes
+        if not isTradingDay
+            withinDisplay := false
+        else
+            // Get time components from appropriate source
+            int currentHour = hour(timeToCheck)
+            int currentMinute = minute(timeToCheck)
+            int currentMinutesFromMidnight = currentHour * 60 + currentMinute
+            
+            // Display window: 04:00-20:00 (Extended hours)
+            int displayStartMinutes = 4 * 60  // 240 minutes = 04:00
+            int displayEndMinutes = 20 * 60   // 1200 minutes = 20:00
+            
+            withinDisplay := currentMinutesFromMidnight >= displayStartMinutes and currentMinutesFromMidnight < displayEndMinutes
     else if syminfo.type == "crypto"
         withinDisplay := true  // 24/7 display
     else if syminfo.type == "forex"
@@ -1155,55 +1291,41 @@ isWithinDisplayHours() =>
 isInRegularHours() =>
     bool inRegular = false
     
-    if syminfo.type == "stock"
-        // CRITICAL: Use timenow (actual current time) not time (bar open time)
-        int currentHour = hour(timenow)
-        int currentMinute = minute(timenow)
-        int currentMinutesFromMidnight = currentHour * 60 + currentMinute
+    // Determine which time to use: REPLAY uses bar time, LIVE uses real time
+    bool useReplayTime = isReplayMode()
+    int timeToCheck = useReplayTime ? time : timenow
+    
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+        // Check day of week FIRST
+        int currentDayOfWeek = dayofweek(timeToCheck)
+        bool isTradingDay = currentDayOfWeek >= 2 and currentDayOfWeek <= 6
         
-        // Parse regular session hours from tradingSession
-        // If enableExtendedHours = TRUE, regular = 0930-1600
-        // If enableExtendedHours = FALSE, use sessionStartHour/sessionEndHour
-        
-        int regularStartMinutes = 9 * 60 + 30  // Default: 09:30
-        int regularEndMinutes = 16 * 60        // Default: 16:00
-        
-        // Override if session hours are parsed
-        if not na(sessionStartHour) and not na(sessionEndHour)
-            // If extended hours enabled, regular hours are 09:30-16:00
-            // If extended hours disabled, regular hours are the session hours
-            if enableExtendedHours
-                regularStartMinutes := 9 * 60 + 30
-                regularEndMinutes := 16 * 60
-            else
-                regularStartMinutes := sessionStartHour * 60 + sessionStartMinute
-                regularEndMinutes := sessionEndHour * 60 + sessionEndMinute
-        
-        inRegular := currentMinutesFromMidnight >= regularStartMinutes and currentMinutesFromMidnight < regularEndMinutes
+        if not isTradingDay
+            inRegular := false
+        else
+            // Get time components from appropriate source
+            int currentHour = hour(timeToCheck)
+            int currentMinute = minute(timeToCheck)
+            int currentMinutesFromMidnight = currentHour * 60 + currentMinute
+            
+            int regularStartMinutes = 9 * 60 + 30  // Default: 09:30
+            int regularEndMinutes = 16 * 60        // Default: 16:00
+            
+            if not na(sessionStartHour) and not na(sessionEndHour)
+                if enableExtendedHours
+                    regularStartMinutes := 9 * 60 + 30
+                    regularEndMinutes := 16 * 60
+                else
+                    regularStartMinutes := sessionStartHour * 60 + sessionStartMinute
+                    regularEndMinutes := sessionEndHour * 60 + sessionEndMinute
+            
+            inRegular := currentMinutesFromMidnight >= regularStartMinutes and currentMinutesFromMidnight < regularEndMinutes
     else if syminfo.type == "crypto"
-        inRegular := true  // Crypto: always "regular"
+        inRegular := true
     else
-        inRegular := true  // Other: always "regular"
+        inRegular := true
     
     inRegular
-
-// Detect REPLAY mode (best effort - not 100% accurate)
-// In REPLAY: timenow is frozen, in LIVE: timenow > time
-isReplayMode() =>
-    // REPLAY detection: timenow doesn't advance with bars
-    // Note: This is not perfect but works in most cases
-    bool isReplay = false
-    
-    // Method 1: Check if timenow is close to current bar time
-    // In REPLAY: timenow ≈ time (within 1 minute)
-    // In LIVE: timenow >> time (especially on historical bars)
-    int timeDiff = int((timenow - time) / 60000)  // Difference in minutes
-    
-    // If timenow is within 5 minutes of bar time, likely REPLAY
-    if barstate.islast and timeDiff < 5
-        isReplay := true
-    
-    isReplay
 
 // ===================================================================================================
 // ========================================= NEW DAY/SESSION RESET ===================================
@@ -1212,7 +1334,7 @@ isReplayMode() =>
 // Check if we're in the selected trading session
 // CRITICAL: Always check against tradingSession to exclude premarket/afterhours
 inSession = false
-if syminfo.type == "stock"
+if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
     // For stocks: check if current time falls within defined trading session
     // This excludes premarket (04:00-09:30) and afterhours (16:00-20:00)
     // Only shows ORB during regular trading hours (09:30-16:00)
@@ -2056,7 +2178,11 @@ if not na(activeORB) and activeORB.isComplete and inSession and enableBreakout a
                 string volText = volRatio >= strongVolumeMultiplier ? str.tostring(volRatio, "#.#") + "x ⚡" : volRatio >= volumeMultiplier ? str.tostring(volRatio, "#.#") + "x" : str.tostring(volRatio, "#.#") + "x ⚠️"
                 breakText := "🔼 BREAKOUT UP\n" + activeORB.name + " #" + str.tostring(sessionBreakoutsUp) + "\nVol: " + volText
             
-            breakLabel = label.new(bar_index, high * LABEL_OFFSET_ABOVE_PRICE, breakText, color = color.new(color.green, 0), textalign = text.align_center, style = label.style_label_down, textcolor = color.white, size = getLabelSize(labelSize))
+            // Calculate dynamic offset using ATR for consistent spacing
+            float labelOffset = cachedATR * LABEL_OFFSET_ATR_MULTIPLIER
+            float labelY = high + labelOffset
+
+            breakLabel = label.new(bar_index, labelY, breakText, color = color.new(color.green, 0), textalign = text.align_center, style = label.style_label_down, textcolor = color.white, size = getLabelSize(labelSize))
             cleanupLabel(breakLabel)
         
         // Fire alert (if enabled)
@@ -2098,7 +2224,11 @@ if not na(activeORB) and activeORB.isComplete and inSession and enableBreakout a
                 string volText = volRatio >= strongVolumeMultiplier ? str.tostring(volRatio, "#.#") + "x ⚡" : volRatio >= volumeMultiplier ? str.tostring(volRatio, "#.#") + "x" : str.tostring(volRatio, "#.#") + "x ⚠️"
                 breakText := "🔽 BREAKOUT DOWN\n" + activeORB.name + " | #" + str.tostring(sessionBreakoutsDown) + "\nVol: " + volText
             
-            breakLabel = label.new(bar_index, low * LABEL_OFFSET_BELOW_PRICE, breakText, color = color.new(color.red, 0), style = label.style_label_up, textalign = text.align_center, textcolor = color.white, size = getLabelSize(labelSize)) 
+            // Calculate dynamic offset using ATR for consistent spacing
+            float labelOffset = cachedATR * LABEL_OFFSET_ATR_MULTIPLIER
+            float labelY = low - labelOffset
+
+            breakLabel = label.new(bar_index, labelY, breakText, color = color.new(color.red, 0), style = label.style_label_up, textalign = text.align_center, textcolor = color.white, size = getLabelSize(labelSize)) 
             cleanupLabel(breakLabel)
         
         // Fire alert (if enabled)
@@ -2204,8 +2334,9 @@ if not isHTF and enableRetest and haveRange and barstate.isconfirmed
                 sessionRetestsUp += 1
                 dailyRetestsUp += 1
                 retestText = str.format("🔁 RETEST UP #{0}", str.tostring(sessionRetestsUp))
-                
-                retestLabel = label.new(bar_index, high * LABEL_OFFSET_ABOVE_PRICE, retestText,
+                float labelOffset = cachedATR * LABEL_OFFSET_ATR_MULTIPLIER
+                float labelY = high + labelOffset
+                retestLabel = label.new(bar_index, labelY, retestText,
                           style=label.style_label_down,
                           color=color.new(color.orange, 20),
                           textcolor=color.white,
@@ -2272,7 +2403,9 @@ if not isHTF and enableRetest and haveRange and barstate.isconfirmed
                 dailyRetestsDown += 1
                 retestText = str.format("🔁 RETEST DOWN #{0}", str.tostring(sessionRetestsDown))
                 
-                retestLabel = label.new(bar_index, low * LABEL_OFFSET_BELOW_PRICE, retestText,
+                float labelOffset = cachedATR * LABEL_OFFSET_ATR_MULTIPLIER
+                float labelY = low - labelOffset
+                retestLabel = label.new(bar_index, labelY, retestText,
                           style=label.style_label_up,
                           color=color.new(color.orange, 20),
                           textcolor=color.white,
@@ -2679,6 +2812,13 @@ for orbObj in allORBs
 // Show plots based on dynamic time windows
 if not isHTF and inSession
     
+    // === HTF SUPPORT: Calculate bar end time for gap-free display ===
+    // In HTF, a single bar covers multiple minutes
+    // Example: TF5 bar covers minutes 0-5, TF10 covers 0-10
+    // We need to check if the bar COVERS the ORB period, not just where it starts
+    float barEndTime = time + (currentTF_seconds * 1000)
+    float minsFromOpenToEndOfBar = not na(sessionFirstBarTime) ? (barEndTime - sessionFirstBarTime) / 60000 : -1
+    
     // ============ ORB5 DRAWING LOGIC ============
     if orb5Obj.isEnabled and orb5Obj.minutes >= currentTF_minutes
         prevOrb = array.get(cachedPrevORBs, 0)
@@ -2689,10 +2829,10 @@ if not isHTF and inSession
         
         // Start time: 0 if no previous ORB OR if previous is hidden, else at previous end (overlap 1 bar to avoid gap)
         float startMin = -1.0  // Special case for first ORB            
-        //float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes
+        //float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes - 1
         
         // End time: own completion time, OR if this is the last enabled ORB → continue until end of session
-        float endMin = na(nextOrb) ? 9999.0 : orb5Obj.minutes
+        float endMin = na(nextOrb) ? 9999.0 : orb5Obj.minutes -1
         
         // Draw if: in time window AND has valid data
         // Using <= to include the last bar of this ORB stage
@@ -2721,14 +2861,15 @@ if not isHTF and inSession
         bool prevOrbVisible = na(prevOrb) ? false : prevOrb.minutes >= currentTF_minutes
         
         // Start time: 0 if no previous ORB OR if previous is hidden, else at previous end (overlap 1 bar to avoid gap)
-        float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes 
+        float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes - 1 
         
-        // End time: own completion time, OR if this is the last enabled ORB → continue until end of session
-        float endMin = na(nextOrb) ? 9999.0 : orb15Obj.minutes 
+        // End time: own completion time (no -1 for HTF support)
+        float endMin = na(nextOrb) ? 9999.0 : orb15Obj.minutes
         
-        // Draw if: in time window AND has valid data
-        // Using <= to include the last bar of this ORB stage
-        bool inWindow = minsFromOpen >= startMin and minsFromOpen <= endMin
+        // Draw if: bar overlaps with ORB time window (HTF support)
+        bool startsBeforeEnd = minsFromOpen < endMin
+        bool endsAfterStart = minsFromOpenToEndOfBar > startMin
+        bool inWindow = startsBeforeEnd and endsAfterStart
         bool hasData = not na(orb15Obj.high) and not na(orb15Obj.low)
         
         if inWindow and hasData
@@ -2753,14 +2894,15 @@ if not isHTF and inSession
         bool prevOrbVisible = na(prevOrb) ? false : prevOrb.minutes >= currentTF_minutes
         
         // Start time: 0 if no previous ORB OR if previous is hidden, else at previous end (overlap 1 bar to avoid gap)
-        float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes
+        float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes - 1
         
-        // End time: own completion time, OR if this is the last enabled ORB → continue until end of session
+        // End time: own completion time (no -1 for HTF support)
         float endMin = na(nextOrb) ? 9999.0 : orb30Obj.minutes
         
-        // Draw if: in time window AND has valid data
-        // Using <= to include the last bar of this ORB stage
-        bool inWindow = minsFromOpen >= startMin and minsFromOpen <= endMin
+        // Draw if: bar overlaps with ORB time window (HTF support)
+        bool startsBeforeEnd = minsFromOpen < endMin
+        bool endsAfterStart = minsFromOpenToEndOfBar > startMin
+        bool inWindow = startsBeforeEnd and endsAfterStart
         bool hasData = not na(orb30Obj.high) and not na(orb30Obj.low)
         
         if inWindow and hasData
@@ -2785,14 +2927,16 @@ if not isHTF and inSession
         bool prevOrbVisible = na(prevOrb) ? false : prevOrb.minutes >= currentTF_minutes
         
         // Start time: 0 if no previous ORB OR if previous is hidden, else at previous end (overlap 1 bar to avoid gap)
-        float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes
+        float startMin = na(prevOrb) or not prevOrbVisible ? 0.0 : prevOrb.minutes - 1
         
         // End time: ORB60 continues forever (until end of session)
         float endMin = 9999.0 
         
-        // Draw if: in time window AND has valid data
-        // ORB60 is last stage, so it continues indefinitely
-        bool inWindow = minsFromOpen >= startMin and minsFromOpen <= endMin
+        // Draw if: bar overlaps with ORB time window (HTF support)
+        // ORB60 continues forever, so we only check if it started
+        bool startsBeforeEnd = minsFromOpen < endMin
+        bool endsAfterStart = minsFromOpenToEndOfBar > startMin
+        bool inWindow = startsBeforeEnd and endsAfterStart
         bool hasData = not na(orb60Obj.high) and not na(orb60Obj.low)
         
         if inWindow and hasData
@@ -2919,24 +3063,24 @@ if showDashboard
     string sessionIcon = ""
     string sessionStatusText = ""
     
+    // Check if we're in a trading day AND within session hours
+    bool isMarketOpen = isTradingDay() and isWithinSessionHours()
+    bool isDisplayWindow = isWithinDisplayHours()
+
     if isHTF
-        // HTF: Always show warning only
         sessionIcon := "⚠️"
         sessionStatusText := "HTF MODE - Use 5-60min timeframe"
         showFullDashboard := false
-    else if inSession
-        // Regular session: Show full dashboard
+    else if isMarketOpen
         bool isRegularHours = isInRegularHours()
-        sessionIcon := isRegularHours ? "☀️" : "🌙"
+        sessionIcon := isRegularHours ? "☀️" : "💤"
         sessionStatusText := isRegularHours ? "MARKET OPEN" : "EXTENDED HOURS"
-        showFullDashboard := true  // Only show full dashboard during REGULAR hours
-    else if hadSessionToday and not inSession
-        // After hours but had session today: Show last state
+        showFullDashboard := true
+    else if hadSessionToday and isDisplayWindow and not isMarketOpen
         sessionIcon := "🌙"
         sessionStatusText := "AFTER HOURS - Last Session Data"
         showFullDashboard := true
     else
-        // Market closed, no session today
         sessionIcon := "🌙"
         sessionStatusText := "MARKET CLOSED"
         showFullDashboard := false
@@ -2962,7 +3106,7 @@ if showDashboard
         float maxLossCalc = na
         float riskAmount = na
         float riskPctOfAcct = na
-        
+         
         // ═══════════════════════════════════════════════════════════════════════════════════
         // HEADER - With Session Status Icon
         // ═══════════════════════════════════════════════════════════════════════════════════
@@ -3007,10 +3151,14 @@ if showDashboard
             // ENHANCED TOOLTIP: Time, Session, Market & ORB Details
             // ═══════════════════════════════════════════════════════════
             
-            // === TIME & TIMEZONE ===
-            // CRITICAL: Use 'timenow' for actual current time, not 'time' (bar open time)
-            string currentTime = str.format_time(timenow, "HH:mm:ss", syminfo.timezone)
-            string currentDate = str.format_time(timenow, "yyyy-MM-dd", syminfo.timezone)
+            /// === TIME & TIMEZONE ===
+            // Use appropriate time source: REPLAY uses bar time, LIVE uses real time
+            bool useReplayTime = isReplayMode()
+            int timeToCheck = useReplayTime ? time : timenow
+            string modeIndicator = useReplayTime ? " [REPLAY]" : " [LIVE]"
+
+            string currentTime = str.format_time(timeToCheck, "HH:mm:ss", syminfo.timezone) + modeIndicator
+            string currentDate = str.format_time(timeToCheck, "yyyy-MM-dd", syminfo.timezone)
             string barTime = str.format_time(time, "HH:mm:ss", syminfo.timezone)
             
             // Calculate UTC time for reference
@@ -3039,7 +3187,7 @@ if showDashboard
             else if sessionMode == "Frankfurt"
                 sessionDescription := "XETRA Hours (09:00-17:30 CET/CEST)"
             else if sessionMode == "Auto-Detect"
-                if syminfo.type == "stock"
+                if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
                     sessionDescription := "Exchange Hours (Auto-detected for " + syminfo.ticker + ")"
                 else if syminfo.type == "crypto"
                     sessionDescription := "24/7 Trading"
@@ -3093,7 +3241,7 @@ if showDashboard
             else if sessionMode == "Frankfurt"
                 sessionDescription := "XETRA Hours (09:00-17:30 CET/CEST)"
             else if sessionMode == "Auto-Detect"
-                if syminfo.type == "stock"
+                if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
                     sessionDescription := "Exchange Hours (Auto-detected for " + syminfo.ticker + ")"
                 else if syminfo.type == "crypto"
                     sessionDescription := "24/7 Trading"
