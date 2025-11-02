@@ -11,6 +11,7 @@
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.backtest`）。
   - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，保护人工调优后的配置。
 - 生成流程会优先读取 `config/backtest_service.env.example` 的默认值，再合并根目录 `.env` 与当前进程环境变量；共享的 `MARIADB_URL`、`MARIADB_POOL_*` 等字段通过 `_env_shared.load_shared_env_values()` 保留引号格式，最终调用 `BacktestAppSettings.from_env()` 验证兼容性，确保脚本输出与服务在运行时解析的配置一致。【F:scripts/generate_backtest_env.py†L1-L164】
+- 若需为策略服务生成隔离配置，可运行 `python scripts/generate_strategy_env.py --output config/.env.strategy.backtest`，并在命令执行完后将回测专用的数据库与 Redis 地址写入 `.env.strategy.backtest`，保证策略服务访问到与回测一致的独立资源池。【F:scripts/generate_strategy_env.py†L1-L182】
 
 ## 3. 模板字段说明
 - **数据库连接**：`MARIADB_URL`、`MARIADB_POOL_SIZE`、`MARIADB_MAX_OVERFLOW`、`MARIADB_POOL_RECYCLE`、`MARIADB_ECHO` 指向专属的分析型 MariaDB 集群，建议使用与主系统不同的端口、账号与库名。
