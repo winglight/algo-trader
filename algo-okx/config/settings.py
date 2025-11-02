@@ -35,6 +35,7 @@ __all__ = [
     "OkxWebSocketSettings",
     "OkxRateLimitSettings",
     "OkxSandboxSettings",
+    "AuthSettings",
 ]
 
 
@@ -63,6 +64,10 @@ _ENV_KEYS: tuple[str, ...] = (
     "OKX_SANDBOX_WS_PUBLIC_URL",
     "OKX_SANDBOX_WS_PRIVATE_URL",
     "OKX_SANDBOX_WS_BUSINESS_URL",
+    "CORE_JWT_SECRET",
+    "CORE_AUTH_ALLOW_ANONYMOUS",
+    "CORE_AUTH_ANONYMOUS_USERNAME",
+    "CORE_AUTH_ANONYMOUS_ROLES",
 )
 
 
@@ -106,6 +111,13 @@ def _as_float(value: str | None, default: float) -> float:
         return float(value) if value is not None and value != "" else default
     except ValueError:
         return default
+
+
+def _split_csv(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return tuple()
+    parts = [item.strip() for item in value.split(",")]
+    return tuple(part for part in parts if part)
 
 
 def _resolve_env_values(env_file: Path | None) -> dict[str, str]:
@@ -260,6 +272,29 @@ class OkxSandboxSettings:
         )
 
 
+@dataclass(frozen=True)
+class AuthSettings:
+    """JWT authentication configuration for the OKX core gateway."""
+
+    jwt_secret: str
+    allow_anonymous: bool
+    anonymous_username: str
+    anonymous_roles: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, str]) -> "AuthSettings":
+        return cls(
+            jwt_secret=values.get("CORE_JWT_SECRET", "change-me"),
+            allow_anonymous=_as_bool(
+                values.get("CORE_AUTH_ALLOW_ANONYMOUS"), False
+            ),
+            anonymous_username=values.get(
+                "CORE_AUTH_ANONYMOUS_USERNAME", "guest"
+            ),
+            anonymous_roles=_split_csv(values.get("CORE_AUTH_ANONYMOUS_ROLES")),
+        )
+
+
 class Settings:
     """Aggregate access to the OKX configuration sections."""
 
@@ -276,6 +311,7 @@ class Settings:
         self.websocket = OkxWebSocketSettings.from_mapping(self._values)
         self.rate_limit = OkxRateLimitSettings.from_mapping(self._values)
         self.sandbox = OkxSandboxSettings.from_mapping(self._values)
+        self.auth = AuthSettings.from_mapping(self._values)
 
     @property
     def raw(self) -> Mapping[str, str]:
