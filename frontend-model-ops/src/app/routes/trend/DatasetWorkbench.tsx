@@ -72,6 +72,8 @@ interface DatasetRecord {
   converters: ConverterOption[];
   schema: FeatureField[];
   multiscaleBuckets?: string[];
+  startAt?: string;
+  endAt?: string;
   compatibility?: Partial<DatasetCompatibility>;
 }
 
@@ -118,6 +120,27 @@ interface CachedDatasetSplit {
 
 interface CachedDatasetSplitResponse {
   splits: CachedDatasetSplit[];
+  syntheticEnabled?: boolean;
+  defaults?: {
+    cachePath: string;
+    defaultSymbol: string;
+    defaultInterval: string;
+    sequenceLength: number;
+  } | null;
+}
+
+interface DatasetFeatureStatistic {
+  feature: string;
+  mean?: number;
+  std?: number;
+  min?: number;
+  max?: number;
+  missingRatio?: number;
+}
+
+interface DatasetSplitFeatureResponse {
+  split: string;
+  statistics: DatasetFeatureStatistic[];
 }
 
 interface DatasetRow extends DatasetRecord {
@@ -237,6 +260,31 @@ function formatDataWindow(sequenceLength: number, timeframe: string) {
   }
   const days = totalMinutes / 1440;
   return `${sequenceLength.toLocaleString()} 行（${days.toFixed(1)} 天）`;
+}
+
+function formatCoverageByBounds(startAt?: string, endAt?: string, fallback?: string) {
+  if (!startAt || !endAt) {
+    return fallback ?? '—';
+  }
+  const start = new Date(startAt);
+  const end = new Date(endAt);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return fallback ?? '—';
+  }
+  const ms = end.getTime() - start.getTime();
+  if (ms <= 0) {
+    return fallback ?? '—';
+  }
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 60) {
+    return `${minutes} 分钟`;
+  }
+  if (minutes < 1440) {
+    const hours = minutes / 60;
+    return `${hours.toFixed(1)} 小时`;
+  }
+  const days = minutes / 1440;
+  return `${days.toFixed(1)} 天`;
 }
 
 function compareTimeframe(datasetTimeframe: string, required: string) {
@@ -477,6 +525,15 @@ function DatasetWorkbench() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [syntheticEnabled, setSyntheticEnabled] = useState<boolean>(false);
+  // 顶部提示 Banner 文案
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [defaults, setDefaults] = useState<{
+    cachePath: string;
+    defaultSymbol: string;
+    defaultInterval: string;
+    sequenceLength: number;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -511,16 +568,18 @@ function DatasetWorkbench() {
             converterId: null,
             converters: [],
             schema,
-            multiscaleBuckets: []
+            multiscaleBuckets: [],
+            startAt: split.startAt,
+            endAt: split.endAt
           };
           return normaliseDataset(record);
         };
 
         const normalised = (splitsResponse.splits ?? []).map(toDatasetRow);
         setDatasets(normalised);
-        if (normalised.length) {
-          setSelectedDatasetId(normalised[0].id);
-        }
+        // 不再自动选中首条分片，保持用户选择自由
+        setSyntheticEnabled(Boolean((splitsResponse as any).syntheticEnabled ?? (splitsResponse as any).synthetic_enabled));
+        setDefaults(((splitsResponse as any).defaults ?? null) as any);
         setError(null);
       } catch (err) {
         console.warn('Failed to load cached dataset splits', err);
@@ -554,33 +613,70 @@ function DatasetWorkbench() {
     );
   }
 
-  function handleRunCompatibility(datasetId: string) {
-    if (!currentModel) {
-      return;
-    }
-    updateDataset(datasetId, (dataset) => {
-      const evaluation = evaluateCompatibility(dataset, currentModel);
-      return {
+  async function handleRunCompatibility(datasetId: string) {
+    try {
+      const resp = await modelOpsClient.get<DatasetSplitFeatureResponse>(`datasets/splits/${datasetId}/features`);
+      const stats = resp?.statistics ?? [];
+      const byName = new Map(stats.map((s) => [s.feature, s] as const));
+      updateDataset(datasetId, (dataset) => {
+        const schema = dataset.schema.map((field) => {
+          const stat = byName.get(field.name);
+          return stat ? { ...field, missingRatio: stat.missingRatio ?? field.missingRatio } : field;
+        });
+        const updated: DatasetRow = { ...dataset, schema };
+        if (!currentModel) {
+          return {
+            ...updated,
+            compatibility: {
+              ...updated.compatibility,
+              checkedAt: new Date().toISOString(),
+              summary: '尚未检测到当前激活模型。',
+              status: 'pending',
+              history: updated.compatibility.history
+            }
+          };
+        }
+        const evaluation = evaluateCompatibility(updated, currentModel);
+        // 在界面顶部显示简要提示，并打开详情抽屉
+        const errCount = evaluation.issues.filter((i) => i.severity === 'error').length;
+        const warnCount = evaluation.issues.filter((i) => i.severity === 'warning').length;
+        setBannerMessage(`已完成兼容性校验：错误 ${errCount}，警告 ${warnCount}。`);
+        setSelectedDatasetId(datasetId);
+        setDrawerOpen(true);
+        return {
+          ...updated,
+          compatibility: {
+            status: evaluation.status,
+            checkedAt: evaluation.timestamp,
+            summary: evaluation.summary,
+            issues: evaluation.issues,
+            history: [
+              {
+                status: evaluation.status,
+                timestamp: evaluation.timestamp,
+                summary: evaluation.summary,
+                issues: evaluation.issues,
+                converterId: updated.converterId
+              },
+              ...updated.compatibility.history
+            ],
+            featureDiff: evaluation.featureDiff
+          }
+        };
+      });
+    } catch (err) {
+      console.error('Failed to run compatibility', err);
+      updateDataset(datasetId, (dataset) => ({
         ...dataset,
         compatibility: {
-          status: evaluation.status,
-          checkedAt: evaluation.timestamp,
-          summary: evaluation.summary,
-          issues: evaluation.issues,
-          history: [
-            {
-              status: evaluation.status,
-              timestamp: evaluation.timestamp,
-              summary: evaluation.summary,
-              issues: evaluation.issues,
-              converterId: dataset.converterId
-            },
-            ...dataset.compatibility.history
-          ],
-          featureDiff: evaluation.featureDiff
+          ...dataset.compatibility,
+          checkedAt: new Date().toISOString(),
+          summary: '兼容性校验失败，请稍后重试。',
+          status: 'fail'
         }
-      };
-    });
+      }));
+      setBannerMessage('兼容性校验失败，请稍后重试。');
+    }
   }
 
   function handleViewMapping(datasetId: string) {
@@ -601,6 +697,14 @@ function DatasetWorkbench() {
         (converter) => converter.id === currentModel.preferredConverter
       );
       const nextConverter = preferred ? preferred.id : currentModel.preferredConverter;
+      try {
+        localStorage.setItem(`converter:${datasetId}`, nextConverter ?? '');
+        void modelOpsClient.post('telemetry/events', {
+          kind: 'set-default-converter',
+          datasetId,
+          converterId: nextConverter
+        });
+      } catch {}
       const updated: DatasetRow = {
         ...dataset,
         converterId: nextConverter
@@ -635,6 +739,14 @@ function DatasetWorkbench() {
     if (!currentModel) {
       return;
     }
+    try {
+      localStorage.setItem(`converter:${datasetId}`, converterId ?? '');
+      void modelOpsClient.post('telemetry/events', {
+        kind: 'change-converter',
+        datasetId,
+        converterId
+      });
+    } catch {}
     updateDataset(datasetId, (dataset) => {
       const updated: DatasetRow = {
         ...dataset,
@@ -660,6 +772,91 @@ function DatasetWorkbench() {
       };
       return updated;
     });
+  }
+
+  async function handleToggleSynthetic() {
+    const next = !syntheticEnabled;
+    try {
+      await modelOpsClient.post<boolean>('datasets/synthetic', { enabled: next });
+      setSyntheticEnabled(next);
+      setLoading(true);
+      const splitsResponse = await modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits');
+      const normalised = (splitsResponse.splits ?? []).map((split) => {
+        const schema: FeatureField[] = (split.features ?? []).map((name) => ({ name, type: 'number' }));
+        return normaliseDataset({
+          id: split.id,
+          name: `${split.symbol} • ${split.interval} • ${split.lookbackWindow}`,
+          symbol: split.symbol,
+          timeframe: split.interval,
+          sequenceLength: split.rows,
+          featureMode: 'tabular',
+          labelType: 'regression',
+          converterId: null,
+          converters: [],
+          schema,
+          multiscaleBuckets: [],
+          startAt: split.startAt,
+          endAt: split.endAt
+        });
+      });
+      setDatasets(normalised);
+    } catch (err) {
+      console.error('Failed to toggle synthetic', err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleGenerateDefaultSplit() {
+    if (!defaults) {
+      return;
+    }
+    try {
+      setLoading(true);
+      const payload = {
+        symbol: defaults.defaultSymbol,
+        interval: defaults.defaultInterval,
+        lookback: defaults.sequenceLength,
+        split: 'train'
+      } as unknown as any;
+      const created = await modelOpsClient.post<CachedDatasetSplit>('datasets/splits', payload);
+      const schema: FeatureField[] = (created.features ?? []).map((name) => ({ name, type: 'number' }));
+      const record: DatasetRecord = {
+        id: created.id,
+        name: `${created.symbol} • ${created.interval} • ${created.lookbackWindow}`,
+        symbol: created.symbol,
+        timeframe: created.interval,
+        sequenceLength: created.rows,
+        featureMode: 'tabular',
+        labelType: 'regression',
+        converterId: null,
+        converters: [],
+        schema,
+        multiscaleBuckets: [],
+        startAt: created.startAt,
+        endAt: created.endAt
+      };
+      setDatasets((prev) => {
+        const others = prev.filter((d) => d.id !== record.id);
+        return [normaliseDataset(record), ...others];
+      });
+      setError(null);
+    } catch (err) {
+      console.error('Failed to generate split', err);
+      setError('生成训练分片失败，请确认本地蜡烛缓存可用。');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDeleteSplit(datasetId: string) {
+    try {
+      await modelOpsClient.delete(`datasets/cache/${datasetId}`);
+      setDatasets((prev) => prev.filter((d) => d.id !== datasetId));
+    } catch (err) {
+      console.error('Failed to delete split', err);
+      setError('删除缓存分片失败。');
+    }
   }
 
   return (
@@ -708,7 +905,32 @@ function DatasetWorkbench() {
         </div>
       </div>
 
+      {bannerMessage ? (
+        <div role="status" aria-live="polite">
+          <Text tone="strong">{bannerMessage}</Text>
+          <button
+            type="button"
+            className={styles.linkButton}
+            onClick={() => setBannerMessage(null)}
+          >
+            知道了
+          </button>
+        </div>
+      ) : null}
+
       <PanelCard title="数据集兼容性概览" className={styles.tableCard}>
+        <div className={styles.tableActions}>
+          <div>
+            <button type="button" className={styles.linkButton} onClick={handleGenerateDefaultSplit} disabled={!defaults}>
+              生成训练分片（使用默认设置）
+            </button>
+          </div>
+          <div className={styles.toggleWrapper}>
+            <label>
+              <input type="checkbox" checked={syntheticEnabled} onChange={handleToggleSynthetic} /> 合成数据
+            </label>
+          </div>
+        </div>
         {loading ? (
           <Text tone="muted">正在加载数据集列表…</Text>
         ) : error ? (
@@ -739,7 +961,7 @@ function DatasetWorkbench() {
                       </Text>
                       <Text className={styles.summaryText}>{dataset.compatibility.summary}</Text>
                     </td>
-                    <td>{formatDataWindow(dataset.sequenceLength, dataset.timeframe)}</td>
+                    <td>{formatCoverageByBounds(dataset.startAt, dataset.endAt, formatDataWindow(dataset.sequenceLength, dataset.timeframe))}</td>
                     <td>{dataset.timeframe}</td>
                     <td>{formatFeatureMode(dataset.featureMode)}</td>
                     <td>
@@ -770,6 +992,13 @@ function DatasetWorkbench() {
                           onClick={() => handleSetDefaultConverter(dataset.id)}
                         >
                           设置默认转换器
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.linkButton}
+                          onClick={() => handleDeleteSplit(dataset.id)}
+                        >
+                          删除缓存
                         </button>
                       </div>
                     </td>
