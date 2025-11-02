@@ -8,6 +8,9 @@ from typing import Iterable, Sequence
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from packages.auth import JWTAuthenticator
+from packages.security import RoleAuthorizer
+
 # ``algo-okx`` is stored with a hyphenated directory name to align with the
 # project specification.  The import below gracefully falls back to the local
 # source layout so the package works without installation.
@@ -26,7 +29,10 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for source tree
         sys.path.append(str(_SHARED_PACKAGES_ROOT))
     from config.settings import Settings  # type: ignore
 
+from .api.errors import register_exception_handlers
+from .api.responses import configure_response_envelope
 from .dependencies import AppDependencies
+from .dependencies.auth import AuthenticationMiddleware, build_anonymous_identity
 from .events import register_event_handlers
 from .routes import router as core_router
 
@@ -48,13 +54,29 @@ def _default_cors_allow_headers() -> Sequence[str]:
     return ("*",)
 
 
-def _configure_middleware(app: FastAPI) -> None:
+def _configure_middleware(
+    app: FastAPI, settings: Settings, dependencies: AppDependencies
+) -> None:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(_default_cors_allow_origins()),
         allow_methods=list(_default_cors_allow_methods()),
         allow_headers=list(_default_cors_allow_headers()),
         allow_credentials=True,
+    )
+
+    anonymous_identity = None
+    if settings.auth.allow_anonymous:
+        anonymous_identity = build_anonymous_identity(
+            settings.auth.anonymous_username,
+            settings.auth.anonymous_roles,
+        )
+
+    app.add_middleware(
+        AuthenticationMiddleware,
+        authenticator=dependencies.authenticator,
+        allow_anonymous=settings.auth.allow_anonymous,
+        anonymous_identity=anonymous_identity,
     )
 
 
@@ -73,16 +95,25 @@ def create_app(
     settings = settings or Settings()
     dependencies = dependencies or AppDependencies()
 
+    if dependencies.authenticator is None:
+        dependencies.authenticator = JWTAuthenticator(
+            secret=settings.auth.jwt_secret
+        )
+    if dependencies.role_authorizer is None:
+        dependencies.role_authorizer = RoleAuthorizer()
+
     app = FastAPI(title="Algo Trader OKX Core", version="0.1.0")
     app.state.settings = settings
     app.state.dependencies = dependencies
 
-    _configure_middleware(app)
+    configure_response_envelope(app)
+    _configure_middleware(app, settings, dependencies)
     if middlewares:
         for middleware in middlewares:
             app.add_middleware(middleware)
 
     _include_routes(app)
+    register_exception_handlers(app)
     register_event_handlers(app)
 
     LOGGER.debug("Application created with dependencies: %s", dependencies.as_dict())
