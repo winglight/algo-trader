@@ -14,6 +14,7 @@ Commands:
   orders                Run only the orders service
   market-data           Run only the market data service
   risk                  Run only the risk service
+  backtest              Run only the backtest service
   strategy              Run only the strategy service
   optimizer             Run only the optimizer service
   ai-model-ops          Run only the AI Model Ops service (alias: ai_model_ops)
@@ -36,9 +37,10 @@ Environment overrides:
   BACKEND_<SERVICE>_ENV       Override env file for a specific service
   BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
   BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
+  BACKEND_BACKTEST_PORT       Override port for the Backtest service (default: 8108)
 
 <SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
-RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS. Example: BACKEND_ACCOUNT_PORT=8200.
+RISK, BACKTEST, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS. Example: BACKEND_ACCOUNT_PORT=8200.
 USAGE
 }
 
@@ -61,11 +63,12 @@ pid_names=()
 
 RELOAD_ENABLED=1
 
-SERVICE_ORDER=(  
+SERVICE_ORDER=(
   account
   orders
   market_data
   risk
+  backtest
   strategy
   optimizer
   ai_model_ops
@@ -121,6 +124,7 @@ get_service_module() {
     orders) echo "src.orders.application:create_app" ;;
     market_data) echo "src.market_data.application:create_app" ;;
     risk) echo "src.risk_service.application:create_app" ;;
+    backtest) echo "src.backtest_service.application:create_app" ;;
     strategy) echo "src.strategy_service.application:create_app" ;;
     optimizer) echo "src.optimizer_service.application:create_app" ;;
     ai_model_ops) echo "src.ai_model_ops.main:create_app" ;;
@@ -136,6 +140,7 @@ get_service_default_port() {
     orders) echo 8101 ;;
     market_data) echo 8102 ;;
     risk) echo 8103 ;;
+    backtest) echo 8108 ;;
     strategy) echo 8104 ;;
     optimizer) echo 8105 ;;
     ai_model_ops) echo 8106 ;;
@@ -151,6 +156,7 @@ get_service_display_name() {
     orders) echo "Orders Service" ;;
     market_data) echo "Market Data Service" ;;
     risk) echo "Risk Service" ;;
+    backtest) echo "Backtest Service" ;;
     strategy) echo "Strategy Service" ;;
     optimizer) echo "Optimizer Service" ;;
     ai_model_ops) echo "AI Model Ops Service" ;;
@@ -166,6 +172,7 @@ get_service_default_env() {
     orders) echo "${project_root}/config/orders_service.env" ;;
     market_data) echo "${project_root}/config/market_data_service.env" ;;
     risk) echo "${project_root}/config/risk_service.env" ;;
+    backtest) echo "${project_root}/config/backtest_service.env" ;;
     strategy) echo "${project_root}/config/strategy_service.env" ;;
     optimizer) echo "${project_root}/config/optimizer_service.env" ;;
     ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env" ;;
@@ -181,6 +188,7 @@ get_service_fallback_env() {
     orders) echo "${project_root}/config/orders_service.env.example" ;;
     market_data) echo "${project_root}/config/market_data_service.env.example" ;;
     risk) echo "${project_root}/config/risk_service.env.example" ;;
+    backtest) echo "${project_root}/config/backtest_service.env.example" ;;
     strategy) echo "${project_root}/config/strategy_service.env.example" ;;
     optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
     ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env.example" ;;
