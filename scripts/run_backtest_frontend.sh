@@ -27,7 +27,7 @@ ensure_npm() {
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "${script_dir}/.." && pwd)"
-frontend_dir="${project_root}/frontend"
+frontend_dir="${project_root}/front-backtest"
 log_dir="${BACKTEST_FRONTEND_LOG_DIR:-${project_root}/logs/backtest-frontend}"
 log_file="${log_dir}/dev.log"
 pid_file="${log_dir}/vite-dev.pid"
