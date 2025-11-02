@@ -1,0 +1,78 @@
+.dashboard {
+  display: grid;
+  grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.main {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 16px;
+  min-height: 0;
+}
+
+.row {
+  display: grid;
+  gap: 16px;
+}
+
+.row.metrics {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+.chartPanel {
+  min-height: 320px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+  gap: 16px;
+  min-height: 0;
+}
+
+.logPanel,
+.accountPanel,
+.artifactsPanel {
+  min-height: 0;
+}
+
+.logPanel {
+  display: flex;
+  flex-direction: column;
+}
+
+.runListPanel {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.runListPanel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.runListPanel li {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 8px 4px;
+}
+
+.runListPanel li:last-child {
+  border-bottom: none;
+}
+
+.formPanel {
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  backdrop-filter: blur(6px);
+}

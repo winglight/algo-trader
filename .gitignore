@@ -223,7 +223,14 @@ frontend-model-ops/dist/
 frontend-model-ops/*.tsbuildinfo
 frontend-model-ops/vite.config.d.ts
 frontend-model-ops/vite.config.js
+frontend/.tests-dist
 
+front-backtest/node_modules/
+front-backtest/dist/
+front-backtest/*.tsbuildinfo
+front-backtest/vite.config.d.ts
+front-backtest/vite.config.js
+front-backtest/.tests-dist
 
 *.pids
 logs/*
