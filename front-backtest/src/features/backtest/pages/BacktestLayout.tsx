@@ -8,8 +8,11 @@ import {
   selectBacktestMetrics,
   selectBacktestRunById,
   selectBacktestRuns,
+  selectBacktestRunsError,
+  selectBacktestRunsStatus,
   selectBacktestSelectedRunId,
-  selectBacktestRun as selectBacktestRunAction
+  selectBacktestRun as selectBacktestRunAction,
+  refreshBacktestRuns
 } from '@store/slices/backtestSlice';
 import {
   cancelBacktestRunThunk,
@@ -48,6 +51,7 @@ export interface BacktestLayoutContextValue {
   stream: BacktestStreamState;
   actions: {
     selectRun: (runId: string | null) => void;
+    refreshRuns: () => void;
     submit: (values: BacktestFormValues) => void;
     pause: () => void;
     resume: () => void;
@@ -83,8 +87,8 @@ export function BacktestLayout() {
   const artifacts = useAppSelector((state) =>
     selectedRunId ? selectBacktestArtifacts(state, selectedRunId) : []
   );
-  const runsStatus = useAppSelector((state) => state.backtest.runsStatus);
-  const runsError = useAppSelector((state) => state.backtest.runsError);
+  const runsStatus = useAppSelector(selectBacktestRunsStatus);
+  const runsError = useAppSelector(selectBacktestRunsError);
   const stream = useBacktestStream(selectedRunId);
 
   useEffect(() => {
@@ -126,6 +130,11 @@ export function BacktestLayout() {
     },
     [dispatch]
   );
+
+  const handleRefreshRuns = useCallback(() => {
+    dispatch(refreshBacktestRuns());
+    void dispatch(loadBacktestRuns());
+  }, [dispatch]);
 
   const handleSubmit = useCallback(
     (values: BacktestFormValues) => {
@@ -185,6 +194,7 @@ export function BacktestLayout() {
       stream,
       actions: {
         selectRun,
+        refreshRuns: handleRefreshRuns,
         submit: handleSubmit,
         pause: handlePause,
         resume: handleResume,
@@ -205,6 +215,7 @@ export function BacktestLayout() {
       equityCurve,
       stream,
       selectRun,
+      handleRefreshRuns,
       handleSubmit,
       handlePause,
       handleResume,
