@@ -32,7 +32,7 @@ import reducer, {
   setStrategyCandles,
   setStrategyPerformance,
   type RequestStatus
-} from '@store/slices/strategiesSlice';
+} from './strategiesSlice';
 import {
   loadStrategyDetail,
   loadStrategyRuntime,
@@ -40,14 +40,15 @@ import {
   saveStrategyRiskSettings,
   loadStrategyCandles,
   loadStrategyPerformance,
-  updateStrategyParameters
-} from '@store/thunks/strategies';
+  updateStrategyParameters,
+  saveScannerSchedule
+} from '../thunks/strategies';
 import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyItem
-} from '@features/dashboard/types';
+} from '../../features/dashboard/types';
 
 const canonicalId = 'alpha-id';
 
@@ -304,7 +305,7 @@ assert(
 assert(detailFulfilled.summaryError[canonicalId] === undefined, 'summary error should clear after detail load');
 assert(detailFulfilled.riskSaveError[canonicalId] === undefined, 'risk save error should clear after detail load');
 
-const enrichedItem = detailFulfilled.items.find((item) => item.id === canonicalId);
+const enrichedItem = detailFulfilled.items.find((item: StrategyItem) => item.id === canonicalId);
 assert(enrichedItem !== undefined, 'strategy item should still exist after detail load');
 assert(enrichedItem?.symbol === 'ESM4', 'item symbol should sync with detail primary symbol');
 assert(enrichedItem?.dataSource === 'md-primary', 'item data source should sync with detail');
@@ -350,9 +351,39 @@ assert(
   runtimeFulfilled.details[canonicalId]?.updatedAt === '2024-05-01T00:05:00Z',
   'detail updated timestamp should retain original value when runtime lacks override'
 );
+  assert(
+    runtimeFulfilled.items.find((item: StrategyItem) => item.id === canonicalId)?.triggerCount === 5,
+    'item trigger count should update from runtime refresh'
+  );
+
+// Verify that saving scanner schedule updates both detail and list item schedule timezone
+const scheduleDetailUpdate: StrategyDetailSummary = {
+  id: canonicalId,
+  name: 'Alpha',
+  schedule: {
+    skipWeekends: true,
+    windows: [{ start: '09:30', end: '16:00' }],
+    timezone: 'Europe/London',
+    timezoneNotice: '夏令时可能影响展示'
+  }
+};
+
+const scheduleFulfilled = reducer(
+  runtimeFulfilled,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (saveScannerSchedule.fulfilled as any)({ id: canonicalId, detail: scheduleDetailUpdate }, 'req-ss', {
+    strategyId: canonicalId
+  })
+);
+
 assert(
-  runtimeFulfilled.items.find((item) => item.id === canonicalId)?.triggerCount === 5,
-  'item trigger count should update from runtime refresh'
+  scheduleFulfilled.details[canonicalId]?.schedule?.timezone === 'Europe/London',
+  'Scanner schedule save should update detail schedule timezone'
+);
+const itemAfterSchedule = scheduleFulfilled.items.find((item: StrategyItem) => item.id === canonicalId);
+assert(
+  itemAfterSchedule?.schedule?.timezone === 'Europe/London',
+  'Scanner schedule save should sync schedule timezone to list item'
 );
 
 const summaryParams = {
@@ -394,7 +425,7 @@ assertDeepEqual(
   'detail summary should merge latest save response'
 );
 
-const updatedItem = summaryFulfilled.items.find((item) => item.id === canonicalId);
+const updatedItem = summaryFulfilled.items.find((item: StrategyItem) => item.id === canonicalId);
 assert(updatedItem?.symbol === 'ESU4', 'item symbol should update from summary save');
 assert(updatedItem?.dataSource === 'md-secondary', 'item data source should update from summary save');
 assert(updatedItem?.strategyOrigin === 'external', 'item origin should update from summary save');

@@ -1541,7 +1541,15 @@ class MarketDataServiceClient:
         text = base_url.strip()
         if not text:
             return None
-        return text.rstrip("/")
+        cleaned = text.rstrip("/")
+        # Some environments register a base URL ending with '/api'. Since this client
+        # uses absolute paths like '/market/...', httpx will ignore any base path
+        # segment. To avoid mismatches (e.g. 'https://host/api' + '/market/...'
+        # producing 'https://host/market/...'), strip a trailing '/api' so requests
+        # reliably target the expected root.
+        if cleaned.endswith("/api") or cleaned.lower().endswith("/api"):
+            cleaned = cleaned[:-4].rstrip("/")
+        return cleaned
 
     async def _maybe_refresh_base_url(self) -> None:
         resolver = self._base_url_resolver
