@@ -3,10 +3,29 @@
 from __future__ import annotations
 
 import logging
+import sys
+from pathlib import Path
 from typing import Iterable, Sequence
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+
+def _ensure_local_package_paths() -> None:
+    """Ensure local shared packages are importable when running from source."""
+
+    package_root = Path(__file__).resolve().parents[2]
+    shared_packages_root = package_root / "packages"
+
+    for path in (package_root, shared_packages_root):
+        str_path = str(path)
+        if path.is_dir() and str_path not in sys.path:
+            sys.path.append(str_path)
+
+    return None
+
+
+_ensure_local_package_paths()
 
 from packages.auth import JWTAuthenticator
 from packages.security import RoleAuthorizer
@@ -17,16 +36,6 @@ from packages.security import RoleAuthorizer
 try:  # pragma: no cover - optional package path when installed
     from algo_okx.config.settings import Settings  # type: ignore
 except ModuleNotFoundError:  # pragma: no cover - fallback for source tree
-    import sys
-    from pathlib import Path
-
-    _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-    if str(_PACKAGE_ROOT) not in sys.path:
-        sys.path.append(str(_PACKAGE_ROOT))
-
-    _SHARED_PACKAGES_ROOT = _PACKAGE_ROOT / "packages"
-    if _SHARED_PACKAGES_ROOT.is_dir() and str(_SHARED_PACKAGES_ROOT) not in sys.path:
-        sys.path.append(str(_SHARED_PACKAGES_ROOT))
     from config.settings import Settings  # type: ignore
 
 from .api.errors import register_exception_handlers
