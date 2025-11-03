@@ -77,7 +77,7 @@ _FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "ICEUS": ("ICEUS", "CME", "NYBOT"),
     "ICE": ("ICE", "CME", "NYBOT"),
     "SMART": ("SMART", "CFE"),
-    "CFE": ("CFE",),
+    "CFE": ("CFE", "CBOE"),
 }
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
