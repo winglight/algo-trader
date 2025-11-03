@@ -200,6 +200,7 @@ const updateStrategyItemFromDetail = (
     dataSource: detail.dataSource ?? state.items[index].dataSource ?? null,
     filePath: detail.filePath ?? state.items[index].filePath ?? null,
     strategyOrigin: detail.strategyOrigin ?? state.items[index].strategyOrigin ?? null,
+    schedule: detail.schedule ?? state.items[index].schedule ?? null,
     triggerCount: detail.triggerCount ?? state.items[index].triggerCount ?? null,
     lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null
   });
@@ -730,6 +731,7 @@ const strategiesSlice = createSlice({
             templateId: detail.strategyType ?? state.items[index].templateId ?? null,
             dataSource: detail.dataSource ?? state.items[index].dataSource ?? null,
             strategyOrigin: detail.strategyOrigin ?? state.items[index].strategyOrigin ?? null,
+            schedule: detail.schedule ?? state.items[index].schedule ?? null,
             triggerCount: detail.triggerCount ?? state.items[index].triggerCount ?? null,
             lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null,
             lastUpdatedAt: detail.updatedAt ?? state.items[index].lastUpdatedAt ?? null
