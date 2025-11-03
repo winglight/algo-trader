@@ -62,14 +62,14 @@ def test_infer_future_expiry_respects_vix_offset() -> None:
     assert expiry == "20240619"
 
 
-def test_vix_future_defaults_to_cboe_exchange() -> None:
+def test_vix_future_defaults_to_cfe_exchange() -> None:
     factory = IBContractFactory()
     params = ContractParams(symbol="VX", sec_type="FUT")
 
     result = factory.build(params)
 
-    assert result.exchange == "CBOE"
-    assert result.contract.exchange == "CBOE"
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
     assert getattr(result.contract, "primaryExchange", None) in (None, "")
 
 
@@ -79,19 +79,19 @@ def test_vix_future_smart_exchange_sets_primary_hint() -> None:
 
     result = factory.build(params)
 
-    assert result.exchange == "CBOE"
-    assert result.contract.exchange == "CBOE"
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
     assert getattr(result.contract, "primaryExchange", None) == "SMART"
 
 
-def test_vix_symbol_defaults_to_cboe_exchange() -> None:
+def test_vix_symbol_defaults_to_cfe_exchange() -> None:
     factory = IBContractFactory()
     params = ContractParams(symbol="VIX", sec_type="FUT")
 
     result = factory.build(params)
 
-    assert result.exchange == "CBOE"
-    assert result.contract.exchange == "CBOE"
+    assert result.exchange == "CFE"
+    assert result.contract.exchange == "CFE"
     assert getattr(result.contract, "primaryExchange", None) in (None, "")
 
 
@@ -125,3 +125,33 @@ def test_ib_contract_factory_infers_vix_expiry_for_index_symbol(monkeypatch: pyt
 def test_future_exchange_fallbacks_include_cboe_variations() -> None:
     assert FUTURE_EXCHANGE_FALLBACKS.get("CBOE") == ("CBOE", "CFE")
     assert FUTURE_EXCHANGE_FALLBACKS.get("CFE") == ("CFE", "CBOE")
+
+
+def test_crypto_future_met_routes_to_cme_default() -> None:
+    factory = IBContractFactory()
+    # No exchange provided, default future exchange will be applied and then overridden
+    params = ContractParams(symbol="MET", sec_type="FUT")
+
+    result = factory.build(params)
+
+    assert result.exchange == "CME"
+    assert result.contract.exchange == "CME"
+    assert getattr(result.contract, "primaryExchange", None) in (None, "")
+
+
+def test_crypto_future_met_smart_exchange_sets_primary_hint() -> None:
+    factory = IBContractFactory()
+    params = ContractParams(symbol="MET", sec_type="FUT", exchange="SMART")
+
+    result = factory.build(params)
+
+    assert result.exchange == "CME"
+    assert result.contract.exchange == "CME"
+    assert getattr(result.contract, "primaryExchange", None) == "SMART"
+
+
+def test_infer_future_expiry_handles_met_monthly_contracts() -> None:
+    metadata: dict[str, object] = {}
+    # For monthly crypto futures, we infer YYYYMM
+    expiry = _infer_future_expiry("MET", metadata, today=date(2024, 5, 1))
+    assert expiry == "202405"

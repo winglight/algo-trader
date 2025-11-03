@@ -161,9 +161,22 @@ class StrategyRegistry:
                 f"Unknown strategy template '{config.strategy_type}'"
             ) from exc
 
+        # Resolve primary symbol for runtime configuration
+        primary_symbol: str | None = None
+        if isinstance(config.primary_symbol, str) and config.primary_symbol.strip():
+            primary_symbol = config.primary_symbol.strip()
+        else:
+            params = dict(config.parameters or {})
+            for key in ("primary_symbol", "symbol", "ticker"):
+                value = params.get(key)
+                if isinstance(value, str) and value.strip():
+                    primary_symbol = value.strip()
+                    break
+
         runtime_config = StrategyRuntimeConfig(
             name=config.title,
             schedule=self._build_schedule(config.schedule),
+            primary_symbol=primary_symbol,
         )
         strategy = strategy_cls(
             name=config.title,
@@ -185,6 +198,21 @@ class StrategyRegistry:
             parameters = dict(config.parameters)
             definitions = strategy.get_parameter_definitions()
             if definitions:
+                # If the strategy defines a configurable 'symbol' but the config didn't
+                # provide one, default it from primary_symbol for smoother bootstrap
+                if "symbol" in definitions and "symbol" not in parameters:
+                    primary_symbol = (
+                        config.primary_symbol.strip() if isinstance(config.primary_symbol, str) else None
+                    )
+                    if not primary_symbol:
+                        alt_params = dict(config.parameters or {})
+                        for key in ("primary_symbol", "ticker"):
+                            value = alt_params.get(key)
+                            if isinstance(value, str) and value.strip():
+                                primary_symbol = value.strip()
+                                break
+                    if primary_symbol:
+                        parameters["symbol"] = primary_symbol
                 if "symbol" not in definitions:
                     parameters.pop("symbol", None)
                 unknown_keys = [key for key in list(parameters) if key not in definitions]

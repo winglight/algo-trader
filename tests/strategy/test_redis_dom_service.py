@@ -51,6 +51,7 @@ class _StubBootstrapper:
         throttles,
         *,
         streams,
+        metadata=None,
     ) -> SubscriptionEnsureResult:
         payload = dict(throttles or {})
         stream_set = frozenset(streams)

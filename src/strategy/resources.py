@@ -2715,6 +2715,13 @@ class StrategyServiceResources:
         symbol_value = getattr(strategy, "symbol", None)
         if not symbol_value and hasattr(strategy, "primary_symbol"):
             symbol_value = getattr(strategy, "primary_symbol")
+        # Prefer runtime_config.primary_symbol before falling back to persisted config
+        if not symbol_value:
+            runtime_cfg = getattr(strategy, "runtime_config", None)
+            if runtime_cfg is not None:
+                rc_symbol = getattr(runtime_cfg, "primary_symbol", None)
+                if rc_symbol:
+                    symbol_value = rc_symbol
         if not symbol_value:
             config = self.get_strategy_config(strategy.name)
             if config and config.primary_symbol:

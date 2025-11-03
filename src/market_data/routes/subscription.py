@@ -144,10 +144,20 @@ async def start_subscription(
     payload: SubscriptionRequest,
     service: MarketDataService = Depends(_get_service),
 ) -> SubscriptionResponse:
+    # 针对特殊符号进行归一化覆写：MET 路由至 CME 期货
+    symbol_key = (payload.symbol or "").strip().upper()
+    sec_type = (payload.sec_type or "STK").strip().upper()
+    exchange = (payload.exchange or "").strip().upper() or None
+
+    if symbol_key == "MET":
+        # 强制修正为期货合约，并路由到 CME（IB 对 MET 的交易所编码)
+        sec_type = "FUT"
+        exchange = "CME"
+
     config = MarketDataSubscription(
-        symbol=payload.symbol,
-        sec_type=payload.sec_type or "STK",
-        exchange=payload.exchange,
+        symbol=symbol_key,
+        sec_type=sec_type,
+        exchange=exchange,
         currency=payload.currency,
         local_symbol=payload.local_symbol,
         enable_dom=payload.enable_dom,
