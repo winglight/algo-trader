@@ -76,5 +76,17 @@ def test_vix_future_smart_exchange_sets_primary_hint() -> None:
     assert getattr(result.contract, "primaryExchange", None) == "SMART"
 
 
-def test_future_exchange_fallbacks_include_cboe_to_cfe() -> None:
+def test_vix_symbol_defaults_to_cboe_exchange() -> None:
+    factory = IBContractFactory()
+    params = ContractParams(symbol="VIX", sec_type="FUT")
+
+    result = factory.build(params)
+
+    assert result.exchange == "CBOE"
+    assert result.contract.exchange == "CBOE"
+    assert getattr(result.contract, "primaryExchange", None) in (None, "")
+
+
+def test_future_exchange_fallbacks_include_cboe_variations() -> None:
     assert FUTURE_EXCHANGE_FALLBACKS.get("CBOE") == ("CBOE", "CFE")
+    assert FUTURE_EXCHANGE_FALLBACKS.get("CFE") == ("CFE", "CBOE")
