@@ -664,7 +664,7 @@ def _infer_future_expiry(
         month_offset = 0
 
     root = _resolve_future_root(symbol, metadata) or ""
-    if root == "VX":
+    if root in VIX_FUTURE_ROOTS:
         return _nearest_vix_expiry(today=today, offset=month_offset)
 
     if symbol.upper() in INDEX_FUTURE_SYMBOLS:

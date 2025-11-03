@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date
+from typing import Any
 
 import pytest
 
@@ -48,6 +50,12 @@ def test_infer_future_expiry_handles_vix_symbol() -> None:
     assert expiry == "20240320"
 
 
+def test_infer_future_expiry_handles_vix_index_symbol() -> None:
+    metadata: dict[str, object] = {}
+    expiry = _infer_future_expiry("VIX", metadata, today=date(2024, 3, 10))
+    assert expiry == "20240320"
+
+
 def test_infer_future_expiry_respects_vix_offset() -> None:
     metadata: dict[str, object] = {"expiry_offset": 2}
     expiry = _infer_future_expiry("VX", metadata, today=date(2024, 3, 21))
@@ -85,6 +93,33 @@ def test_vix_symbol_defaults_to_cboe_exchange() -> None:
     assert result.exchange == "CBOE"
     assert result.contract.exchange == "CBOE"
     assert getattr(result.contract, "primaryExchange", None) in (None, "")
+
+
+def test_ib_contract_factory_infers_vix_expiry_for_index_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    expected_expiry = "20240320"
+
+    def fake_nearest_vix_expiry(*, today: date | None = None, offset: int = 0) -> str:
+        assert offset == 0
+        return expected_expiry
+
+    monkeypatch.setattr("src.ib.contract_builder._nearest_vix_expiry", fake_nearest_vix_expiry)
+
+    factory = IBContractFactory()
+    params = ContractParams(symbol="VIX", sec_type="FUT")
+
+    result = factory.build(params)
+
+    contract = result.contract
+    assert contract.lastTradeDateOrContractMonth == expected_expiry
+
+    class DummyClient:
+        async def qualify_contract(self, candidate: Any) -> Any:  # type: ignore[override]
+            assert candidate.lastTradeDateOrContractMonth == expected_expiry
+            candidate.conId = 12345
+            return candidate
+
+    qualified = asyncio.run(DummyClient().qualify_contract(contract))
+    assert qualified.conId == 12345
 
 
 def test_future_exchange_fallbacks_include_cboe_variations() -> None:
