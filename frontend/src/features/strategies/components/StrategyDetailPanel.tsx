@@ -641,14 +641,6 @@ type ParameterBlueprint = Omit<StrategyParameterConfig, 'value'> & {
 
 const DOM_STRUCTURE_PARAMETER_BLUEPRINTS: ParameterBlueprint[] = [
   {
-    name: 'symbol',
-    label: 'Primary Symbol',
-    type: 'str',
-    allow_null: true,
-    defaultValue: 'ES',
-    description: 'Ticker routed through the DOM service.'
-  },
-  {
     name: 'cooldown_seconds',
     label: 'Signal Cooldown (s)',
     type: 'float',
@@ -3294,16 +3286,19 @@ function StrategyDetailPanel({
               : definition.value ?? definition.defaultValue ?? null
         };
       });
+      const filteredResolved = normalizedStrategyFilePath?.endsWith('dom_strategy.py')
+        ? resolved.filter((definition) => definition.name !== 'symbol')
+        : resolved;
       const hasSubscriptionOnly =
-        resolved.length > 0 &&
-        resolved.every((definition) => definition.name && SUBSCRIPTION_PARAMETER_NAMES.has(definition.name));
+        filteredResolved.length > 0 &&
+        filteredResolved.every((definition) => definition.name && SUBSCRIPTION_PARAMETER_NAMES.has(definition.name));
       if (hasSubscriptionOnly && normalizedStrategyFilePath?.endsWith('dom_strategy.py')) {
         return DOM_STRUCTURE_PARAMETER_BLUEPRINTS.map((blueprint) => ({
           ...blueprint,
           value: getParameterValue(blueprint.name) ?? blueprint.defaultValue ?? null
         }));
       }
-      return resolved;
+      return filteredResolved;
     }
     if (detailParameters) {
       return Object.entries(detailParameters).map(([name, value]) => ({

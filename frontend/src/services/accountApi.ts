@@ -325,6 +325,7 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
     const absQuantity = Math.abs(rawSize);
     const avgCost = parseNumber(position.avg_cost) ?? 0;
     const multiplier = (() => {
+      // 优先使用明确的合约乘数或点值；如果取到 1 而根符号的 tickValue 不是 1，则回退到 tickValue（常见于某些来源将 multiplier 填为 1）。
       const explicitCandidates: Array<number | null> = [
         parseNumber(position.multiplier),
         parseNumber(position.contract_multiplier),
@@ -332,26 +333,20 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
         parseNumber(position.point_value),
         parseNumber(position.pointValue)
       ];
+
+      const fallback = getTickValue(position.symbol);
+
       for (const candidate of explicitCandidates) {
         if (isFiniteNumber(candidate) && candidate > 0) {
+          if (candidate === 1 && isFiniteNumber(fallback) && fallback > 0 && fallback !== 1) {
+            return fallback;
+          }
           return candidate;
         }
       }
 
-      const priceScaleCandidates: Array<number | null> = [
-        parseNumber(position.price_scale),
-        parseNumber(position.priceScale)
-      ];
-      for (const priceScale of priceScaleCandidates) {
-        if (isFiniteNumber(priceScale) && priceScale !== 0) {
-          const inverted = 1 / priceScale;
-          if (isFiniteNumber(inverted) && inverted > 0) {
-            return inverted;
-          }
-        }
-      }
+      // 不再使用 price_scale 派生 multiplier，它表示价格刻度，与合约乘数无关；避免错误地放大或缩小 PnL。
 
-      const fallback = getTickValue(position.symbol);
       return isFiniteNumber(fallback) && fallback > 0 ? fallback : 1;
     })();
 
@@ -364,26 +359,25 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
       parseNumber(position.last_price) ??
       parseNumber(position.lastPrice);
 
+    // 仅对均价做尺度修正：使用 1/multiplier 作为放大因子，使均价与最新价处于同一量级（如 MET 从 376 → 3760）。
     const normalizedAvg =
       normalizePriceByTick(avgCost, position.symbol, {
-        reference: markPriceCandidate ?? undefined
+        reference: markPriceCandidate ?? undefined,
+        tickValue: multiplier > 0 ? 1 / multiplier : undefined
       }) ?? avgCost;
-
-    const normalizedMark =
-      normalizePriceByTick(markPriceCandidate, position.symbol, {
-        reference: normalizedAvg || undefined
-      }) ?? markPriceCandidate ?? null;
+    const normalizedMark = markPriceCandidate ?? null;
 
     const unrealized =
       parseNumber(position.unrealized_pnl) ?? parseNumber(position.unrealizedPnL);
 
     const markPrice = normalizedMark;
     const effectiveAvg = normalizedAvg;
-    const pnl =
-      unrealized ??
-      (markPrice != null
+    // 只改 PnL：优先使用本地按合约乘数计算的结果；若无法计算（缺少价格），再回退到后端给的 unrealized 值。
+    const computedPnl =
+      markPrice != null
         ? (markPrice - effectiveAvg) * absQuantity * multiplier * (direction === 'long' ? 1 : -1)
-        : 0);
+        : null;
+    const pnl = (computedPnl != null ? computedPnl : unrealized) ?? 0;
 
     deduplicated.push({
       id: identity.id,

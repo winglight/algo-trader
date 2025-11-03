@@ -14,7 +14,10 @@ except Exception:  # pragma: no cover - executed when redis is unavailable
     redis_exceptions = None  # type: ignore[assignment]
 
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from ..common.pricing_defaults import resolve_index_future_point_value
+from ..common.pricing_defaults import (
+    resolve_index_future_point_value,
+    resolve_crypto_future_multiplier,
+)
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ..queue_manager.queue import QueueMessage, TaskQueue
@@ -507,7 +510,11 @@ class AccountDataService:
 
         multiplier = 1.0
         if snapshot.sec_type and snapshot.sec_type.upper() in {"FUT", "FOP"}:
+            # Prefer known index future point values, then crypto futures multipliers,
+            # finally fall back to the inverse of price_scale.
             multiplier = resolve_index_future_point_value(snapshot.symbol)
+            if multiplier is None:
+                multiplier = resolve_crypto_future_multiplier(snapshot.symbol)
             if multiplier is None:
                 scale = float(snapshot.price_scale)
                 multiplier = (1.0 / scale) if scale > 0 else 1.0

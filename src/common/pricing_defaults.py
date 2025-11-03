@@ -35,6 +35,16 @@ _INDEX_FUTURE_POINT_VALUES: Mapping[str, float] = {
     "IM": 200.0,
 }
 
+# Contract multipliers (underlying units per $1 price move) for major crypto futures.
+_CRYPTO_FUTURE_CONTRACT_MULTIPLIERS: Mapping[str, float] = {
+    # CME Bitcoin futures (BTC) and Micro Bitcoin futures (MBT)
+    "BTC": 5.0,
+    "MBT": 0.1,
+    # CME Ether futures (ETH) and Micro Ether futures (MET)
+    "ETH": 50.0,
+    "MET": 0.1,
+}
+
 
 def _build_default_rules() -> Mapping[str, float]:
     rules: dict[str, float] = {}
@@ -82,9 +92,21 @@ def resolve_index_future_point_value(symbol: str | None) -> float | None:
         return None
     return _INDEX_FUTURE_POINT_VALUES.get(root)
 
+def resolve_crypto_future_multiplier(symbol: str | None) -> float | None:
+    """Return the contract multiplier for crypto futures like BTC/ETH/MBT/MET.
+
+    The multiplier represents underlying units per $1 move (e.g., MET=0.1 ETH).
+    """
+
+    root = extract_index_future_root(symbol)
+    if not root:
+        return None
+    return _CRYPTO_FUTURE_CONTRACT_MULTIPLIERS.get(root)
+
 
 __all__ = [
     "DEFAULT_PRICE_NORMALIZATION_RULES",
     "extract_index_future_root",
     "resolve_index_future_point_value",
+    "resolve_crypto_future_multiplier",
 ]

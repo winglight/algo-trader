@@ -426,6 +426,10 @@
   width: 18%;
   color: var(--color-text-secondary);
   font-size: 0.85rem;
+  /* Allow long default values (e.g., ml_features) to wrap nicely */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .parameterDescriptionCell {
