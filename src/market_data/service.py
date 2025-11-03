@@ -330,6 +330,8 @@ def _build_contract_qualification_candidates(contract: Contract) -> list[Contrac
     root = _index_future_root(_string_upper(getattr(contract, "symbol", None)) or "")
     default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root or "", "")
 
+    # 保持标准候选集逻辑：不为 MET 注入 CMECRYPTO，优先使用 CME/GLOBEX/CFE 既有映射
+
     if exchange == "SMART" and default_exchange:
         # Preserve the default CME/CBOT routing for SMART-routed index futures while still
         # allowing the explicit CFE fallback that is required for VIX contracts. SMART

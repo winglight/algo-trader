@@ -333,6 +333,8 @@ class BaseStrategy:
             "timezone": schedule.timezone,
             "parameters": self.describe_parameters(),
             "symbol": getattr(self, "symbol", None),
+            "primary_symbol": getattr(self, "primary_symbol", None)
+            or (self.runtime_config.primary_symbol if self.runtime_config else None),
             "instrument": getattr(self, "instrument", None),
             "file_path": getattr(self, "file_path", None),
         }

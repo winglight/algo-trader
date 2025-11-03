@@ -4566,6 +4566,27 @@ def test_normalise_submission_payload_for_futures_with_expiry_symbol() -> None:
     assert normalized["exchange"] == "CME"
 
 
+def test_normalise_submission_payload_for_met_future_normalises_exchange() -> None:
+    payload = {
+        "symbol": " met ",
+        "side": "buy",
+        "order_type": "mkt",
+        "quantity": 1,
+        "exchange": "SMART",
+        "sec_type": "fut",
+        "currency": "usd",
+    }
+
+    normalized = _normalise_submission_payload(payload)
+
+    assert normalized["symbol"] == "MET"
+    assert normalized["side"] == "BUY"
+    assert normalized["order_type"] == "MKT"
+    assert normalized["exchange"] == "CME"
+    assert normalized["sec_type"] == "FUT"
+    assert normalized["currency"] == "USD"
+
+
 def test_orders_proxy_error_response() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(422, json={"detail": "Invalid order"})

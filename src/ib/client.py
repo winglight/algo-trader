@@ -2199,10 +2199,26 @@ def _safe_get(obj: Any, attr: str) -> Any:
 
 
 def _get_pnl_value(obj: Any, base_name: str) -> Any:
+    """Retrieve PnL value from various IB field variants.
+
+    IB sometimes reports PnL metrics using different field names depending on
+    context and asset class. In addition to the canonical
+    `realizedPNL`/`unrealizedPNL` (or mixed-case `PnL`), certain commission
+    reports expose `mktRealizedPNL` and `mktUnrealizedPNL`.
+
+    This helper normalizes access across these variants.
+    """
     if obj is None:
         return None
+    # Canonical key variants like realizedPNL / realizedPnL
     for suffix in ("PNL", "PnL"):
         value = _safe_get(obj, f"{base_name}{suffix}")
+        if value is not None:
+            return value
+    # Market-to-market variants: mktRealizedPNL / mktUnrealizedPNL
+    capitalized = base_name[:1].upper() + base_name[1:]
+    for suffix in ("PNL", "PnL"):
+        value = _safe_get(obj, f"mkt{capitalized}{suffix}")
         if value is not None:
             return value
     return None
@@ -2339,6 +2355,9 @@ def _commission_report_to_dict(report: Any) -> dict[str, Any]:
         "currency",
         "realizedPNL",
         "unrealizedPNL",
+        # Include market-to-market variants to surface details used by downstream
+        "mktRealizedPNL",
+        "mktUnrealizedPNL",
         "yield",
         "yieldRedemptionDate",
     ]
