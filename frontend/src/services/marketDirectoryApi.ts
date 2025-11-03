@@ -155,7 +155,7 @@ const extractKeyFromPath = (path: string | null | undefined, key: string): strin
   const normalizedKey = key.trim().toLowerCase();
   const segments = splitPathSegments(path);
   for (const segment of segments) {
-    const match = /^([A-Za-z0-9_\-]+)[:=](.+)$/.exec(segment);
+    const match = /^([A-Za-z0-9_-]+)[:=](.+)$/.exec(segment);
     if (!match) {
       continue;
     }

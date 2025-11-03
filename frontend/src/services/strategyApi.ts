@@ -2047,7 +2047,7 @@ const formatRiskCheckSourceLabel = (value: string | null | undefined): string | 
     return null;
   }
   return trimmed
-    .replace(/[_\-]+/g, ' ')
+    .replace(/[-_]+/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/\b([a-z])/g, (match) => match.toUpperCase());
 };
@@ -3681,8 +3681,9 @@ export const updateStrategySummary = async (
   params: StrategySummaryUpdateParams
 ): Promise<StrategyDetailSummary> => {
   const response = await postStrategySummaryUpdate(token, params);
-  if (response.summary) {
-    return mapStrategyDetailSummary(response.summary);
+  const summaryPayload = response.summary ?? response.config ?? null;
+  if (summaryPayload) {
+    return mapStrategyDetailSummary(summaryPayload);
   }
   const fallbackId = toIdentifier(params.strategyId) ?? 'unknown-strategy';
   return {
