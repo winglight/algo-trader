@@ -16,7 +16,12 @@ const INDEX_TICK_VALUES: Record<string, number> = {
   IF: 300,
   IH: 300,
   IC: 200,
-  IM: 200
+  IM: 200,
+  // Crypto futures (contract unit per $1 move)
+  BTC: 5,
+  MBT: 0.1,
+  ETH: 50,
+  MET: 0.1
 };
 
 const DEFAULT_TICK_SIZES: Record<string, number> = {
@@ -37,7 +42,12 @@ const DEFAULT_TICK_SIZES: Record<string, number> = {
   IF: 0.2,
   IH: 0.2,
   IC: 0.2,
-  IM: 0.2
+  IM: 0.2,
+  // Crypto futures default tick sizes (CME specs)
+  BTC: 5,
+  MBT: 5,
+  ETH: 0.5,
+  MET: 0.5
 };
 
 const FUTURES_MONTH_CODES = /[FGHJKMNQUVXZ]$/i;
@@ -139,6 +149,8 @@ export function normalizePriceByTick(
 
     const { magnitude: primaryFactor } = registerFactor(tickSize > 1 ? tickSize : 1 / tickSize);
     const { magnitude: secondaryFactor } = registerFactor(tickValue);
+
+    // 保持价格归一化仅考虑放大因子（>1），避免改动当前价格显示。
 
     if (primaryFactor && secondaryFactor) {
       const combined = ensureFactor(primaryFactor * secondaryFactor);

@@ -6,7 +6,7 @@ import type {
   SymbolInfo,
   TimeframeOption
 } from '@features/dashboard/types';
-import { resolveTickSize, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
+import { resolveTickSize } from '@features/dashboard/utils/priceFormatting';
 import { fetchCurrentUser, SessionUser } from '@services/authApi';
 import {
   fetchAccountPositions,
@@ -71,8 +71,7 @@ const createDepthSnapshot = (symbol: string | null): DepthSnapshot => ({
   updatedAt: new Date().toISOString()
 });
 
-const isFiniteNumber = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
+// 移除未使用的数值校验工具，避免诊断报错。
 
 const ensureSymbolList = (symbols: SymbolInfo[], fallbackSymbol: string | null): SymbolInfo[] => {
   if (!fallbackSymbol) {
@@ -111,33 +110,9 @@ const normalizePositionsWithSymbols = (
     }
   }
 
-  let mutated = false;
-  const normalized = positions.map((position) => {
-    const symbolKey = position.symbol?.toUpperCase() ?? '';
-    const rootKey = symbolKey.replace(/\d+.*/, '');
-    const info = bySymbol.get(symbolKey) ?? (rootKey ? bySymbol.get(rootKey) : undefined) ?? null;
-    const tickSize = info?.tickSize ?? null;
-    const normalizedPrice = normalizePriceByTick(position.markPrice, position.symbol, { tickSize });
-
-    if (!isFiniteNumber(normalizedPrice) || normalizedPrice === position.markPrice) {
-      return position;
-    }
-
-    mutated = true;
-    const directionFactor = position.direction === 'long' ? 1 : -1;
-    const multiplier = position.multiplier ?? 1;
-    const pnl = Number(
-      ((normalizedPrice - position.avgPrice) * Math.abs(position.quantity) * multiplier * directionFactor).toFixed(2)
-    );
-
-    return {
-      ...position,
-      markPrice: normalizedPrice,
-      pnl
-    };
-  });
-
-  return mutated ? normalized : positions;
+  // 撤回初始化阶段的价格归一化，保持后端或实时订阅提供的原始价格与 PnL。
+  // 这避免了由于 tickSize 推断导致的尺度变化，从而造成 PnL 百分比异常。
+  return positions;
 };
 
 const normaliseSymbolCandidate = (value: string | null | undefined): string | null => {

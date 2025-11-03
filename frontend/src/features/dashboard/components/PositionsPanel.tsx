@@ -73,7 +73,10 @@ function PositionsPanel({
             const quantityValue = position.quantity ?? 0;
             const absoluteQuantity = Math.abs(quantityValue);
             const avgPrice = position.avgPrice ?? 0;
-            const notional = absoluteQuantity && avgPrice ? absoluteQuantity * avgPrice : null;
+            const notional =
+              absoluteQuantity && avgPrice
+                ? absoluteQuantity * avgPrice * (position.multiplier ?? 1)
+                : null;
             const pnlPercent = notional ? (position.pnl / notional) * 100 : null;
             const formattedPnlPercent = formatPercent(pnlPercent);
             const pnlPercentLabel = formattedPnlPercent === '—' ? '—' : `(${formattedPnlPercent})`;
