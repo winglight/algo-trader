@@ -1,22 +1,4 @@
-export type BacktestRunStatus =
-  | 'pending'
-  | 'running'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
-export interface BacktestFormValues {
-  strategyId: string;
-  name: string;
-  symbol: string;
-  timeframe: string;
-  startDate: string;
-  endDate: string;
-  initialCapital: number;
-  slippageBps?: number;
-  notes?: string;
-}
+export type BacktestRunStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 export interface BacktestRunSummary {
   id: string;
@@ -27,10 +9,18 @@ export interface BacktestRunSummary {
   status: BacktestRunStatus;
   createdAt: string;
   updatedAt: string;
-  startedAt?: string | null;
-  completedAt?: string | null;
-  durationSeconds?: number | null;
-  metadata?: Record<string, unknown> | null;
+  startedAt?: string;
+  completedAt?: string;
+  durationSeconds?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface BacktestRunLogEntry {
+  id: string;
+  timestamp: string;
+  level: 'debug' | 'info' | 'warning' | 'error';
+  message: string;
+  context: Record<string, unknown> | null;
 }
 
 export interface BacktestMetricPoint {
@@ -39,40 +29,29 @@ export interface BacktestMetricPoint {
   value: number;
 }
 
-export interface BacktestEquityPoint {
-  timestamp: string;
-  value: number;
+export interface BacktestPositionSnapshot {
+  symbol: string;
+  quantity: number;
+  avgPrice: number | null;
+  marketPrice: number | null;
+  pnl: number | null;
 }
 
 export interface BacktestAccountSnapshot {
   timestamp: string;
   balance: number;
-  equityCurve: BacktestEquityPoint[];
-  cash?: number | null;
-  unrealizedPnl?: number | null;
-  realizedPnl?: number | null;
-  positions?: Array<{
-    symbol: string;
-    quantity: number;
-    avgPrice?: number | null;
-    marketPrice?: number | null;
-    pnl?: number | null;
-  }>;
-}
-
-export interface BacktestRunLogEntry {
-  id: string;
-  timestamp: string;
-  level: 'info' | 'warn' | 'error' | 'debug';
-  message: string;
-  context?: Record<string, unknown> | null;
+  equityCurve: Array<{ timestamp: string; value: number }>;
+  cash: number | null;
+  unrealizedPnl: number | null;
+  realizedPnl: number | null;
+  positions: BacktestPositionSnapshot[];
 }
 
 export interface BacktestArtifactDescriptor {
   id: string;
   name: string;
   type: string;
-  size?: number | null;
+  size?: number;
   createdAt: string;
   downloadUrl?: string;
 }
@@ -85,41 +64,40 @@ export interface BacktestHistoryPayload {
   artifacts: BacktestArtifactDescriptor[];
 }
 
+export interface BacktestFormValues {
+  name?: string;
+  strategyId: string;
+  symbol: string;
+  timeframe?: string;
+  start?: string;
+  end?: string;
+  parameters?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
 export type BacktestStreamEventType =
+  | 'heartbeat'
+  | 'history'
   | 'status'
   | 'log'
   | 'metric'
   | 'metrics'
   | 'account'
   | 'artifact'
-  | 'artifacts'
-  | 'history'
-  | 'heartbeat';
-
-export interface BacktestStreamEnvelope {
-  type?: string;
-  event?: string;
-  action?: string;
-  runId?: string;
-  run_id?: string;
-  payload?: unknown;
-  data?: unknown;
-  timestamp?: string;
-}
+  | 'artifacts';
 
 export interface BacktestStreamEvent {
-  runId: string;
+  runId?: string | null;
   type: BacktestStreamEventType;
   payload?: unknown;
-  receivedAt: number;
+  receivedAt: string;
 }
 
 export interface BacktestStreamState {
-  status: 'idle' | 'connecting' | 'connected' | 'disconnected';
+  status: 'idle' | 'connecting' | 'online' | 'failed' | 'closed';
   runId: string | null;
-  lastHeartbeatAt: number | null;
-  lastEventAt: number | null;
+  lastHeartbeatAt: string | null;
+  lastEventAt: string | null;
   reconnectAttempts: number;
-  error?: string;
-  lastEvent?: BacktestStreamEvent | null;
+  lastEvent: BacktestStreamEvent | null;
 }

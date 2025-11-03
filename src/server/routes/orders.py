@@ -102,6 +102,8 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
         "MYM",
         "RTY",
         "M2K",
+        # 支持 MET 作为期货根符号，用于将 SMART/GLOBEX 归一化为 CME
+        "MET",
     }
 )
 

@@ -31,6 +31,8 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
         "MYM",
         "RTY",
         "M2K",
+        # 将 MET 视为期货根符号以触发期货归一化逻辑
+        "MET",
     }
 )
 
@@ -738,7 +740,14 @@ class OrderExecutionService:
                     try:
                         await self._repository.update_fields(
                             existing_order.id,
-                            {"ib_order_id": None},
+                            {
+                                "ib_order_id": None,
+                                # 清空旧记录上的交易指标，确保仅在新的活动记录上展示
+                                "commission": None,
+                                "pnl": None,
+                                "realized_pnl": None,
+                                "unrealized_pnl": None,
+                            },
                         )
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
@@ -771,13 +780,6 @@ class OrderExecutionService:
                         ):
                             updates.pop(metric, None)
                         self._merge_reassigned_trade_metrics(updates, snapshot)
-                        for metric in (
-                            "commission",
-                            "pnl",
-                            "realized_pnl",
-                            "unrealized_pnl",
-                        ):
-                            updates.pop(metric, None)
                         updates["ib_order_id"] = ib_order_id
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
@@ -840,7 +842,7 @@ class OrderExecutionService:
                 merged_remaining_value is not None
                 and (
                     candidate_remaining is None
-                    or merged_remaining_value > candidate_remaining + 1e-9
+                    or merged_remaining_value < candidate_remaining - 1e-9
                 )
             ):
                 updates["remaining_quantity"] = merged_remaining
@@ -894,7 +896,13 @@ class OrderExecutionService:
         updates: dict[str, Any],
         source: OrderRecord,
     ) -> None:
-        """Inherit fill tracking details recorded under a stale order."""
+        """Inherit fill tracking details recorded under a stale order.
+
+        Besides fill tracking (quantities, prices, timestamps), migrate trade
+        metrics (commission and PnL components) from the stale record into the
+        reassigned active record when they are recent, so that the live order
+        reflects the latest broker-reported values.
+        """
 
         source_timestamp = getattr(source, "updated_at", None)
         if isinstance(source_timestamp, datetime):
@@ -934,14 +942,38 @@ class OrderExecutionService:
             current = updates.get("remaining_quantity")
             current_float = _coerce_float(current)
             source_float = _coerce_float(source_remaining)
+            # 对于剩余数量，优先选择更小的值（更接近完全成交）
             if source_float is not None and (
-                current_float is None or source_float > current_float + 1e-9
+                current_float is None or source_float < current_float - 1e-9
             ):
                 updates["remaining_quantity"] = source_remaining
 
         _prefer_absent("avg_fill_price", source.avg_fill_price)
         _prefer_absent("fill_price", source.fill_price)
         _prefer_absent("executed_at", source.executed_at)
+
+        # --- Migrate commission and PnL metrics ---
+        # Prefer explicit components; compute total pnl if needed.
+        def _set_if_absent(field: str, value: Any) -> None:
+            if value is None:
+                return
+            if field not in updates or updates[field] is None:
+                updates[field] = value
+
+        _set_if_absent("commission", source.commission)
+        realized = source.realized_pnl
+        unrealized = source.unrealized_pnl
+        _set_if_absent("realized_pnl", realized)
+        _set_if_absent("unrealized_pnl", unrealized)
+
+        # Compute pnl if components are present, otherwise use source.pnl
+        realized_f = _coerce_float(realized)
+        unrealized_f = _coerce_float(unrealized)
+        if realized_f is not None or unrealized_f is not None:
+            total = (realized_f or 0.0) + (unrealized_f or 0.0)
+            _set_if_absent("pnl", total)
+        else:
+            _set_if_absent("pnl", source.pnl)
 
     async def _mark_submission_failed(
         self,
@@ -1348,6 +1380,38 @@ class OrderExecutionService:
                 return True
             return False
 
+        def _extract_commission_value(message: Mapping[str, Any] | None) -> float | None:
+            """Fallback extractor for commission when top-level field is missing.
+
+            Searches common IB payload sections for a usable commission value.
+            """
+            if not isinstance(message, Mapping):
+                return None
+            candidates: list[Any] = []
+            # Prefer fill-level commission report first
+            fill_section = message.get("fill")
+            if isinstance(fill_section, Mapping):
+                candidates.append(fill_section.get("commissionReport"))
+            # Then top-level commission report
+            candidates.append(message.get("commissionReport"))
+            # Some backends may embed commission on status/execution
+            candidates.append(message.get("status"))
+            candidates.append(message.get("execution"))
+
+            for container in candidates:
+                if not isinstance(container, Mapping):
+                    continue
+                raw = container.get("commission")
+                if raw is None:
+                    continue
+                if isinstance(raw, str) and not raw.strip():
+                    continue
+                try:
+                    return float(raw)
+                except (TypeError, ValueError):
+                    continue
+            return None
+
         def _has_pnl_details(message: Mapping[str, Any] | None) -> bool:
             if not isinstance(message, Mapping):
                 return False
@@ -1558,8 +1622,11 @@ class OrderExecutionService:
             unrealised_float = _coerce_float(unrealised_component) or 0.0
             updates["pnl"] = realised_float + unrealised_float
 
-        if update.commission is not None:
-            commission_value = update.commission
+        # Apply commission from update, with fallback extraction from message details
+        commission_value = update.commission
+        if commission_value is None:
+            commission_value = _extract_commission_value(update.message)
+        if commission_value is not None:
             if not out_of_order:
                 existing_commission = _coerce_float(order.commission)
                 commission_float = _coerce_float(commission_value)

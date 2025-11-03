@@ -5,5 +5,5 @@ export type {
   DataTableProps,
   DataTableSortOrder
 } from './DataTable';
-export default DataTable;
+export { DataTable as default } from './DataTable';
 

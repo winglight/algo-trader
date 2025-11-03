@@ -454,6 +454,20 @@ def test_build_contract_qualification_candidates_includes_cfe_for_vix(
     )
 
 
+def test_build_contract_qualification_candidates_includes_cme_for_met() -> None:
+    contract = Future(
+        symbol="MET",
+        lastTradeDateOrContractMonth="202405",
+        exchange="CME",
+        currency="USD",
+    )
+
+    candidates = _build_contract_qualification_candidates(contract)
+
+    exchanges = {getattr(candidate, "exchange", None) for candidate in candidates}
+    assert "CME" in exchanges
+
+
 def test_build_contract_qualification_candidates_index_future_primary_alignment() -> None:
     contract = Future(
         symbol="MNQ",

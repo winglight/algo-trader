@@ -180,6 +180,7 @@ class RedisDomService:
                 None,
                 throttles,
                 streams={"dom"},
+                metadata=normalized_config.metadata,
             )
             if not result.success or not result.subscription_id:
                 error = result.error or MarketDataServiceUnavailable(
@@ -278,27 +279,11 @@ class RedisDomService:
         subscription_id = str(raw_subscription_id or "").strip()
 
         metadata_raw = payload.get("metadata")
-        owner_candidates: set[str] = set()
+        metadata_owner_id = ""
         if isinstance(metadata_raw, Mapping):
-            for key in ("owner_id", "owner"):
-                normalized = _normalise_owner(metadata_raw.get(key))
-                if normalized:
-                    owner_candidates.add(normalized)
-            owners_mapping = metadata_raw.get("owners")
-            if isinstance(owners_mapping, Mapping):
-                for owner_key, owner_value in owners_mapping.items():
-                    normalized_key = _normalise_owner(owner_key)
-                    if normalized_key:
-                        owner_candidates.add(normalized_key)
-                    if isinstance(owner_value, str):
-                        normalized_value = _normalise_owner(owner_value)
-                        if normalized_value:
-                            owner_candidates.add(normalized_value)
-            if owner_candidates and self._owner_id not in owner_candidates:
-                # LOGGER.debug(
-                #     "Ignoring DOM payload for non-matching owner metadata: %s",
-                #     owner_candidates,
-                # )
+            metadata_owner_id = _normalise_owner(metadata_raw.get("owner_id"))
+            if metadata_owner_id and metadata_owner_id != self._owner_id:
+                # 仅当 metadata.owner_id 与服务方 owner_id 不一致时丢弃
                 return
         if isinstance(metadata_raw, Mapping):
             metadata_symbol_raw = metadata_raw.get("symbol")
@@ -345,12 +330,8 @@ class RedisDomService:
                         if state is not None:
                             break
         if state is None:
-            if owner_candidates:
-                # LOGGER.debug(
-                #     "Ignoring DOM payload for owner %s (service owner=%s)",
-                #     owner_candidates,
-                #     self._owner_id,
-                # )
+            if metadata_owner_id and metadata_owner_id != self._owner_id:
+                # 与服务方 owner_id 不一致，忽略
                 return
             if symbol_candidates:
                 known_symbols = {symbol_key for symbol_key in symbol_candidates if symbol_key}

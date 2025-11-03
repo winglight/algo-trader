@@ -187,6 +187,7 @@ class StrategyRuntimeConfig:
     name: str
     schedule: StrategySchedule = field(default_factory=StrategySchedule)
     timezone: str | None = DEFAULT_TIMEZONE
+    primary_symbol: str | None = None
     _tzinfo: ZoneInfo | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

@@ -56,6 +56,9 @@ INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(INDEX_FUTURE_SYMBOLS, key=len
 
 VIX_FUTURE_ROOTS: frozenset[str] = frozenset({"VX", "VIX"})
 
+# 特殊月度期货根符号（目前覆盖 MET），用于到期推断；交易所仍使用 CME
+CRYPTO_FUTURE_ROOTS: frozenset[str] = frozenset({"MET"})
+
 FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "GLOBEX": ("GLOBEX", "CME", "CFE"),
     "CME": ("CME", "GLOBEX", "CFE"),
@@ -240,11 +243,32 @@ class IBContractFactory:
 
             future_root = _resolve_future_root(symbol, metadata) or ""
             if future_root in VIX_FUTURE_ROOTS:
+                # IB expects VIX futures to use symbol 'VIX' with tradingClass 'VX'.
+                # Normalize inputs to IB conventions while preserving exchange logic.
+                symbol = "VIX"
+                if not trading_class:
+                    trading_class = "VX"
+                # For VIX futures, the correct exchange is CFE. Default to CFE
+                # when the incoming exchange is blank/SMART or equals the default
+                # future exchange, and keep primaryExchange as SMART only when
+                # the user requested SMART routing.
                 fallback_candidates = {"", "SMART"}
                 if default_future_exchange:
                     fallback_candidates.add(default_future_exchange)
                 if builder_exchange in fallback_candidates:
-                    builder_exchange = "CBOE"
+                    builder_exchange = "CFE"
+                    if requested_exchange == "SMART" and not primary_exchange:
+                        primary_exchange = "SMART"
+
+            # MET 使用 CME 作为交易所；当用户未明确设置或使用 SMART 时进行默认修正
+            if future_root in CRYPTO_FUTURE_ROOTS:
+                if not trading_class:
+                    trading_class = future_root
+                fallback_candidates = {"", "SMART"}
+                if default_future_exchange:
+                    fallback_candidates.add(default_future_exchange)
+                if builder_exchange in fallback_candidates:
+                    builder_exchange = "CME"
                     if requested_exchange == "SMART" and not primary_exchange:
                         primary_exchange = "SMART"
 
@@ -667,10 +691,30 @@ def _infer_future_expiry(
     if root in VIX_FUTURE_ROOTS:
         return _nearest_vix_expiry(today=today, offset=month_offset)
 
+    # Crypto futures typically list monthly contracts; infer the nearest month.
+    if root in CRYPTO_FUTURE_ROOTS:
+        return _nearest_monthly_contract_month(today=today, offset=month_offset)
+
     if symbol.upper() in INDEX_FUTURE_SYMBOLS:
         return _nearest_quarterly_expiry(today=today, offset=month_offset)
 
     return ""
+
+
+def _nearest_monthly_contract_month(*, today: date | None = None, offset: int = 0) -> str:
+    """Return the current or next monthly contract month in YYYYMM format.
+
+    Used for non-index futures like CME crypto contracts where monthly listings
+    are the norm. This avoids empty expiry fields that IB treats as unknown.
+    """
+    if today is None:
+        today = date.today()
+    month_offset = max(0, int(offset))
+    year = today.year
+    month = today.month
+    for _ in range(month_offset):
+        year, month = _increment_month(year, month)
+    return f"{year}{month:02d}"
 
 
 __all__ = [

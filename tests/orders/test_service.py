@@ -413,6 +413,38 @@ async def test_submit_future_order_normalises_exchange(orders_settings_factory):
     await engine.dispose()
 
 
+@pytest.mark.anyio
+async def test_submit_met_without_sec_type_infers_future_and_sets_cme(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="MET",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        sec_type="STK",
+        exchange="SMART",
+    )
+
+    record = await service.submit_order(submission)
+    assert record.sec_type == "FUT"
+    assert record.exchange == "CME"
+    assert ib_client.future_requests
+    assert not ib_client.stock_requests
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 @pytest.mark.parametrize(
     "symbol,exchange",
     [
