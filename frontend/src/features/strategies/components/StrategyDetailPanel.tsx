@@ -3733,7 +3733,21 @@ function StrategyDetailPanel({
       return;
     }
     setEditingParameter(definition.name);
-    const initial = toParameterInputString(definition.value ?? null);
+    let initial = toParameterInputString(definition.value ?? null);
+    // Percent-aware editing for pressure thresholds when relative imbalance is enabled
+    const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+      .trim()
+      .toLowerCase() === 'true';
+    const isPressureThresholdParam =
+      definition.name === 'pressure_threshold' ||
+      definition.name === 'min_pressure_threshold' ||
+      definition.name === 'max_pressure_threshold';
+    if (relativeImbalanceEnabled && isPressureThresholdParam) {
+      const numeric = typeof definition.value === 'number' ? definition.value : null;
+      if (numeric !== null && Number.isFinite(numeric) && numeric <= 1) {
+        initial = String(numeric * 100);
+      }
+    }
     setEditingDraftValue(initial);
     setParameterInlineError(null);
     setParameterBanner(null);
@@ -3782,7 +3796,19 @@ function StrategyDetailPanel({
     }
     try {
       const parsed = parseParameterInputValue(definition, editingDraftValue);
-      if (parameterValuesAreEqual(parsed, definition.value ?? null)) {
+      // Percent-aware submission: convert percent to ratio for pressure thresholds when relative mode is enabled
+      const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+        .trim()
+        .toLowerCase() === 'true';
+      const isPressureThresholdParam =
+        definition.name === 'pressure_threshold' ||
+        definition.name === 'min_pressure_threshold' ||
+        definition.name === 'max_pressure_threshold';
+      const resolvedValue =
+        relativeImbalanceEnabled && isPressureThresholdParam && typeof parsed === 'number'
+          ? parsed / 100
+          : parsed;
+      if (parameterValuesAreEqual(resolvedValue, definition.value ?? null)) {
         cancelParameterEdit();
         return;
       }
@@ -3795,7 +3821,7 @@ function StrategyDetailPanel({
       await dispatch(
         updateStrategyParameters({
           strategyId: strategy.id,
-          parameters: { [definition.name]: parsed }
+          parameters: { [definition.name]: resolvedValue }
         })
       ).unwrap();
       cancelParameterEdit();
@@ -4021,16 +4047,33 @@ function StrategyDetailPanel({
     const inputProps: Record<string, string | number | undefined> = {};
     if (isNumeric) {
       inputProps.type = 'number';
+      // Percent-aware input bounds for pressure thresholds under relative imbalance mode
+      const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+        .trim()
+        .toLowerCase() === 'true';
+      const isPressureThresholdParam =
+        definition.name === 'pressure_threshold' ||
+        definition.name === 'min_pressure_threshold' ||
+        definition.name === 'max_pressure_threshold';
       if (typeof definition.min === 'number') {
-        inputProps.min = definition.min;
+        inputProps.min = relativeImbalanceEnabled && isPressureThresholdParam
+          ? Math.max(0, definition.min * 100)
+          : definition.min;
       }
       if (typeof definition.max === 'number') {
-        inputProps.max = definition.max;
+        inputProps.max = relativeImbalanceEnabled && isPressureThresholdParam
+          ? definition.max * 100
+          : definition.max;
+      } else if (relativeImbalanceEnabled && isPressureThresholdParam) {
+        // Default to 0-100% when editing percent-based thresholds
+        inputProps.max = 100;
       }
       if (typeof definition.step === 'number') {
-        inputProps.step = definition.step;
+        inputProps.step = relativeImbalanceEnabled && isPressureThresholdParam
+          ? Math.max(0.0001, definition.step * 100)
+          : definition.step;
       } else {
-        inputProps.step = 'any';
+        inputProps.step = relativeImbalanceEnabled && isPressureThresholdParam ? 0.01 : 'any';
       }
     } else {
       inputProps.type = 'text';
@@ -4417,7 +4460,35 @@ function StrategyDetailPanel({
                                 const isEditing = editingParameter === definition.name;
                                 const isSaving =
                                   parameterStatus === 'loading' && pendingParameter === definition.name;
-                                const rangeText = formatParameterRange(definition);
+                                // Percent-aware range display for pressure thresholds when relative imbalance is enabled
+                                const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+                                  .trim()
+                                  .toLowerCase() === 'true';
+                                const isPressureThresholdParam =
+                                  definition.name === 'pressure_threshold' ||
+                                  definition.name === 'min_pressure_threshold' ||
+                                  definition.name === 'max_pressure_threshold';
+                                const rangeText = (() => {
+                                  if (!(relativeImbalanceEnabled && isPressureThresholdParam)) {
+                                    return formatParameterRange(definition);
+                                  }
+                                  const parts: string[] = [];
+                                  const { min, max, step } = definition;
+                                  const hasMin = typeof min === 'number' && Number.isFinite(min);
+                                  const hasMax = typeof max === 'number' && Number.isFinite(max);
+                                  if (hasMin && hasMax) {
+                                    parts.push(`${formatPercent(min!)} – ${formatPercent(max!)}`);
+                                  } else if (hasMin) {
+                                    parts.push(`≥ ${formatPercent(min!)}`);
+                                  } else if (hasMax) {
+                                    parts.push(`≤ ${formatPercent(max!)}`);
+                                  }
+                                  if (typeof step === 'number' && Number.isFinite(step) && step > 0) {
+                                    const stepLabel = formatPercent(step);
+                                    parts.push(`步长 ${stepLabel}`);
+                                  }
+                                  return parts.length ? parts.join(' · ') : '—';
+                                })();
                                 const defaultValueText = formatParameterValueDisplay(
                                   definition.defaultValue ?? null
                                 );
@@ -4449,7 +4520,18 @@ function StrategyDetailPanel({
                                           ? renderParameterEditor(definition, isSaving)
                                           : (
                                               <span className={styles.parameterValueDisplay}>
-                                                {formatParameterValueDisplay(definition.value)}
+                                                {(() => {
+                                                  if (
+                                                    relativeImbalanceEnabled &&
+                                                    isPressureThresholdParam &&
+                                                    typeof definition.value === 'number' &&
+                                                    Number.isFinite(definition.value) &&
+                                                    definition.value <= 1
+                                                  ) {
+                                                    return formatPercent(definition.value);
+                                                  }
+                                                  return formatParameterValueDisplay(definition.value);
+                                                })()}
                                               </span>
                                             )}
                                       </td>

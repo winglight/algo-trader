@@ -230,3 +230,18 @@ def test_best_price_prefers_last_trade_for_static_take_profit() -> None:
     assert event.level is RiskEventLevel.WARNING
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "take-profit price" in event.message
+
+
+def test_compute_unrealized_pnl_crypto_multiplier() -> None:
+    # MET is Micro Ether futures; multiplier should be 0.1 ETH per $1 move
+    qty = -1.0
+    avg = 3758.0
+    price = 3782.5
+    unrealized = compute_unrealized_pnl(
+        qty,
+        avg,
+        price,
+        symbol="MET",
+        price_scale=1.0,
+    )
+    assert unrealized == pytest.approx((price - avg) * qty * 0.1)
