@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable, Mapping
 
-from ..common.pricing_defaults import resolve_index_future_point_value
+from ..common.pricing_defaults import (
+    resolve_index_future_point_value,
+    resolve_crypto_future_multiplier,
+)
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 
 
@@ -260,9 +263,14 @@ class _NormalizationResult:
 
 
 def _resolve_point_value(symbol: str | None, price_scale: float | None) -> float:
+    # Prefer explicit contract specifications first
     point_value = resolve_index_future_point_value(symbol)
     if point_value and point_value > 0:
         return point_value
+    crypto_multiplier = resolve_crypto_future_multiplier(symbol)
+    if crypto_multiplier and crypto_multiplier > 0:
+        return crypto_multiplier
+    # Fall back to inverse of price scale if provided (legacy/index rules)
     if price_scale and price_scale > 0:
         return 1.0 / price_scale
     return 1.0
