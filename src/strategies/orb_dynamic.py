@@ -989,21 +989,178 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return applied
 
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        # Flow marker: entry
+        try:
+            self.logger.debug(
+                "on_candle entry",
+                extra={
+                    "event": "strategy.orb.flow",
+                    "phase": "entry",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "is_closed": bool(candle.get("is_closed", True)),
+                    "keys": list(candle.keys()),
+                },
+            )
+        except Exception:
+            pass
         if not bool(candle.get("is_closed", True)):
+            self._telemetry_log(
+                "Skipping open candle; waiting for close",
+                tone="neutral",
+                details={"is_closed": bool(candle.get("is_closed", True))},
+            )
+            try:
+                self.logger.info(
+                    "Open candle skipped",
+                    extra={
+                        "event": "strategy.orb.flow",
+                        "phase": "skip_open",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "interval": self.interval,
+                        "is_closed": bool(candle.get("is_closed", True)),
+                    },
+                )
+            except Exception:
+                pass
             return
         close_time = self._extract_close_time(candle)
         if close_time is None:
+            self._telemetry_log(
+                "Skipping candle with missing close_time",
+                tone="warning",
+                details={"candle_keys": list(candle.keys())},
+            )
+            try:
+                self.logger.warning(
+                    "Candle missing close_time",
+                    extra={
+                        "event": "strategy.orb.flow",
+                        "phase": "missing_close_time",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "interval": self.interval,
+                    },
+                )
+            except Exception:
+                pass
             return
+        try:
+            self.logger.debug(
+                "Closed candle parsed",
+                extra={
+                    "event": "strategy.orb.flow",
+                    "phase": "parsed_close_time",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "close_time": close_time.isoformat(),
+                },
+            )
+        except Exception:
+            pass
+        self.logger.info(
+            "Closed candle received",
+            extra={
+                "event": "strategy.orb.candle",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "interval": self.interval,
+                "close_time": close_time.isoformat(),
+            },
+        )
+        try:
+            self.logger.debug(
+                "Ensuring session",
+                extra={
+                    "event": "strategy.orb.flow",
+                    "phase": "ensure_session_begin",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "close_time": close_time.isoformat(),
+                },
+            )
+        except Exception:
+            pass
         self._ensure_session(close_time)
+        try:
+            self.logger.debug(
+                "Session ensured",
+                extra={
+                    "event": "strategy.orb.flow",
+                    "phase": "ensure_session_end",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "session_start": self._session_start.isoformat() if self._session_start else None,
+                    "session_end": self._session_end.isoformat() if self._session_end else None,
+                    "interval_delta_seconds": float(getattr(getattr(self, "_interval_delta", None), "total_seconds", lambda: 0.0)()),
+                },
+            )
+        except Exception:
+            pass
         high = self._coerce_price(candle.get("high"))
         low = self._coerce_price(candle.get("low"))
         close = self._coerce_price(candle.get("close"))
         if high is None or low is None or close is None:
+            self._telemetry_log(
+                "Skipping candle with invalid price fields",
+                tone="warning",
+                details={"high": high, "low": low, "close": close},
+            )
+            self.logger.warning(
+                "Invalid candle price fields; skipping",
+                extra={
+                    "event": "strategy.orb.candle_invalid",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "high": high,
+                    "low": low,
+                    "close": close,
+                },
+            )
             return
         tolerance_seconds = max(5.0, self._interval_delta.total_seconds() / 12.0)
         tolerance = timedelta(seconds=tolerance_seconds)
+        try:
+            self.logger.debug(
+                "Stage loop starting",
+                extra={
+                    "event": "strategy.orb.flow",
+                    "phase": "stage_loop_begin",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "close_time": close_time.isoformat(),
+                    "tolerance_seconds": round(tolerance_seconds, 6),
+                    "high": high,
+                    "low": low,
+                    "close": close,
+                },
+            )
+        except Exception:
+            pass
         for state in self._stage_states.values():
             if not state.enabled:
+                self._telemetry_log(
+                    "Stage disabled; skipping updates",
+                    tone="neutral",
+                    details={"stage": state.name, "minutes": state.minutes},
+                )
+                self.logger.info(
+                    "Stage disabled; skipping updates",
+                    extra={
+                        "event": "strategy.orb.stage_disabled",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "minutes": state.minutes,
+                    },
+                )
                 continue
             if state.deadline is None and self._session_start is not None:
                 state.deadline = self._session_start + timedelta(minutes=state.minutes)
@@ -1011,15 +1168,109 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 state.deadline is None
                 or close_time <= state.deadline + tolerance
             )
+            try:
+                self.logger.debug(
+                    "Stage pre-update",
+                    extra={
+                        "event": "strategy.orb.flow",
+                        "phase": "stage_pre_update",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "minutes": state.minutes,
+                        "deadline": state.deadline.isoformat() if state.deadline else None,
+                        "include": bool(include),
+                        "range_high_before": state.range_high,
+                        "range_low_before": state.range_low,
+                    },
+                )
+            except Exception:
+                pass
             if include:
                 state.update_range(high, low)
+                self._telemetry_log(
+                    "Stage range updated",
+                    tone="neutral",
+                    details={
+                        "stage": state.name,
+                        "high": state.range_high,
+                        "low": state.range_low,
+                        "deadline": state.deadline.isoformat() if state.deadline else None,
+                        "close_time": close_time.isoformat(),
+                    },
+                )
+                self.logger.debug(
+                    "Stage range updated",
+                    extra={
+                        "event": "strategy.orb.range_update",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "high": state.range_high,
+                        "low": state.range_low,
+                        "deadline": state.deadline.isoformat() if state.deadline else None,
+                        "close_time": close_time.isoformat(),
+                    },
+                )
+            else:
+                self._telemetry_log(
+                    "Stage update skipped (past deadline tolerance)",
+                    tone="neutral",
+                    details={
+                        "stage": state.name,
+                        "deadline": state.deadline.isoformat() if state.deadline else None,
+                        "tolerance_seconds": round(tolerance_seconds, 3),
+                        "close_time": close_time.isoformat(),
+                    },
+                )
+                self.logger.info(
+                    "Stage update skipped (past deadline tolerance)",
+                    extra={
+                        "event": "strategy.orb.stage_update_skipped",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "deadline": state.deadline.isoformat() if state.deadline else None,
+                        "tolerance_seconds": round(tolerance_seconds, 3),
+                        "close_time": close_time.isoformat(),
+                    },
+                )
+                # If we missed the update window (e.g., strategy started mid-session),
+                # try to backfill the stage range using stored historical candles.
+                if (
+                    state.range_high is None
+                    or state.range_low is None
+                ) and self._session_start is not None and state.deadline is not None:
+                    if self._backfill_stage_range_from_history(state):
+                        self._telemetry_log(
+                            "Stage range backfilled from history",
+                            tone="neutral",
+                            details={
+                                "stage": state.name,
+                                "high": state.range_high,
+                                "low": state.range_low,
+                                "deadline": state.deadline.isoformat(),
+                            },
+                        )
+                        self.logger.info(
+                            "Stage range backfilled from history",
+                            extra={
+                                "event": "strategy.orb.range_backfilled",
+                                "strategy": self.name,
+                                "symbol": self.symbol,
+                                "stage": state.name,
+                                "high": state.range_high,
+                                "low": state.range_low,
+                                "deadline": state.deadline.isoformat(),
+                            },
+                        )
             if (
                 state.deadline is not None
                 and not state.is_complete
                 and close_time >= state.deadline
             ):
                 state.completed_at = state.deadline
-                self.logger.debug(
+                self.logger.info(
                     "%s range confirmed high=%.4f low=%.4f",
                     state.name,
                     state.range_high or float("nan"),
@@ -1036,7 +1287,67 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 )
             self._update_stage_levels(state)
         if self.enable_breakout:
+            try:
+                completed = sum(1 for s in self._stage_states.values() if s.is_complete)
+                self.logger.debug(
+                    "Breakout evaluation starting",
+                    extra={
+                        "event": "strategy.orb.flow",
+                        "phase": "breakout_eval_start",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "interval": self.interval,
+                        "close_time": close_time.isoformat(),
+                        "close": close,
+                        "completed_stages": completed,
+                    },
+                )
+            except Exception:
+                pass
             self._evaluate_breakouts(close_time, close)
+            try:
+                self.logger.debug(
+                    "Breakout evaluation finished",
+                    extra={
+                        "event": "strategy.orb.flow",
+                        "phase": "breakout_eval_end",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "interval": self.interval,
+                        "close_time": close_time.isoformat(),
+                    },
+                )
+            except Exception:
+                pass
+        else:
+            self._telemetry_log(
+                "Breakout detection disabled",
+                tone="neutral",
+                details={"enable_breakout": self.enable_breakout},
+            )
+            self.logger.info(
+                "Breakout detection disabled",
+                extra={
+                    "event": "strategy.orb.breakout_disabled",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                },
+            )
+        try:
+            self.logger.debug(
+                "on_candle exit",
+                extra={
+                    "event": "strategy.orb.flow",
+                    "phase": "exit",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "close_time": close_time.isoformat(),
+                },
+            )
+        except Exception:
+            pass
 
     def _update_stage_levels(self, state: ORBStageState) -> None:
         if state.range_high is None or state.range_low is None:
@@ -1061,12 +1372,107 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def get_latest_levels(self) -> Mapping[str, Mapping[str, Any]]:
         return {key: dict(value) for key, value in self._latest_levels.items()}
 
+    def _backfill_stage_range_from_history(self, state: ORBStageState) -> bool:
+        """Fill missing stage range from historical candles within the stage window.
+
+        This is used when the strategy starts mid-session and the ORB window has
+        already passed, so live candles no longer update the range.
+
+        Returns True if range was successfully backfilled.
+        """
+        try:
+            if self._session_start is None or state.deadline is None:
+                return False
+            candles = list(self.get_candles())
+            if not candles:
+                return False
+            window_start = self._session_start
+            window_end = state.deadline
+            agg_high: float | None = None
+            agg_low: float | None = None
+            for c in candles:
+                if not bool(c.get("is_closed", True)):
+                    continue
+                ct = self._extract_close_time(c)
+                if ct is None:
+                    continue
+                if ct < window_start or ct > window_end:
+                    continue
+                ch = self._coerce_price(c.get("high"))
+                cl = self._coerce_price(c.get("low"))
+                if ch is None or cl is None:
+                    continue
+                agg_high = ch if agg_high is None else max(agg_high, ch)
+                agg_low = cl if agg_low is None else min(agg_low, cl)
+            if agg_high is not None and agg_low is not None:
+                state.update_range(agg_high, agg_low)
+                # If we are at/after deadline, mark complete to allow breakouts.
+                if not state.is_complete and candles:
+                    latest_ct = self._extract_close_time(candles[-1])
+                    if latest_ct is not None and latest_ct >= window_end:
+                        state.completed_at = window_end
+                return True
+            return False
+        except Exception:
+            # Defensive: never block signal path if backfill fails
+            return False
+
     def _evaluate_breakouts(self, close_time: datetime, close_price: float) -> None:
         buffer_ratio = max(0.0, float(self.breakout_buffer)) / 100.0
         for state in self._stage_states.values():
-            if not state.enabled or not state.is_complete:
+            if not state.enabled:
+                self._telemetry_log(
+                    "Breakout suppressed: stage disabled",
+                    tone="neutral",
+                    details={"stage": state.name},
+                )
+                self.logger.info(
+                    "Breakout suppressed: stage disabled",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "reason": "stage_disabled",
+                    },
+                )
+                continue
+            if not state.is_complete:
+                self._telemetry_log(
+                    "Breakout suppressed: stage not complete",
+                    tone="neutral",
+                    details={"stage": state.name, "deadline": state.deadline.isoformat() if state.deadline else None},
+                )
+                self.logger.info(
+                    "Breakout suppressed: stage not complete",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "deadline": state.deadline.isoformat() if state.deadline else None,
+                        "reason": "stage_not_complete",
+                    },
+                )
                 continue
             if state.range_high is None or state.range_low is None:
+                self._telemetry_log(
+                    "Breakout suppressed: missing range",
+                    tone="warning",
+                    details={"stage": state.name, "high": state.range_high, "low": state.range_low},
+                )
+                self.logger.warning(
+                    "Breakout suppressed: missing range",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "high": state.range_high,
+                        "low": state.range_low,
+                        "reason": "missing_range",
+                    },
+                )
                 continue
             if (
                 self.signal_mode == "Track Cycles"
@@ -1074,6 +1480,28 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 and state.range_low <= close_price <= state.range_high
             ):
                 state.breakout_direction = None
+                self._telemetry_log(
+                    "Breakout direction reset: price re-entered range",
+                    tone="neutral",
+                    details={
+                        "stage": state.name,
+                        "close": close_price,
+                        "range_low": state.range_low,
+                        "range_high": state.range_high,
+                    },
+                )
+                self.logger.info(
+                    "Breakout direction reset: price re-entered range",
+                    extra={
+                        "event": "strategy.orb.direction_reset",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "close": close_price,
+                        "range_low": state.range_low,
+                        "range_high": state.range_high,
+                    },
+                )
             upper = state.range_high * (1.0 + buffer_ratio)
             lower = state.range_low * (1.0 - buffer_ratio)
             direction: Optional[str] = None
@@ -1082,17 +1510,105 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             elif close_price <= lower:
                 direction = "DOWN"
             if direction is None:
+                self._telemetry_log(
+                    "Breakout not detected: inside buffered range",
+                    tone="neutral",
+                    details={
+                        "stage": state.name,
+                        "close": close_price,
+                        "upper": upper,
+                        "lower": lower,
+                        "buffer_pct": float(self.breakout_buffer),
+                    },
+                )
+                self.logger.info(
+                    "Breakout not detected: inside buffered range",
+                    extra={
+                        "event": "strategy.orb.breakout_check",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "close": close_price,
+                        "upper": upper,
+                        "lower": lower,
+                        "buffer_pct": float(self.breakout_buffer),
+                        "result": "no_breakout",
+                    },
+                )
                 continue
             if self.signal_mode == "First Only" and state.cycles >= 1:
+                self._telemetry_log(
+                    "Breakout suppressed: First Only mode (already broken)",
+                    tone="neutral",
+                    details={"stage": state.name, "cycles": state.cycles},
+                )
+                self.logger.info(
+                    "Breakout suppressed: First Only mode (already broken)",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "cycles": state.cycles,
+                        "reason": "first_only",
+                    },
+                )
                 continue
             if state.cycles >= self.max_cycles:
+                self._telemetry_log(
+                    "Breakout suppressed: reached max cycles",
+                    tone="warning",
+                    details={"stage": state.name, "cycles": state.cycles, "max_cycles": self.max_cycles},
+                )
+                self.logger.warning(
+                    "Breakout suppressed: reached max cycles",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "cycles": state.cycles,
+                        "max_cycles": self.max_cycles,
+                        "reason": "max_cycles",
+                    },
+                )
                 continue
             if direction == state.breakout_direction:
+                self._telemetry_log(
+                    "Breakout suppressed: duplicate consecutive direction",
+                    tone="neutral",
+                    details={"stage": state.name, "direction": direction, "cycles": state.cycles},
+                )
+                self.logger.info(
+                    "Breakout suppressed: duplicate consecutive direction",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "direction": direction,
+                        "cycles": state.cycles,
+                        "reason": "duplicate_direction",
+                    },
+                )
                 continue
             state.cycles += 1
             state.breakout_direction = direction
             state.last_breakout_time = close_time
             state.last_breakout_price = close_price
+            self.logger.info(
+                "Breakout detected",
+                extra={
+                    "event": "strategy.orb.breakout_detected",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "stage": state.name,
+                    "direction": direction,
+                    "price": close_price,
+                    "cycles": state.cycles,
+                    "timestamp": close_time.isoformat(),
+                },
+            )
             self._handle_breakout(state, direction, close_price, close_time)
             self._update_stage_levels(state)
 
@@ -1120,6 +1636,65 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             },
         )
 
+        side = "BUY" if direction.upper() == "UP" else "SELL"
+        try:
+            quantity = float(self.default_quantity)
+        except Exception:
+            quantity = 0.0
+
+        if quantity <= 0:
+            self.logger.warning(
+                "ORB breakout signal skipped due to non-positive quantity",
+                extra={"default_quantity": getattr(self, "default_quantity", None)},
+            )
+            return
+
+        order_payload = {
+            "side": side,
+            "quantity": quantity,
+            "reason": f"orb-{state.name.lower()}-{direction.lower()}-breakout",
+            "metadata": {
+                "strategy": self.name,
+                "stage": state.name,
+                "breakout_direction": direction,
+                "price": float(price),
+                "symbol": self.symbol,
+                "interval": self.interval,
+                "cycles": int(state.cycles),
+            },
+        }
+
+        queued = self.queue_order(order_payload)
+        if not queued:
+            self.logger.warning(
+                "ORB breakout order not queued due to guards",
+                extra={
+                    "cooldown_seconds": getattr(self, "cooldown_seconds", None),
+                    "signal_frequency_seconds": getattr(self, "signal_frequency_seconds", None),
+                    "breaker_tripped": getattr(self, "breaker_tripped", None),
+                },
+            )
+            return
+
+        try:
+            self._signals_generated = getattr(self, "_signals_generated", 0) + 1
+            self._telemetry_set_phase_status("signals", status="ready", status_code="signal_generated")
+            self._telemetry_update_phase_metrics(
+                "signals",
+                signals_generated=self._signals_generated,
+                last_signal_side=side,
+                last_signal_quantity=quantity,
+            )
+            self._telemetry_log(
+                "Dynamic ORB breakout signal queued",
+                tone="positive",
+                level="INFO",
+                phase="signals",
+                details={"stage": state.name, "direction": direction, "quantity": quantity},
+            )
+        except Exception:
+            pass
+
     def _initialise_session_state(self) -> None:
         session_start = self._session_start
         for name, minutes, flag_attr, color_attr in STAGE_CONFIG:
@@ -1135,6 +1710,16 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             state.reset(enabled=enabled, color=color, deadline=deadline)
             if not enabled and name in self._latest_levels:
                 self._latest_levels.pop(name, None)
+        self.logger.info(
+            "Session state initialised",
+            extra={
+                "event": "strategy.orb.session_init",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "interval": self.interval,
+                "session_start": self._session_start.isoformat() if self._session_start else None,
+            },
+        )
 
     def _ensure_session(self, close_time: datetime) -> None:
         start_clock, end_clock, tz_name = self._determine_session_template()
@@ -1158,6 +1743,18 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._session_start = start_utc
             self._session_end = end_utc
             self._initialise_session_state()
+            self.logger.info(
+                "Session window set",
+                extra={
+                    "event": "strategy.orb.session_window",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                    "tz": tz.key if hasattr(tz, "key") else str(tz),
+                    "start": self._session_start.isoformat(),
+                    "end": self._session_end.isoformat(),
+                },
+            )
 
     def _determine_session_template(self) -> tuple[str, str, str]:
         mode = (self.session_mode or "Auto-Detect").strip() or "Auto-Detect"

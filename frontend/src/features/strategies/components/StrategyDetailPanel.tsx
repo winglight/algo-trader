@@ -4722,6 +4722,31 @@ function StrategyDetailPanel({
                             (part) => part !== null && part !== undefined && part !== ''
                           );
                           const itemKey = keyParts.length ? keyParts.join('-') : `log-${index}`;
+                          // Determine if relative imbalance formatting should be applied
+                          const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+                            .trim()
+                            .toLowerCase() === 'true';
+                          const logHasImbalanceContext = relativeImbalanceEnabled
+                            ? log.details.some((d) => /imbalance|\bobi\b|obiratio|adaptive_threshold/i.test(d.key))
+                            : false;
+                          const formatDetailValue = (key: string, raw: string): string => {
+                            if (!relativeImbalanceEnabled) {
+                              return raw;
+                            }
+                            const normalizedKey = key.trim().toLowerCase();
+                            const isImbalanceKey = /imbalance|\bobi\b|obiratio|adaptive_threshold/.test(normalizedKey);
+                            const isThresholdKey = /threshold/.test(normalizedKey) && logHasImbalanceContext;
+                            if (!(isImbalanceKey || isThresholdKey)) {
+                              return raw;
+                            }
+                            const parsed = Number(raw);
+                            if (!Number.isFinite(parsed)) {
+                              return raw;
+                            }
+                            // Smart percent formatting: ratios (|x|<=1) -> x*100%; percent-coded (|x|>1) -> (x/100)*100%
+                            const scaled = Math.abs(parsed) > 1 ? parsed / 100 : parsed;
+                            return formatPercent(scaled);
+                          };
                           return (
                             <li key={itemKey} className={styles.runtimeLogItem}>
                               <div className={styles.runtimeLogHeader}>
@@ -4746,7 +4771,9 @@ function StrategyDetailPanel({
                                       className={styles.runtimeLogDetail}
                                     >
                                       <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                      <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                      <dd className={styles.runtimeLogDetailValue}>
+                                        {formatDetailValue(detail.key, detail.value)}
+                                      </dd>
                                     </div>
                                   ))}
                                 </dl>

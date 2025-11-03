@@ -337,6 +337,55 @@ def test_dom_momentum_strategy_respects_disabled_regimes():
     assert strategy._current_volatility_regime == "high"
 
 
+def test_dom_momentum_strategy_accepts_percent_threshold_and_bidirectional_checks():
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    strategy = DomMomentumStrategy(name="dom-percent")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy.cooldown_seconds = 0
+    strategy.adaptive_threshold_enabled = False
+
+    # Apply percent-style threshold and ensure it is normalised to fractional value
+    applied = strategy.apply_parameter_updates({"pressure_threshold": "65%"})
+    assert applied["pressure_threshold"] == pytest.approx(0.65)
+    assert bool(getattr(strategy, "use_relative_imbalance", False)) is True
+
+    async def scenario_buy():
+        # Normalised imbalance ≈ (170-30)/(170+30) = 0.7 >= 0.65
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 170,
+                "ask_volume": 30,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders = asyncio.run(scenario_buy())
+    assert orders, "expected BUY signal when >= 65%"
+    assert orders[0]["side"] == "BUY"
+    assert orders[0]["metadata"]["adaptive_threshold"] == pytest.approx(0.65)
+
+    async def scenario_sell():
+        # Normalised imbalance ≈ (30-170)/(30+170) = -0.7 <= -0.65
+        await strategy.on_market_event(
+            {
+                "type": "dom",
+                "bid_volume": 30,
+                "ask_volume": 170,
+                "symbol": "ES",
+            }
+        )
+        return await strategy.generate_orders()
+
+    orders2 = asyncio.run(scenario_sell())
+    assert orders2, "expected SELL signal when <= -65%"
+    assert orders2[0]["side"] == "SELL"
+    assert orders2[0]["metadata"]["adaptive_threshold"] == pytest.approx(0.65)
+
+
 def test_mean_reversion_strategy_generates_orders():
     telemetry = StubTelemetryService()
     strategy = MeanReversionStrategy(name="mean-test")
