@@ -183,6 +183,11 @@ class StrategySummaryUpdateRequest(BaseModel):
         alias="strategy_origin",
         description="Strategy origin classification",
     )
+    schedule_timezone: str | None = Field(
+        default=None,
+        alias="schedule_timezone",
+        description="Timezone identifier applied to the strategy schedule",
+    )
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {}
@@ -783,6 +788,11 @@ async def update_strategy_summary(
     client = _get_strategy_client(request)
     try:
         body = payload.to_payload()
+        # Extract schedule timezone if provided and apply it via the schedule endpoint
+        schedule_tz = body.pop("schedule_timezone", None)
+        if isinstance(schedule_tz, str) and schedule_tz:
+            await client.update_schedule(strategy_id, {"timezone": schedule_tz})
+        # Proceed with summary updates and return the downstream response
         return await client.update_summary(strategy_id, body)
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
