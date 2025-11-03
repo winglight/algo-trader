@@ -25,6 +25,8 @@ class AppDependencies:
     message_queue: Any | None = None
     service_registry: Any | None = None
     websocket_manager: Any | None = None
+    authenticator: Any | None = None
+    role_authorizer: Any | None = None
 
     def as_dict(self) -> dict[str, Any | None]:
         """Return a shallow dictionary representation for diagnostics."""
@@ -35,6 +37,8 @@ class AppDependencies:
             "message_queue": self.message_queue,
             "service_registry": self.service_registry,
             "websocket_manager": self.websocket_manager,
+            "authenticator": self.authenticator,
+            "role_authorizer": self.role_authorizer,
         }
 
 

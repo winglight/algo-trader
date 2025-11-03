@@ -5,11 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from ..dependencies import AppDependencies, get_dependency_container
+from ..api.responses import EnvelopeAPIRoute
 
 __all__ = ["router"]
 
 
-router = APIRouter()
+router = APIRouter(route_class=EnvelopeAPIRoute)
 
 
 @router.get("/health", tags=["health"])
