@@ -42,6 +42,7 @@ const sortRuns = (runs: BacktestRunSummary[]): void => {
 const initialState: BacktestState = {
   runs: [],
   runsStatus: 'idle',
+  runsError: undefined,
   selectedRunId: null,
   logsByRun: {},
   metricsByRun: {},
@@ -145,12 +146,17 @@ const backtestSlice = createSlice({
         state.selectedRunId = state.runs[0]?.id ?? null;
       }
       state.runsStatus = 'succeeded';
+      state.runsError = undefined;
     },
     setBacktestRunsStatus(state, action: PayloadAction<BacktestState['runsStatus']>) {
       state.runsStatus = action.payload;
     },
     setBacktestRunsError(state, action: PayloadAction<string | undefined>) {
       state.runsError = action.payload;
+    },
+    refreshBacktestRuns(state) {
+      state.runsStatus = 'loading';
+      state.runsError = undefined;
     },
     upsertBacktestRun(state, action: PayloadAction<BacktestRunSummary>) {
       ensureRun(state, action.payload);
@@ -347,6 +353,7 @@ const backtestSlice = createSlice({
           state.selectedRunId = state.runs[0]?.id ?? null;
         }
         state.runsStatus = 'succeeded';
+        state.runsError = undefined;
       })
       .addCase(loadBacktestRuns.rejected, (state, action) => {
         state.runsStatus = 'failed';
@@ -390,6 +397,7 @@ export const {
   setBacktestRuns,
   setBacktestRunsStatus,
   setBacktestRunsError,
+  refreshBacktestRuns,
   upsertBacktestRun,
   setBacktestFormDefaults,
   selectBacktestRun,
@@ -410,6 +418,10 @@ export default backtestSlice.reducer;
 export const selectBacktestRuns = (state: { backtest: BacktestState }) => state.backtest.runs;
 export const selectBacktestSelectedRunId = (state: { backtest: BacktestState }) =>
   state.backtest.selectedRunId;
+export const selectBacktestRunsStatus = (state: { backtest: BacktestState }) =>
+  state.backtest.runsStatus;
+export const selectBacktestRunsError = (state: { backtest: BacktestState }) =>
+  state.backtest.runsError;
 export const selectBacktestStream = (state: { backtest: BacktestState }) => state.backtest.stream;
 export const selectBacktestRunById = (state: { backtest: BacktestState }, runId: string) =>
   state.backtest.runs.find((run) => run.id === runId) ?? null;
