@@ -65,7 +65,8 @@ import {
   formatReceivingStatus,
   formatRuntimeSeconds,
   formatStopPrice,
-  RuntimeLogTone
+  RuntimeLogTone,
+  type RuntimeLogEntry
 } from './runtimeMetrics';
 import { includesKeyword, KLINE_KEYWORDS } from './strategyKeywords';
 import type {
@@ -2510,6 +2511,169 @@ function StrategyDetailPanel({
     runtimeDetail?.snapshot?.scanner ?? null;
   const scannerRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
 
+  const scannerLogs: RuntimeLogEntry[] = useMemo(() => {
+    const logs: RuntimeLogEntry[] = [];
+    const metadata = scannerRuntimeState?.metadata;
+    const pushFromArray = (source: unknown) => {
+      if (!Array.isArray(source)) return;
+      for (const item of source) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        const level = typeof record.level === 'string' ? record.level.toUpperCase() : 'INFO';
+        const toneCandidate = typeof record.tone === 'string' ? record.tone.toLowerCase() : null;
+        const tone: RuntimeLogTone = toneCandidate === 'error'
+          ? 'error'
+          : toneCandidate === 'warning'
+            ? 'warning'
+            : toneCandidate === 'success'
+              ? 'success'
+              : toneCandidate === 'debug'
+                ? 'debug'
+                : toneCandidate === 'neutral'
+                  ? 'neutral'
+                  : /error|fail|fatal|rejected|timeout/i.test(level)
+                    ? 'error'
+                    : /warn|delay|retry|waiting|degrad|backoff/i.test(level)
+                      ? 'warning'
+                      : /success|ok|ready|running|connected/i.test(level)
+                        ? 'success'
+                        : 'info';
+        const timestamp = typeof record.timestamp === 'string' ? record.timestamp : null;
+        const message = typeof record.message === 'string' ? record.message : '';
+        const details: Array<{ key: string; value: string }> = Array.isArray(record.details)
+          ? (record.details as Array<{ key: string; value: string }>).
+              filter((d) => d && typeof d === 'object' && typeof d.key === 'string')
+              .map((d) => ({ key: String(d.key), value: String(d.value ?? '') }))
+          : [];
+        logs.push({
+          id: (typeof record.id === 'string' && record.id) || `log-${logs.length}`,
+          level,
+          tone,
+          timestamp,
+          message,
+          details
+        });
+      }
+    };
+    if (metadata && typeof metadata === 'object') {
+      const map = metadata as Record<string, unknown>;
+      pushFromArray(map.logs);
+      pushFromArray(map.log_entries);
+      pushFromArray(map.entries);
+      pushFromArray(map.history);
+      pushFromArray(map.events);
+    }
+    if (typeof scannerRuntimeState?.last_error === 'string' && scannerRuntimeState.last_error.trim()) {
+      logs.unshift({
+        id: 'last-error',
+        level: 'ERROR',
+        tone: 'error',
+        timestamp: scannerRuntimeState.last_run ?? null,
+        message: scannerRuntimeState.last_error,
+        details: []
+      });
+    }
+    return logs;
+  }, [scannerRuntimeState]);
+
+  const scannerRuntimeView = useMemo(() => {
+    if (!scannerRuntimeState) {
+      return null;
+    }
+    const metadata =
+      scannerRuntimeState.metadata &&
+      typeof scannerRuntimeState.metadata === 'object' &&
+      !Array.isArray(scannerRuntimeState.metadata)
+        ? (scannerRuntimeState.metadata as Record<string, unknown>)
+        : null;
+    const pickString = (...values: unknown[]): string | null => {
+      for (const v of values) {
+        if (typeof v === 'string') {
+          const trimmed = v.trim();
+          if (trimmed) return trimmed;
+        }
+      }
+      return null;
+    };
+    const pickNumber = (...values: unknown[]): number | null => {
+      for (const v of values) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          return v;
+        }
+        if (typeof v === 'string') {
+          const parsed = Number(v);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+      }
+      return null;
+    };
+
+    const scheduleInterval = pickString(
+      (scannerRuntimeState as { schedule_interval?: unknown }).schedule_interval,
+      metadata?.interval as unknown as string,
+      metadata?.schedule_interval as unknown as string
+    );
+    const scheduleTimezone = pickString(
+      (scannerRuntimeState as { schedule_timezone?: unknown }).schedule_timezone,
+      metadata?.timezone as unknown as string,
+      metadata?.schedule_timezone as unknown as string
+    );
+
+    const overridesArray = Array.isArray(scannerRuntimeState.overrides)
+      ? (scannerRuntimeState.overrides.filter((s) => typeof s === 'string') as string[])
+      : [];
+
+    return {
+      strategyId: strategy?.id ?? null,
+      strategyName: detail?.name ?? strategy?.name ?? null,
+      status: pickString(
+        (scannerRuntimeState as { status?: unknown }).status as unknown as string,
+        metadata?.status as unknown as string
+      ),
+      triggerReason: pickString(
+        (scannerRuntimeState as { trigger_reason?: unknown }).trigger_reason as unknown as string,
+        metadata?.trigger_reason as unknown as string
+      ),
+      lastRun: pickString(
+        (scannerRuntimeState as { last_run?: unknown }).last_run as unknown as string,
+        metadata?.last_run as unknown as string
+      ),
+      lastError: pickString(
+        (scannerRuntimeState as { last_error?: unknown }).last_error as unknown as string,
+        metadata?.last_error as unknown as string
+      ),
+      lastUpdated: pickString(
+        (scannerRuntimeState as { last_updated?: unknown }).last_updated as unknown as string,
+        scannerRefreshedAt
+      ),
+      lastStopped: pickString(
+        (scannerRuntimeState as { last_stopped?: unknown }).last_stopped as unknown as string,
+        metadata?.last_stopped as unknown as string
+      ),
+      maxChildren: pickNumber(
+        (scannerRuntimeState as { max_children?: unknown }).max_children as unknown as number,
+        metadata?.max_children as unknown as number
+      ),
+      selectionLimit: pickNumber(
+        (scannerRuntimeState as { selection_limit?: unknown }).selection_limit as unknown as number,
+        metadata?.selection_limit as unknown as number
+      ),
+      childStrategyType: pickString(
+        (scannerRuntimeState as { child_strategy_type?: unknown }).child_strategy_type as unknown as string,
+        metadata?.child_strategy_type as unknown as string
+      ),
+      totalCandidates: pickNumber(
+        (scannerRuntimeState as { total_candidates?: unknown }).total_candidates as unknown as number,
+        metadata?.total_candidates as unknown as number
+      ),
+      scheduleInterval: scheduleInterval,
+      scheduleTimezone: scheduleTimezone,
+      refreshedAt: scannerRefreshedAt ?? null,
+      metadata,
+      overrides: overridesArray
+    };
+  }, [scannerRuntimeState, strategy?.id, detail?.name, strategy?.name, scannerRefreshedAt]);
+
   const domRuntimeMetrics = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
   const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail);
   const runtimeLogHintText = useMemo(
@@ -3738,10 +3902,7 @@ function StrategyDetailPanel({
     const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
       .trim()
       .toLowerCase() === 'true';
-    const isPressureThresholdParam =
-      definition.name === 'pressure_threshold' ||
-      definition.name === 'min_pressure_threshold' ||
-      definition.name === 'max_pressure_threshold';
+    const isPressureThresholdParam = definition.name === 'pressure_threshold';
     if (relativeImbalanceEnabled && isPressureThresholdParam) {
       const numeric = typeof definition.value === 'number' ? definition.value : null;
       if (numeric !== null && Number.isFinite(numeric) && numeric <= 1) {
@@ -3800,10 +3961,7 @@ function StrategyDetailPanel({
       const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
         .trim()
         .toLowerCase() === 'true';
-      const isPressureThresholdParam =
-        definition.name === 'pressure_threshold' ||
-        definition.name === 'min_pressure_threshold' ||
-        definition.name === 'max_pressure_threshold';
+      const isPressureThresholdParam = definition.name === 'pressure_threshold';
       const resolvedValue =
         relativeImbalanceEnabled && isPressureThresholdParam && typeof parsed === 'number'
           ? parsed / 100
@@ -4051,10 +4209,7 @@ function StrategyDetailPanel({
       const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
         .trim()
         .toLowerCase() === 'true';
-      const isPressureThresholdParam =
-        definition.name === 'pressure_threshold' ||
-        definition.name === 'min_pressure_threshold' ||
-        definition.name === 'max_pressure_threshold';
+      const isPressureThresholdParam = definition.name === 'pressure_threshold';
       if (typeof definition.min === 'number') {
         inputProps.min = relativeImbalanceEnabled && isPressureThresholdParam
           ? Math.max(0, definition.min * 100)
@@ -4464,10 +4619,7 @@ function StrategyDetailPanel({
                                 const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
                                   .trim()
                                   .toLowerCase() === 'true';
-                                const isPressureThresholdParam =
-                                  definition.name === 'pressure_threshold' ||
-                                  definition.name === 'min_pressure_threshold' ||
-                                  definition.name === 'max_pressure_threshold';
+      const isPressureThresholdParam = definition.name === 'pressure_threshold';
                                 const rangeText = (() => {
                                   if (!(relativeImbalanceEnabled && isPressureThresholdParam)) {
                                     return formatParameterRange(definition);
@@ -4611,7 +4763,98 @@ function StrategyDetailPanel({
                 <div className={clsx(styles.statusMessage, styles.statusError)}>{runtimeError}</div>
               ) : null}
               {runtimeLoading ? <div className={styles.formHint}>刷新中，指标可能延迟。</div> : null}
-              {runtimeMode === 'dom' ? (
+              {summaryMode === 'scanner' ? (
+                <>
+                  <div className={styles.runtimeMetricsGrid}>
+                    {runnerMetricCard}
+                    {scannerRuntimeView ? (
+                      <>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>调度原因</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {scannerRuntimeView.triggerReason ?? '—'}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>上次运行</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatTimestamp(scannerRuntimeView.lastRun)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>最近更新</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatTimestamp(scannerRuntimeView.lastUpdated)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>候选数</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(scannerRuntimeView.totalCandidates, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>最大子策略</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(scannerRuntimeView.maxChildren, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>选择上限</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(scannerRuntimeView.selectionLimit, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>子策略类型</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {scannerRuntimeView.childStrategyType ?? '—'}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>调度间隔</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {scannerRuntimeView.scheduleInterval ?? '—'}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>时区</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {scannerRuntimeView.scheduleTimezone ?? '—'}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>覆盖符号数</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(scannerRuntimeView.overrides.length, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Streaming</div>
+                          <div
+                            className={clsx(
+                              styles.runtimeMetricValue,
+                              scannerStreaming ? styles.runtimeMetricPositive : styles.runtimeMetricWarning
+                            )}
+                          >
+                            {scannerStreaming ? '开启' : '关闭'}
+                          </div>
+                        </div>
+                        {scannerRuntimeView.lastError ? (
+                          <div className={styles.runtimeMetric}>
+                            <div className={styles.runtimeMetricLabel}>错误</div>
+                            <div className={clsx(styles.runtimeMetricValue, styles.runtimeMetricWarning)}>
+                              {scannerRuntimeView.lastError}
+                            </div>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className={styles.formHint}>暂无运行信息</div>
+                    )}
+                  </div>
+                </>
+              ) : runtimeMode === 'dom' ? (
                 <>
                   <div className={styles.runtimeMetricsGrid}>
                     <div className={styles.runtimeMetric}>
@@ -4784,6 +5027,55 @@ function StrategyDetailPanel({
                       </ul>
                     ) : (
                       <div className={styles.emptyBody}>No records yet</div>
+                    )}
+                  </div>
+                </>
+              ) : isScannerStrategy ? (
+                <>
+                  <div className={styles.runtimeMetricsGrid}>{runnerMetricCard}</div>
+                  <div className={styles.runtimeLogSection}>
+                    <div className={styles.runtimeLogHeaderRow}>
+                      <div className={styles.runtimeLogTitle}>Scanner Logs</div>
+                    </div>
+                    {scannerLogs.length ? (
+                      <ul className={styles.runtimeLogList}>
+                        {scannerLogs.map((log, index) => {
+                          const itemKey = `${log.id}-${index}`;
+                          return (
+                            <li key={itemKey} className={styles.runtimeLogItem}>
+                              <div className={styles.runtimeLogHeader}>
+                                <span
+                                  className={clsx(
+                                    styles.runtimeLogLevel,
+                                    RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                  )}
+                                >
+                                  {log.level}
+                                </span>
+                                {log.timestamp ? (
+                                  <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
+                                ) : null}
+                              </div>
+                              <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
+                              {log.details.length ? (
+                                <dl className={styles.runtimeLogDetails}>
+                                  {log.details.map((detail, detailIndex) => (
+                                    <div
+                                      key={`${itemKey}-detail-${detailIndex}`}
+                                      className={styles.runtimeLogDetail}
+                                    >
+                                      <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                                      <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <div className={styles.emptyBody}>暂时无运行信息</div>
                     )}
                   </div>
                 </>

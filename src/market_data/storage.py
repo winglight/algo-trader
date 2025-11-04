@@ -720,7 +720,7 @@ def _read_filtered_records(
     return filtered
 
 
-_TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>[smhdw])s?$", re.IGNORECASE)
+_TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>[smhdw])$", re.IGNORECASE)
 
 
 def _normalise_timeframe(timeframe: str) -> str:

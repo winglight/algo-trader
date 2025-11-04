@@ -3218,8 +3218,13 @@ export const postStrategyParameterUpdate = async (
   token: string,
   params: StrategyParameterUpdateParams
 ): Promise<StrategyParameterUpdateResponse> => {
+  // Filter out scanner_selection which should not be persisted via parameter API
+  const rawOverrides = params.parameters ?? {};
+  const filteredOverrides = Object.fromEntries(
+    Object.entries(rawOverrides).filter(([key]) => key !== 'scanner_selection')
+  );
   const body = {
-    parameters: sanitizeParameterOverrides(params.parameters ?? {})
+    parameters: sanitizeParameterOverrides(filteredOverrides)
   };
   return requestJson<StrategyParameterUpdateResponse>(
     `/strategy/${params.strategyId}/parameters`,
@@ -3357,7 +3362,11 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
   const strategyId = payload.name.trim();
   const templateId = payload.templateId ?? null;
   const schedule = toSchedulePayload(payload);
-  const parameters = toParameterOverrides(payload.parameters);
+  // Filter out scanner_selection for DOM/scanner strategies; this key is managed separately
+  const filteredParameterList = Array.isArray(payload.parameters)
+    ? payload.parameters.filter((p) => p && p.name !== 'scanner_selection')
+    : null;
+  const parameters = toParameterOverrides(filteredParameterList);
   const rawFilePath = typeof payload.filePath === 'string' ? payload.filePath.trim() : '';
   const filePath = rawFilePath ? rawFilePath.replace(/\\/g, '/') : null;
 
@@ -3381,7 +3390,8 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
     active: payload.active ?? false,
     skip_weekends: schedule.skip_weekends,
     windows: schedule.windows,
-    parameters_legacy: payload.parameters?.map((parameter) => toParameterRequest(parameter)) ?? []
+    parameters_legacy:
+      filteredParameterList?.map((parameter) => toParameterRequest(parameter)) ?? []
   };
 
   if (payload.tags && payload.tags.length) {

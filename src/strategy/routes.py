@@ -2348,6 +2348,7 @@ async def update_schedule(
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    registry = _resolve_registry(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -2380,7 +2381,10 @@ async def update_schedule(
 
     return {
         "message": f"Schedule updated for strategy '{runtime_name}'",
+        # Keep the direct schedule snapshot for callers that consume it
         "schedule": _serialize_schedule_model(updated_schedule),
+        # Include the full updated strategy record to satisfy server client expectations
+        "strategy": _serialize_strategy_record(record, registry),
     }
 
 
@@ -3072,9 +3076,13 @@ async def get_strategy_runtime(
             if telemetry_data is None and last_error is not None:
                 raise last_error
             if telemetry_data:
-                # Add refreshed_at timestamp for backward compatibility
-                from datetime import datetime, timezone
-                telemetry_data["refreshed_at"] = datetime.now(timezone.utc).isoformat()
+                # Add refreshed_at timestamp for backward compatibility only if missing
+                performance = _get_performance(request, required=False)
+                if (
+                    "refreshed_at" not in telemetry_data
+                    and "updated_at" not in telemetry_data
+                ):
+                    telemetry_data["refreshed_at"] = _current_time_iso(performance)
                 runtime_data.setdefault("telemetry", {}).update(telemetry_data)
         except Exception:
             # Telemetry fetch failed, but we can still return the runtime data
@@ -3113,6 +3121,13 @@ async def get_strategy_runtime(
     runtime_data.setdefault("runner_status", runner_status)
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
+    # Ensure a refreshed_at is always present for frontend mapping
+    performance = _get_performance(request, required=False)
+    if (
+        "refreshed_at" not in snapshot_payload
+        and "updated_at" not in snapshot_payload
+    ):
+        snapshot_payload["refreshed_at"] = _current_time_iso(performance)
     if snapshot_payload:
         result["snapshot"] = snapshot_payload
 
