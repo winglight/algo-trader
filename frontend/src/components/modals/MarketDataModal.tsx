@@ -14,7 +14,6 @@ import {
   requestHistoricalBackfill,
   type HistoricalBackfillJobResponse,
   type HistoricalBackfillJobSummary,
-  type HistoricalBackfillProgressMetadata,
   type MarketDataCoverageResult,
   type MarketDataCoverageStats
 } from '@services/marketDataAdminApi';
@@ -23,6 +22,11 @@ import {
   type MarketBackfillProgressEvent
 } from '@services/marketBackfillRealtime';
 import type { WebSocketSubscription } from '@services/websocketHub';
+import {
+  listActiveSubscriptions,
+  stopMarketSubscription,
+  type ActiveSubscriptionSummaryPayload
+} from '@services/marketApi';
 
 interface MarketDataModalProps {
   open: boolean;
@@ -41,6 +45,37 @@ const formatTimestamp = (value: string | null | undefined): string => {
     return value;
   }
   return new Date(parsed).toLocaleString();
+};
+
+const formatDurationFrom = (value: string | null | undefined): string => {
+  if (!value) {
+    return '—';
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return '—';
+  }
+  const diffMs = Math.max(0, Date.now() - parsed);
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes - days * 24 * 60) / 60);
+  const minutes = totalMinutes % 60;
+  const parts: string[] = [];
+  if (days > 0) {
+    parts.push(`${days}天`);
+  }
+  if (hours > 0) {
+    parts.push(`${hours}小时`);
+  }
+  parts.push(`${minutes}分钟`);
+  return parts.join('');
+};
+
+const formatOwnerId = (value: string | null | undefined): string => {
+  if (!value) {
+    return '';
+  }
+  return value;
 };
 
 const formatNumber = (value: number | null | undefined): string => {
@@ -109,10 +144,11 @@ const describeDataTypes = (stats: MarketDataCoverageStats | null): string => {
 function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const dispatch = useAppDispatch();
   const token = useAppSelector((state) => state.auth.token);
+  const clientId = useAppSelector((state) => state.realtime.clientId);
   const storeSymbols = useAppSelector((state) => state.market.symbols);
+  const [activeTab, setActiveTab] = useState<'coverage' | 'subscriptions'>('coverage');
   const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
-  const [interval] = useState<string>('1m');
   const [coverage, setCoverage] = useState<MarketDataCoverageResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [directoryLoading, setDirectoryLoading] = useState(false);
@@ -121,8 +157,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [selectedInterval, setSelectedInterval] = useState<'1s' | '1m' | '5m'>('1m');
   const [durationYears, setDurationYears] = useState<number>(10);
   const [error, setError] = useState<string | null>(null);
+  const [subsError, setSubsError] = useState<string | null>(null);
   const [backfillJob, setBackfillJob] = useState<HistoricalBackfillJobSummary | null>(null);
   const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
+  const [subsLoading, setSubsLoading] = useState(false);
+  const [subscriptions, setSubscriptions] = useState<ActiveSubscriptionSummaryPayload[]>([]);
   const progressSubscriptionRef = useRef<WebSocketSubscription | null>(null);
 
   const clearProgressSubscription = useCallback(() => {
@@ -138,6 +177,35 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     }
     setSymbols(storeSymbols);
   }, [open, storeSymbols]);
+
+  const loadSubscriptions = useCallback(async () => {
+    if (!token) {
+      setSubsError('当前会话缺少认证信息');
+      setSubscriptions([]);
+      return;
+    }
+    setSubsLoading(true);
+    try {
+      const items = await listActiveSubscriptions(token);
+      setSubscriptions(items);
+      setSubsError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '获取订阅列表失败';
+      setSubsError(message);
+      setSubscriptions([]);
+    } finally {
+      setSubsLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    if (activeTab === 'subscriptions') {
+      void loadSubscriptions();
+    }
+  }, [activeTab, loadSubscriptions, open]);
 
   useEffect(() => {
     if (!open) {
@@ -305,6 +373,44 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     }
     void loadCoverage(selectedSymbol, true);
   }, [loadCoverage, selectedSymbol]);
+
+  const handleRefreshSubscriptions = useCallback(() => {
+    void loadSubscriptions();
+  }, [loadSubscriptions]);
+
+  const handleStopSubscription = useCallback(
+    async (subscriptionId: string, owners?: string[] | null) => {
+      if (!token) {
+        setSubsError('当前会话缺少认证信息');
+        return;
+      }
+      try {
+        const currentOwnerId = clientId ? `ws:${clientId}` : undefined;
+        const hasCurrentOwner = currentOwnerId
+          ? Array.isArray(owners) && owners.includes(currentOwnerId)
+          : false;
+        const ownerId = hasCurrentOwner ? currentOwnerId : undefined;
+        await stopMarketSubscription(token, subscriptionId, ownerId);
+        dispatch(
+          addToast({
+            message: `已停止订阅：${subscriptionId}`,
+            variant: 'success'
+          })
+        );
+        void loadSubscriptions();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '停止订阅失败';
+        setSubsError(message);
+        dispatch(
+          addToast({
+            message: `停止订阅失败：${message}`,
+            variant: 'error'
+          })
+        );
+      }
+    },
+    [clientId, dispatch, loadSubscriptions, token]
+  );
 
   const handleDirectoryRefresh = useCallback(() => {
     if (!token) {
@@ -561,69 +667,162 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     <Modal
       open={open}
       onClose={onClose}
-      title="行情数据覆盖"
-      subtitle="查看行情存档范围、刷新目录并发起历史补录"
+      title="行情数据"
+      subtitle="查看存档覆盖或管理实时订阅"
       size="lg"
     >
       <div className={styles.container}>
-        <div className={styles.controls}>
-          <div className={styles.field}>
-            <label className={styles.label} htmlFor="market-data-symbol">
-              选择符号
-            </label>
-            <select
-              id="market-data-symbol"
-              className={styles.select}
-              value={selectedSymbol}
-              onChange={(event) => setSelectedSymbol(event.target.value)}
-              disabled={symbols.length === 0 || loading}
-            >
-              {symbols.map((item) => (
-                <option key={item.symbol} value={item.symbol}>
-                  {item.symbol}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className={styles.buttonGroup}>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={handleDirectoryRefresh}
-              disabled={directoryLoading || !token}
-            >
-              {directoryLoading ? '刷新中…' : '刷新目录'}
-            </button>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={handleRefresh}
-              disabled={loading || !selectedSymbol}
-            >
-              {loading ? '加载中…' : '刷新范围'}
-            </button>
-          </div>
-        </div>
-        {error ? <div className={styles.errorBanner}>{error}</div> : null}
-        <div className={styles.refreshRow}>
-          <span className={styles.refreshLabel}>目录刷新时间</span>
-          <span className={styles.refreshValue}>{lastRefreshedText}</span>
-        </div>
-        <div className={styles.statsGrid}>
-          {renderStatsCard('K 线数据', coverage?.bars ?? null, 'bars')}
-          {renderStatsCard('DOM 数据', coverage?.dom ?? null, 'dom')}
-        </div>
-        <div className={styles.footer}>
-          <div className={styles.windowHint}>{recommendedWindowHint}</div>
+        <div className={styles.tabs}>
           <button
             type="button"
-            className={styles.primaryButton}
-            onClick={handleBackfillOpen}
-            disabled={backfilling || !selectedSymbol || !token}
+            className={activeTab === 'coverage' ? styles.tabButtonActive : styles.tabButton}
+            onClick={() => setActiveTab('coverage')}
           >
-            {backfilling ? '补录中…' : '补录'}
+            覆盖统计
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'subscriptions' ? styles.tabButtonActive : styles.tabButton}
+            onClick={() => setActiveTab('subscriptions')}
+          >
+            实时订阅
           </button>
         </div>
+        {activeTab === 'coverage' ? (
+          <div className={styles.controls}>
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="market-data-symbol">
+                选择符号
+              </label>
+              <select
+                id="market-data-symbol"
+                className={styles.select}
+                value={selectedSymbol}
+                onChange={(event) => setSelectedSymbol(event.target.value)}
+                disabled={symbols.length === 0 || loading}
+              >
+                {symbols.map((item) => (
+                  <option key={item.symbol} value={item.symbol}>
+                    {item.symbol}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className={styles.buttonGroup}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={handleDirectoryRefresh}
+                disabled={directoryLoading || !token}
+              >
+                {directoryLoading ? '刷新中…' : '刷新目录'}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={handleRefresh}
+                disabled={loading || !selectedSymbol}
+              >
+                {loading ? '加载中…' : '刷新范围'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.controls}>
+            <div className={styles.buttonGroup}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={handleRefreshSubscriptions}
+                disabled={subsLoading || !token}
+              >
+                {subsLoading ? '刷新中…' : '刷新列表'}
+              </button>
+            </div>
+          </div>
+        )}
+        {activeTab === 'coverage' ? (
+          <>
+            {error ? <div className={styles.errorBanner}>{error}</div> : null}
+            <div className={styles.refreshRow}>
+              <span className={styles.refreshLabel}>目录刷新时间</span>
+              <span className={styles.refreshValue}>{lastRefreshedText}</span>
+            </div>
+            <div className={styles.statsGrid}>
+              {renderStatsCard('K 线数据', coverage?.bars ?? null, 'bars')}
+              {renderStatsCard('DOM 数据', coverage?.dom ?? null, 'dom')}
+            </div>
+            <div className={styles.footer}>
+              <div className={styles.windowHint}>{recommendedWindowHint}</div>
+              <button
+                type="button"
+                className={styles.primaryButton}
+                onClick={handleBackfillOpen}
+                disabled={backfilling || !selectedSymbol || !token}
+              >
+                {backfilling ? '补录中…' : '补录'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {subsError ? <div className={styles.errorBanner}>{subsError}</div> : null}
+            {['DOM 订阅', 'Bars 订阅', 'Ticker 订阅'].map((groupTitle, groupIdx) => {
+              const groupItems = subscriptions.filter((s) =>
+                groupIdx === 0 ? !!s.enableDom : groupIdx === 1 ? !!s.enableBars : !!s.enableTicker
+              );
+              if (groupItems.length === 0) {
+                return null;
+              }
+              return (
+                <div key={groupTitle}>
+                  <div className={styles.subsGroupTitle}>{groupTitle}</div>
+                  <div className={styles.subsHeader}>
+                    <div>Symbol</div>
+                    <div>SecType</div>
+                    <div>Timeframe</div>
+                    <div>Owners</div>
+                    <div>状态</div>
+                    <div>开始时间</div>
+                    <div>连接时长</div>
+                    <div className={styles.subsActions}>操作</div>
+                  </div>
+                  {groupItems.map((item) => (
+                    <div className={styles.subsRow} key={`${groupTitle}-${item.subscriptionId}`}>
+                      <div>{item.symbol}</div>
+                      <div>{item.secType ?? '—'}</div>
+                      <div>{item.timeframe ?? '—'}</div>
+                      <div>
+                        {Array.isArray(item.owners) && item.owners.length
+                          ? item.owners.map((id) => formatOwnerId(id)).join(', ')
+                          : String(item.ownerCount ?? 0)}
+                      </div>
+                      <div>
+                        {(item.enableDom || item.enableBars || item.enableTicker)
+                          ? ['DOM', 'Bars', 'Ticker']
+                              .filter((label, idx) => [item.enableDom, item.enableBars, item.enableTicker][idx])
+                              .join(' · ')
+                          : '—'}
+                      </div>
+                      <div>{formatTimestamp(item.startedAt ?? null)}</div>
+                      <div>{formatDurationFrom(item.startedAt ?? null)}</div>
+                      <div className={styles.subsActions}>
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          onClick={() => handleStopSubscription(item.subscriptionId, item.owners ?? null)}
+                          disabled={subsLoading}
+                        >
+                          停止
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </>
+        )}
       </div>
       <Modal
         open={confirmOpen}

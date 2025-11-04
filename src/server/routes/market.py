@@ -6,6 +6,8 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel
+from typing import Any
 
 from ..market_data import (
     BackfillManager,
@@ -58,6 +60,22 @@ def _get_backfill_manager(request: Request) -> BackfillManager | None:
     if isinstance(manager, BackfillManager):
         return manager
     return None
+
+
+class ActiveMarketSubscriptionSummary(BaseModel):
+    """Aggregated subscription metadata including local coordinator details."""
+
+    subscription_id: str
+    symbol: str
+    sec_type: str | None = None
+    timeframe: str | None = None
+    enable_dom: bool | None = None
+    enable_ticker: bool | None = None
+    enable_bars: bool | None = None
+    started_at: datetime | None = None
+    owner_count: int | None = None
+    owners: list[str] | None = None
+    metadata: dict[str, Any] | None = None
 
 
 @router.post(
@@ -141,6 +159,66 @@ async def list_market_subscriptions(
         ) from exc
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/subscription/active",
+    response_model=list[ActiveMarketSubscriptionSummary],
+    summary="List active streaming subscriptions with local coordinator metadata",
+)
+async def list_active_market_subscriptions(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[ActiveMarketSubscriptionSummary]:
+    client = _get_market_client(request)
+    try:
+        configs = await client.list_subscriptions()
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+    coordinator = getattr(request.app.state, "market_subscription_coordinator", None)
+    summaries: list[ActiveMarketSubscriptionSummary] = []
+    for config in configs:
+        started_at: datetime | None = None
+        owner_count: int | None = None
+        owners: list[str] | None = None
+        timeframe: str | None = None
+        if isinstance(coordinator, MarketSubscriptionCoordinator):
+            record = await coordinator.get_subscription_record(config.subscription_id)
+            if record is not None:
+                started_at = record.started_at
+                owner_count = len(record.owners)
+                if record.owners:
+                    try:
+                        owners = sorted(record.owners.keys())
+                    except Exception:
+                        owners = list(record.owners.keys())
+                timeframe = record.timeframe
+        if timeframe is None and isinstance(config.metadata, dict):
+            tf = config.metadata.get("timeframe")
+            if isinstance(tf, str) and tf.strip():
+                timeframe = tf
+        summaries.append(
+            ActiveMarketSubscriptionSummary(
+                subscription_id=config.subscription_id,
+                symbol=config.symbol,
+                sec_type=config.sec_type,
+                timeframe=timeframe,
+                enable_dom=config.enable_dom,
+                enable_ticker=config.enable_ticker,
+                enable_bars=config.enable_bars,
+                started_at=started_at,
+                owner_count=owner_count,
+                owners=owners,
+                metadata=config.metadata if isinstance(config.metadata, dict) else None,
+            )
+        )
+    return summaries
 
 
 @router.get(

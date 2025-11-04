@@ -648,3 +648,78 @@ export const loadMarketSnapshot = async (
   const ticker = kline ? deriveTickerFromKline(kline) : null;
   return { kline, availability, ticker };
 };
+
+export interface ActiveSubscriptionSummaryPayload {
+  subscriptionId: string;
+  symbol: string;
+  secType?: string | null;
+  timeframe?: string | null;
+  enableDom?: boolean | null;
+  enableTicker?: boolean | null;
+  enableBars?: boolean | null;
+  startedAt?: string | null;
+  ownerCount?: number | null;
+  owners?: string[] | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+// Precise payload type for the backend response of active subscriptions
+interface ActiveSubscriptionResponseItem {
+  subscription_id: string;
+  symbol: string;
+  sec_type?: string | null;
+  timeframe?: string | null;
+  enable_dom?: boolean | null;
+  enable_ticker?: boolean | null;
+  enable_bars?: boolean | null;
+  started_at?: string | null;
+  owner_count?: number | null;
+  owners?: string[] | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export const listActiveSubscriptions = async (
+  token: string
+): Promise<ActiveSubscriptionSummaryPayload[]> => {
+  const raw = await fetchJson<ActiveSubscriptionResponseItem[]>(
+    '/market/subscription/active',
+    token,
+    { method: 'GET' }
+  );
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.map((item) => ({
+    subscriptionId: String(item.subscription_id ?? ''),
+    symbol: String(item.symbol ?? ''),
+    secType: item.sec_type ?? null,
+    timeframe: item.timeframe ?? null,
+    enableDom: item.enable_dom ?? null,
+    enableTicker: item.enable_ticker ?? null,
+    enableBars: item.enable_bars ?? null,
+    startedAt: item.started_at ?? null,
+    ownerCount: item.owner_count ?? null,
+    owners: Array.isArray(item.owners) ? item.owners.map((v) => String(v)) : null,
+    metadata: item.metadata ?? null
+  }));
+};
+
+export const stopMarketSubscription = async (
+  token: string,
+  subscriptionId: string,
+  ownerId?: string | null
+): Promise<{ subscriptionId: string }> => {
+  const body: Record<string, unknown> = { subscription_id: subscriptionId };
+  if (ownerId && ownerId.trim()) {
+    body.owner_id = ownerId;
+  }
+  const raw = await fetchJson<{ subscription_id?: string }>(
+    '/market/subscription/stop',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
+  );
+  return { subscriptionId: String(raw?.subscription_id ?? subscriptionId) };
+};
