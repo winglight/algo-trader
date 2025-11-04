@@ -3328,6 +3328,46 @@ function StrategyDetailPanel({
     [dispatch, scannerStrategyId]
   );
 
+  const handleSubmitScannerOverrides = useCallback(
+    async (symbols: string[]) => {
+      if (!scannerStrategyId) {
+        const message = '缺少策略 ID，无法提交覆盖列表';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw new Error(message);
+      }
+      try {
+        await submitScannerOverrides(symbols);
+        dispatch(
+          addToast({
+            message: '覆盖列表已保存。',
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : '提交覆盖列表失败';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw error instanceof Error ? error : new Error(message);
+      }
+    },
+    [dispatch, scannerStrategyId, submitScannerOverrides]
+  );
+
   const summaryCards = useMemo(
     () =>
       KPI_CONFIG.map((item) => {
@@ -5244,7 +5284,7 @@ function StrategyDetailPanel({
             submitting={scannerChildrenSubmitting}
             error={scannerChildrenError}
             onRefresh={refreshScannerChildren}
-            onSubmitOverrides={submitScannerOverrides}
+            onSubmitOverrides={handleSubmitScannerOverrides}
           />
         ) : null}
 
