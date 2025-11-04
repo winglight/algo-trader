@@ -229,7 +229,7 @@ const parseLogTimestamp = (value: unknown): string | null => {
       if (Number.isNaN(date.getTime())) {
         return trimmed;
       }
-      return date.toLocaleString('zh-CN', { hour12: false });
+      return date.toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' });
     } catch (error) {
       return trimmed;
     }
@@ -237,7 +237,7 @@ const parseLogTimestamp = (value: unknown): string | null => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     const milliseconds = value > 1e12 ? value : value > 1e9 ? value * 1000 : null;
     if (milliseconds !== null) {
-      const formatted = new Date(milliseconds).toLocaleString('zh-CN', { hour12: false });
+      const formatted = new Date(milliseconds).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' });
       return formatted;
     }
     return value.toString();
@@ -251,7 +251,7 @@ const parseDomTimestamp = (value: unknown): string | null => {
     return parsed;
   }
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false });
+    return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' });
   }
   return null;
 };
@@ -1085,10 +1085,6 @@ const collectOrderExecutions = (record: Record<string, unknown> | null): OrderEx
       (pickFromObjects([raw, rawDetails ?? {}, payload ?? {}, orderObj ?? {}], ORDER_STATUS_KEYS, 'string') as
         string | null);
     const status = statusRaw ? statusRaw.trim().toUpperCase() : null;
-
-    if (!side && !symbol && quantity === null && !status) {
-      continue;
-    }
     items.push({
       id: lr.id,
       side,
