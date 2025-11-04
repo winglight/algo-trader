@@ -13,6 +13,7 @@ interface RealtimeState {
   lastHeartbeat?: string;
   latencyMs?: number;
   subscriptions: string[];
+  clientId?: string | null;
   connections: Record<string, ChannelState>;
 }
 
@@ -32,6 +33,7 @@ interface HeartbeatPayload {
 const initialState: RealtimeState = {
   status: 'disconnected',
   subscriptions: [],
+  clientId: null,
   connections: {}
 };
 
@@ -119,10 +121,15 @@ const realtimeSlice = createSlice({
     },
     setSubscriptions(state, action: PayloadAction<string[]>) {
       state.subscriptions = action.payload;
+    },
+    setClientId(state, action: PayloadAction<string | null | undefined>) {
+      const value = action.payload;
+      const text = typeof value === 'string' ? value.trim() : '';
+      state.clientId = text ? text : null;
     }
   }
 });
 
-export const { setConnectionStatus, setHeartbeat, setSubscriptions } = realtimeSlice.actions;
+export const { setConnectionStatus, setHeartbeat, setSubscriptions, setClientId } = realtimeSlice.actions;
 
 export default realtimeSlice.reducer;

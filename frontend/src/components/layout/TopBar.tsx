@@ -1,6 +1,8 @@
 import clsx from 'clsx';
 import ServiceStatusPanel from '@features/dashboard/components/ServiceStatusPanel';
 import { useAppSelector } from '@store/hooks';
+import { useEffect, useMemo, useState } from 'react';
+import { listActiveSubscriptions, type ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import styles from './TopBar.module.css';
 
 interface TopBarProps {
@@ -14,6 +16,50 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
   const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
   const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
   const { user } = useAppSelector((state) => state.auth);
+  const token = useAppSelector((state) => state.auth.token);
+
+  const [subscriptions, setSubscriptions] = useState<ActiveSubscriptionSummaryPayload[]>([]);
+  const [subsError, setSubsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const load = async () => {
+      try {
+        if (!token) {
+          if (mounted) {
+            setSubscriptions([]);
+          }
+          return;
+        }
+        const items = await listActiveSubscriptions(token);
+        if (mounted) {
+          setSubscriptions(items);
+          setSubsError(null);
+        }
+      } catch (err) {
+        if (mounted) {
+          setSubsError('加载订阅统计失败');
+          setSubscriptions([]);
+        }
+      }
+    };
+
+    void load();
+    timer = setInterval(() => void load(), 15000);
+
+    return () => {
+      mounted = false;
+      if (timer) {
+        clearInterval(timer);
+      }
+    };
+  }, [token]);
+
+  const domCount = useMemo(() => subscriptions.filter((s) => s.enableDom).length, [subscriptions]);
+  const klineCount = useMemo(() => subscriptions.filter((s) => s.enableBars).length, [subscriptions]);
+  const tickCount = useMemo(() => subscriptions.filter((s) => s.enableTicker).length, [subscriptions]);
 
   const roleLabel = user?.roles?.length ? user.roles.join(', ') : '';
   const isConnected = status === 'connected';
@@ -51,8 +97,8 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
       </div>
       <div className={styles.rightGroup}>
         <ServiceStatusPanel />
-        <button type="button" className={styles.iconButton} onClick={onOpenData}>
-          数据
+        <button type="button" className={styles.iconButton} onClick={onOpenData} title={subsError ?? undefined}>
+          {`D: ${domCount} K: ${klineCount} T: ${tickCount}`}
         </button>
         <button type="button" className={styles.iconButton} onClick={onOpenConfiguration}>
           配置
