@@ -1736,6 +1736,7 @@ function StrategyDetailPanel({
     scannerStrategyId ? state.strategies.runtimeError[scannerStrategyId] : undefined
   );
   const authToken = useAppSelector((state) => state.auth?.token ?? null);
+  const clientId = useAppSelector((state) => state.realtime.clientId ?? null);
   const riskSettings: StrategyRiskSettings | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.risk[strategy.id] ?? null : null
   );
@@ -2827,6 +2828,9 @@ function StrategyDetailPanel({
       if (resubscribeInstrument.contract) {
         payload.contract = resubscribeInstrument.contract;
       }
+      if (clientId) {
+        payload.ownerId = `ws:${clientId}`;
+      }
       await startMarketSubscription(authToken, payload);
       if (payload.conId !== undefined && payload.conId !== null) {
         setResubscribeConId(formatConIdDisplay(payload.conId));
@@ -2853,6 +2857,7 @@ function StrategyDetailPanel({
     }
   }, [
     authToken,
+    clientId,
     dispatch,
     receivingResubscribeEligible,
     isKlineStrategy,
