@@ -32,7 +32,8 @@ export const fetchMarketSnapshot = createAsyncThunk<
     symbol,
     timeframe,
     durationSeconds,
-    refreshAvailability
+    refreshAvailability,
+    ownerId: state.realtime.clientId ? `ws:${state.realtime.clientId}` : undefined
   });
 
   return {

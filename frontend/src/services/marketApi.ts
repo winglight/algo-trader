@@ -66,6 +66,7 @@ export interface MarketSubscriptionStartPayload {
   enable_ticker?: boolean;
   enable_bars?: boolean;
   metadata?: Record<string, unknown> | null;
+  ownerId?: string | null;
 }
 
 export interface MarketSubscriptionResponsePayload {
@@ -280,6 +281,12 @@ export const startMarketSubscription = async (
   if (payload.enable_bars !== undefined) {
     body.enable_bars = payload.enable_bars;
   }
+  if (typeof payload.ownerId === 'string') {
+    const trimmed = payload.ownerId.trim();
+    if (trimmed) {
+      body.owner_id = trimmed;
+    }
+  }
   if (normalizedSecType) {
     body.sec_type = normalizedSecType;
   }
@@ -361,7 +368,7 @@ const buildSubscriptionCacheKey = (symbol: string, timeframe: string | null): st
 
 const ensureInitialMarketSubscription = (
   token: string,
-  params: { symbol: string; timeframe: string | null }
+  params: { symbol: string; timeframe: string | null; ownerId?: string | null }
 ): Promise<MarketSubscriptionResponsePayload | null> => {
   const key = buildSubscriptionCacheKey(params.symbol, params.timeframe);
   const existingTask = bootstrapSubscriptionTasks.get(key);
@@ -375,7 +382,8 @@ const ensureInitialMarketSubscription = (
         enable_dom: true,
         enable_ticker: true,
         enable_bars: true,
-        metadata: params.timeframe ? { timeframe: params.timeframe } : undefined
+        metadata: params.timeframe ? { timeframe: params.timeframe } : undefined,
+        ownerId: params.ownerId ?? undefined
       });
     } catch (error) {
       bootstrapSubscriptionTasks.delete(key);
@@ -556,6 +564,7 @@ export const loadMarketSnapshot = async (
     durationSeconds?: number;
     refreshAvailability?: boolean;
     requireRealtime?: boolean;
+    ownerId?: string | null;
   }
 ): Promise<MarketSnapshotResult> => {
   const window = resolveAggregationWindow(params.timeframe ?? null);
@@ -607,7 +616,8 @@ export const loadMarketSnapshot = async (
     try {
       subscriptionPayload = await ensureInitialMarketSubscription(token, {
         symbol: params.symbol,
-        timeframe
+        timeframe,
+        ownerId: params.ownerId ?? null
       });
     } catch (error) {
       if (error instanceof MarketApiError) {
