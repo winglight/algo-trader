@@ -1,5 +1,5 @@
 import type { AppDispatch } from '@store/index';
-import { setConnectionStatus, setHeartbeat, setSubscriptions } from '@store/slices/realtimeSlice';
+import { setConnectionStatus, setHeartbeat, setSubscriptions, setClientId } from '@store/slices/realtimeSlice';
 import { setAccountServiceWarning, setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import { logout } from '@store/slices/authSlice';
 import {
@@ -317,6 +317,15 @@ export class AccountRealtimeClient {
       const payload: WebSocketEventPayload = JSON.parse(raw);
       switch (payload.type) {
         case 'welcome':
+          // Capture client identity from welcome payload if provided
+          try {
+            const clientId = (payload as unknown as { client_id?: string }).client_id;
+            if (typeof clientId === 'string' && clientId.trim()) {
+              this.dispatch(setClientId(clientId));
+            }
+          } catch {
+            /* noop */
+          }
           if (Array.isArray(payload.topics)) {
             this.dispatch(setSubscriptions(payload.topics));
           }

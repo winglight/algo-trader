@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
+from datetime import datetime, timezone
 from http import HTTPStatus
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
@@ -112,6 +113,7 @@ class SubscriptionRecord:
     exchange: str | None
     currency: str | None
     local_symbol: str | None
+    started_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
     owners: dict[str, int] = field(default_factory=dict)
@@ -133,6 +135,12 @@ class SubscriptionRecord:
         }
         if self.timeframe is not None:
             payload["timeframe"] = self.timeframe
+        if self.started_at is not None:
+            try:
+                payload["started_at"] = self.started_at.isoformat()
+            except Exception:
+                # Defensive: avoid serialization failures impacting ack payloads
+                pass
         return payload
 
 
@@ -285,6 +293,7 @@ class MarketSubscriptionCoordinator:
                     exchange=request.exchange,
                     currency=request.currency,
                     local_symbol=request.local_symbol,
+                    started_at=datetime.now(timezone.utc),
                     metadata=dict(metadata),
                     ref_count=0,
                     owners={owner_id: 1},
