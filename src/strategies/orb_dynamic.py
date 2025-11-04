@@ -25,68 +25,18 @@ SESSION_PRESETS: Mapping[str, tuple[str, str]] = {
     "Custom": ("0930-1600", "America/New_York"),
 }
 
-STAGE_CONFIG: tuple[tuple[str, int, str, str], ...] = (
-    ("ORB5", 5, "enable_orb5_signals", "orb5_line_color"),
-    ("ORB15", 15, "enable_orb15_signals", "orb15_line_color"),
-    ("ORB30", 30, "enable_orb30_signals", "orb30_line_color"),
-    ("ORB60", 60, "enable_orb60_signals", "orb60_line_color"),
-)
+STAGE_CONFIG: tuple[tuple[str, int, str], ...] = (
+     ("ORB5", 5, "enable_orb5_signals"),
+     ("ORB15", 15, "enable_orb15_signals"),
+     ("ORB30", 30, "enable_orb30_signals"),
+     ("ORB60", 60, "enable_orb60_signals"),
+ )
 
 INPUT_PARAMETER_METADATA = [
-    (
-        "show_edge_labels",
-        "bool",
-        "Show Edge Labels",
-        {},
-    ),
-    (
-        "label_format",
-        "string",
-        "Label Format",
-        {
-            "options": ["Simple", "Detailed"],
-        },
-    ),
-    (
-        "label_size",
-        "string",
-        "All Label Size",
-        {
-            "options": [
-                "Tiny",
-                "Small",
-                "Normal",
-                "Large",
-                "Huge",
-            ],
-        },
-    ),
-    (
-        "show_bg",
-        "bool",
-        "Show Background",
-        {},
-    ),
-    (
-        "fill_transparency",
-        "int",
-        "  | Transparency",
-        {
-            "min": 0,
-            "max": 100,
-            "step": 5,
-        },
-    ),
     (
         "enable_orb5_signals",
         "bool",
         "Enable ORB 5",
-        {},
-    ),
-    (
-        "orb5_line_color",
-        "color",
-        "Orb5 Line Color",
         {},
     ),
     (
@@ -96,39 +46,15 @@ INPUT_PARAMETER_METADATA = [
         {},
     ),
     (
-        "orb15_line_color",
-        "color",
-        "Orb15 Line Color",
-        {},
-    ),
-    (
         "enable_orb30_signals",
         "bool",
         "Enable ORB30",
         {},
     ),
     (
-        "orb30_line_color",
-        "color",
-        "Orb30 Line Color",
-        {},
-    ),
-    (
         "enable_orb60_signals",
         "bool",
         "Enable ORB60",
-        {},
-    ),
-    (
-        "orb60_line_color",
-        "color",
-        "Orb60 Line Color",
-        {},
-    ),
-    (
-        "show_mid_line",
-        "bool",
-        "Mid-Range Line",
         {},
     ),
     (
@@ -178,15 +104,9 @@ INPUT_PARAMETER_METADATA = [
         {},
     ),
     (
-        "show_break_labels",
-        "bool",
-        "Show Breakout Labels",
-        {},
-    ),
-    (
         "enable_retest",
         "bool",
-        "Show Retest Labels",
+        "Enable Retest Gating",
         {},
     ),
     (
@@ -256,82 +176,29 @@ INPUT_PARAMETER_METADATA = [
         },
     ),
     (
-        "enable_fvg_filter",
-        "bool",
-        "Enable FVG Filter  | ",
-        {},
-    ),
-    (
-        "show_fvg",
-        "bool",
-        "Show FVG Boxes",
-        {},
-    ),
-    (
-        "max_fvg_to_keep",
-        "int",
-        "Max FVG",
-        {
-            "min": 1,
-            "max": 20,
-        },
-    ),
-    (
-        "fvg_proximity",
-        "float",
-        "FVG Proximity",
-        {
-            "min": 0.5,
-            "max": 5.0,
-            "step": 0.5,
-        },
-    ),
-    (
-        "fvg_transparency",
-        "int",
-        "Transparency",
-        {
-            "min": 0,
-            "max": 100,
-            "step": 5,
-        },
-    ),
-    (
-        "fvg_bull_color",
-        "color",
-        "Bullish FVG",
-        {},
-    ),
-    (
-        "fvg_bear_color",
-        "color",
-        "Bearish FVG",
-        {},
-    ),
-    (
-        "enable_pullback_filter",
-        "bool",
-        "Enable Pullback Filter",
-        {},
-    ),
-    (
         "pullback_percent",
         "float",
-        "Pullback Required (%)",
+        "Pullback Confirm (%)",
         {
             "min": 0.1,
-            "max": 2.0,
+            "max": 2,
             "step": 0.1,
         },
     ),
     (
         "pullback_timeout",
         "int",
-        "Timeout (bars)",
+        "Pullback Timeout (min)",
         {
-            "min": 3,
-            "max": 30,
+            "min": 1,
+            "max": 60,
         },
+    ),
+    (
+        "enable_pullback_filter",
+        "bool",
+        "Enable Pullback Filter",
+        {},
     ),
     (
         "enable_volume_filter",
@@ -418,30 +285,6 @@ INPUT_PARAMETER_METADATA = [
         {},
     ),
     (
-        "show_tp1",
-        "bool",
-        "TP1 (1R)",
-        {},
-    ),
-    (
-        "show_tp1_5",
-        "bool",
-        "TP1.5 (1.5R)",
-        {},
-    ),
-    (
-        "show_tp2",
-        "bool",
-        "TP2 (2R)",
-        {},
-    ),
-    (
-        "show_tp3",
-        "bool",
-        "TP3 (3R)",
-        {},
-    ),
-    (
         "stop_mode",
         "string",
         "Stop Method",
@@ -486,102 +329,6 @@ INPUT_PARAMETER_METADATA = [
             "min": 1,
             "max": 10,
         },
-    ),
-    (
-        "show_tp_sl_lines",
-        "bool",
-        "Show TP/SL Lines on Chart",
-        {},
-    ),
-    (
-        "freeze_on_eod",
-        "bool",
-        "Freeze Lines at End of Day",
-        {},
-    ),
-    (
-        "show_dashboard",
-        "bool",
-        "Show Info Panel",
-        {},
-    ),
-    (
-        "dash_theme",
-        "string",
-        "| Theme",
-        {
-            "options": ["Dark", "Light"],
-        },
-    ),
-    (
-        "dash_pos",
-        "string",
-        "Position",
-        {
-            "options": [
-                "Top Left",
-                "Top Right",
-                "Bottom Left",
-                "Bottom Right",
-                "Middle Right",
-            ],
-        },
-    ),
-    (
-        "dash_size",
-        "string",
-        "Text Size",
-        {
-            "options": ["Auto", "Small", "Normal", "Large"],
-        },
-    ),
-    (
-        "show_stage",
-        "bool",
-        "Show Stage",
-        {},
-    ),
-    (
-        "show_range",
-        "bool",
-        "Show Range",
-        {},
-    ),
-    (
-        "show_status",
-        "bool",
-        "Show Status",
-        {},
-    ),
-    (
-        "show_vol",
-        "bool",
-        "Show Volume",
-        {},
-    ),
-    (
-        "show_trend",
-        "bool",
-        "Show Trend",
-        {},
-    ),
-    (
-        "show_risk",
-        "bool",
-        "Show Risk/Reward",
-        {},
-    ),
-    (
-        "show_volatility_meter",
-        "bool",
-        "Show Volatility Meter",
-        {},
-    ),
-    (
-        "show_daily_stats",
-        "bool",
-        "Show Daily Stats",
-        {},
     ),
     (
         "enable_pos_sizing",
@@ -684,7 +431,6 @@ class ORBStageState:
 
     name: str
     minutes: int
-    color: str
     enabled: bool = True
     range_high: float | None = None
     range_low: float | None = None
@@ -694,10 +440,15 @@ class ORBStageState:
     last_breakout_time: datetime | None = None
     last_breakout_price: float | None = None
     cycles: int = 0
+    # Gating counters and state
+    outside_up_bars: int = 0
+    outside_down_bars: int = 0
+    retest_ready: bool = False
+    # Persist the last breakout side even when breakout_direction is reset on re-entry
+    last_breakout_side: str | None = None
 
-    def reset(self, *, enabled: bool, color: str, deadline: datetime | None) -> None:
+    def reset(self, *, enabled: bool, deadline: datetime | None) -> None:
         self.enabled = bool(enabled)
-        self.color = color
         self.deadline = deadline
         self.range_high = None
         self.range_low = None
@@ -706,6 +457,11 @@ class ORBStageState:
         self.last_breakout_time = None
         self.last_breakout_price = None
         self.cycles = 0
+        self.outside_up_bars = 0
+        self.outside_down_bars = 0
+        self.retest_ready = False
+        # Do not clear last_breakout_side across sessions unless reinitialised
+        self.last_breakout_side = None
 
     def update_range(self, high: float, low: float) -> None:
         if not math.isfinite(high) or not math.isfinite(low):
@@ -744,27 +500,16 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     cooldown_seconds: float = 60.0
     signal_frequency_seconds: float = 180.0
     max_loss_streak: int = 3
-    show_edge_labels: bool = True
-    label_format: str = "Detailed"
-    label_size: str = "Small"
-    show_bg: bool = True
-    fill_transparency: int = 95
     enable_orb5_signals: bool = True
-    orb5_line_color: str = "#ffff00"
     enable_orb15_signals: bool = True
-    orb15_line_color: str = "#00ff00"
     enable_orb30_signals: bool = True
-    orb30_line_color: str = "#0000ff"
     enable_orb60_signals: bool = True
-    orb60_line_color: str = "#800080"
-    show_mid_line: bool = True
     session_mode: str = "Auto-Detect"
     custom_session: str = "0930-1600"
     enable_extended_hours: bool = False
     extended_pre_market: str = "0400-0930"
     extended_after_hours: str = "1600-2000"
     enable_breakout: bool = True
-    show_break_labels: bool = True
     enable_retest: bool = True
     signal_mode: str = "Track Cycles"
     max_cycles: int = 6
@@ -773,15 +518,8 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     min_retest_distance_pct: float = 0.5
     min_bars_outside: int = 2
     min_pullback_pct: float = 0.3
-    enable_fvg_filter: bool = False
-    show_fvg: bool = True
-    max_fvg_to_keep: int = 5
-    fvg_proximity: float = 2.0
-    fvg_transparency: int = 90
-    fvg_bull_color: str = "#00ff00"
-    fvg_bear_color: str = "#ffa500"
-    enable_pullback_filter: bool = False
     pullback_percent: float = 0.3
+    enable_pullback_filter: bool = False
     pullback_timeout: int = 10
     enable_volume_filter: bool = False
     volume_ma_length: int = 20
@@ -793,29 +531,11 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     supertrend_period: int = 10
     supertrend_mult: float = 3.0
     enable_targets: bool = True
-    show_tp1: bool = True
-    show_tp1_5: bool = False
-    show_tp2: bool = True
-    show_tp3: bool = False
     stop_mode: str = "ATR"
     atr_length: int = 14
     atr_multiplier: float = 1.5
     stop_orb_fraction: float = 20.0
     swing_bars: int = 3
-    show_tp_sl_lines: bool = True
-    freeze_on_eod: bool = True
-    show_dashboard: bool = True
-    dash_theme: str = "Dark"
-    dash_pos: str = "Bottom Left"
-    dash_size: str = "Auto"
-    show_stage: bool = True
-    show_range: bool = True
-    show_status: bool = True
-    show_vol: bool = True
-    show_trend: bool = True
-    show_risk: bool = True
-    show_volatility_meter: bool = True
-    show_daily_stats: bool = True
     enable_pos_sizing: bool = True
     risk_mode: str = "$ Amount"
     fixed_risk: float = 150.0
@@ -944,8 +664,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.volume_multiplier,
             _coerce_float(self.strong_volume_multiplier, 2.0, 0.0),
         )
-        self.fvg_proximity = _coerce_float(self.fvg_proximity, 2.0, 0.0)
-        self.fvg_transparency = _coerce_int(self.fvg_transparency, 90, 0)
         self.atr_multiplier = _coerce_float(self.atr_multiplier, 1.5, 0.0)
         self.stop_orb_fraction = _coerce_float(self.stop_orb_fraction, 20.0, 0.0)
         self.fixed_risk = _coerce_float(self.fixed_risk, 150.0, 0.0)
@@ -964,10 +682,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "enable_orb15_signals",
                 "enable_orb30_signals",
                 "enable_orb60_signals",
-                "orb5_line_color",
-                "orb15_line_color",
-                "orb30_line_color",
-                "orb60_line_color",
             }
         ):
             self._initialise_session_state()
@@ -1419,6 +1133,8 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def _evaluate_breakouts(self, close_time: datetime, close_price: float) -> None:
         buffer_ratio = max(0.0, float(self.breakout_buffer)) / 100.0
+        retest_ratio = max(0.0, float(self.retest_buffer)) / 100.0
+        min_retest_dist_ratio = max(0.0, float(self.min_retest_distance_pct)) / 100.0
         for state in self._stage_states.values():
             if not state.enabled:
                 self._telemetry_log(
@@ -1474,41 +1190,68 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     },
                 )
                 continue
-            if (
-                self.signal_mode == "Track Cycles"
-                and state.breakout_direction is not None
-                and state.range_low <= close_price <= state.range_high
-            ):
-                state.breakout_direction = None
-                self._telemetry_log(
-                    "Breakout direction reset: price re-entered range",
-                    tone="neutral",
-                    details={
-                        "stage": state.name,
-                        "close": close_price,
-                        "range_low": state.range_low,
-                        "range_high": state.range_high,
-                    },
-                )
-                self.logger.info(
-                    "Breakout direction reset: price re-entered range",
-                    extra={
-                        "event": "strategy.orb.direction_reset",
-                        "strategy": self.name,
-                        "symbol": self.symbol,
-                        "stage": state.name,
-                        "close": close_price,
-                        "range_low": state.range_low,
-                        "range_high": state.range_high,
-                    },
-                )
+            # Track inside-range behaviour for retest gating and direction reset
+            in_orb_range = state.range_low <= close_price <= state.range_high
+            if in_orb_range:
+                # Reset consecutive outside counters when price is back inside the ORB range
+                state.outside_up_bars = 0
+                state.outside_down_bars = 0
+                # Mark retest readiness if enabled and price has moved sufficiently back inside
+                if self.enable_retest and (state.last_breakout_side is not None):
+                    if state.last_breakout_side == "UP":
+                        # Require price to retrace below the high by both retest buffer and min distance
+                        threshold = state.range_high * (1.0 - (retest_ratio + min_retest_dist_ratio))
+                        if close_price <= threshold:
+                            state.retest_ready = True
+                    elif state.last_breakout_side == "DOWN":
+                        # Require price to retrace above the low by both retest buffer and min distance
+                        threshold = state.range_low * (1.0 + (retest_ratio + min_retest_dist_ratio))
+                        if close_price >= threshold:
+                            state.retest_ready = True
+                # Reset current breakout direction on re-entry when tracking cycles
+                if self.signal_mode == "Track Cycles" and state.breakout_direction is not None:
+                    state.breakout_direction = None
+                    self._telemetry_log(
+                        "Breakout direction reset: price re-entered range",
+                        tone="neutral",
+                        details={
+                            "stage": state.name,
+                            "close": close_price,
+                            "range_low": state.range_low,
+                            "range_high": state.range_high,
+                            "retest_ready": bool(state.retest_ready),
+                        },
+                    )
+                    self.logger.info(
+                        "Breakout direction reset: price re-entered range",
+                        extra={
+                            "event": "strategy.orb.direction_reset",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "stage": state.name,
+                            "close": close_price,
+                            "range_low": state.range_low,
+                            "range_high": state.range_high,
+                            "retest_ready": bool(state.retest_ready),
+                        },
+                    )
             upper = state.range_high * (1.0 + buffer_ratio)
             lower = state.range_low * (1.0 - buffer_ratio)
             direction: Optional[str] = None
             if close_price >= upper:
+                # Track consecutive bars outside on the upside
+                state.outside_up_bars = int(state.outside_up_bars) + 1
+                state.outside_down_bars = 0
                 direction = "UP"
             elif close_price <= lower:
+                # Track consecutive bars outside on the downside
+                state.outside_down_bars = int(state.outside_down_bars) + 1
+                state.outside_up_bars = 0
                 direction = "DOWN"
+            else:
+                # Inside buffered range resets outside counters
+                state.outside_up_bars = 0
+                state.outside_down_bars = 0
             if direction is None:
                 self._telemetry_log(
                     "Breakout not detected: inside buffered range",
@@ -1533,6 +1276,53 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "lower": lower,
                         "buffer_pct": float(self.breakout_buffer),
                         "result": "no_breakout",
+                    },
+                )
+                continue
+            # Enforce minimum outside bars before considering a breakout
+            if direction == "UP" and int(state.outside_up_bars) < int(self.min_bars_outside):
+                self._telemetry_log(
+                    "Breakout suppressed: insufficient bars outside (UP)",
+                    tone="neutral",
+                    details={
+                        "stage": state.name,
+                        "outside_up_bars": int(state.outside_up_bars),
+                        "required": int(self.min_bars_outside),
+                    },
+                )
+                self.logger.info(
+                    "Breakout suppressed: insufficient bars outside (UP)",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "outside_up_bars": int(state.outside_up_bars),
+                        "required": int(self.min_bars_outside),
+                        "reason": "outside_bars_filter",
+                    },
+                )
+                continue
+            if direction == "DOWN" and int(state.outside_down_bars) < int(self.min_bars_outside):
+                self._telemetry_log(
+                    "Breakout suppressed: insufficient bars outside (DOWN)",
+                    tone="neutral",
+                    details={
+                        "stage": state.name,
+                        "outside_down_bars": int(state.outside_down_bars),
+                        "required": int(self.min_bars_outside),
+                    },
+                )
+                self.logger.info(
+                    "Breakout suppressed: insufficient bars outside (DOWN)",
+                    extra={
+                        "event": "strategy.orb.breakout_suppressed",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "stage": state.name,
+                        "outside_down_bars": int(state.outside_down_bars),
+                        "required": int(self.min_bars_outside),
+                        "reason": "outside_bars_filter",
                     },
                 )
                 continue
@@ -1592,10 +1382,81 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     },
                 )
                 continue
+            # If attempting a re-break in the opposite direction, enforce retest and pullback gating
+            if state.last_breakout_side is not None and direction != state.last_breakout_side:
+                if self.enable_retest and not state.retest_ready:
+                    self._telemetry_log(
+                        "Breakout suppressed: waiting for retest",
+                        tone="neutral",
+                        details={"stage": state.name, "last_side": state.last_breakout_side},
+                    )
+                    self.logger.info(
+                        "Breakout suppressed: waiting for retest",
+                        extra={
+                            "event": "strategy.orb.breakout_suppressed",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "stage": state.name,
+                            "last_side": state.last_breakout_side,
+                            "reason": "retest_gating",
+                        },
+                    )
+                    continue
+                # Enforce pullback confirmation within a timeout window if enabled
+                if (
+                    self.enable_pullback_filter
+                    and (state.last_breakout_price is not None)
+                    and (state.last_breakout_time is not None)
+                    and float(self.pullback_percent) > 0.0
+                ):
+                    minutes_since_break = (
+                        (close_time - state.last_breakout_time).total_seconds() / 60.0
+                    )
+                    if minutes_since_break <= float(self.pullback_timeout):
+                        if state.last_breakout_side == "UP":
+                            move_pct = (
+                                (state.last_breakout_price - close_price)
+                                / state.last_breakout_price
+                            ) * 100.0
+                        else:
+                            move_pct = (
+                                (close_price - state.last_breakout_price)
+                                / state.last_breakout_price
+                            ) * 100.0
+                        if move_pct < float(self.pullback_percent):
+                            self._telemetry_log(
+                                "Breakout suppressed: insufficient pullback",
+                                tone="neutral",
+                                details={
+                                    "stage": state.name,
+                                    "required_pct": float(self.pullback_percent),
+                                    "move_pct": float(move_pct),
+                                    "minutes_since_break": float(minutes_since_break),
+                                    "timeout_min": int(self.pullback_timeout),
+                                },
+                            )
+                            self.logger.info(
+                                "Breakout suppressed: insufficient pullback",
+                                extra={
+                                    "event": "strategy.orb.breakout_suppressed",
+                                    "strategy": self.name,
+                                    "symbol": self.symbol,
+                                    "stage": state.name,
+                                    "required_pct": float(self.pullback_percent),
+                                    "move_pct": float(move_pct),
+                                    "minutes_since_break": float(minutes_since_break),
+                                    "timeout_min": int(self.pullback_timeout),
+                                    "reason": "pullback_gating",
+                                },
+                            )
+                            continue
             state.cycles += 1
             state.breakout_direction = direction
+            state.last_breakout_side = direction
             state.last_breakout_time = close_time
             state.last_breakout_price = close_price
+            # After a new breakout, reset retest readiness until price re-enters sufficiently
+            state.retest_ready = False
             self.logger.info(
                 "Breakout detected",
                 extra={
@@ -1697,17 +1558,16 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def _initialise_session_state(self) -> None:
         session_start = self._session_start
-        for name, minutes, flag_attr, color_attr in STAGE_CONFIG:
+        for name, minutes, flag_attr in STAGE_CONFIG:
             enabled = bool(getattr(self, flag_attr, False))
-            color = str(getattr(self, color_attr, "#33aaff"))
             state = self._stage_states.get(name)
             if state is None:
-                state = ORBStageState(name=name, minutes=minutes, color=color)
+                state = ORBStageState(name=name, minutes=minutes)
                 self._stage_states[name] = state
             deadline = None
             if session_start is not None:
                 deadline = session_start + timedelta(minutes=minutes)
-            state.reset(enabled=enabled, color=color, deadline=deadline)
+            state.reset(enabled=enabled, deadline=deadline)
             if not enabled and name in self._latest_levels:
                 self._latest_levels.pop(name, None)
         self.logger.info(

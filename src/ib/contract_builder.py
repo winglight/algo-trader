@@ -507,7 +507,12 @@ def _infer_security_type(symbol: str, sec_type: str | None, metadata: Mapping[st
     if FUTURE_SYMBOL_CODE_PATTERN.match(symbol_key):
         return "FUT"
 
-    if len(symbol_key) >= 3 and symbol_key in INDEX_FUTURE_SYMBOLS:
+    # Index futures like ES/NQ/YM should be treated as futures even when
+    # provided without an explicit contract month (e.g., "NQ"). The previous
+    # length guard incorrectly excluded two-letter roots and caused STK
+    # inference, leading to conId qualification failures for DOM/ticker/bar
+    # subscriptions. Map all known index future roots to FUT here.
+    if symbol_key in INDEX_FUTURE_SYMBOLS:
         return "FUT"
 
     root = _resolve_future_root(symbol, metadata)

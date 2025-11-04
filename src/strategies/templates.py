@@ -2676,20 +2676,6 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "step": 0.05,
             "description": "Exponential decay factor applied when tracking baseline volatility.",
         },
-        "min_pressure_threshold": {
-            "type": "float",
-            "allow_null": True,
-            "default": None,
-            "min": 0.0,
-            "description": "Lower clamp applied after adaptive scaling; null disables the floor.",
-        },
-        "max_pressure_threshold": {
-            "type": "float",
-            "allow_null": True,
-            "default": None,
-            "min": 0.0,
-            "description": "Upper clamp applied after adaptive scaling; null disables the ceiling.",
-        },
         "order_quantity": {
             "type": "int",
             "default": 1,
@@ -2752,8 +2738,6 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "volatility_regime_multipliers": None,
         "disabled_regimes": (),
         "volatility_smoothing": 0.2,
-        "min_pressure_threshold": None,
-        "max_pressure_threshold": None,
         "order_quantity": 1,
         "cooldown_seconds": 5,
         "use_relative_imbalance": False,
@@ -3148,15 +3132,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
 
     @staticmethod
     def _normalise_optional_threshold(value: Any) -> float | None:
-        if value is None:
-            return None
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError):
-            return None
-        if numeric != numeric:  # NaN guard
-            return None
-        return max(0.0, numeric)
+        # Deprecated: optional pressure clamps removed from dom_momentum strategy.
+        return None
 
     @staticmethod
     def _parse_timestamp_seconds(value: Any) -> float | None:
@@ -3284,18 +3261,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if configured_quantity > 0:
             quantity_scale = max(0.0, int(quantity) / configured_quantity)
 
-        min_threshold = self._normalise_optional_threshold(
-            getattr(self, "min_pressure_threshold", None)
-        )
-        max_threshold = self._normalise_optional_threshold(
-            getattr(self, "max_pressure_threshold", None)
-        )
-        if (
-            min_threshold is not None
-            and max_threshold is not None
-            and min_threshold > max_threshold
-        ):
-            min_threshold, max_threshold = max_threshold, min_threshold
+        # min/max pressure threshold clamps removed
 
         adaptive_threshold = base_threshold
         adaptive_enabled = bool(getattr(self, "adaptive_threshold_enabled", False))
@@ -3324,9 +3290,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                     window_ready = (last_ts - first_ts) >= self._adaptive_threshold.window_seconds
                 if window_ready:
                     adaptive_threshold = self._adaptive_threshold.scale_threshold(
-                        base_threshold,
-                        minimum=min_threshold,
-                        maximum=max_threshold,
+                        base_threshold
                     )
         self._last_volatility_scale = volatility_scale
         regime, threshold_multiplier = self._classify_threshold_regime(volatility_scale)
@@ -3341,15 +3305,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             return
         if not window_ready:
             adaptive_threshold = base_threshold
-            if min_threshold is not None:
-                adaptive_threshold = max(min_threshold, adaptive_threshold)
-            if max_threshold is not None:
-                adaptive_threshold = min(max_threshold, adaptive_threshold)
         adaptive_threshold *= max(0.0, threshold_multiplier)
-        if min_threshold is not None:
-            adaptive_threshold = max(min_threshold, adaptive_threshold)
-        if max_threshold is not None:
-            adaptive_threshold = min(max_threshold, adaptive_threshold)
 
         self._last_dynamic_threshold = float(max(0.0, adaptive_threshold))
 

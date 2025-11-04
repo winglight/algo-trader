@@ -303,8 +303,24 @@ export const updateStrategyParameters = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法更新策略参数');
   }
-  const parameters = await updateStrategyParametersRequest(token, params);
-  const id = normalizeStrategyId(params.strategyId);
+  const strategyKey = normalizeStrategyId(params.strategyId);
+  const state = thunkAPI.getState();
+  const detail = state.strategies.details[strategyKey] ?? null;
+  const item = state.strategies.items.find((s) => s.id === strategyKey) ?? null;
+  const strategyType = detail?.strategyType ?? item?.templateId ?? null;
+  const isDomStrategy = typeof strategyType === 'string' && strategyType.startsWith('dom');
+
+  const filteredParams: StrategyParameterUpdateParams = isDomStrategy
+    ? {
+        ...params,
+        parameters: Object.fromEntries(
+          Object.entries(params.parameters ?? {}).filter(([key]) => key !== 'scanner_selection')
+        )
+      }
+    : params;
+
+  const parameters = await updateStrategyParametersRequest(token, filteredParams);
+  const id = strategyKey;
   return { id, parameters };
 });
 
