@@ -102,7 +102,7 @@ const normaliseTimeframeValue = (value: string | null | undefined): string | nul
   if (!trimmed) {
     return null;
   }
-  const match = /^(?:bar_)?(\d+)([smhdw])s?$/i.exec(trimmed);
+  const match = /^(?:bar_)?(\d+)([smhdw])$/i.exec(trimmed);
   if (!match) {
     return null;
   }
@@ -110,7 +110,7 @@ const normaliseTimeframeValue = (value: string | null | undefined): string | nul
   return `${magnitude}${unit.toLowerCase()}`;
 };
 
-const timeframeLikePattern = /^(?:bar_)?\d+[smhdw]s?$/i;
+const timeframeLikePattern = /^(?:bar_)?\d+[smhdw]$/i;
 
 const hasAlphabeticCharacter = (value: string): boolean => /[A-Za-z]/.test(value);
 
