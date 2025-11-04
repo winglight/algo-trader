@@ -76,6 +76,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "redis_bar_channel": "market.bar",
     "redis_channel_prefix": "",
     "default_depth_rows": 10,
+    "max_concurrent_dom_streams": 0,
     "dom_throttle_seconds": 0.0,
     "price_throttle_seconds": 0.0,
     "bar_throttle_seconds": 0.0,
@@ -124,6 +125,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_REDIS_TICKER_CHANNEL": "market.ticker",
         "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
         "MARKET_DATA_DEFAULT_DEPTH_ROWS": "10",
+        "MARKET_DATA_MAX_CONCURRENT_DOM_STREAMS": "0",
         "MARKET_DATA_DOM_THROTTLE_SECONDS": "0.0",
         "MARKET_DATA_PRICE_THROTTLE_SECONDS": "0.0",
         "MARKET_DATA_BAR_THROTTLE_SECONDS": "0.0",
@@ -418,6 +420,10 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_DEFAULT_DEPTH_ROWS"),
         default=int(defaults["default_depth_rows"]),
     )
+    max_concurrent_dom_streams = _coerce_int(
+        env.get("MARKET_DATA_MAX_CONCURRENT_DOM_STREAMS"),
+        default=int(defaults.get("max_concurrent_dom_streams", 0)),
+    )
     dom_throttle_seconds = _coerce_float(
         env.get("MARKET_DATA_DOM_THROTTLE_SECONDS"),
         default=float(defaults["dom_throttle_seconds"]),
@@ -516,6 +522,7 @@ def _resolve_market_data_service_settings(
         "redis_bar_channel": redis_bar_channel,
         "redis_channel_prefix": redis_channel_prefix,
         "default_depth_rows": default_depth_rows,
+        "max_concurrent_dom_streams": max_concurrent_dom_streams,
         "dom_throttle_seconds": dom_throttle_seconds,
         "price_throttle_seconds": price_throttle_seconds,
         "bar_throttle_seconds": bar_throttle_seconds,
@@ -777,6 +784,11 @@ class MarketDataServiceSettings:
     )
     default_depth_rows: int = field(
         default_factory=lambda: int(_market_data_service_defaults()["default_depth_rows"])
+    )
+    max_concurrent_dom_streams: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults()["max_concurrent_dom_streams"]
+        )
     )
     dom_throttle_seconds: float = field(
         default_factory=lambda: float(_market_data_service_defaults()["dom_throttle_seconds"])

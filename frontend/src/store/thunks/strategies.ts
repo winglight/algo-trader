@@ -237,6 +237,14 @@ export const saveScannerChildConfig = createAsyncThunk<
   const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新子策略配置');
   const detail = await updateScannerChildConfig(token, params);
   const id = normalizeStrategyId(params.strategyId);
+  // 成功保存后，主动刷新 Scanner 概览以更新运行时展示（如子策略类型、最大数量、选择上限等）
+  try {
+    await thunkAPI.dispatch(
+      loadScannerSelections({ strategyId: id })
+    ).unwrap();
+  } catch {
+    // 刷新失败不影响保存成功的返回，交给 UI 的刷新按钮或后续轮询补齐
+  }
   return { id, detail };
 });
 

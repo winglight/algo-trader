@@ -229,6 +229,7 @@ def _detect_dom_unsupported(exc: BaseException) -> str | None:
         "Error 10092",
         "Error 10089",
         "deep market data is not supported",
+        "Error 309",
     )
     seen_ids: set[int] = set()
     current: BaseException | None = exc
@@ -708,7 +709,19 @@ class _SubscriptionHandle:
 
     async def _run_dom_stream(self) -> None:
         depth = self.config.depth_rows or self.service.settings.default_depth_rows
+        gate = getattr(self.service, "_dom_stream_semaphore", None)
+        if gate is None:
+            # Backward compatibility if semaphore is not initialized
+            class _Dummy:
+                async def acquire(self) -> None:  # pragma: no cover - defensive
+                    return None
 
+                def release(self) -> None:  # pragma: no cover - defensive
+                    return None
+
+            gate = _Dummy()
+
+        await gate.acquire()
         try:
             while True:
                 client = await self.service._ensure_ib_client()
@@ -779,6 +792,8 @@ class _SubscriptionHandle:
                         max(0.1, self.config.restart_delay(self.service.settings))
                     )
         finally:
+            with suppress(Exception):
+                gate.release()
             self.dom_task = None
 
     async def _run_price_stream(self) -> None:
@@ -862,6 +877,13 @@ class MarketDataService:
         self._price_normalizer = PriceNormalizer(
             rules=self.settings.price_normalization_rules
         )
+        # Initialize DOM concurrency gate if configured (> 0). Older code paths
+        # expect attribute absence to mean "no gating", so keep None when disabled.
+        try:
+            max_dom = int(getattr(self.settings, "max_concurrent_dom_streams", 0) or 0)
+        except Exception:  # pragma: no cover - defensive
+            max_dom = 0
+        self._dom_stream_semaphore = asyncio.Semaphore(max_dom) if max_dom > 0 else None
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
