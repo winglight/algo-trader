@@ -342,10 +342,13 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     if (selectedSymbol && selectedTimeframe) {
       let marketSnapshot: MarketSnapshotResult | null = null;
       try {
+        const state = thunkAPI.getState();
+        const clientId = state.realtime.clientId ?? null;
         marketSnapshot = await loadMarketSnapshot(token, {
           symbol: selectedSymbol,
           timeframe: selectedTimeframe,
-          durationSeconds: resolveDurationSeconds(preferredDefaultDuration) ?? undefined
+          durationSeconds: resolveDurationSeconds(preferredDefaultDuration) ?? undefined,
+          ownerId: clientId ? `ws:${clientId}` : undefined
         });
       } catch (error) {
         if (error instanceof MarketApiError && error.status === 503) {
