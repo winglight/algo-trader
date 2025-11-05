@@ -2,6 +2,8 @@
   "compilerOptions": {
     "baseUrl": "./src",
     "paths": {
+      "@i18n": ["i18n/index.ts"],
+      "@i18n/*": ["i18n/*"],
       "@components/*": ["components/*"],
       "@pages/*": ["pages/*"],
       "@router": ["router/index.tsx"],

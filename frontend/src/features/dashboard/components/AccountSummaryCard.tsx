@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useTranslation } from '@i18n';
 import clsx from 'clsx';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './AccountSummaryCard.module.css';
@@ -31,6 +32,7 @@ function formatCurrencyTitle(value: number, currency: string | null | undefined)
 }
 
 function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics }: AccountSummaryCardProps) {
+  const { t, i18n } = useTranslation();
   const [showAccountId, setShowAccountId] = useState(false);
 
   const maskedAccountId = useMemo(() => {
@@ -41,9 +43,9 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
   }, [account.accountId]);
 
   const actions: PanelAction[] = [
-    onViewAnalytics ? { label: 'Analytics', onClick: onViewAnalytics } : null,
-    onRefresh ? { label: '刷新', onClick: onRefresh } : null,
-    onViewDetails ? { label: '资金明细', onClick: onViewDetails } : null
+    onViewAnalytics ? { label: t('dashboard.account.actions.analytics'), onClick: onViewAnalytics } : null,
+    onRefresh ? { label: t('dashboard.account.actions.refresh'), onClick: onRefresh } : null,
+    onViewDetails ? { label: t('dashboard.account.actions.view_details'), onClick: onViewDetails } : null
   ].filter(Boolean) as PanelAction[];
 
   const metricItems: Array<{
@@ -56,32 +58,32 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
   }> = [
     {
       key: 'equity',
-      label: '账户净值',
+      label: t('dashboard.account.metrics.equity'),
       value: formatCurrency(account.equity, account.currency),
       title: formatCurrencyTitle(account.equity, account.currency),
       variant: 'strong'
     },
     {
       key: 'balance',
-      label: '账户余额',
+      label: t('dashboard.account.metrics.balance'),
       value: formatCurrency(account.balance, account.currency),
       title: formatCurrencyTitle(account.balance, account.currency)
     },
     {
       key: 'available',
-      label: '可用资金',
+      label: t('dashboard.account.metrics.available'),
       value: formatCurrency(account.available, account.currency),
       title: formatCurrencyTitle(account.available, account.currency)
     },
     {
       key: 'marginUsed',
-      label: '占用保证金',
+      label: t('dashboard.account.metrics.margin_used'),
       value: formatCurrency(account.marginUsed, account.currency),
       title: formatCurrencyTitle(account.marginUsed, account.currency)
     },
     {
       key: 'pnlRealized',
-      label: 'Realized PnL',
+      label: t('dashboard.account.metrics.realized_pnl'),
       value: formatCurrency(account.pnlRealized, account.currency),
       title: formatCurrencyTitle(account.pnlRealized, account.currency),
       variant: 'pnl',
@@ -89,7 +91,7 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
     },
     {
       key: 'pnlUnrealized',
-      label: 'Unrealized PnL',
+      label: t('dashboard.account.metrics.unrealized_pnl'),
       value: formatCurrency(account.pnlUnrealized, account.currency),
       title: formatCurrencyTitle(account.pnlUnrealized, account.currency),
       variant: 'pnl',
@@ -103,17 +105,17 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
   }
 
   return (
-    <PanelCard title="账户概览" actions={actions} className={styles.card}>
+    <PanelCard title={t('dashboard.account.title')} actions={actions} className={styles.card}>
       <div className={styles.metaRow}>
         <div className={styles.accountGroup}>
-          <div className={styles.accountId}>账户：{showAccountId ? account.accountId : maskedAccountId}</div>
+          <div className={styles.accountId}>{t('dashboard.account.labels.account')}：{showAccountId ? account.accountId : maskedAccountId}</div>
           <button
             type="button"
             className={styles.visibilityToggle}
             onClick={() => setShowAccountId((v) => !v)}
             aria-pressed={showAccountId}
-            aria-label={showAccountId ? '隐藏帐号' : '显示帐号'}
-            title={showAccountId ? '隐藏帐号' : '显示帐号'}
+            aria-label={showAccountId ? t('dashboard.account.visibility.hide') : t('dashboard.account.visibility.show')}
+            title={showAccountId ? t('dashboard.account.visibility.hide') : t('dashboard.account.visibility.show')}
           >
             {/* eye / eye-off icon */}
             {showAccountId ? (
@@ -129,7 +131,7 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
             )}
           </button>
         </div>
-        {account.currency ? <div className={styles.currency}>币种：{account.currency}</div> : null}
+        {account.currency ? <div className={styles.currency}>{t('dashboard.account.labels.currency')}：{account.currency}</div> : null}
       </div>
       <table className={styles.metricsTable}>
         <tbody>
@@ -161,7 +163,7 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
           ))}
         </tbody>
       </table>
-      <div className={styles.timestamp}>最近更新时间：{new Date(account.updatedAt).toLocaleString()}</div>
+      <div className={styles.timestamp}>{t('dashboard.account.last_updated_prefix')}{new Date(account.updatedAt).toLocaleString(i18n.language)}</div>
     </PanelCard>
   );
 }

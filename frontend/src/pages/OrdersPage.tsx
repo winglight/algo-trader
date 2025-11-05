@@ -1,4 +1,6 @@
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import i18n from '@i18n';
 import type { OrderItem } from '@features/dashboard/types';
 import OrderDetailModal from '@components/modals/OrderDetailModal';
 import OrderEntryModal from '@components/modals/OrderEntryModal';
@@ -21,14 +23,15 @@ import {
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import useOrdersRealtime from '../hooks/useOrdersRealtime';
 
-const statusOptions: Array<{ value: 'all' | OrderItem['status']; label: string }> = [
-  { value: 'all', label: '全部状态' },
-  { value: 'working', label: '挂单' },
-  { value: 'pending', label: '待触发' },
-  { value: 'filled', label: '已成交' },
-  { value: 'cancelled', label: '已撤销' },
-  { value: 'rejected', label: '拒单' },
-  { value: 'inactive', label: '已失效' }
+const getLocale = (): string => (i18n.language === 'zh' ? 'zh-CN' : 'en-US');
+const statusValues: Array<{ value: 'all' | OrderItem['status'] }> = [
+  { value: 'all' },
+  { value: 'working' },
+  { value: 'pending' },
+  { value: 'filled' },
+  { value: 'cancelled' },
+  { value: 'rejected' },
+  { value: 'inactive' }
 ];
 
 const formatTimestamp = (value: string | undefined): string => {
@@ -39,10 +42,12 @@ const formatTimestamp = (value: string | undefined): string => {
   if (Number.isNaN(parsed.getTime())) {
     return value;
   }
-  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString()}`;
+  const locale = getLocale();
+  return `${parsed.toLocaleDateString(locale)} ${parsed.toLocaleTimeString(locale)}`;
 };
 
 function OrdersPage() {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const ordersState = useAppSelector((state) => state.orders);
   const symbols = useAppSelector((state) => state.market.symbols);
@@ -215,22 +220,22 @@ function OrdersPage() {
   return (
     <div className={layoutStyles.page}>
       <PageHeader
-        title="订单管理"
-        description="查看并管理实时委托，支持过滤、批量撤单与状态监控。"
+        title={t('orders.page.title')}
+        description={t('orders.page.description')}
         actions={[
           {
-            label: '下单',
+            label: t('orders.actions.new_order'),
             variant: 'primary',
             onClick: handleOpenOrderEntry
           },
           {
-            label: '刷新数据',
+            label: t('orders.actions.refresh'),
             variant: 'outline',
             onClick: handleRefresh,
             disabled: isLoading
           },
           {
-            label: ordersState.bulkCancelStatus === 'loading' ? '撤单中…' : '批量撤单',
+            label: ordersState.bulkCancelStatus === 'loading' ? t('orders.actions.bulk_cancelling') : t('orders.actions.bulk_cancel'),
             variant: 'primary',
             onClick: handleCancelAll,
             disabled: isLoading || ordersState.bulkCancelStatus === 'loading'
@@ -243,7 +248,7 @@ function OrdersPage() {
           <div className={styles.filters}>
             <div className={styles.filterField}>
               <label className={styles.filterLabel} htmlFor="statusFilter">
-                订单状态
+                {t('orders.filters.status')}
               </label>
               <select
                 id="statusFilter"
@@ -252,9 +257,9 @@ function OrdersPage() {
                 onChange={handleStatusChange}
                 disabled={isLoading}
               >
-                {statusOptions.map((option) => (
+                {statusValues.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}
+                    {t(`orders.status.${option.value}`)}
                   </option>
                 ))}
               </select>
@@ -262,13 +267,13 @@ function OrdersPage() {
 
             <div className={styles.filterField}>
               <label className={styles.filterLabel} htmlFor="symbolFilter">
-                合约代码
+                {t('orders.filters.symbol')}
               </label>
               <input
                 id="symbolFilter"
                 className={styles.input}
                 value={symbolInput}
-                placeholder="如：MNQ"
+                placeholder={t('orders.filters.symbol_placeholder')}
                 onChange={(event) => setSymbolInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -280,13 +285,13 @@ function OrdersPage() {
 
             <div className={styles.filterField}>
               <label className={styles.filterLabel} htmlFor="sourceFilter">
-                来源/策略
+                {t('orders.filters.source')}
               </label>
               <input
                 id="sourceFilter"
                 className={styles.input}
                 value={sourceInput}
-                placeholder="策略名称或来源"
+                placeholder={t('orders.filters.source_placeholder')}
                 onChange={(event) => setSourceInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -304,7 +309,7 @@ function OrdersPage() {
                 onChange={handleIncludeDeletedChange}
                 disabled={isLoading}
               />
-              包含已删除
+              {t('orders.filters.include_deleted')}
             </label>
 
             <button
@@ -313,7 +318,7 @@ function OrdersPage() {
               onClick={handleApplyFilters}
               disabled={isLoading}
             >
-              应用筛选
+              {t('orders.filters.apply')}
             </button>
             <button
               type="button"
@@ -321,13 +326,13 @@ function OrdersPage() {
               onClick={handleResetFilters}
               disabled={isLoading}
             >
-              重置
+              {t('orders.filters.reset')}
             </button>
           </div>
           <div className={styles.metaGroup}>
-            <span className={styles.metaItem}>共 {ordersState.total} 笔</span>
+            <span className={styles.metaItem}>{t('orders.meta.total_prefix')} {ordersState.total}</span>
             {ordersState.lastUpdated ? (
-              <span className={styles.metaItem}>上次同步：{formatTimestamp(ordersState.lastUpdated)}</span>
+              <span className={styles.metaItem}>{t('orders.meta.last_sync_prefix')} {formatTimestamp(ordersState.lastUpdated)}</span>
             ) : null}
           </div>
         </div>
@@ -340,10 +345,10 @@ function OrdersPage() {
 
         <div className={styles.cardsContainer}>
           {isLoading && ordersState.items.length === 0 ? (
-            <div className={styles.emptyCell}>正在加载订单数据…</div>
+            <div className={styles.emptyCell}>{t('orders.empty.loading')}</div>
           ) : null}
           {!isLoading && ordersState.items.length === 0 ? (
-            <div className={styles.emptyCell}>暂无符合条件的订单记录。</div>
+            <div className={styles.emptyCell}>{t('orders.empty.no_records')}</div>
           ) : null}
           {ordersState.items.length > 0 ? (
             <div className={styles.cardsScroll}>
@@ -364,7 +369,7 @@ function OrdersPage() {
         </div>
 
         <div className={styles.pagination}>
-          <div className={styles.paginationInfo}>第 {ordersState.page} / {totalPages} 页</div>
+          <div className={styles.paginationInfo}>{t('orders.pagination.info', { page: ordersState.page, total: totalPages })}</div>
           <div className={styles.paginationControls}>
             <button
               type="button"
@@ -372,7 +377,7 @@ function OrdersPage() {
               onClick={() => handlePageChange(ordersState.page - 1)}
               disabled={ordersState.page <= 1 || isLoading}
             >
-              上一页
+              {t('orders.pagination.prev')}
             </button>
             <button
               type="button"
@@ -380,7 +385,7 @@ function OrdersPage() {
               onClick={() => handlePageChange(ordersState.page + 1)}
               disabled={!ordersState.hasNext || isLoading}
             >
-              下一页
+              {t('orders.pagination.next')}
             </button>
             <select
               className={styles.select}
@@ -390,7 +395,7 @@ function OrdersPage() {
             >
               {[10, 25, 50, 100].map((size) => (
                 <option key={size} value={size}>
-                  每页 {size} 条
+                  {t('orders.pagination.per_page', { size })}
                 </option>
               ))}
             </select>

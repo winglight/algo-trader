@@ -1,4 +1,5 @@
 import type { ModelOpsOverviewPayload } from '@services/integration';
+import { useTranslation } from '@i18n';
 import styles from './ModelFusionCard.module.css';
 
 interface ModelFusionCardProps {
@@ -8,7 +9,7 @@ interface ModelFusionCardProps {
   onRetry?: () => void;
 }
 
-const formatDateTime = (value?: string | null): string => {
+const formatDateTime = (value?: string | null, locale?: string): string => {
   if (!value) {
     return '—';
   }
@@ -16,7 +17,7 @@ const formatDateTime = (value?: string | null): string => {
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(locale ?? undefined, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -26,26 +27,27 @@ const formatDateTime = (value?: string | null): string => {
   });
 };
 
-const renderState = (message: string, isError = false, onRetry?: () => void) => (
+const renderState = (message: string, isError = false, onRetry?: () => void, reloadLabel?: string) => (
   <div>
     <p className={`${styles.stateMessage} ${isError ? styles.error : ''}`}>{message}</p>
     {isError && onRetry ? (
       <button type="button" className={styles.retryButton} onClick={onRetry}>
-        重新加载
+        {reloadLabel ?? '重新加载'}
       </button>
     ) : null}
   </div>
 );
 
 function ModelFusionCard({ data, loading = false, error = null, onRetry }: ModelFusionCardProps) {
+  const { t, i18n } = useTranslation();
   if (loading) {
     return (
       <section className={styles.card} aria-busy="true">
         <div className={styles.header}>
-          <h3 className={styles.title}>模型融合状态</h3>
-          <span className={styles.status}>加载中</span>
+          <h3 className={styles.title}>{t('dashboard.model_fusion.title')}</h3>
+          <span className={styles.status}>{t('dashboard.model_fusion.loading')}</span>
         </div>
-        {renderState('正在加载模型融合概览...', false)}
+        {renderState(t('dashboard.model_fusion.loading_detail'), false)}
       </section>
     );
   }
@@ -54,10 +56,10 @@ function ModelFusionCard({ data, loading = false, error = null, onRetry }: Model
     return (
       <section className={styles.card} aria-live="polite">
         <div className={styles.header}>
-          <h3 className={styles.title}>模型融合状态</h3>
-          <span className={`${styles.status} ${styles.error}`}>加载失败</span>
+          <h3 className={styles.title}>{t('dashboard.model_fusion.title')}</h3>
+          <span className={`${styles.status} ${styles.error}`}>{t('dashboard.model_fusion.load_failed')}</span>
         </div>
-        {renderState(error, true, onRetry)}
+        {renderState(error, true, onRetry, t('dashboard.model_fusion.reload'))}
       </section>
     );
   }
@@ -66,10 +68,10 @@ function ModelFusionCard({ data, loading = false, error = null, onRetry }: Model
     return (
       <section className={styles.card}>
         <div className={styles.header}>
-          <h3 className={styles.title}>模型融合状态</h3>
-          <span className={styles.status}>暂无数据</span>
+          <h3 className={styles.title}>{t('dashboard.model_fusion.title')}</h3>
+          <span className={styles.status}>{t('dashboard.model_fusion.no_data')}</span>
         </div>
-        {renderState('暂未获取到模型训练概览，可稍后刷新查看。')}
+        {renderState(t('dashboard.model_fusion.empty_hint'))}
       </section>
     );
   }
@@ -82,27 +84,29 @@ function ModelFusionCard({ data, loading = false, error = null, onRetry }: Model
   return (
     <section className={styles.card}>
       <div className={styles.header}>
-        <h3 className={styles.title}>模型融合状态</h3>
+        <h3 className={styles.title}>{t('dashboard.model_fusion.title')}</h3>
         <span className={styles.status}>
-          {activeModel ? `激活版本：${activeModel.version}` : '未激活模型'}
+          {activeModel
+            ? `${t('dashboard.model_fusion.active_version')}: ${activeModel.version}`
+            : t('dashboard.model_fusion.inactive_model')}
         </span>
       </div>
 
       <div className={styles.metrics}>
         <div className={styles.metric}>
-          <span className={styles.metricLabel}>融合策略</span>
+          <span className={styles.metricLabel}>{t('dashboard.model_fusion.metrics.fusion_strategy')}</span>
           <span className={styles.metricValue}>{fusion.strategy.toUpperCase()}</span>
         </div>
         <div className={styles.metric}>
-          <span className={styles.metricLabel}>新闻模型</span>
-          <span className={styles.metricValue}>{fusion.newsModelVersion ?? '未设置'}</span>
+          <span className={styles.metricLabel}>{t('dashboard.model_fusion.metrics.news_model')}</span>
+          <span className={styles.metricValue}>{fusion.newsModelVersion ?? t('dashboard.model_fusion.metrics.unset')}</span>
         </div>
         <div className={styles.metric}>
-          <span className={styles.metricLabel}>信号阈值</span>
+          <span className={styles.metricLabel}>{t('dashboard.model_fusion.metrics.confidence_threshold')}</span>
           <span className={styles.metricValue}>{fusion.confidenceThreshold.toFixed(2)}</span>
         </div>
         <div className={styles.metric}>
-          <span className={styles.metricLabel}>新闻权重</span>
+          <span className={styles.metricLabel}>{t('dashboard.model_fusion.metrics.news_weight')}</span>
           <span className={styles.metricValue}>{fusion.newsWeight.toFixed(2)}</span>
         </div>
         {metricsEntries.map(([key, value]) => (
@@ -115,34 +119,38 @@ function ModelFusionCard({ data, loading = false, error = null, onRetry }: Model
 
       <div className={styles.jobList}>
         <div className={styles.jobItem}>
-          <span>最新任务：</span>
+          <span>{t('dashboard.model_fusion.latest_job')}: </span>
           {latestJob ? (
             <span>
-              <span className={styles.highlight}>{latestJob.jobType === 'training' ? '训练' : '调优'}</span>
+              <span className={styles.highlight}>
+                {latestJob.jobType === 'training'
+                  ? t('dashboard.model_fusion.job_type.training')
+                  : t('dashboard.model_fusion.job_type.tuning')}
+              </span>
               {' · '}
               {latestJob.status}
               {' · '}
-              {formatDateTime(latestJob.submittedAt)}
+              {formatDateTime(latestJob.submittedAt, i18n.language)}
             </span>
           ) : (
-            <span>暂无任务</span>
+            <span>{t('dashboard.model_fusion.no_jobs')}</span>
           )}
         </div>
         <div className={styles.jobItem}>
-          <span>最新结果：</span>
+          <span>{t('dashboard.model_fusion.latest_result')}: </span>
           {latestResult ? (
             <span>
               <span className={styles.highlight}>{latestResult.status}</span>
               {' · '}
-              {formatDateTime(latestResult.timestamp)}
+              {formatDateTime(latestResult.timestamp, i18n.language)}
             </span>
           ) : (
-            <span>暂无回传</span>
+            <span>{t('dashboard.model_fusion.no_result')}</span>
           )}
         </div>
         <div className={styles.jobItem}>
-          <span>激活时间：</span>
-          <span>{formatDateTime(activeModel?.activatedAt ?? null)}</span>
+          <span>{t('dashboard.model_fusion.activation_time')}: </span>
+          <span>{formatDateTime(activeModel?.activatedAt ?? null, i18n.language)}</span>
         </div>
       </div>
     </section>

@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import PanelCard, { PanelAction } from './PanelCard';
+import { useTranslation } from '@i18n';
 import styles from './RiskRulesPanel.module.css';
 import type { RiskRuleItem } from '../types';
 
@@ -61,24 +62,25 @@ const formatRuleTypeLabel = (rule: RiskRuleItem): string => {
 };
 
 function RiskRulesPanel({ rules, onViewRule, onEditRule, onToggleRule, onRefresh }: RiskRulesPanelProps) {
-  const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
+  const { t } = useTranslation();
+  const actions: PanelAction[] = [onRefresh ? { label: t('dashboard.risk_rules.actions.refresh'), onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
 
   return (
-    <PanelCard title="风险规则" actions={actions}>
+    <PanelCard title={t('dashboard.risk_rules.title')} actions={actions}>
       <div className={styles.tableScroller}>
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>合约</th>
-              <th>状态</th>
-              <th>类型</th>
-              <th>仓位限制</th>
-              <th>止损偏移</th>
-              <th>止盈偏移</th>
-              <th>跟踪参数</th>
-              <th>最近事件</th>
-              <th>事件数</th>
-              <th>操作</th>
+              <th>{t('dashboard.risk_rules.columns.symbol')}</th>
+              <th>{t('dashboard.risk_rules.columns.status')}</th>
+              <th>{t('dashboard.risk_rules.columns.type')}</th>
+              <th>{t('dashboard.risk_rules.columns.position_limit')}</th>
+              <th>{t('dashboard.risk_rules.columns.stop_loss_offset')}</th>
+              <th>{t('dashboard.risk_rules.columns.take_profit_offset')}</th>
+              <th>{t('dashboard.risk_rules.columns.trailing_params')}</th>
+              <th>{t('dashboard.risk_rules.columns.latest_event')}</th>
+              <th>{t('dashboard.risk_rules.columns.events_count')}</th>
+              <th>{t('dashboard.risk_rules.columns.actions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -86,11 +88,11 @@ function RiskRulesPanel({ rules, onViewRule, onEditRule, onToggleRule, onRefresh
               <tr key={rule.id}>
                 <td>
                   <button type="button" className={styles.ruleButton} onClick={() => onViewRule(rule)}>
-                    {rule.symbol ?? '全局'}
+                    {rule.symbol ?? t('dashboard.risk_rules.global')}
                   </button>
                 </td>
                 <td className={rule.enabled ? styles.enabled : styles.disabled}>
-                  {rule.enabled ? '启用' : '停用'}
+                  {rule.enabled ? t('dashboard.risk_rules.status.enabled') : t('dashboard.risk_rules.status.disabled')}
                 </td>
                 <td>{formatRuleTypeLabel(rule)}</td>
                 <td>{formatPositionLimit(rule.positionLimit)}</td>
@@ -134,7 +136,7 @@ function RiskRulesPanel({ rules, onViewRule, onEditRule, onToggleRule, onRefresh
                         )}
                         onClick={() => onToggleRule(rule)}
                       >
-                        {rule.enabled ? '停用' : '启用'}
+                        {rule.enabled ? t('dashboard.risk_rules.actions.disable') : t('dashboard.risk_rules.actions.enable')}
                       </button>
                     ) : null}
                   </div>

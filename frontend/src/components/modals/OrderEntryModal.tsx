@@ -1,5 +1,6 @@
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
+import { useTranslation } from '@i18n';
 import Modal from './Modal';
 import styles from './OrderEntryModal.module.css';
 import CandlestickChart from '@features/dashboard/components/CandlestickChart';
@@ -281,6 +282,7 @@ function OrderEntryModal({
   onSubmit,
   onClose
 }: OrderEntryModalProps) {
+  const { t } = useTranslation();
   const [formValues, setFormValues] = useState<OrderFormState>(defaultState);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [priceInitialized, setPriceInitialized] = useState(false);
@@ -611,23 +613,23 @@ function OrderEntryModal({
     <Modal
       open={open}
       onClose={onClose}
-      title="下单窗口"
-      subtitle="参考 DOM 指标与风控规则，快速发起交易委托"
+      title={t('modals.order_entry.title')}
+      subtitle={t('modals.order_entry.subtitle')}
       size="lg"
     >
       <form className={styles.container} onSubmit={handleSubmit}>
         <div className={styles.formLayout}>
           <div className={styles.formSection}>
             <div className={styles.sectionHeader}>
-              <span className={styles.sectionTitle}>基础参数</span>
-              <span className={styles.sectionSubtitle}>选择合约、方向、类型和价格</span>
+              <span className={styles.sectionTitle}>{t('modals.order_entry.basic.title')}</span>
+              <span className={styles.sectionSubtitle}>{t('modals.order_entry.basic.subtitle')}</span>
             </div>
             <div className={styles.formGrid}>
               <label className={styles.field}>
-                <span className={styles.label}>合约</span>
+                <span className={styles.label}>{t('modals.order_entry.fields.symbol.label')}</span>
                 <select className={styles.select} value={formValues.symbol} onChange={handleSymbolChange} required>
                   <option value="" disabled>
-                    请选择合约
+                    {t('modals.order_entry.select_symbol_placeholder')}
                   </option>
                   {symbolOptions.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -637,22 +639,22 @@ function OrderEntryModal({
                 </select>
               </label>
               <label className={styles.field}>
-                <span className={styles.label}>方向</span>
+                <span className={styles.label}>{t('modals.order_entry.fields.side.label')}</span>
                 <select className={styles.select} value={formValues.side} onChange={handleChange('side')}>
-                  <option value="buy">买入</option>
-                  <option value="sell">卖出</option>
+                  <option value="buy">{t('modals.order_entry.side.buy')}</option>
+                  <option value="sell">{t('modals.order_entry.side.sell')}</option>
                 </select>
               </label>
               <label className={styles.field}>
-                <span className={styles.label}>订单类型</span>
+                <span className={styles.label}>{t('modals.order_entry.fields.type.label')}</span>
                 <select className={styles.select} value={formValues.type} onChange={handleTypeChange}>
-                  <option value="limit">限价单</option>
-                  <option value="market">市价单</option>
-                  <option value="stop">止损单</option>
+                  <option value="limit">{t('modals.order_entry.type.limit')}</option>
+                  <option value="market">{t('modals.order_entry.type.market')}</option>
+                  <option value="stop">{t('modals.order_entry.type.stop')}</option>
                 </select>
               </label>
               <label className={styles.field}>
-                <span className={styles.label}>数量</span>
+                <span className={styles.label}>{t('modals.order_entry.fields.quantity.label')}</span>
                 <input
                   className={styles.input}
                   type="number"
@@ -664,7 +666,7 @@ function OrderEntryModal({
               </label>
               {formValues.type !== 'market' ? (
                 <label className={styles.field}>
-                  <span className={styles.label}>{formValues.type === 'stop' ? '限价' : '限价'}</span>
+                  <span className={styles.label}>{t('modals.order_entry.fields.limit_price.label')}</span>
                   <input
                     className={styles.input}
                     type="number"
@@ -678,7 +680,7 @@ function OrderEntryModal({
               ) : null}
               {formValues.type === 'stop' ? (
                 <label className={styles.field}>
-                  <span className={styles.label}>止损触发价</span>
+                  <span className={styles.label}>{t('modals.order_entry.fields.stop_price.label')}</span>
                   <input
                     className={styles.input}
                     type="number"
@@ -692,22 +694,22 @@ function OrderEntryModal({
             </div>
             <div className={styles.optionalRow}>
               <label className={clsx(styles.field, styles.optionalField)}>
-                <span className={styles.optionalLabel}>标签</span>
+                <span className={styles.optionalLabel}>{t('modals.order_entry.fields.tag.label')}</span>
                 <input
                   className={styles.input}
                   type="text"
                   value={formValues.tag}
                   onChange={handleChange('tag')}
-                  placeholder="如：DOM Breakout"
+                  placeholder={t('modals.order_entry.fields.tag.placeholder')}
                 />
               </label>
               <label className={clsx(styles.field, styles.optionalField)}>
-                <span className={styles.optionalLabel}>备注</span>
+                <span className={styles.optionalLabel}>{t('modals.order_entry.fields.comment.label')}</span>
                 <textarea
                   className={styles.textarea}
                   value={formValues.comment}
                   onChange={handleChange('comment')}
-                  placeholder="记录下单背景或风险注意事项"
+                  placeholder={t('modals.order_entry.fields.comment.placeholder')}
                 />
               </label>
             </div>
@@ -717,7 +719,7 @@ function OrderEntryModal({
                 checked={formValues.transmit}
                 onChange={handleChange('transmit')}
               />
-              <span className={styles.checkboxLabel}>立即传输至交易柜台（取消勾选可仅保存草稿）</span>
+              <span className={styles.checkboxLabel}>{t('modals.order_entry.fields.transmit.label')}</span>
             </label>
           </div>
           <aside className={styles.secondaryColumn}>
@@ -731,9 +733,9 @@ function OrderEntryModal({
                   {priceChangeDisplay ? (
                     <span className={priceDeltaClass}>{priceChangeDisplay}</span>
                   ) : null}
-                  {marketLoading ? <span className={styles.priceStatus}>行情加载中…</span> : null}
+                  {marketLoading ? <span className={styles.priceStatus}>{t('modals.order_entry.market.loading')}</span> : null}
                   {!marketLoading && marketError ? (
-                    <span className={styles.priceStatusError}>行情获取失败：{marketError}</span>
+                    <span className={styles.priceStatusError}>{t('modals.order_entry.market.error', { error: marketError })}</span>
                   ) : null}
                 </div>
               </div>
@@ -744,71 +746,71 @@ function OrderEntryModal({
                   <CandlestickChart bars={bars} height={160} />
                 ) : (
                   <div className={styles.chartPlaceholder} role="status">
-                    {formValues.symbol ? '暂未获取到行情数据' : '选择合约后显示迷你图'}
+                    {formValues.symbol ? t('modals.order_entry.chart.no_data') : t('modals.order_entry.chart.no_symbol_hint')}
                   </div>
                 )}
               </div>
             </div>
             <div className={styles.summaryCard}>
-              <div className={styles.summaryTitle}>订单概览</div>
+              <div className={styles.summaryTitle}>{t('modals.order_entry.summary.title')}</div>
               <div className={styles.metaList}>
                 <div>
-                  <div className={styles.metaLabel}>合约</div>
+                  <div className={styles.metaLabel}>{t('modals.order_entry.summary.contract')}</div>
                   <div className={styles.metaValue}>{selectedSymbolLabel || '—'}</div>
                 </div>
                 <div>
-                  <div className={styles.metaLabel}>品种类型</div>
+                  <div className={styles.metaLabel}>{t('modals.order_entry.summary.security_type')}</div>
                   <div className={styles.metaValue}>
-                    {securityTypeLabels[formValues.secType] ?? formValues.secType ?? '—'}
+                    {t(`modals.order_entry.security_type.${formValues.secType}`, { code: formValues.secType }) ?? formValues.secType ?? '—'}
                   </div>
                 </div>
                 <div>
-                  <div className={styles.metaLabel}>方向</div>
-                  <div className={styles.metaValue}>{formValues.side === 'buy' ? '买入' : '卖出'}</div>
+                  <div className={styles.metaLabel}>{t('modals.order_entry.summary.side')}</div>
+                  <div className={styles.metaValue}>{formValues.side === 'buy' ? t('modals.order_entry.side.buy') : t('modals.order_entry.side.sell')}</div>
                 </div>
                 <div>
-                  <div className={styles.metaLabel}>订单类型</div>
+                  <div className={styles.metaLabel}>{t('modals.order_entry.summary.order_type')}</div>
                   <div className={styles.metaValue}>
                     {formValues.type === 'market'
-                      ? '市价单'
+                      ? t('modals.order_entry.type.market')
                       : formValues.type === 'limit'
-                        ? '限价单'
-                        : '止损单'}
+                        ? t('modals.order_entry.type.limit')
+                        : t('modals.order_entry.type.stop')}
                   </div>
                 </div>
               </div>
               <div className={styles.summaryRow}>
-                <span>下单数量</span>
+                <span>{t('modals.order_entry.summary.rows.quantity')}</span>
                 <span className={styles.summaryValueNeutral}>{quantityNumber || '—'}</span>
               </div>
               <div className={styles.summaryRow}>
-                <span>委托价格</span>
+                <span>{t('modals.order_entry.summary.rows.price')}</span>
                 <span className={styles.summaryValueNeutral}>
-                  {formValues.type === 'market' ? '按市价成交' : formatNumber(limitPriceNumber)}
+                  {formValues.type === 'market' ? t('modals.order_entry.summary.rows.market_exec') : formatNumber(limitPriceNumber)}
                 </span>
               </div>
               <div className={styles.summaryRow}>
-                <span>预估名义价值</span>
+                <span>{t('modals.order_entry.summary.rows.notional')}</span>
                 <span className={styles.summaryValueNeutral}>{formatNumber(notional)}</span>
               </div>
               {formValues.type === 'stop' ? (
                 <div className={styles.summaryRow}>
-                  <span>止损触发价</span>
+                  <span>{t('modals.order_entry.fields.stop_price.label')}</span>
                   <span className={styles.summaryValueNeutral}>{formatNumber(stopPriceNumber)}</span>
                 </div>
               ) : null}
               {estimatedRisk !== null ? (
                 <div className={styles.summaryRow}>
-                  <span>价差风险</span>
+                  <span>{t('modals.order_entry.summary.rows.spread_risk')}</span>
                   <span className={estimatedRisk <= 0 ? styles.summaryValueNeutral : styles.summaryValuePositive}>
                     {formatNumber(Math.abs(estimatedRisk))}
                   </span>
                 </div>
               ) : null}
               <div className={styles.hintRow}>
-                <span className={styles.hintBadge}>提示</span>
+                <span className={styles.hintBadge}>{t('modals.order_entry.summary.hint_label')}</span>
                 <span className={styles.summaryHint}>
-                  下单后可在订单列表实时查看执行进度，若触发风控限制则自动标记失败。
+                  {t('modals.order_entry.summary.hint_text')}
                 </span>
               </div>
             </div>
@@ -817,13 +819,13 @@ function OrderEntryModal({
         {validationError ? <div className={styles.validationError}>{validationError}</div> : null}
         {error ? <div className={styles.submitError}>{error}</div> : null}
         <div className={styles.footer}>
-          <div className={styles.footerMeta}>确保已检查资金占用与风险规则后再提交订单。</div>
+          <div className={styles.footerMeta}>{t('modals.order_entry.footer.meta')}</div>
           <div className={styles.footerActions}>
             <button type="button" className={styles.secondaryButton} onClick={onClose} disabled={submitting}>
-              取消
+              {t('modals.common.cancel')}
             </button>
             <button type="submit" className={styles.primaryButton} disabled={!formValid || submitting}>
-              {submitting ? '提交中…' : '提交订单'}
+              {submitting ? t('modals.order_entry.actions.submitting') : t('modals.order_entry.actions.submit')}
             </button>
           </div>
         </div>

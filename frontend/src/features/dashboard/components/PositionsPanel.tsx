@@ -1,4 +1,5 @@
 import PanelCard, { PanelAction } from './PanelCard';
+import { useTranslation } from '@i18n';
 import styles from './PositionsPanel.module.css';
 import type { PositionItem, SymbolInfo } from '../types';
 import { formatPriceWithTick } from '../utils/priceFormatting';
@@ -53,7 +54,8 @@ function PositionsPanel({
   quickReverseStatus = 'idle',
   quickReverseError
 }: PositionsPanelProps) {
-  const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
+  const { t } = useTranslation();
+  const actions: PanelAction[] = [onRefresh ? { label: t('dashboard.positions.actions.refresh'), onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
 
   const isClosingPosition = quickCloseStatus === 'loading';
   const isReversingPosition = quickReverseStatus === 'loading';
@@ -64,9 +66,9 @@ function PositionsPanel({
       : null;
 
   return (
-    <PanelCard title="持仓信息" actions={actions} className={styles.card}>
+    <PanelCard title={t('dashboard.positions.title')} actions={actions} className={styles.card}>
       {positions.length === 0 ? (
-        <div className={styles.emptyState}>暂无持仓记录</div>
+        <div className={styles.emptyState}>{t('dashboard.positions.empty')}</div>
       ) : (
         <div className={styles.cardsList}>
           {positions.map((position, index) => {
@@ -96,16 +98,16 @@ function PositionsPanel({
                       position.direction === 'long' ? styles.directionLong : styles.directionShort
                     }`}
                   >
-                    {position.direction === 'long' ? '多头' : '空头'}
+                    {position.direction === 'long' ? t('dashboard.positions.direction.long') : t('dashboard.positions.direction.short')}
                   </span>
                 </div>
                 <div className={styles.positionDetails}>
                   <div className={styles.detailItem}>
-                    <span className={styles.detailLabel}>数量</span>
+                    <span className={styles.detailLabel}>{t('dashboard.positions.labels.quantity')}</span>
                     <span className={styles.detailValue}>{position.quantity.toLocaleString()}</span>
                   </div>
                   <div className={styles.detailItem}>
-                    <span className={styles.detailLabel}>均价</span>
+                    <span className={styles.detailLabel}>{t('dashboard.positions.labels.avg_price')}</span>
                     <span className={styles.detailValue}>
                       {formatPriceWithTick(position.avgPrice, position.symbol, {
                         tickSize: resolveTickSize(position.symbol, symbols),
@@ -114,7 +116,7 @@ function PositionsPanel({
                     </span>
                   </div>
                   <div className={styles.detailItem}>
-                    <span className={styles.detailLabel}>最新价</span>
+                    <span className={styles.detailLabel}>{t('dashboard.positions.labels.mark_price')}</span>
                     <span className={styles.detailValue}>
                       {formatPriceWithTick(position.markPrice, position.symbol, {
                         tickSize: resolveTickSize(position.symbol, symbols)
@@ -122,7 +124,7 @@ function PositionsPanel({
                     </span>
                   </div>
                   <div className={`${styles.detailItem} ${styles.pnlItem}`}>
-                    <span className={styles.detailLabel}>浮动盈亏</span>
+                    <span className={styles.detailLabel}>{t('dashboard.positions.labels.pnl')}</span>
                     <span
                       className={`${styles.detailValue} ${
                         position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative
@@ -143,7 +145,7 @@ function PositionsPanel({
                           onClick={() => onQuickClosePosition(position.symbol, position)}
                           disabled={isClosingPosition || isReversingPosition}
                         >
-                          {isClosingPosition ? '平仓中…' : '平仓'}
+                          {isClosingPosition ? t('dashboard.positions.quick.closing') : t('dashboard.positions.quick.close')}
                         </button>
                       )}
                       {onQuickReversePosition && (
@@ -153,7 +155,7 @@ function PositionsPanel({
                           onClick={() => onQuickReversePosition(position.symbol, position)}
                           disabled={isClosingPosition || isReversingPosition}
                         >
-                          {isReversingPosition ? '反手中…' : '反手'}
+                          {isReversingPosition ? t('dashboard.positions.quick.reversing') : t('dashboard.positions.quick.reverse')}
                         </button>
                       )}
                     </div>
@@ -168,7 +170,7 @@ function PositionsPanel({
                     className={styles.riskButton}
                     onClick={() => onConfigureRiskRule(position)}
                   >
-                    设置风控
+                    {t('dashboard.positions.configure_risk')}
                   </button>
                 </div>
               </article>

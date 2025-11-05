@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useStore } from 'react-redux';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
@@ -26,6 +27,7 @@ import PageHeader from './components/PageHeader';
 import styles from './PageLayout.module.css';
 
 function StrategiesPage() {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const store = useStore<RootState>();
 
@@ -178,11 +180,11 @@ function StrategiesPage() {
     : null;
 
   if ((status === 'loading' && strategies.length === 0) || (status === 'idle' && !token)) {
-    return <LoadingIndicator message="正在加载策略数据..." />;
+    return <LoadingIndicator message={t('strategies.loading')} />;
   }
 
   if (status === 'failed') {
-    return <RouteError status={500} message={error ?? '加载策略数据失败'} />;
+    return <RouteError status={500} message={error ?? t('strategies.error_load_failed')} />;
   }
 
   const handleOpenCreate = () => {
@@ -229,29 +231,29 @@ function StrategiesPage() {
   return (
     <div className={styles.page}>
       <PageHeader
-        title="策略管理中心"
-        description="集中管理策略启停、参数与实时运行指标，支持回退轮询模式监控。"
+        title={t('strategies.page.title')}
+        description={t('strategies.page.description')}
         actions={[
           {
-            label: '新增策略',
+            label: t('strategies.actions.add'),
             variant: 'primary',
             onClick: handleOpenCreate
           },
           {
-            label: '编辑当前',
+            label: t('strategies.actions.edit_current'),
             variant: 'outline',
             onClick: handleOpenEdit,
             disabled: !selectedStrategy
           },
           {
-            label: '刷新列表',
+            label: t('strategies.actions.refresh_list'),
             variant: 'primary',
             onClick: () => {
               void dispatch(loadStrategies());
             }
           },
           {
-            label: '重新加载指标',
+            label: t('strategies.actions.reload_metrics'),
             variant: 'outline',
             disabled: !selectedId,
             onClick: () => {

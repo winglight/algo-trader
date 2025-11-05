@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useStore } from 'react-redux';
 import PageHeader from './components/PageHeader';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
@@ -21,6 +22,7 @@ import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
 
 function RiskRulesPage() {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const store = useStore<RootState>();
   const token = useAppSelector((state) => state.auth.token);
@@ -78,7 +80,7 @@ function RiskRulesPage() {
   }, [dispatch, store, token]);
 
   if (status === 'loading' && rules.length === 0) {
-    return <LoadingIndicator message="正在加载风控规则与指标..." />;
+    return <LoadingIndicator message={t('risk_rules.loading')} />;
   }
 
   if (status === 'failed' && error) {
@@ -158,11 +160,11 @@ function RiskRulesPage() {
   return (
     <div className={styles.page}>
       <PageHeader
-        title="风险规则"
-        description="维护各标的的止损止盈与仓位控制策略。"
+        title={t('risk_rules.page.title')}
+        description={t('risk_rules.page.description')}
         actions={[
-          { label: '新增规则', variant: 'primary', onClick: handleCreateRule },
-          { label: '批量导入', variant: 'outline' }
+          { label: t('risk_rules.actions.add_rule'), variant: 'primary', onClick: handleCreateRule },
+          { label: t('risk_rules.actions.bulk_import'), variant: 'outline' }
         ]}
       />
       <div className={styles.gridTwoColumn}>
