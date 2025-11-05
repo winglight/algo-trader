@@ -22,7 +22,7 @@ interface MonitorState {
 }
 
 const initialState: MonitorState = {
-  active: true,
+  active: false,
   duration: '1D',
   domSeries: [],
   signals: [],
@@ -144,7 +144,7 @@ const monitorSlice = createSlice({
   extraReducers: (builder) => {
     builder
       .addCase(initializeDashboard.fulfilled, (state, action) => {
-        state.active = true;
+        state.active = state.active;
         state.domSeries = [];
         state.signals = [];
         state.hasInitialSnapshot = false;

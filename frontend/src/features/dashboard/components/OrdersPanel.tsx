@@ -50,7 +50,7 @@ function OrdersPanel({
         <div className={styles.empty}>暂无委托记录</div>
       ) : (
         <div className={styles.scrollArea}>
-          <div className={styles.cardList}>
+          <div className={styles.grid}>
             {orders.map((order) => (
               <OrderSummaryCard
                 key={order.id}

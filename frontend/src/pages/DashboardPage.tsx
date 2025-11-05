@@ -179,8 +179,6 @@ function DashboardPage() {
   const notificationsStatus = notificationsState.status;
   const monitorActive = useAppSelector((state) => state.monitor.active);
   const monitorDuration = useAppSelector((state) => state.monitor.duration);
-  const domSeries = useAppSelector((state) => state.monitor.domSeries);
-  const domSignals = useAppSelector((state) => state.monitor.signals);
   const token = useAppSelector((state) => state.auth.token);
   const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
@@ -355,11 +353,12 @@ function DashboardPage() {
             ...direct,
             tickSize: direct.tickSize ?? fallback.tickSize ?? null,
             secType: direct.secType ?? fallback.secType ?? null,
-            domCapable: direct.domCapable ?? fallback.domCapable ?? null,
+            domCapable: false,
             exchange: direct.exchange || fallback.exchange
           };
         }
-        return direct ?? fallback ?? null;
+        const base = direct ?? fallback ?? null;
+        return base ? { ...base, domCapable: false } : null;
       }
     });
     marketRealtimeRef.current = client;
@@ -877,6 +876,7 @@ function DashboardPage() {
 
   const handleQuickClosePosition = useCallback(
     (symbol: string, _target: PositionItem) => {
+      void _target;
       if (!symbol) {
         return;
       }
@@ -887,6 +887,7 @@ function DashboardPage() {
 
   const handleQuickReversePosition = useCallback(
     (symbol: string, _target: PositionItem) => {
+      void _target;
       if (!symbol) {
         return;
       }
@@ -976,13 +977,7 @@ function DashboardPage() {
     void dispatch(loadStrategyFiles());
   }, [dispatch]);
 
-  const handleRefreshStrategyDetail = useCallback(() => {
-    if (!strategyDetailId) {
-      return;
-    }
-    void dispatch(loadStrategyPerformance({ strategyId: strategyDetailId, period: 'day', page: 1, pageSize: 50 }));
-    void dispatch(loadStrategyMetrics({ strategyId: strategyDetailId, period: 'day' }));
-  }, [dispatch, strategyDetailId]);
+  
 
   const handleOpenAccountAnalytics = useCallback(() => {
     setAccountAnalyticsOpen(true);
@@ -1045,7 +1040,7 @@ function DashboardPage() {
           账户服务提醒：{accountWarning}
         </div>
       ) : null}
-      <div className={styles.layout}>
+      <div className={styles.layout} data-has-chart={monitorActive ? 'true' : 'false'}>
         <div className={styles.leftColumn}>
           <AccountSummaryCard
             account={accountSummary!}
@@ -1065,6 +1060,21 @@ function DashboardPage() {
             quickReverseStatus={positionReverseStatus}
             quickReverseError={positionReverseError}
           />
+          <RiskRulesPanel
+            rules={riskRules}
+            onViewRule={(rule) => {
+              if (rule.symbol) {
+                handleSelectSymbol(rule.symbol);
+              } else {
+                setSelectedRiskRule(rule);
+              }
+            }}
+            onEditRule={handleEditRiskRule}
+            onToggleRule={handleToggleRiskRule}
+            onRefresh={handleRefreshRiskRules}
+          />
+        </div>
+        <div className={styles.centerColumn}>
           <OrdersPanel
             orders={orders}
             onSelectSymbol={handleSelectSymbol}
@@ -1076,13 +1086,6 @@ function DashboardPage() {
             lastUpdated={ordersState.lastUpdated}
             onCreateOrder={handleOpenOrderEntry}
           />
-          <RiskRulesPanel
-            rules={riskRules}
-            onViewRule={setSelectedRiskRule}
-            onEditRule={handleEditRiskRule}
-            onToggleRule={handleToggleRiskRule}
-            onRefresh={handleRefreshRiskRules}
-          />
           <StrategiesPanel
             strategies={strategies}
             onInspect={handleInspectStrategy}
@@ -1092,38 +1095,39 @@ function DashboardPage() {
             onRefresh={handleRefreshStrategies}
             metricsById={strategyMetricsMap}
             performanceById={strategyPerformanceSnapshots}
+            onSelectSymbol={handleSelectSymbol}
           />
         </div>
-        <div className={styles.centerColumn}>
-          <MarketMonitorPanel
-            symbols={symbols}
-            selectedSymbol={effectiveSymbol}
-            timeframes={timeframes}
-            selectedTimeframe={chartTimeframe}
-            bars={kline?.bars ?? []}
-            ticker={ticker ?? null}
-            availability={availability ?? null}
-            subscription={marketSubscription}
-            connectionStatus={marketSubscription.connectionStatus}
-            subscriptionNotice={subscriptionNotice}
-            monitorActive={monitorActive}
-            domSeries={domSeries}
-            signals={domSignals}
-            selectedDuration={chartDuration}
-            position={selectedPosition}
-            riskRule={inlineRiskRule}
-            riskRuleSaving={riskRuleSaveStatus === 'loading'}
-            lastSavedRuleId={riskState.lastSavedRuleId}
-            onSymbolChange={handleSelectSymbol}
-            onTimeframeChange={handleTimeframeChange}
-            onToggleMonitor={handleToggleMonitor}
-            onRefresh={handleRefreshMonitor}
-            onDurationChange={handleDurationChange}
-            onSaveRiskRule={handleSubmitRiskRule}
-            onToggleRiskRule={handleToggleInlineRiskRule}
-            onRetryConnection={handleRetryRealtimeConnection}
-          />
-        </div>
+        {monitorActive ? (
+          <div className={styles.rightColumn}>
+            <MarketMonitorPanel
+              symbols={symbols}
+              selectedSymbol={effectiveSymbol}
+              timeframes={timeframes}
+              selectedTimeframe={chartTimeframe}
+              bars={kline?.bars ?? []}
+              ticker={ticker ?? null}
+              availability={availability ?? null}
+              subscription={marketSubscription}
+              connectionStatus={marketSubscription.connectionStatus}
+              subscriptionNotice={subscriptionNotice}
+              monitorActive={monitorActive}
+              selectedDuration={chartDuration}
+              position={selectedPosition}
+              riskRule={inlineRiskRule}
+              riskRuleSaving={riskRuleSaveStatus === 'loading'}
+              lastSavedRuleId={riskState.lastSavedRuleId}
+              onSymbolChange={handleSelectSymbol}
+              onTimeframeChange={handleTimeframeChange}
+              onToggleMonitor={handleToggleMonitor}
+              onRefresh={handleRefreshMonitor}
+              onDurationChange={handleDurationChange}
+              onSaveRiskRule={handleSubmitRiskRule}
+              onToggleRiskRule={handleToggleInlineRiskRule}
+              onRetryConnection={handleRetryRealtimeConnection}
+            />
+          </div>
+        ) : null}
       </div>
       <AccountAnalyticsModal
         open={accountAnalyticsOpen}

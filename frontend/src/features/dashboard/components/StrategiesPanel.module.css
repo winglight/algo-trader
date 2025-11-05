@@ -73,6 +73,20 @@
   letter-spacing: 0.02em;
 }
 
+.symbolLink {
+  display: inline;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #1d4ed8;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.symbolLink:hover {
+  text-decoration: underline;
+}
+
 .mode {
   padding: 0.15rem 0.55rem;
   border-radius: 999px;

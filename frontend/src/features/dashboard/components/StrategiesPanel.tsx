@@ -17,6 +17,7 @@ interface StrategiesPanelProps {
   onRefresh?: () => void;
   metricsById?: Record<string, StrategyMetricsSnapshot | null | undefined>;
   performanceById?: Record<string, StrategyPerformanceSnapshot | null | undefined>;
+  onSelectSymbol?: (symbol: string) => void;
 }
 
 const statusClassMap: Record<StrategyItem['status'], string> = {
@@ -47,7 +48,8 @@ function StrategiesPanel({
   onCreate,
   onRefresh,
   metricsById,
-  performanceById
+  performanceById,
+  onSelectSymbol
 }: StrategiesPanelProps) {
   const actions: PanelAction[] = [
     { label: '新增', onClick: onCreate, variant: 'primary' },
@@ -98,6 +100,14 @@ function StrategiesPanel({
               onToggle(strategy);
             };
 
+            const handleSymbolClick = (event: MouseEvent<HTMLButtonElement>) => {
+              event.stopPropagation();
+              const symbol = (strategy.symbol ?? '').trim();
+              if (symbol) {
+                onSelectSymbol?.(symbol);
+              }
+            };
+
             return (
               <div
                 key={strategy.id}
@@ -111,7 +121,13 @@ function StrategiesPanel({
                   <div className={styles.titleGroup}>
                     <span className={styles.name}>{strategy.name}</span>
                     <div className={styles.meta}>
-                      <span className={styles.symbol}>{strategy.symbol}</span>
+                      <button
+                        type="button"
+                        className={`${styles.symbol} ${styles.symbolLink}`}
+                        onClick={handleSymbolClick}
+                      >
+                        {strategy.symbol}
+                      </button>
                       <span className={styles.mode}>{modeLabelMap[strategy.mode]}</span>
                     </div>
                   </div>
