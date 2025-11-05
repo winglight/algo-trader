@@ -11,9 +11,9 @@
 }
 
 .rangeButton {
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  background: rgba(15, 23, 42, 0.6);
-  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: #ffffff;
+  color: #1f2937;
   border-radius: 999px;
   padding: 6px 16px;
   font-size: 0.875rem;
@@ -22,14 +22,14 @@
 }
 
 .rangeButton:hover {
-  border-color: rgba(96, 165, 250, 0.8);
-  color: #f8fafc;
+  border-color: rgba(96, 165, 250, 0.6);
+  background: #f3f4f6;
 }
 
 .rangeButtonActive {
-  background: rgba(59, 130, 246, 0.16);
-  border-color: rgba(59, 130, 246, 0.85);
-  color: #f8fafc;
+  background: #e0e7ff;
+  border-color: rgba(59, 130, 246, 0.7);
+  color: #1e3a8a;
 }
 
 .rangeButtonDisabled {
@@ -39,16 +39,16 @@
 
 .rangeButton:disabled {
   border-color: rgba(148, 163, 184, 0.3);
-  color: rgba(148, 163, 184, 0.6);
-  background: rgba(15, 23, 42, 0.35);
+  color: rgba(148, 163, 184, 0.7);
+  background: #f3f4f6;
 }
 
 .chartWrapper {
-  background: radial-gradient(circle at top, rgba(30, 41, 59, 0.85), rgba(15, 23, 42, 0.95));
+  background: #ffffff;
   border-radius: 18px;
   padding: 20px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
 }
 
 .chartScroll {
@@ -60,7 +60,7 @@
 }
 
 .chartScroll::-webkit-scrollbar-thumb {
-  background: rgba(51, 65, 85, 0.8);
+  background: rgba(203, 213, 225, 0.9);
   border-radius: 999px;
 }
 
@@ -73,7 +73,7 @@
 .emptyState {
   padding: 48px 0;
   text-align: center;
-  color: rgba(148, 163, 184, 0.85);
+  color: #6b7280;
   font-size: 0.95rem;
 }
 
@@ -83,7 +83,7 @@
   gap: 16px;
   align-items: center;
   font-size: 0.875rem;
-  color: rgba(226, 232, 240, 0.9);
+  color: #374151;
 }
 
 .legendItem {
@@ -105,10 +105,11 @@
 }
 
 .metricCard {
-  background: rgba(15, 23, 42, 0.65);
+  background: #ffffff;
   border-radius: 14px;
   padding: 14px 16px;
-  border: 1px solid rgba(71, 85, 105, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -118,45 +119,45 @@
   font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: rgba(148, 163, 184, 0.75);
+  color: #6b7280;
 }
 
 .metricValue {
   font-size: 1.35rem;
   font-weight: 600;
-  color: #f8fafc;
+  color: #111827;
 }
 
 .metricDelta {
   font-size: 0.85rem;
-  color: rgba(96, 165, 250, 0.85);
+  color: #2563eb;
 }
 
 .metricDeltaNegative {
-  color: rgba(248, 113, 113, 0.85);
+  color: #dc2626;
 }
 
 .axisLabel {
-  fill: rgba(148, 163, 184, 0.8);
+  fill: #475569;
   font-size: 0.72rem;
 }
 
 .tickLabel {
-  fill: rgba(203, 213, 225, 0.8);
+  fill: #334155;
   font-size: 0.75rem;
 }
 
 .gridLine {
-  stroke: rgba(100, 116, 139, 0.25);
+  stroke: rgba(148, 163, 184, 0.35);
   stroke-dasharray: 4 6;
 }
 
 .referenceLine {
-  stroke: rgba(59, 130, 246, 0.18);
+  stroke: rgba(59, 130, 246, 0.15);
   stroke-width: 1;
 }
 
 .pnlZeroLine {
-  stroke: rgba(248, 113, 113, 0.25);
+  stroke: rgba(248, 113, 113, 0.35);
   stroke-dasharray: 6 6;
 }

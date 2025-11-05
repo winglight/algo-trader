@@ -460,6 +460,15 @@ const computeDistribution = (
     }),
     [t]
   );
+  const timeframeLabelMap: Record<string, string> = useMemo(
+    () => ({
+      '1m': t('dashboard.kline.timeframe.1m'),
+      '5m': t('dashboard.kline.timeframe.5m'),
+      '15m': t('dashboard.kline.timeframe.15m'),
+      '1h': t('dashboard.kline.timeframe.1h')
+    }),
+    [t]
+  );
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const tickerBestPrice = selectBestTickerPrice(ticker);
@@ -572,9 +581,19 @@ const computeDistribution = (
     console.info('[MarketMonitorPanel] bars updated', { count: bars.length, latestBar });
   }, [bars]);
 
+  // Reference monitor-related props in debug mode to avoid unused warnings
+  useEffect(() => {
+    if (!DEBUG_MARKET_MONITOR) {
+      return;
+    }
+    console.info('[MarketMonitorPanel] monitor state', {
+      active: monitorActive,
+      toggleFnPresent: typeof onToggleMonitor === 'function'
+    });
+  }, [monitorActive, onToggleMonitor]);
+
   const hasPosition = Boolean(position && Number.isFinite(position.quantity) && position.quantity !== 0);
   const riskRuleActive = Boolean(riskRule?.enabled);
-  const [chartClosed, setChartClosed] = useState(false);
 
   const stopLossPrice = fixedRule ? parsePrice(stopLossInput) : resolvedStopLoss;
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
@@ -706,7 +725,7 @@ const computeDistribution = (
       next.push({
         id: 'last-price',
         price: effectiveLastPrice,
-        label: `最新 ${formatNumber(effectiveLastPrice)}`,
+        label: `${t('dashboard.kline.overlay.latest')} ${formatNumber(effectiveLastPrice)}`,
         color: '#f59e0b'
       });
     }
@@ -714,7 +733,7 @@ const computeDistribution = (
       next.push({
         id: 'avg-price',
         price: position.avgPrice,
-        label: `成本 ${formatNumber(position.avgPrice)}`,
+        label: `${t('dashboard.kline.overlay.cost')} ${formatNumber(position.avgPrice)}`,
         color: '#c084fc'
       });
     }
@@ -979,13 +998,22 @@ const computeDistribution = (
               aria-expanded={riskDropdownOpen}
               aria-haspopup="menu"
             >
-              风控
+              {t('dashboard.kline.controls.risk')}
+            </button>
+            <button
+              type="button"
+              className={styles.actionButton}
+              onClick={() => onToggleMonitor()}
+              aria-label={t('dashboard.kline.controls.hide_aria')}
+              title={t('dashboard.kline.controls.hide')}
+            >
+              x
             </button>
             {riskDropdownOpen ? (
               <div className={styles.riskDropdownMenu} role="menu">
                 <div className={`${styles.riskCard} ${styles.dropdownRiskCard}`.trim()}>
                   <div className={styles.riskHeader}>
-                    <span>风险规则</span>
+                    <span>{t('dashboard.kline.risk.title')}</span>
                     <div className={styles.riskControls}>
                       <label className={styles.switch}>
                         <input
@@ -994,7 +1022,7 @@ const computeDistribution = (
                           onChange={handleToggleRule}
                           disabled={!riskRule}
                         />
-                        <span>激活</span>
+                        <span>{t('dashboard.kline.risk.enable')}</span>
                       </label>
                       <button
                         type="button"
@@ -1005,24 +1033,24 @@ const computeDistribution = (
                         }}
                         disabled={!canSave || riskRuleSaving}
                       >
-                        Save
+                        {t('dashboard.kline.risk.save')}
                       </button>
                     </div>
                   </div>
                   <div className={styles.riskMeta}>
                     {riskRule
-                      ? `类型：${
+                      ? `${t('dashboard.kline.risk.meta.type_prefix')}${
                           riskRule.type === 'atr_trailing'
-                            ? 'ATR Trail'
+                            ? t('dashboard.kline.risk.type_labels.atr_trailing')
                             : riskRule.type === 'trailing'
-                              ? 'Trail'
-                              : 'Fixed'
-                        }${riskRule.enabled ? '' : ' · 未启用'}`
-                      : '当前未配置专属风险规则'}
+                              ? t('dashboard.kline.risk.type_labels.trailing')
+                              : t('dashboard.kline.risk.type_labels.fixed')
+                        }${riskRule.enabled ? '' : t('dashboard.kline.risk.meta.disabled_suffix')}`
+                      : t('dashboard.kline.risk.meta.none')}
                   </div>
                   <div className={styles.riskFields}>
                     <div className={`${styles.riskField} ${styles.riskStopLoss}`.trim()}>
-                      <span className={styles.riskFieldLabel}>止损</span>
+                      <span className={styles.riskFieldLabel}>{t('dashboard.kline.risk.fields.stop_loss')}</span>
                       <div className={styles.riskFieldValue}>
                         {fixedRule ? (
                           <input
@@ -1047,7 +1075,7 @@ const computeDistribution = (
                       </div>
                     </div>
                     <div className={`${styles.riskField} ${styles.riskTakeProfit}`.trim()}>
-                      <span className={styles.riskFieldLabel}>止盈</span>
+                      <span className={styles.riskFieldLabel}>{t('dashboard.kline.risk.fields.take_profit')}</span>
                       <div className={styles.riskFieldValue}>
                         {fixedRule ? (
                           <input
@@ -1074,17 +1102,17 @@ const computeDistribution = (
                   </div>
                   <div className={styles.riskSummary}>
                     <div className={`${styles.riskSummaryItem} ${styles.riskSummaryLoss}`.trim()}>
-                      <span className={styles.riskSummaryLabel}>止损预期</span>
+                      <span className={styles.riskSummaryLabel}>{t('dashboard.kline.risk.summary.stop_loss_expectation')}</span>
                       <span className={`${styles.riskSummaryValue} ${stopLossExpectationClass}`.trim()}>
                         {formatCurrency(stopLossExpectation)}
                       </span>
                     </div>
                     <div className={`${styles.riskSummaryItem} ${styles.riskSummaryCenter}`.trim()}>
-                      <span className={styles.riskSummaryLabel}>RRR</span>
+                      <span className={styles.riskSummaryLabel}>{t('dashboard.kline.risk.summary.rrr')}</span>
                       <span className={styles.riskSummaryValue}>{riskRewardDisplay}</span>
                     </div>
                     <div className={`${styles.riskSummaryItem} ${styles.riskSummaryProfit}`.trim()}>
-                      <span className={styles.riskSummaryLabel}>止盈预期</span>
+                      <span className={styles.riskSummaryLabel}>{t('dashboard.kline.risk.summary.take_profit_expectation')}</span>
                       <span className={`${styles.riskSummaryValue} ${takeProfitExpectationClass}`.trim()}>
                         {formatCurrency(takeProfitExpectation)}
                       </span>
@@ -1098,7 +1126,6 @@ const computeDistribution = (
       </div>
       <div className={styles.body}>
         {/* DOM 趋势、信号与内联风控面板已移除；风控功能已迁移至工具栏下拉 */}
-        {!chartClosed ? (
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
             <div className={styles.chartHeaderTop}>
@@ -1114,7 +1141,7 @@ const computeDistribution = (
                       }`.trim()}
                       onClick={() => onTimeframeChange(timeframe.value)}
                     >
-                      {timeframe.label}
+                      {timeframeLabelMap[timeframe.value] ?? timeframe.label}
                     </button>
                   ))}
                 </div>
@@ -1258,7 +1285,6 @@ const computeDistribution = (
             </div>
           </div>
         </div>
-        ) : null}
       </div>
     </section>
   );
