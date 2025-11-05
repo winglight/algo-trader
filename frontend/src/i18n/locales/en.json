@@ -32,6 +32,44 @@
       "switch_to_zh": "切换为中文"
     }
   },
+  "logs": {
+    "modal": {
+      "title": "Logs Panel",
+      "filters": {
+        "module": "Module",
+        "range": "Time Range",
+        "level": "Log Level",
+        "request": "Request ID",
+        "search": "Search Text",
+        "module_all": "All Modules",
+        "level_all": "All",
+        "range_options": { "today": "Today", "week": "Past Week", "custom": "Custom" },
+        "custom_start": "Start Time",
+        "custom_end": "End Time"
+      },
+      "placeholders": { "request": "Request ID / Trace", "search": "Keyword / Regex" },
+      "actions": { "reset": "Reset" },
+      "hints": { "auto_refresh": "Filters auto-apply and refresh" },
+      "pagination": { "prev": "Previous", "next": "Next" },
+      "tail": { "auto_follow": "Auto tail" },
+      "status": {
+        "failed": "Realtime logs update failed",
+        "polling": "Fetching latest logs…",
+        "active": "Tailing realtime",
+        "loading": "Loading logs…",
+        "ready": "Ready"
+      },
+      "empty": "No log records.",
+      "loading": "Loading logs...",
+      "meta": {
+        "page_info": "Page {{page}} / {{total}}",
+        "source_files": "Sources: {{count}} file(s)",
+        "source_path": "Source: {{path}}",
+        "updated_prefix": "Updated: ",
+        "snapshot_prefix": "Snapshot: "
+      }
+    }
+  },
   "route_error": {
     "title": "Unable to load page",
     "default_message": "Page failed to load, please try again later."
