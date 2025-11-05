@@ -8,8 +8,6 @@ import MarketMonitorPanel, {
 } from './MarketMonitorPanel';
 import { normalizeTimestampToUtc } from '../../../utils/timezone.js';
 import type {
-  DomSignal,
-  DomTrendPoint,
   MarketAvailability,
   MarketBar,
   MarketSubscriptionMetadata,
@@ -91,11 +89,7 @@ const baseAvailability: MarketAvailability = {
   status: 'ready'
 };
 
-const baseSignals: DomSignal[] = [];
-const baseDomSeries: DomTrendPoint[] = [
-  { timestamp: Date.parse('2024-05-01T00:00:00Z'), imbalanceRatio: 0.2, momentum: 0.3 },
-  { timestamp: Date.parse('2024-05-01T00:01:00Z'), imbalanceRatio: -0.1, momentum: -0.05 }
-];
+// DOM 相关测试数据已移除
 
 const baseMetadata: MarketSubscriptionMetadata = {
   id: null,
@@ -161,8 +155,6 @@ const renderPanel = (
       connectionStatus={connectionStatus}
       subscriptionNotice={subscriptionNotice ?? null}
       monitorActive
-      domSeries={baseDomSeries}
-      signals={baseSignals}
       selectedDuration="6H"
       position={basePosition}
       riskRule={baseRiskRule}
@@ -201,7 +193,7 @@ const renderPanel = (
 
 (() => {
   const markup = renderPanel('connected', { status: 'ready', error: null });
-  assert(markup.includes('DOM 趋势'), 'panel should render DOM trend header');
+  assert(markup.includes('风控'), 'panel should render risk control dropdown button');
 })();
 
 (() => {
