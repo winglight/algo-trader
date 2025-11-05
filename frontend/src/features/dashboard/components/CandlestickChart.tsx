@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, useCallback, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
 import type { MarketBar } from '../types';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
@@ -20,7 +21,6 @@ interface CandlestickChartProps {
   overlays?: PriceOverlay[];
 }
 
-const CHART_LOCALE = 'zh-CN';
 const CHART_TIMEZONE = DEFAULT_MARKET_TIMEZONE;
 
 const mapRange = (value: number, minValue: number, maxValue: number, size: number): number => {
@@ -34,8 +34,8 @@ const clamp = (value: number, min: number, max: number): number => {
   return Math.max(min, Math.min(max, value));
 };
 
-// 格式化时间显示
-const formatTime = (timestamp: string | number): string => {
+// 格式化时间显示（根据当前语言的 locale）
+const formatTime = (timestamp: string | number, locale: string): string => {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) {
     return '--:--';
@@ -45,16 +45,26 @@ const formatTime = (timestamp: string | number): string => {
   const diffDays = Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
 
   const formatted = diffDays >= 1
-    ? formatWithTimezone(date, {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit'
-      }, CHART_LOCALE, CHART_TIMEZONE)
-    : formatWithTimezone(date, {
-        hour: '2-digit',
-        minute: '2-digit'
-      }, CHART_LOCALE, CHART_TIMEZONE);
+    ? formatWithTimezone(
+        date,
+        {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit'
+        },
+        locale,
+        CHART_TIMEZONE
+      )
+    : formatWithTimezone(
+        date,
+        {
+          hour: '2-digit',
+          minute: '2-digit'
+        },
+        locale,
+        CHART_TIMEZONE
+      );
 
   return formatted ?? '--:--';
 };
@@ -92,6 +102,17 @@ interface HoverState {
 function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChartProps) { // 恢复合理的默认高度
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const { t, i18n } = useTranslation();
+
+  const resolveLocale = (lang: string): string => {
+    // 规范化语言到常用的 BCP-47 locale
+    if (!lang) return 'en-US';
+    const lower = lang.toLowerCase();
+    if (lower.startsWith('zh')) return 'zh-CN';
+    if (lower.startsWith('en')) return 'en-US';
+    return lang;
+  };
+  const currentLocale = resolveLocale(i18n.language);
 
   // 状态管理
   const [candleWidth, setCandleWidth] = useState(DEFAULT_CANDLE_WIDTH);
@@ -220,7 +241,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
   if (data.length === 0) {
     return (
       <div className={styles.loadingState} role="status" aria-live="polite" aria-busy="false">
-        <p>暂无数据</p>
+        <p>{t('dashboard.kline.chart.no_data')}</p>
       </div>
     );
   }
@@ -229,7 +250,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
     const placeholderCount = Math.max(4, Math.min(SKELETON_COLUMN_COUNT, data.length + 3));
     return (
       <div className={styles.loadingState} role="status" aria-live="polite" aria-busy="true">
-        <p>等待首个行情推送…</p>
+        <p>{t('dashboard.kline.chart.wait_first_tick')}</p>
         <div className={styles.loadingSkeleton} aria-hidden="true">
           {Array.from({ length: placeholderCount }).map((_, index) => (
             <span key={index} />
@@ -333,7 +354,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
         viewBox={`0 0 ${chartWidth} ${height}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label="K线图"
+        aria-label={t('dashboard.kline.chart.aria_label')}
         style={{ display: 'block' }}
       >
         {/* 价格区域背景 */}
@@ -414,7 +435,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
                 fill="rgba(71, 85, 105, 0.8)"
                 fontFamily="monospace"
               >
-                {formatTime(bar.timestamp)}
+                {formatTime(bar.timestamp, currentLocale)}
               </text>
             </g>
           );
@@ -575,7 +596,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
           fontWeight={600}
           transform={`rotate(-90, 15, ${priceHeight / 2})`}
         >
-          价格
+          {t('dashboard.kline.chart.y_axis_price')}
         </text>
         
         <text
@@ -587,7 +608,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
           fontWeight={600}
           transform={`rotate(-90, 15, ${priceHeight + PRICE_AREA_PADDING * 2 + 30 + volumeHeight / 2})`}
         >
-          成交量
+          {t('dashboard.kline.chart.y_axis_volume')}
         </text>
       </svg>
       
@@ -612,7 +633,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
           }}
         >
           <div>
-            时间：
+            {t('dashboard.kline.chart.tooltip.time')}
             {tooltipDate
               ? (
                   formatWithTimezone(
@@ -622,17 +643,17 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
                       minute: '2-digit',
                       second: '2-digit'
                     },
-                    CHART_LOCALE,
+                    currentLocale,
                     CHART_TIMEZONE
                   ) ?? '--:--:--'
                 )
               : '--:--:--'}
           </div>
-          <div>开：{(hoveredBar.open ?? 0).toFixed(2)}</div>
-          <div>高：{(hoveredBar.high ?? hoveredBar.open ?? 0).toFixed(2)}</div>
-          <div>低：{(hoveredBar.low ?? hoveredBar.open ?? 0).toFixed(2)}</div>
-          <div>收：{(hoveredBar.close ?? hoveredBar.open ?? 0).toFixed(2)}</div>
-          <div>成交量：{(hoveredBar.volume ?? 0).toLocaleString('zh-CN')}</div>
+          <div>{t('dashboard.kline.chart.tooltip.open')}{(hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>{t('dashboard.kline.chart.tooltip.high')}{(hoveredBar.high ?? hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>{t('dashboard.kline.chart.tooltip.low')}{(hoveredBar.low ?? hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>{t('dashboard.kline.chart.tooltip.close')}{(hoveredBar.close ?? hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>{t('dashboard.kline.chart.tooltip.volume')}{(hoveredBar.volume ?? 0).toLocaleString(currentLocale)}</div>
         </div>
       ) : null}
     </div>

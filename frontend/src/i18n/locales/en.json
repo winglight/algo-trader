@@ -178,6 +178,53 @@
       },
       "last_updated_prefix": "Last updated:"
     },
+    "kline": {
+      "title": "Price Candlestick Chart (with Volume)",
+      "monitor_paused": "Monitoring paused. Click \u201cMonitor\u201d to reload K-lines and resume realtime subscription.",
+      "controls": {
+        "hide": "Hide",
+        "hide_aria": "Hide candlestick chart"
+      },
+      "subscription": {
+        "mode_ws": "Realtime Mode: WebSocket Push",
+        "connecting": "Connecting market WebSocket…",
+        "reconnecting": "Connection lost, reconnecting…",
+        "pending_info": "Waiting for subscription {{symbol}}",
+        "pending_action": "Subscribing {{symbol}}…",
+        "ready_lead": "Realtime subscription active",
+        "failed_prefix": "Subscription failed:",
+        "failed_hint_default": "Please try again later or contact ops",
+        "ws_failed_prefix": "Market WebSocket connection failed",
+        "retry_connect": "Retry connection"
+      },
+      "duration": {
+        "1h": "1 hour",
+        "3h": "3 hours",
+        "1d": "1 day",
+        "1w": "1 week",
+        "1m": "1 month"
+      },
+      "chart": {
+        "no_data": "No data",
+        "wait_first_tick": "Waiting for first market tick…",
+        "aria_label": "Candlestick Chart",
+        "y_axis_price": "Price",
+        "y_axis_volume": "Volume",
+        "tooltip": {
+          "time": "Time: ",
+          "open": "Open: ",
+          "high": "High: ",
+          "low": "Low: ",
+          "close": "Close: ",
+          "volume": "Volume: "
+        }
+      },
+      "footer": {
+        "reference": "Reference",
+        "high_low": "High / Low",
+        "volume": "Volume"
+      }
+    },
     "positions": {
       "title": "Positions",
       "actions": { "refresh": "Refresh" },
