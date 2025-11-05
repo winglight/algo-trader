@@ -105,7 +105,7 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
   }
 
   return (
-    <PanelCard title={t('dashboard.account.title')} actions={actions} className={styles.card}>
+    <PanelCard title={t('dashboard.account.title')} actions={actions} className={styles.card} dense>
       <div className={styles.metaRow}>
         <div className={styles.accountGroup}>
           <div className={styles.accountId}>{t('dashboard.account.labels.account')}：{showAccountId ? account.accountId : maskedAccountId}</div>

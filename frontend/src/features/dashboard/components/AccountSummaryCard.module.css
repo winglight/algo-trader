@@ -9,7 +9,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding-bottom: 0.35rem;
+  padding-bottom: 0.15rem;
   color: var(--color-text-secondary);
   font-size: 0.78rem;
 }
@@ -32,7 +32,7 @@
 .metricsTable {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.4rem 0 0.8rem;
+  margin: 0.2rem 0 0.6rem;
   table-layout: fixed;
 }
 
