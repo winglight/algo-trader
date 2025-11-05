@@ -3,7 +3,8 @@
     "loading": "Loading...",
     "loading_app": "Loading UI...",
     "on": "On",
-    "off": "Off"
+    "off": "Off",
+    "boolean": { "yes": "Yes", "no": "No" }
   },
   "topbar": {
     "brand": { "title": "Algo Trader Console" },
@@ -416,6 +417,35 @@
       },
       "footer": { "meta": "Order will be submitted to trading service" },
       "actions": { "submitting": "Submitting…", "submit": "Submit" }
+    },
+    "order_detail": {
+      "title": "Order Detail",
+      "title_with_id": "Order Detail · {{id}}",
+      "subtitle": "View full parameters, fills and origin",
+      "summary": {
+        "contract": "Contract",
+        "side_type": "Side / Type",
+        "quantity_filled_remaining": "Qty / Filled / Remaining",
+        "limit_price": "Limit Price",
+        "fill_price": "Fill Price",
+        "status": "Status",
+        "pnl": "PnL",
+        "realized_unrealized": "Realized / Unrealized",
+        "commission": "Commission",
+        "rejection_reason": "Rejection Reason",
+        "origin": "Origin",
+        "strategy_rule": "Strategy / Rule",
+        "exchange_security_type": "Exchange / Sec Type",
+        "account": "Account",
+        "ib_order_id": "IB Order ID",
+        "client_order_id": "Client Order ID",
+        "parent_order_id": "Parent Order ID",
+        "created_at": "Created At",
+        "executed_at": "Executed At",
+        "updated_at": "Updated At"
+      },
+      "raw_section_title": "Database Fields",
+      "market_label": "Market"
     },
     "strategy_editor": {
       "title_edit": "Edit Strategy",

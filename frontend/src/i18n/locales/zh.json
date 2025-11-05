@@ -3,7 +3,8 @@
     "loading": "加载中...",
     "loading_app": "加载界面...",
     "on": "开启",
-    "off": "关闭"
+    "off": "关闭",
+    "boolean": { "yes": "是", "no": "否" }
   },
   "topbar": {
     "brand": { "title": "Algo Trader 控制台" },
@@ -417,6 +418,35 @@
       "footer": { "meta": "委托将提交至交易服务" },
       "actions": { "submitting": "提交中…", "submit": "提交" }
     },
+    "order_detail": {
+      "title": "订单详情",
+      "title_with_id": "订单详情 · {{id}}",
+      "subtitle": "查看委托的完整参数、成交进度与来源",
+      "summary": {
+        "contract": "合约",
+        "side_type": "方向 / 类型",
+        "quantity_filled_remaining": "数量 / 成交 / 剩余",
+        "limit_price": "委托价",
+        "fill_price": "成交价",
+        "status": "状态",
+        "pnl": "PnL",
+        "realized_unrealized": "已实现 / 未实现",
+        "commission": "佣金",
+        "rejection_reason": "拒单原因",
+        "origin": "来源",
+        "strategy_rule": "策略 / 规则",
+        "exchange_security_type": "交易所 / 品种",
+        "account": "账户",
+        "ib_order_id": "IB 订单号",
+        "client_order_id": "客户端订单号",
+        "parent_order_id": "父订单号",
+        "created_at": "创建时间",
+        "executed_at": "执行时间",
+        "updated_at": "更新时间"
+      },
+      "raw_section_title": "数据库字段",
+      "market_label": "市价"
+    },
     "strategy_editor": {
       "title_edit": "编辑策略",
       "title_new": "新增策略",
@@ -479,5 +509,5 @@
       "add_rule": "新增规则",
       "bulk_import": "批量导入"
     }
-  }
+}
 }
