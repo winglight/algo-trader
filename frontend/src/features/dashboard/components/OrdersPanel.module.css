@@ -11,14 +11,23 @@
 }
 
 .scrollArea {
-  max-height: 300px;
+  /* 固定两行显示：每行高度由变量控制 */
+  --order-card-row-height: 180px;
+  max-height: calc(var(--order-card-row-height) * 2 + var(--spacing-md));
   overflow-y: auto;
   padding-right: 0.4rem;
 }
 
 .cardList {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--spacing-md);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-auto-rows: minmax(var(--order-card-row-height), auto);
   gap: var(--spacing-md);
 }
 

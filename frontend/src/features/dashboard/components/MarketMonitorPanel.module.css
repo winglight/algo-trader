@@ -91,6 +91,38 @@
   flex-wrap: wrap;
 }
 
+.riskDropdown {
+  position: relative;
+  display: inline-block;
+}
+
+.riskDropdownMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 1000;
+  background: #ffffff;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 16px;
+  padding: 0.75rem;
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.18);
+  min-width: 420px;
+}
+
+@media (max-width: 720px) {
+  .riskDropdownMenu {
+    left: 0;
+    right: auto;
+    min-width: min(90vw, 420px);
+  }
+}
+
+.dropdownRiskCard {
+  width: 100%;
+  max-height: 70vh;
+  overflow: auto;
+}
+
 .toolbarMetrics {
   display: flex;
   align-items: stretch;

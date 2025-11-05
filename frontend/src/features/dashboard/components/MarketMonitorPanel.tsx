@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type {
-  DomSignal,
-  DomTrendPoint,
   MarketAvailability,
   MarketBar,
   MarketConnectionStatus,
@@ -14,7 +12,7 @@ import type {
 } from '../types';
 import type { SaveRiskRuleArgs } from '@store/thunks/riskRules';
 import CandlestickChart, { PriceOverlay } from './CandlestickChart';
-import DomTrendChart from './DomTrendChart';
+// 已移除 DOM 趋势图组件引用
 import SymbolCombobox from './SymbolCombobox';
 import styles from './MarketMonitorPanel.module.css';
 import { formatPriceWithTick } from '../utils/priceFormatting';
@@ -22,7 +20,7 @@ import {
   directionalOffsetFromPrice,
   priceFromDirectionalOffset
 } from '../../../utils/riskDefaults';
-import { formatTime as formatChartTime } from './ChartArea';
+
 
 interface MarketMonitorPanelProps {
   symbols: SymbolInfo[];
@@ -36,8 +34,6 @@ interface MarketMonitorPanelProps {
   connectionStatus: MarketConnectionStatus;
   subscriptionNotice?: string | null;
   monitorActive: boolean;
-  domSeries: DomTrendPoint[];
-  signals: DomSignal[];
   selectedDuration: string;
   position: PositionItem | null;
   riskRule: RiskRuleItem | null;
@@ -162,10 +158,7 @@ const formatTimeRange = (value: MarketAvailability | null): string => {
   return `覆盖区间：${start} ~ ${end} · 文件 ${value.fileCount ?? 0} 个`;
 };
 
-const formatSignalTime = (timestamp: number): string => {
-  const date = new Date(timestamp);
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-};
+// 已移除 DOM 信号时间格式化，避免保留无用函数
 
 const parsePrice = (value: string): number | null => {
   const trimmed = value.trim();
@@ -439,8 +432,6 @@ function MarketMonitorPanel({
   connectionStatus: realtimeConnectionStatus,
   subscriptionNotice = null,
   monitorActive,
-  domSeries,
-  signals,
   selectedDuration,
   position,
   riskRule,
@@ -519,6 +510,7 @@ function MarketMonitorPanel({
   const [stopLossInput, setStopLossInput] = useState('');
   const [takeProfitInput, setTakeProfitInput] = useState('');
   const [dirty, setDirty] = useState(false);
+  const [riskDropdownOpen, setRiskDropdownOpen] = useState(false);
 
   const fixedRule = riskRule?.type === 'fixed';
 
@@ -862,45 +854,7 @@ function MarketMonitorPanel({
     return { background: gradient };
   }, [distributionCloseMarker?.percent, distributionCloseMarker?.value, distributionOpenMarker?.percent, distributionOpenMarker?.value]);
 
-  const domSummary = useMemo(() => {
-    if (domSeries.length === 0) {
-      return {
-        imbalance: 0,
-        momentum: 0,
-        avg: 0,
-        stability: 0
-      };
-    }
-    const lastPoint = domSeries[domSeries.length - 1];
-    const recentWindow = domSeries.slice(-60);
-    const avg = recentWindow.reduce((acc, point) => acc + point.imbalanceRatio, 0) / recentWindow.length;
-    const variance =
-      recentWindow.reduce((acc, point) => acc + Math.pow(point.imbalanceRatio - avg, 2), 0) / recentWindow.length;
-    const stability = Math.max(0, 1 - Math.min(1, Math.sqrt(variance) * 4));
-    return {
-      imbalance: lastPoint.imbalanceRatio,
-      momentum: lastPoint.momentum,
-      avg,
-      stability
-    };
-  }, [domSeries]);
-
-  const signalSummary = useMemo(() => {
-    if (signals.length === 0) {
-      return { buy: 0, sell: 0 };
-    }
-    return signals.reduce(
-      (acc, signal) => {
-        if (signal.type === 'buy') {
-          acc.buy += 1;
-        } else {
-          acc.sell += 1;
-        }
-        return acc;
-      },
-      { buy: 0, sell: 0 }
-    );
-  }, [signals]);
+  // 删除 DOM 与信号摘要逻辑
 
   const canSave = Boolean(
     fixedRule &&
@@ -1017,187 +971,138 @@ function MarketMonitorPanel({
             <span className={styles.monitorIndicator} aria-hidden="true" />
             监控
           </button>
+          <div className={styles.riskDropdown}>
+            <button
+              type="button"
+              className={styles.actionButton}
+              onClick={() => setRiskDropdownOpen((v) => !v)}
+              aria-expanded={riskDropdownOpen}
+              aria-haspopup="menu"
+            >
+              风控
+            </button>
+            {riskDropdownOpen ? (
+              <div className={styles.riskDropdownMenu} role="menu">
+                <div className={`${styles.riskCard} ${styles.dropdownRiskCard}`.trim()}>
+                  <div className={styles.riskHeader}>
+                    <span>风险规则</span>
+                    <div className={styles.riskControls}>
+                      <label className={styles.switch}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(riskRule?.enabled)}
+                          onChange={handleToggleRule}
+                          disabled={!riskRule}
+                        />
+                        <span>激活</span>
+                      </label>
+                      <button
+                        type="button"
+                        className={styles.saveButton}
+                        onClick={() => {
+                          handleSaveRules();
+                          setRiskDropdownOpen(false);
+                        }}
+                        disabled={!canSave || riskRuleSaving}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                  <div className={styles.riskMeta}>
+                    {riskRule
+                      ? `类型：${
+                          riskRule.type === 'atr_trailing'
+                            ? 'ATR Trail'
+                            : riskRule.type === 'trailing'
+                              ? 'Trail'
+                              : 'Fixed'
+                        }${riskRule.enabled ? '' : ' · 未启用'}`
+                      : '当前未配置专属风险规则'}
+                  </div>
+                  <div className={styles.riskFields}>
+                    <div className={`${styles.riskField} ${styles.riskStopLoss}`.trim()}>
+                      <span className={styles.riskFieldLabel}>止损</span>
+                      <div className={styles.riskFieldValue}>
+                        {fixedRule ? (
+                          <input
+                            type="number"
+                            className={styles.riskInput}
+                            value={stopLossInput}
+                            step="0.01"
+                            placeholder="—"
+                            onChange={(event) => {
+                              setStopLossInput(event.target.value);
+                              setDirty(true);
+                            }}
+                            disabled={!position}
+                          />
+                        ) : (
+                          <span className={styles.readonlyValue}>{formatNumber(resolvedStopLoss)}</span>
+                        )}
+                      </div>
+                      <div className={styles.riskFieldDelta}>
+                        <span className={stopLossDeltaClass}>{formatSignedNumber(stopLossDelta)}</span>
+                        <span className={stopLossPercentClass}>{formatPercent(stopLossPercent)}</span>
+                      </div>
+                    </div>
+                    <div className={`${styles.riskField} ${styles.riskTakeProfit}`.trim()}>
+                      <span className={styles.riskFieldLabel}>止盈</span>
+                      <div className={styles.riskFieldValue}>
+                        {fixedRule ? (
+                          <input
+                            type="number"
+                            className={styles.riskInput}
+                            value={takeProfitInput}
+                            step="0.01"
+                            placeholder="—"
+                            onChange={(event) => {
+                              setTakeProfitInput(event.target.value);
+                              setDirty(true);
+                            }}
+                            disabled={!position}
+                          />
+                        ) : (
+                          <span className={styles.readonlyValue}>{formatNumber(resolvedTakeProfit)}</span>
+                        )}
+                      </div>
+                      <div className={styles.riskFieldDelta}>
+                        <span className={takeProfitDeltaClass}>{formatSignedNumber(takeProfitDelta)}</span>
+                        <span className={takeProfitPercentClass}>{formatPercent(takeProfitPercent)}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className={styles.riskSummary}>
+                    <div className={`${styles.riskSummaryItem} ${styles.riskSummaryLoss}`.trim()}>
+                      <span className={styles.riskSummaryLabel}>止损预期</span>
+                      <span className={`${styles.riskSummaryValue} ${stopLossExpectationClass}`.trim()}>
+                        {formatCurrency(stopLossExpectation)}
+                      </span>
+                    </div>
+                    <div className={`${styles.riskSummaryItem} ${styles.riskSummaryCenter}`.trim()}>
+                      <span className={styles.riskSummaryLabel}>RRR</span>
+                      <span className={styles.riskSummaryValue}>{riskRewardDisplay}</span>
+                    </div>
+                    <div className={`${styles.riskSummaryItem} ${styles.riskSummaryProfit}`.trim()}>
+                      <span className={styles.riskSummaryLabel}>止盈预期</span>
+                      <span className={`${styles.riskSummaryValue} ${takeProfitExpectationClass}`.trim()}>
+                        {formatCurrency(takeProfitExpectation)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
       <div className={styles.body}>
         {!monitorActive ? (
           <div className={styles.monitorPaused}>
-            当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。
+            当前监控已暂停，点击“监控”按钮将重新请求 K 线数据并恢复实时订阅。
           </div>
         ) : null}
-        <div className={styles.domSection}>
-          <div className={styles.domChartBlock}>
-            <div className={styles.sectionTitle}>
-              <span>DOM 趋势</span>
-              <div className={styles.domLegend}>
-                <span className={styles.legendItem}>
-                  <span className={styles.legendSwatch} style={{ background: 'rgba(59, 130, 246, 0.85)' }} />
-                  买卖盘失衡
-                </span>
-                <span className={styles.legendItem}>
-                  <span className={styles.legendSwatch} style={{ background: 'rgba(34, 197, 94, 0.55)' }} />
-                  动能柱
-                </span>
-              </div>
-            </div>
-            <DomTrendChart data={domSeries} />
-            <div className={styles.domIndicators}>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>当前失衡</span>
-                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.imbalance * 100)}</span>
-              </div>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>动能变化</span>
-                <span className={styles.domIndicatorValue}>{formatNumber(domSummary.momentum * 100, 2)}</span>
-              </div>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>近 60 次均值</span>
-                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.avg * 100)}</span>
-              </div>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>趋势稳定度</span>
-                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.stability * 100)}</span>
-              </div>
-            </div>
-          </div>
-          <aside className={styles.signalPanel}>
-            <div className={styles.signalHeader}>
-              <span>信号快照</span>
-              <span className={styles.signalSummary}>
-                多头 {signalSummary.buy} · 空头 {signalSummary.sell}
-              </span>
-            </div>
-            <div className={styles.signalList}>
-              {signals.length === 0 ? (
-                <div className={styles.signalSummary}>暂无信号，等待 DOM 指标触发。</div>
-              ) : (
-                [...signals]
-                  .reverse()
-                  .map((signal) => (
-                    <div
-                      key={signal.id}
-                      className={`${styles.signalItem} ${
-                        signal.type === 'buy' ? styles.signalBuy : styles.signalSell
-                      }`.trim()}
-                    >
-                      <div className={styles.signalMeta}>
-                        <span>{signal.text}</span>
-                        <span className={styles.signalStrength}>
-                          {formatSignalTime(signal.timestamp)} · 强度 {formatPercent(signal.strength * 100)} · 动能Δ
-                          {formatNumber(signal.momentum * 100, 2)}
-                        </span>
-                      </div>
-                    </div>
-                ))
-              )}
-            </div>
-          </aside>
-          <div className={`${styles.riskCard} ${styles.inlineRiskCard}`}>
-            <div className={styles.riskHeader}>
-              <span>风险规则</span>
-              <div className={styles.riskControls}>
-                <label className={styles.switch}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(riskRule?.enabled)}
-                    onChange={handleToggleRule}
-                    disabled={!riskRule}
-                  />
-                  <span>激活</span>
-                </label>
-                <button
-                  type="button"
-                  className={styles.saveButton}
-                  onClick={handleSaveRules}
-                  disabled={!canSave || riskRuleSaving}
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-            <div className={styles.riskMeta}>
-              {riskRule
-                ? `类型：${
-                    riskRule.type === 'atr_trailing'
-                      ? 'ATR Trail'
-                      : riskRule.type === 'trailing'
-                        ? 'Trail'
-                        : 'Fixed'
-                  }${riskRule.enabled ? '' : ' · 未启用'}`
-                : '当前未配置专属风险规则'}
-            </div>
-            <div className={styles.riskFields}>
-              <div className={`${styles.riskField} ${styles.riskStopLoss}`}>
-                <span className={styles.riskFieldLabel}>止损</span>
-                <div className={styles.riskFieldValue}>
-                  {fixedRule ? (
-                    <input
-                      type="number"
-                      className={styles.riskInput}
-                      value={stopLossInput}
-                      step="0.01"
-                      placeholder="—"
-                      onChange={(event) => {
-                        setStopLossInput(event.target.value);
-                        setDirty(true);
-                      }}
-                      disabled={!position}
-                    />
-                  ) : (
-                    <span className={styles.readonlyValue}>{formatNumber(resolvedStopLoss)}</span>
-                  )}
-                </div>
-                <div className={styles.riskFieldDelta}>
-                  <span className={stopLossDeltaClass}>{formatSignedNumber(stopLossDelta)}</span>
-                  <span className={stopLossPercentClass}>{formatPercent(stopLossPercent)}</span>
-                </div>
-              </div>
-              <div className={`${styles.riskField} ${styles.riskTakeProfit}`}>
-                <span className={styles.riskFieldLabel}>止盈</span>
-                <div className={styles.riskFieldValue}>
-                  {fixedRule ? (
-                    <input
-                      type="number"
-                      className={styles.riskInput}
-                      value={takeProfitInput}
-                      step="0.01"
-                      placeholder="—"
-                      onChange={(event) => {
-                        setTakeProfitInput(event.target.value);
-                        setDirty(true);
-                      }}
-                      disabled={!position}
-                    />
-                  ) : (
-                    <span className={styles.readonlyValue}>{formatNumber(resolvedTakeProfit)}</span>
-                  )}
-                </div>
-                <div className={styles.riskFieldDelta}>
-                  <span className={takeProfitDeltaClass}>{formatSignedNumber(takeProfitDelta)}</span>
-                  <span className={takeProfitPercentClass}>{formatPercent(takeProfitPercent)}</span>
-                </div>
-              </div>
-            </div>
-            <div className={styles.riskSummary}>
-              <div className={`${styles.riskSummaryItem} ${styles.riskSummaryLoss}`}>
-                <span className={styles.riskSummaryLabel}>止损预期</span>
-                <span className={`${styles.riskSummaryValue} ${stopLossExpectationClass}`}>
-                  {formatCurrency(stopLossExpectation)}
-                </span>
-              </div>
-              <div className={`${styles.riskSummaryItem} ${styles.riskSummaryCenter}`}>
-                <span className={styles.riskSummaryLabel}>RRR</span>
-                <span className={styles.riskSummaryValue}>{riskRewardDisplay}</span>
-              </div>
-              <div className={`${styles.riskSummaryItem} ${styles.riskSummaryProfit}`}>
-                <span className={styles.riskSummaryLabel}>止盈预期</span>
-                <span className={`${styles.riskSummaryValue} ${takeProfitExpectationClass}`}>
-                  {formatCurrency(takeProfitExpectation)}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
+        {/* DOM 趋势、信号与内联风控面板已移除；风控功能已迁移至工具栏下拉 */}
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
             <div className={styles.chartHeaderTop}>
@@ -1230,6 +1135,20 @@ function MarketMonitorPanel({
                       {option.label}
                     </button>
                   ))}
+                </div>
+                <div className={styles.chartControlGroup}>
+                  <button
+                    type="button"
+                    className={styles.compactButton}
+                    onClick={() => {
+                      if (monitorActive) {
+                        onToggleMonitor();
+                      }
+                    }}
+                    aria-label="隐藏K线图"
+                  >
+                    隐藏
+                  </button>
                 </div>
               </div>
             </div>
@@ -1353,10 +1272,6 @@ function MarketMonitorPanel({
             <div className={styles.footerCard}>
               <span className={styles.footerLabel}>成交量</span>
               <span className={styles.footerValue}>{formatVolume(latestBar?.volume ?? ticker?.lastSize ?? null)}</span>
-            </div>
-            <div className={styles.footerCard}>
-              <span className={styles.footerLabel}>买卖盘失衡</span>
-              <span className={styles.footerValue}>{formatPercent(domSummary.avg * 100)}</span>
             </div>
           </div>
         </div>
