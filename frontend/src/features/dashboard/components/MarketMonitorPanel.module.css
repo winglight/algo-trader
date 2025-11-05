@@ -17,6 +17,9 @@
   background: #f1f5ff;
   color: var(--color-text-primary);
   border-bottom: 1px solid var(--color-border-subtle);
+  /* Unified widget sizing variables for toolbar controls */
+  --toolbar-widget-height: 2.8rem;
+  --toolbar-text-size: 0.9rem;
 }
 
 .toolbarLeft {
@@ -24,6 +27,9 @@
   align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
+  /* Left cluster should take 75% of the panel width */
+  flex: 0 0 75%;
+  min-width: 0;
 }
 
 .symbolCluster {
@@ -32,6 +38,7 @@
   gap: 0.75rem;
   flex-wrap: nowrap;
   min-width: 0;
+  width: 100%;
 }
 
 .priceBadge {
@@ -134,7 +141,7 @@
 
 .toolbarChangeValues {
   display: inline-flex;
-  align-items: stretch;
+  align-items: center; /* unify vertical alignment */
   gap: 0.4rem;
   padding: 0.35rem 0.65rem;
   border-radius: 10px;
@@ -143,20 +150,22 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  flex: 0 0 20ch;
-  width: 20ch;
+  height: var(--toolbar-widget-height);
+  flex: 0 0 25%;
+  width: auto;
 }
 
 .toolbarDistribution {
   display: flex;
-  align-items: stretch;
-  flex: 0 0 40ch;
-  width: 40ch;
+  align-items: center; /* unify vertical alignment */
+  flex: 0 0 55%;
+  width: auto;
   padding: 0.45rem 0.65rem;
   border-radius: 12px;
   background: #ffffff;
   border: 1px solid var(--color-border-subtle);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  height: var(--toolbar-widget-height);
 }
 
 @media (max-width: 960px) {
@@ -220,12 +229,12 @@
 }
 
 .summaryValuePrimary {
-  font-size: 1.25rem;
+  font-size: 1rem; /* slightly reduced for consistent height */
   font-weight: 600;
 }
 
 .summaryValueSecondary {
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   font-weight: 600;
   color: var(--color-text-secondary);
 }
@@ -239,8 +248,8 @@
   position: relative;
   flex: 1 1 auto;
   width: 100%;
-  padding: 0.75rem 0 0.45rem;
-  min-height: 2.8rem;
+  padding: 0.6rem 0 0.35rem; /* balance visual spacing */
+  min-height: var(--toolbar-widget-height);
   overflow: visible;
 }
 

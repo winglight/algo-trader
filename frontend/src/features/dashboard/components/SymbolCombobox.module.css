@@ -1,7 +1,8 @@
 .container {
   position: relative;
   min-width: 0;
-  flex: 0 0 auto;
+  /* occupy 20% within left cluster to help reach 75% total width */
+  flex: 0 0 20%;
   width: auto;
 }
 
@@ -15,6 +16,7 @@
   border-radius: 12px;
   overflow: hidden;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  height: var(--toolbar-widget-height);
 }
 
 .inputWrapper:focus-within {
@@ -30,7 +32,7 @@
   background: transparent;
   color: inherit;
   padding: 0.45rem 0.75rem;
-  font-size: 0.9rem;
+  font-size: var(--toolbar-text-size);
   outline: none;
 }
 
