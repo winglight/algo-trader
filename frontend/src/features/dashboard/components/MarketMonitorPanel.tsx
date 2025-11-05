@@ -145,7 +145,7 @@ const formatVolume = (value: number | null | undefined): string => {
 
 const formatTimeRange = (value: MarketAvailability | null): string => {
   if (!value) {
-    return '尚未从服务端获取到可用的历史行情范围';
+    return 'NaN';
   }
   if (value.status === 'missing') {
     if (value.pendingBackfill) {

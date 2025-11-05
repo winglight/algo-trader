@@ -115,7 +115,7 @@ function ChartArea({ symbol, timeframe, bars, ticker, availability }: ChartAreaP
 
   const availabilityText = (() => {
     if (!availability) {
-      return '尚未从服务端获取到可用的历史行情范围（展示占位数据）';
+      return 'NaN';
     }
     if (availability.status === 'missing') {
       if (availability.pendingBackfill) {
