@@ -3,6 +3,7 @@ import type {
   KeyboardEvent,
   RefObject
 } from 'react';
+import { useTranslation } from '@i18n';
 import clsx from 'clsx';
 import type { StrategyScheduleWindow } from '@features/dashboard/types';
 import panelStyles from '../StrategyDetailPanel.module.css';
@@ -141,10 +142,11 @@ const KlineSummarySection = ({
   optimizerAssessment,
   placeholder = '例如：MNQ'
 }: KlineSummarySectionProps) => {
+  const { t } = useTranslation();
   const scheduleHint =
     scheduleWindows.length > 0
       ? `${scheduleWindows[0]!.start} → ${scheduleWindows[0]!.end}`
-      : '默认全天';
+      : t('strategies.kline.summary.fallback.default_all_day');
 
   const summaryToneClassName = summaryTone ? toneClassNameMap[summaryTone] : undefined;
 
@@ -219,7 +221,7 @@ const KlineSummarySection = ({
               ))}
             </select>
           ) : (
-            displayValue ?? '未配置'
+            displayValue ?? t('common.unconfigured')
           )}
         </div>
       </div>
@@ -228,10 +230,10 @@ const KlineSummarySection = ({
 
   return (
     <section className={clsx(panelStyles.sectionCard, styles.klineCard)}>
-      <div className={panelStyles.sectionHeader}>K 线策略概览</div>
+      <div className={panelStyles.sectionHeader}>{t('strategies.kline.summary.title')}</div>
       <div className={styles.klineGrid}>
         <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>Primary Symbol</div>
+          <div className={panelStyles.detailLabel}>{t('strategies.kline.summary.labels.primary_symbol')}</div>
           <div className={panelStyles.detailValueRow}>
             <div
               className={clsx(
@@ -251,7 +253,7 @@ const KlineSummarySection = ({
                   onBlur={onSymbolBlur}
                   onKeyDown={onSymbolKeyDown}
                   disabled={summarySaving || !canEditSymbol}
-                  placeholder={placeholder}
+                  placeholder={t('strategies.kline.summary.placeholders.symbol')}
                 />
               ) : (
                 resolvedSymbol.trim() || '—'
@@ -262,18 +264,18 @@ const KlineSummarySection = ({
               className={panelStyles.detailEditButton}
               onClick={onStartEdit}
               disabled={summarySaving || isEditing || !canEditSymbol}
-              aria-label="编辑主符号"
+              aria-label={t('strategies.kline.summary.actions.edit_symbol_aria')}
             >
-              编辑
+              {t('strategies.kline.summary.actions.edit')}
             </button>
           </div>
         </div>
         <div className={styles.field}>
-          <div className={panelStyles.detailLabel}>Data Feed</div>
-          <div className={panelStyles.detailValue}>{dataSourceLabel || 'Market Data Feed'}</div>
+          <div className={panelStyles.detailLabel}>{t('strategies.kline.summary.labels.data_feed')}</div>
+          <div className={panelStyles.detailValue}>{dataSourceLabel || t('strategies.kline.summary.fallback.market_data_feed')}</div>
         </div>
         {renderEditableSelect({
-          label: 'Kline Interval',
+          label: t('strategies.kline.summary.labels.kline_interval'),
           value: intervalValue,
           options: intervalOptions,
           disabled: intervalDisabled,
@@ -287,7 +289,7 @@ const KlineSummarySection = ({
           displayValue: intervalLabel
         })}
         {renderEditableSelect({
-          label: 'Lookback Window',
+          label: t('strategies.kline.summary.labels.lookback_window'),
           value: lookbackValue,
           options: lookbackOptions,
           disabled: lookbackDisabled,
@@ -301,7 +303,7 @@ const KlineSummarySection = ({
           displayValue: lookbackLabel
         })}
         {renderEditableSelect({
-          label: 'Aggregation',
+          label: t('strategies.kline.summary.labels.aggregation'),
           value: aggregationValue,
           options: aggregationOptions,
           disabled: aggregationDisabled,
@@ -315,11 +317,11 @@ const KlineSummarySection = ({
           displayValue: aggregationLabel
         })}
         <div className={styles.field}>
-        <div className={panelStyles.detailLabel}>交易时段</div>
+        <div className={panelStyles.detailLabel}>{t('strategies.kline.summary.labels.trading_window')}</div>
         <div className={panelStyles.detailValue}>{scheduleHint}</div>
       </div>
       {renderEditableSelect({
-        label: 'Timezone',
+        label: t('strategies.kline.summary.labels.timezone'),
         value: timezoneDraft,
         options: timezoneOptions,
         disabled: timezoneDisabled,
@@ -340,8 +342,8 @@ const KlineSummarySection = ({
       ) : null}
       </div>
       <div className={styles.descriptionBlock}>
-        <div className={panelStyles.detailLabel}>策略描述</div>
-        <div className={panelStyles.detailValue}>{description || '暂无描述'}</div>
+        <div className={panelStyles.detailLabel}>{t('strategies.kline.summary.labels.description')}</div>
+        <div className={panelStyles.detailValue}>{description || t('strategies.kline.summary.fallback.description_none')}</div>
       </div>
       {scheduleWindows.length > 1 ? (
         <div className={panelStyles.scheduleList}>
@@ -367,8 +369,8 @@ const KlineSummarySection = ({
           {optimizerAssessment.issues.length
             ? optimizerAssessment.issues.join('；')
             : optimizerAssessment.filePath
-              ? `优化器输出已保存：${optimizerAssessment.filePath}`
-              : '优化器输出已保存'}
+              ? t('strategies.kline.summary.optimizer.saved_with_path', { path: optimizerAssessment.filePath })
+              : t('strategies.kline.summary.optimizer.saved')}
         </div>
       ) : null}
     </section>

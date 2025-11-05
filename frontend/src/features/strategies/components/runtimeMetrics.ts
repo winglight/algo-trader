@@ -1,4 +1,5 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
+import i18n from '@i18n';
 
 export type RuntimeLogTone = 'info' | 'warning' | 'error' | 'success' | 'debug' | 'neutral';
 
@@ -404,11 +405,36 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
 
 const normalizePhaseKey = (value: string): string => value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
 
-const KLINE_PHASE_LABELS: Record<string, string> = {
+// Default Chinese labels kept to satisfy existing tests; translation is resolved dynamically.
+const DEFAULT_KLINE_PHASE_LABELS: Record<string, string> = {
   subscription: '行情订阅',
   batch_aggregation: '批量聚合',
   signal_generation: '信号生成',
   order_execution: '订单执行'
+};
+
+const PHASE_KEYS: Array<keyof typeof DEFAULT_KLINE_PHASE_LABELS> = [
+  'subscription',
+  'batch_aggregation',
+  'signal_generation',
+  'order_execution'
+];
+
+const getPhaseTitle = (normalizedKey: keyof typeof DEFAULT_KLINE_PHASE_LABELS): string => {
+  const i18nKeyMap: Record<string, string> = {
+    subscription: 'strategies.runtime.kline.phases.subscription',
+    batch_aggregation: 'strategies.runtime.kline.phases.batch_aggregation',
+    signal_generation: 'strategies.runtime.kline.phases.signal_generation',
+    order_execution: 'strategies.runtime.kline.phases.order_execution'
+  };
+  const i18nKey = i18nKeyMap[normalizedKey];
+  if (i18nKey) {
+    const translated = i18n.t(i18nKey);
+    if (translated && translated !== i18nKey) {
+      return translated as string;
+    }
+  }
+  return DEFAULT_KLINE_PHASE_LABELS[normalizedKey] ?? humanizeRuntimeMetricLabel(String(normalizedKey));
 };
 
 const KLINE_PHASE_VARIANTS: Record<string, string[]> = {
@@ -1116,8 +1142,8 @@ const buildKlinePhase = (
   key: string,
   record: Record<string, unknown> | null
 ): KlineRuntimePhaseViewModel => {
-  const normalizedKey = key as keyof typeof KLINE_PHASE_LABELS;
-  const title = KLINE_PHASE_LABELS[normalizedKey] ?? humanizeRuntimeMetricLabel(key);
+  const normalizedKey = key as keyof typeof DEFAULT_KLINE_PHASE_LABELS;
+  const title = getPhaseTitle(normalizedKey);
   const phaseRecord = record ?? {};
   const statusRaw = pickString(
     phaseRecord.status,
@@ -1211,7 +1237,7 @@ export const buildKlineRuntimeMetrics = (
   return {
     interval: intervalValue,
     intervalLabel,
-    phases: Object.keys(KLINE_PHASE_LABELS).map((phaseKey) =>
+    phases: PHASE_KEYS.map((phaseKey) =>
       buildKlinePhase(phaseKey, findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS[phaseKey]))
     )
   };
@@ -1278,19 +1304,21 @@ const normalizeDataLabel = (label: string | null | undefined): string => {
   return trimmed || DEFAULT_DATA_LABEL;
 };
 
-const formatAwaitingDataText = (label: string): string => `Awaiting ${label} data…`;
+const formatAwaitingDataText = (label: string): string =>
+  (i18n.t('strategies.runtime.common.awaiting_text', { label }) as string);
 
-const formatAwaitingDataHintText = (label: string): string => `等待${label}数据…`;
+const formatAwaitingDataHintText = (label: string): string =>
+  (i18n.t('strategies.runtime.common.awaiting_hint', { label }) as string);
 
 const formatLastDataTimestampText = (label: string, timestamp: string): string =>
-  `上次${label} ${timestamp}`;
+  (i18n.t('strategies.runtime.common.last_data_timestamp', { label, timestamp }) as string);
 
 export const formatStopPrice = (
   enabled: boolean | null,
   price: number | null | undefined
 ): string => {
   if (enabled === false) {
-    return '未启用';
+    return i18n.t('strategies.runtime.common.not_enabled') as string;
   }
   if (price === null || price === undefined) {
     return '—';

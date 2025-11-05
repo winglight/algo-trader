@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useTranslation } from '@i18n';
 import Modal from './Modal';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
 import type {
@@ -28,22 +29,29 @@ function StrategyDetailModal({
   onClose,
   onDelete
 }: StrategyDetailModalProps) {
+  const { t } = useTranslation();
   const handleDelete = useCallback(() => {
     if (!strategy || !onDelete) {
       return;
     }
-    const confirmed = window.confirm(`确认删除策略 ${strategy.name}? 删除后不可恢复。`);
+    const confirmed = window.confirm(
+      t('modals.strategy_detail.confirm_delete', { name: strategy.name })
+    );
     if (!confirmed) {
       return;
     }
     onDelete(strategy.id);
-  }, [onDelete, strategy]);
+  }, [onDelete, strategy, t]);
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={strategy ? `策略详情 · ${strategy.name}` : '策略详情'}
+      title={
+        strategy
+          ? t('modals.strategy_detail.title_with_name', { name: strategy.name })
+          : t('modals.strategy_detail.title')
+      }
       size="lg"
       variant="frameless"
       headerActions={
@@ -52,9 +60,13 @@ function StrategyDetailModal({
             type="button"
             className={styles.deleteButton}
             onClick={handleDelete}
-            aria-label={strategy ? `删除策略 ${strategy.name}` : '删除策略'}
+            aria-label={
+              strategy
+                ? t('modals.strategy_detail.actions.delete_aria', { name: strategy.name })
+                : t('modals.strategy_detail.actions.delete_aria_generic')
+            }
           >
-            删除
+            {t('modals.strategy_detail.actions.delete')}
           </button>
         ) : undefined
       }
