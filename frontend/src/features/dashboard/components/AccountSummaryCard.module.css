@@ -14,6 +14,12 @@
   font-size: 0.78rem;
 }
 
+.accountGroup {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .accountId {
   font-weight: 600;
   color: var(--color-text-primary);
@@ -89,6 +95,28 @@
   color: var(--color-text-tertiary);
   text-align: right;
   padding-top: 0.4rem;
+}
+
+.visibilityToggle {
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  border-radius: 8px;
+  padding: 2px 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.visibilityToggle:hover {
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+.eyeIcon {
+  width: 16px;
+  height: 16px;
 }
 
 @media (max-width: 720px) {
