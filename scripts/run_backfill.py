@@ -21,6 +21,7 @@ from typing import Any
 
 import sys
 from pathlib import Path
+import httpx
 
 # Ensure project root is on sys.path so `src.*` imports work when running directly
 _ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +32,7 @@ from src.server.market_data import (
     BackfillManager,
     MarketDataCatalog,
     MarketDataServiceClient,
+    MarketDataServiceUnavailable,
 )
 from src.market_data.storage import HistoricalDataProvider
 
@@ -38,6 +40,18 @@ from src.market_data.storage import HistoricalDataProvider
 MAX_BARS_PER_REQUEST = 100_000
 ONE_MONTH = timedelta(days=30)
 _TIMEFRAME_PATTERN = re.compile(r"^bar_(\d+)([smhdw])$")
+
+# 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
+    "ES",
+    "MES",
+    "NQ",
+    "MNQ",
+    "YM",
+    "MYM",
+    "RTY",
+    "M2K",
+)
 
 
 class ConsoleHub:
@@ -128,6 +142,37 @@ def _iter_chunk_ranges(
         current_start = chunk_end + interval
 
 
+def _is_index_future_symbol(symbol: str) -> bool:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return False
+    if token.startswith("FUT:"):
+        token = token[4:]
+    root = re.sub(r"\d+.*", "", token)
+    return root in _INDEX_FUTURE_ROOTS
+
+
+def _quarter_month_start(now: datetime) -> datetime:
+    """返回与 ``now`` 对应的当前季度合约月份的月初（UTC）。
+
+    例如：
+    - 3/6/9/12 月：取该月 1 日 00:00:00Z；
+    - 其他月份：回退到最近的季度月（1-2 -> 上年12；4-5 -> 3；7-8 -> 6；10-11 -> 9）。
+    该策略满足“同一个月份即可”的实测要求，并确保 start <= end。
+    """
+    month = now.month
+    year = now.year
+    if month in (3, 6, 9, 12):
+        return datetime(year, month, 1, tzinfo=timezone.utc)
+    if month in (1, 2):
+        return datetime(year - 1, 12, 1, tzinfo=timezone.utc)
+    if month in (4, 5):
+        return datetime(year, 3, 1, tzinfo=timezone.utc)
+    if month in (7, 8):
+        return datetime(year, 6, 1, tzinfo=timezone.utc)
+    return datetime(year, 9, 1, tzinfo=timezone.utc)
+
+
 async def run_backfill(
     args: argparse.Namespace,
     start: datetime,
@@ -140,9 +185,28 @@ async def run_backfill(
     provider = HistoricalDataProvider(base_path=args.output_dir)
     hub = ConsoleHub()
     manager = BackfillManager(catalog=catalog, websocket_hub=hub)
-    client = MarketDataServiceClient(args.service_url, timeout=args.timeout)
 
-    chunk_ranges = list(_iter_chunk_ranges(start, end, interval))
+    # Construct httpx.Timeout with granular overrides when provided
+    timeout: float | httpx.Timeout
+    timeout = httpx.Timeout(
+        timeout=args.timeout,
+        connect=args.connect_timeout,
+        read=args.read_timeout,
+        write=args.write_timeout,
+        pool=args.pool_timeout,
+    )
+
+    client = MarketDataServiceClient(args.service_url, timeout=timeout)
+
+    chunk_ranges = list(
+        _iter_chunk_ranges(
+            start,
+            end,
+            interval,
+            max_bars=args.max_bars_per_request,
+            max_span=timedelta(days=args.max_span_days),
+        )
+    )
     total_chunks = len(chunk_ranges)
 
     try:
@@ -160,11 +224,27 @@ async def run_backfill(
             )
             print(f"Enqueued job {job.id} for chunk {index}/{total_chunks}")
 
-            job = await manager.run_backfill_job_with_service(
-                job.id,
-                client=client,
-                storage=provider,
-            )
+            # Execute the backfill job, with simple retries on transient service issues
+            attempt = 1
+            backoff = args.retry_delay
+            while True:
+                try:
+                    job = await manager.run_backfill_job_with_service(
+                        job.id,
+                        client=client,
+                        storage=provider,
+                    )
+                    break
+                except MarketDataServiceUnavailable as exc:
+                    if attempt >= args.retry_attempts or not getattr(exc, "retryable", True):
+                        raise
+                    print(
+                        f"Market data service unavailable (attempt {attempt}/{args.retry_attempts}): {exc}. "
+                        f"Retrying in {backoff:.2f}s..."
+                    )
+                    await asyncio.sleep(backoff)
+                    attempt += 1
+                    backoff *= 2.0
 
             print(f"Job {job.id} finished with status: {job.status}")
             if job.metadata:
@@ -199,13 +279,61 @@ def main() -> None:
         "--timeout",
         type=float,
         default=20.0,
-        help="HTTP timeout in seconds when calling the market data service.",
+        help="Base HTTP timeout in seconds (applies to all phases unless overridden).",
+    )
+    parser.add_argument(
+        "--connect-timeout",
+        type=float,
+        default=10.0,
+        help="HTTP connect timeout in seconds.",
+    )
+    parser.add_argument(
+        "--read-timeout",
+        type=float,
+        default=120.0,
+        help="HTTP read timeout in seconds (defaults to a safer 120s for historical backfill).",
+    )
+    parser.add_argument(
+        "--write-timeout",
+        type=float,
+        default=30.0,
+        help="HTTP write timeout in seconds.",
+    )
+    parser.add_argument(
+        "--pool-timeout",
+        type=float,
+        default=5.0,
+        help="HTTP connection pool acquisition timeout in seconds.",
     )
     parser.add_argument(
         "--chunk-delay",
         type=float,
         default=3.0,
         help="Seconds to wait between sequential chunk requests.",
+    )
+    parser.add_argument(
+        "--max-bars-per-request",
+        type=int,
+        default=MAX_BARS_PER_REQUEST,
+        help="Maximum number of bars per request to the market data service.",
+    )
+    parser.add_argument(
+        "--max-span-days",
+        type=int,
+        default=ONE_MONTH.days,
+        help="Maximum calendar span per request (in days).",
+    )
+    parser.add_argument(
+        "--retry-attempts",
+        type=int,
+        default=3,
+        help="Number of retry attempts when the market data service is temporarily unavailable.",
+    )
+    parser.add_argument(
+        "--retry-delay",
+        type=float,
+        default=2.0,
+        help="Initial retry delay in seconds; doubles on each subsequent attempt.",
     )
     args = parser.parse_args()
 
@@ -220,6 +348,18 @@ def main() -> None:
         interval = _parse_timeframe_interval(args.timeframe)
     except ValueError as exc:
         parser.error(str(exc))
+
+    # 指数期货自动对齐起始时间到当前季度合约月份的月初
+    if _is_index_future_symbol(args.symbol):
+        aligned_start = _quarter_month_start(end)
+        if aligned_start > end:
+            parser.error("Aligned start exceeds end; please check input timestamps.")
+        if aligned_start != start:
+            print(
+                f"Aligning start for index future {args.symbol}: "
+                f"{start.isoformat()} -> {aligned_start.isoformat()}"
+            )
+            start = aligned_start
 
     asyncio.run(run_backfill(args, start, end, interval))
 

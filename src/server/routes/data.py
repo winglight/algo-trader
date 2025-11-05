@@ -25,6 +25,50 @@ router = APIRouter(prefix="/data/market", tags=["market-data"])
 
 _ENTITLEMENT_SAFE_ROOTS = ("MNQ", "MES", "M2K", "MYM", "ES", "NQ")
 
+# 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
+    "ES",
+    "MES",
+    "NQ",
+    "MNQ",
+    "YM",
+    "MYM",
+    "RTY",
+    "M2K",
+)
+
+
+def _is_index_future_symbol(symbol: str) -> bool:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return False
+    if token.startswith("FUT:"):
+        token = token[4:]
+    root = re.sub(r"\d+.*", "", token)
+    return root in _INDEX_FUTURE_ROOTS
+
+
+def _quarter_month_start(now: datetime) -> datetime:
+    """返回与 ``now`` 对应的当前季度合约月份的月初（UTC）。
+
+    例如：
+    - 3/6/9/12 月：取该月 1 日 00:00:00Z；
+    - 其他月份：回退到最近的季度月（1-3 -> 12/3；4-5 -> 3；7-8 -> 6；10-11 -> 9）。
+    该策略满足“同一个月份即可”的实测要求，并确保 start <= end。
+    """
+    month = now.month
+    year = now.year
+    if month in (3, 6, 9, 12):
+        return datetime(year, month, 1, tzinfo=timezone.utc)
+    if month in (1, 2):  # 回退到上一年 12 月
+        return datetime(year - 1, 12, 1, tzinfo=timezone.utc)
+    if month in (4, 5):
+        return datetime(year, 3, 1, tzinfo=timezone.utc)
+    if month in (7, 8):
+        return datetime(year, 6, 1, tzinfo=timezone.utc)
+    # 10-11
+    return datetime(year, 9, 1, tzinfo=timezone.utc)
+
 
 class BackfillRequest(BaseModel):
     symbol: str = Field(..., min_length=1, description="Symbol identifier")
@@ -230,13 +274,19 @@ async def enqueue_history_backfill(
         )
 
     sec_type = (payload.sec_type or "").upper() or None
-    window = (
-        timedelta(days=90)
-        if sec_type is not None and sec_type in _DERIVATIVE_SECURITY_TYPES
-        else timedelta(days=365 * 10)
-    )
     end = datetime.now(timezone.utc)
-    start = end - window
+
+    # 指数期货：将起始时间对齐到当前季度合约月份的月初；
+    # 其他衍生品仍沿用约 90 天窗口；现货/股票等沿用 10 年窗口。
+    if sec_type is not None and sec_type in _DERIVATIVE_SECURITY_TYPES and _is_index_future_symbol(symbol):
+        start = _quarter_month_start(end)
+    else:
+        window = (
+            timedelta(days=90)
+            if sec_type is not None and sec_type in _DERIVATIVE_SECURITY_TYPES
+            else timedelta(days=365 * 10)
+        )
+        start = end - window
 
     job = await manager.enqueue_backfill(
         symbol,
