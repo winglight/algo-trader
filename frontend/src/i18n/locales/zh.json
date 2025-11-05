@@ -272,6 +272,7 @@
         "refresh": "刷新"
       },
       "last_sync_prefix": "最新同步：",
+      "filter_all": "全部",
       "empty": "暂无委托记录",
       "card": {
         "status": {
@@ -395,6 +396,9 @@
     "page": {
       "title": "策略管理中心",
       "description": "集中管理策略启停、参数与实时运行指标，支持回退轮询模式监控。"
+    },
+    "filters": {
+      "all": "全部"
     },
     "actions": {
       "add": "新增策略",

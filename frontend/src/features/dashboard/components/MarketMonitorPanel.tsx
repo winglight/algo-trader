@@ -423,7 +423,7 @@ const computeDistribution = (
   return { low, high, markers };
 };
 
-function MarketMonitorPanel({
+  function MarketMonitorPanel({
   symbols,
   selectedSymbol,
   timeframes,
@@ -442,13 +442,12 @@ function MarketMonitorPanel({
   lastSavedRuleId,
   onSymbolChange,
   onTimeframeChange,
-  onToggleMonitor,
-  onRefresh,
-  onDurationChange,
-  onSaveRiskRule,
-  onToggleRiskRule,
-  onRetryConnection
-}: MarketMonitorPanelProps) {
+    onToggleMonitor,
+    onDurationChange,
+    onSaveRiskRule,
+    onToggleRiskRule,
+    onRetryConnection
+  }: MarketMonitorPanelProps) {
   const { t } = useTranslation();
 
   const durationLabelMap: Record<DurationKey, string> = useMemo(
@@ -575,6 +574,7 @@ function MarketMonitorPanel({
 
   const hasPosition = Boolean(position && Number.isFinite(position.quantity) && position.quantity !== 0);
   const riskRuleActive = Boolean(riskRule?.enabled);
+  const [chartClosed, setChartClosed] = useState(false);
 
   const stopLossPrice = fixedRule ? parsePrice(stopLossInput) : resolvedStopLoss;
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
@@ -971,21 +971,6 @@ function MarketMonitorPanel({
           </div>
         </div>
         <div className={styles.toolbarActions}>
-          <button type="button" className={styles.actionButton} onClick={onRefresh}>
-            刷新
-          </button>
-          <button
-            type="button"
-            className={`${styles.actionButton} ${styles.monitorButton} ${
-              monitorActive ? styles.monitorActive : styles.monitorInactive
-            }`.trim()}
-            onClick={onToggleMonitor}
-            aria-pressed={monitorActive}
-            aria-label={monitorActive ? '停止监控' : '开启监控'}
-          >
-            <span className={styles.monitorIndicator} aria-hidden="true" />
-            监控
-          </button>
           <div className={styles.riskDropdown}>
             <button
               type="button"
@@ -1112,12 +1097,8 @@ function MarketMonitorPanel({
         </div>
       </div>
       <div className={styles.body}>
-        {!monitorActive ? (
-          <div className={styles.monitorPaused}>
-            {t('dashboard.kline.monitor_paused')}
-          </div>
-        ) : null}
         {/* DOM 趋势、信号与内联风控面板已移除；风控功能已迁移至工具栏下拉 */}
+        {!chartClosed ? (
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
             <div className={styles.chartHeaderTop}>
@@ -1150,20 +1131,6 @@ function MarketMonitorPanel({
                       {durationLabelMap[option.value] ?? option.label}
                     </button>
                   ))}
-                </div>
-                <div className={styles.chartControlGroup}>
-                  <button
-                    type="button"
-                    className={styles.compactButton}
-                    onClick={() => {
-                      if (monitorActive) {
-                        onToggleMonitor();
-                      }
-                    }}
-                    aria-label={t('dashboard.kline.controls.hide_aria')}
-                  >
-                    {t('dashboard.kline.controls.hide')}
-                  </button>
                 </div>
               </div>
             </div>
@@ -1291,6 +1258,7 @@ function MarketMonitorPanel({
             </div>
           </div>
         </div>
+        ) : null}
       </div>
     </section>
   );

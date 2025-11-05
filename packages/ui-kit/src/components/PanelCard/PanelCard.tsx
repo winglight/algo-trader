@@ -16,13 +16,15 @@ export interface PanelCardProps {
   footer?: ReactNode;
   dense?: boolean;
   className?: string;
+  headerMeta?: ReactNode;
 }
 
-export function PanelCard({ title, children, actions, footer, dense = false, className }: PanelCardProps) {
+export function PanelCard({ title, children, actions, footer, dense = false, className, headerMeta }: PanelCardProps) {
   return (
     <section className={clsx(styles.card, dense && styles.dense, className)}>
       <header className={styles.header}>
         <h3 className={styles.title}>{title}</h3>
+        {headerMeta ? <div className={styles.headerMeta}>{headerMeta}</div> : null}
         {actions?.length ? (
           <div className={styles.actions}>
             {actions.map((action) => (

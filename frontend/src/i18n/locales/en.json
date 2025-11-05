@@ -272,6 +272,7 @@
         "refresh": "Refresh"
       },
       "last_sync_prefix": "Last sync:",
+      "filter_all": "All",
       "empty": "No orders",
       "card": {
         "status": {
@@ -395,6 +396,9 @@
     "page": {
       "title": "Strategy Management",
       "description": "Manage strategy start/stop, parameters, and real-time metrics. Supports polling fallback."
+    },
+    "filters": {
+      "all": "All"
     },
     "actions": {
       "add": "Add Strategy",

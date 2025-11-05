@@ -24,6 +24,8 @@ import {
 import { resetStrategySave, selectStrategy } from '@store/slices/strategiesSlice';
 import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashboard/types';
 import PageHeader from './components/PageHeader';
+import headerStyles from './components/PageHeader.module.css';
+import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 import styles from './PageLayout.module.css';
 
 function StrategiesPage() {
@@ -51,6 +53,7 @@ function StrategiesPage() {
   const realtimeRef = useRef<StrategyRealtimeClient | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingStrategy, setEditingStrategy] = useState<StrategyItem | null>(null);
+  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
 
   const performanceMap = useMemo<Record<string, StrategyPerformanceSnapshot | null>>(() => {
     const result: Record<string, StrategyPerformanceSnapshot | null> = {};
@@ -90,6 +93,37 @@ function StrategiesPage() {
       return a.name.localeCompare(b.name);
     });
   }, [strategies]);
+
+  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'Scanner' | 'AI' | null => {
+    if (typeof strategy.isKlineStrategy === 'boolean') {
+      return strategy.isKlineStrategy ? 'Bar' : 'DOM';
+    }
+    const candidates: string[] = [];
+    if (typeof strategy.templateId === 'string') candidates.push(strategy.templateId);
+    if (typeof strategy.dataSource === 'string') candidates.push(strategy.dataSource);
+    if (typeof strategy.filePath === 'string') candidates.push(strategy.filePath);
+    if (Array.isArray(strategy.tags)) {
+      candidates.push(
+        ...strategy.tags.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim())
+      );
+    }
+    for (const raw of candidates) {
+      const normalized = raw.trim().toLowerCase();
+      if (!normalized) continue;
+      if (includesKeyword(normalized, DOM_KEYWORDS)) return 'DOM';
+      if (includesKeyword(normalized, KLINE_KEYWORDS)) return 'Bar';
+      if (normalized.includes('scanner')) return 'Scanner';
+      if (normalized.includes('ai') || normalized.includes('ml') || normalized.includes('model')) return 'AI';
+    }
+    return null;
+  };
+
+  const visibleStrategies = useMemo(() => {
+    if (selectedFilter === '__ALL__') {
+      return sortedStrategies;
+    }
+    return sortedStrategies.filter((s) => resolveStrategyKind(s) === selectedFilter);
+  }, [sortedStrategies, selectedFilter]);
 
   useEffect(() => {
     if (sortedStrategies.length > 0 && !selectedId) {
@@ -233,6 +267,27 @@ function StrategiesPage() {
       <PageHeader
         title={t('strategies.page.title')}
         description={t('strategies.page.description')}
+        headerMeta={
+          <div>
+            <button
+              type="button"
+              className={`${headerStyles.tag} ${selectedFilter === '__ALL__' ? headerStyles.tagSelected : ''}`}
+              onClick={() => setSelectedFilter('__ALL__')}
+            >
+              {t('strategies.filters.all')}
+            </button>
+            {['DOM', 'Bar', 'Scanner', 'AI'].map((label) => (
+              <button
+                key={label}
+                type="button"
+                className={`${headerStyles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'Scanner' | 'AI') ? headerStyles.tagSelected : ''}`}
+                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'Scanner' | 'AI')}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        }
         actions={[
           {
             label: t('strategies.actions.add'),
@@ -268,7 +323,7 @@ function StrategiesPage() {
       />
       <div className={styles.gridTwoColumn}>
         <StrategyListCard
-          strategies={sortedStrategies}
+          strategies={visibleStrategies}
           selectedId={selectedId}
           operations={operations}
           operationErrors={operationErrors}

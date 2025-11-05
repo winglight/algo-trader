@@ -32,6 +32,14 @@ const formatNumber = (value: number | null | undefined, fractionDigits = 2): str
   return value.toFixed(fractionDigits);
 };
 
+const formatSignedNumber = (value: number | null | undefined, fractionDigits = 2): string => {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '—';
+  }
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(fractionDigits)}`;
+};
+
 const formatShortDateTime = (value: string | null | undefined, locale?: string): string =>
   formatLocalDateTime(value, locale, true);
 
@@ -81,6 +89,24 @@ function OrderSummaryCard({
   const lineOne = buildLineItems([
     { key: 'summary', text: `${sideText} ${quantityValue} ${symbolLabel}` },
     { key: 'type', text: typeSummary }
+  ]);
+
+  // PnL & Commission row
+  const pnlText = `${t('dashboard.orders.card.pnl_prefix')}${formatSignedNumber(order.pnl)}`;
+  const pnlClassName =
+    order.pnl === null || order.pnl === undefined || !Number.isFinite(order.pnl as number)
+      ? styles.textMuted
+      : order.pnl > 0
+      ? styles.textPositive
+      : order.pnl < 0
+      ? styles.textNegative
+      : styles.textMuted;
+
+  const commissionText = `${t('dashboard.orders.card.commission_prefix')}${formatNumber(order.commission, 2)}`;
+
+  const lineStats = buildLineItems([
+    { key: 'pnl', text: pnlText, className: pnlClassName },
+    { key: 'commission', text: commissionText }
   ]);
 
   const originLabel = resolveOrderOriginLabel(order);
@@ -145,6 +171,17 @@ function OrderSummaryCard({
       {lineOne.length ? (
         <div className={styles.line}>
           {lineOne.map(({ key, text, className }) => (
+            <span key={key} className={clsx(styles.item, className)}>
+              {text}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+
+      {lineStats.length ? (
+        <div className={styles.line}>
+          {lineStats.map(({ key, text, className }) => (
             <span key={key} className={clsx(styles.item, className)}>
               {text}
             </span>

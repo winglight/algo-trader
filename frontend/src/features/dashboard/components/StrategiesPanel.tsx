@@ -1,4 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
+import { useMemo, useState } from 'react';
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
 import { useTranslation } from '@i18n';
 import PanelCard, { PanelAction } from './PanelCard';
@@ -8,6 +9,7 @@ import type {
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot
 } from '../types';
+import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 
 interface StrategiesPanelProps {
   strategies: StrategyItem[];
@@ -53,6 +55,7 @@ function StrategiesPanel({
   onSelectSymbol
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
+  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
   const statusLabelMap = buildStatusLabelMap(t);
   const modeLabelMap = buildModeLabelMap(t);
   const actions: PanelAction[] = [
@@ -60,13 +63,70 @@ function StrategiesPanel({
     onRefresh ? { label: t('dashboard_strategies.actions.refresh'), onClick: onRefresh } : null
   ].filter(Boolean) as PanelAction[];
 
+  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'Scanner' | 'AI' | null => {
+    if (typeof strategy.isKlineStrategy === 'boolean') {
+      return strategy.isKlineStrategy ? 'Bar' : 'DOM';
+    }
+    const candidates: string[] = [];
+    if (typeof strategy.templateId === 'string') candidates.push(strategy.templateId);
+    if (typeof strategy.dataSource === 'string') candidates.push(strategy.dataSource);
+    if (typeof strategy.filePath === 'string') candidates.push(strategy.filePath);
+    if (Array.isArray(strategy.tags)) {
+      candidates.push(
+        ...strategy.tags.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim())
+      );
+    }
+    for (const raw of candidates) {
+      const normalized = raw.trim().toLowerCase();
+      if (!normalized) continue;
+      if (includesKeyword(normalized, DOM_KEYWORDS)) return 'DOM';
+      if (includesKeyword(normalized, KLINE_KEYWORDS)) return 'Bar';
+      if (normalized.includes('scanner')) return 'Scanner';
+      if (normalized.includes('ai') || normalized.includes('ml') || normalized.includes('model')) return 'AI';
+    }
+    return null;
+  };
+
+  const visibleStrategies = useMemo(() => {
+    if (selectedFilter === '__ALL__') {
+      return strategies;
+    }
+    return strategies.filter((strategy) => resolveStrategyKind(strategy) === selectedFilter);
+  }, [strategies, selectedFilter]);
+
   return (
-    <PanelCard title={t('dashboard_strategies.title')} actions={actions}>
-      {strategies.length === 0 ? (
+    <PanelCard
+      title={t('dashboard_strategies.title')}
+      actions={actions}
+      headerMeta={
+        <div className={styles.headerControls}>
+          <div className={styles.filterTags}>
+            <button
+              type="button"
+              className={`${styles.tag} ${selectedFilter === '__ALL__' ? styles.tagSelected : ''}`}
+              onClick={() => setSelectedFilter('__ALL__')}
+            >
+              {t('strategies.filters.all')}
+            </button>
+            {['DOM', 'Bar', 'Scanner', 'AI'].map((label) => (
+              <button
+                key={label}
+                type="button"
+                className={`${styles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'Scanner' | 'AI') ? styles.tagSelected : ''}`}
+                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'Scanner' | 'AI')}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      }
+    >
+      {visibleStrategies.length === 0 ? (
         <div className={styles.empty}>{t('dashboard_strategies.empty')}</div>
       ) : (
         <div className={styles.grid}>
-          {strategies.map((strategy) => {
+          {visibleStrategies.map((strategy) => {
             const statusClass = statusClassMap[strategy.status];
             const statusLabel = statusLabelMap[strategy.status];
             const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {

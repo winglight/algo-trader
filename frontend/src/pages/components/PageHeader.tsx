@@ -1,3 +1,4 @@
+import { ReactNode } from 'react';
 import styles from './PageHeader.module.css';
 
 interface HeaderAction {
@@ -11,13 +12,17 @@ interface PageHeaderProps {
   title: string;
   description?: string;
   actions?: HeaderAction[];
+  headerMeta?: ReactNode;
 }
 
-function PageHeader({ title, description, actions }: PageHeaderProps) {
+function PageHeader({ title, description, actions, headerMeta }: PageHeaderProps) {
   return (
     <div className={styles.header}>
       <div>
-        <h1 className={styles.title}>{title}</h1>
+        <div className={styles.titleRow}>
+          <h1 className={styles.title}>{title}</h1>
+          {headerMeta ? <div className={styles.headerMeta}>{headerMeta}</div> : null}
+        </div>
         {description ? <p className={styles.description}>{description}</p> : null}
       </div>
       {actions && actions.length > 0 ? (
