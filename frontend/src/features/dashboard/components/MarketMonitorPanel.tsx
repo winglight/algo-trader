@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import type {
   MarketAvailability,
   MarketBar,
@@ -49,12 +50,14 @@ interface MarketMonitorPanelProps {
   onRetryConnection: () => void;
 }
 
-const DURATION_OPTIONS = [
-  { value: '1H', label: '1 小时' },
-  { value: '3H', label: '3 小时' },
-  { value: '1D', label: '1 天' },
-  { value: '1W', label: '1 周' },
-  { value: '1M', label: '1 个月' }
+type DurationKey = '1H' | '3H' | '1D' | '1W' | '1M';
+
+const DURATION_OPTIONS: Array<{ value: DurationKey; label: string }> = [
+  { value: '1H', label: '1H' },
+  { value: '3H', label: '3H' },
+  { value: '1D', label: '1D' },
+  { value: '1W', label: '1W' },
+  { value: '1M', label: '1M' }
 ];
 
 const DEBUG_MARKET_MONITOR = import.meta.env?.VITE_DEBUG_MARKET_MONITOR === 'true';
@@ -446,6 +449,18 @@ function MarketMonitorPanel({
   onToggleRiskRule,
   onRetryConnection
 }: MarketMonitorPanelProps) {
+  const { t } = useTranslation();
+
+  const durationLabelMap: Record<DurationKey, string> = useMemo(
+    () => ({
+      '1H': t('dashboard.kline.duration.1h'),
+      '3H': t('dashboard.kline.duration.3h'),
+      '1D': t('dashboard.kline.duration.1d'),
+      '1W': t('dashboard.kline.duration.1w'),
+      '1M': t('dashboard.kline.duration.1m')
+    }),
+    [t]
+  );
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const tickerBestPrice = selectBestTickerPrice(ticker);
@@ -1099,14 +1114,14 @@ function MarketMonitorPanel({
       <div className={styles.body}>
         {!monitorActive ? (
           <div className={styles.monitorPaused}>
-            当前监控已暂停，点击“监控”按钮将重新请求 K 线数据并恢复实时订阅。
+            {t('dashboard.kline.monitor_paused')}
           </div>
         ) : null}
         {/* DOM 趋势、信号与内联风控面板已移除；风控功能已迁移至工具栏下拉 */}
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
             <div className={styles.chartHeaderTop}>
-              <span>价格蜡烛图（含成交量）</span>
+              <span>{t('dashboard.kline.title')}</span>
               <div className={styles.chartControls}>
                 <div className={styles.chartControlGroup}>
                   {timeframes.map((timeframe) => (
@@ -1132,7 +1147,7 @@ function MarketMonitorPanel({
                       }`.trim()}
                       onClick={() => onDurationChange(option.value)}
                     >
-                      {option.label}
+                      {durationLabelMap[option.value] ?? option.label}
                     </button>
                   ))}
                 </div>
@@ -1145,9 +1160,9 @@ function MarketMonitorPanel({
                         onToggleMonitor();
                       }
                     }}
-                    aria-label="隐藏K线图"
+                    aria-label={t('dashboard.kline.controls.hide_aria')}
                   >
-                    隐藏
+                    {t('dashboard.kline.controls.hide')}
                   </button>
                 </div>
               </div>
@@ -1158,7 +1173,7 @@ function MarketMonitorPanel({
                   const segments: Array<{ key: string; node: ReactNode }> = [
                     {
                       key: 'mode',
-                      node: <span className={styles.subscriptionMode}>实时模式：WebSocket 推送</span>
+                      node: <span className={styles.subscriptionMode}>{t('dashboard.kline.subscription.mode_ws')}</span>
                     }
                   ];
 
@@ -1172,14 +1187,14 @@ function MarketMonitorPanel({
                   if (realtimeConnectionStatus === 'connecting') {
                     segments.push({
                       key: 'connecting',
-                      node: <span className={styles.subscriptionPending}>正在连接行情 WebSocket…</span>
+                      node: <span className={styles.subscriptionPending}>{t('dashboard.kline.subscription.connecting')}</span>
                     });
                   }
 
                   if (realtimeConnectionStatus === 'reconnecting') {
                     segments.push({
                       key: 'reconnecting',
-                      node: <span className={styles.subscriptionPending}>连接中断，正在尝试重新连接…</span>
+                      node: <span className={styles.subscriptionPending}>{t('dashboard.kline.subscription.reconnecting')}</span>
                     });
                   }
 
@@ -1190,7 +1205,7 @@ function MarketMonitorPanel({
                       key: 'pending-info',
                       node: (
                         <span className={styles.subscriptionPending}>
-                          等待订阅 {pendingSymbol}
+                          {t('dashboard.kline.subscription.pending_info', { symbol: pendingSymbol })}
                           {pendingTimeframe ? ` · ${pendingTimeframe}` : ''}
                         </span>
                       )
@@ -1199,7 +1214,7 @@ function MarketMonitorPanel({
                       key: 'pending-action',
                       node: (
                         <span className={styles.subscriptionPending}>
-                          正在订阅 {pendingSymbol}…
+                          {t('dashboard.kline.subscription.pending_action', { symbol: pendingSymbol })}
                         </span>
                       )
                     });
@@ -1210,7 +1225,7 @@ function MarketMonitorPanel({
                       key: 'ready',
                       node: (
                         <span className={styles.subscriptionMeta}>
-                          实时订阅已激活
+                          {t('dashboard.kline.subscription.ready_lead')}
                           {subscriptionMeta?.symbol ? ` · ${subscriptionMeta.symbol}` : ''}
                           {subscriptionMeta?.timeframe ? ` · ${subscriptionMeta.timeframe}` : ''}
                           {subscriptionMeta?.id ? ` · ID ${subscriptionMeta.id}` : ''}
@@ -1224,7 +1239,8 @@ function MarketMonitorPanel({
                       key: 'subscription-failed',
                       node: (
                         <span className={styles.subscriptionError}>
-                          订阅失败：{subscriptionError ?? '请稍后再试或联系运维'}
+                          {t('dashboard.kline.subscription.failed_prefix')}
+                          {subscriptionError ?? t('dashboard.kline.subscription.failed_hint_default')}
                         </span>
                       )
                     });
@@ -1242,7 +1258,7 @@ function MarketMonitorPanel({
               {realtimeConnectionStatus === 'failed' ? (
                 <div className={styles.connectionFailedRow}>
                   <span className={styles.subscriptionError}>
-                    行情 WebSocket 连接失败
+                    {t('dashboard.kline.subscription.ws_failed_prefix')}
                     {subscriptionError ? `：${subscriptionError}` : ''}
                   </span>
                   <button
@@ -1250,7 +1266,7 @@ function MarketMonitorPanel({
                     className={styles.connectionRetryButton}
                     onClick={onRetryConnection}
                   >
-                    重试连接
+                    {t('dashboard.kline.subscription.retry_connect')}
                   </button>
                 </div>
               ) : null}
@@ -1260,17 +1276,17 @@ function MarketMonitorPanel({
           <div className={styles.availability}>{formatTimeRange(availability)}</div>
           <div className={styles.chartFooter}>
             <div className={styles.footerCard}>
-              <span className={styles.footerLabel}>参考价</span>
+              <span className={styles.footerLabel}>{t('dashboard.kline.footer.reference')}</span>
               <span className={styles.footerValue}>{formatNumber(referencePrice)}</span>
             </div>
             <div className={styles.footerCard}>
-              <span className={styles.footerLabel}>最高 / 最低</span>
+              <span className={styles.footerLabel}>{t('dashboard.kline.footer.high_low')}</span>
               <span className={styles.footerValue}>
                 {formatNumber(latestBar?.high)} / {formatNumber(latestBar?.low)}
               </span>
             </div>
             <div className={styles.footerCard}>
-              <span className={styles.footerLabel}>成交量</span>
+              <span className={styles.footerLabel}>{t('dashboard.kline.footer.volume')}</span>
               <span className={styles.footerValue}>{formatVolume(latestBar?.volume ?? ticker?.lastSize ?? null)}</span>
             </div>
           </div>
