@@ -1,9 +1,11 @@
 import type { OrderItem } from '@features/dashboard/types';
+import i18n from '@i18n';
 
 const AUTO_STOP_REASON_PREFIX = 'auto_stop:';
 
-const AUTO_STOP_REASON_LABELS: Record<string, string> = {
-  loss_breach: '亏损超限自动止损'
+// Map auto-stop reason codes to translation keys
+const AUTO_STOP_REASON_KEYS: Record<string, string> = {
+  loss_breach: 'dashboard.orders.card.origin.auto_stop.reason.loss_breach'
 };
 
 const normaliseOrderTag = (value: string | null | undefined): string | null => {
@@ -14,11 +16,12 @@ const normaliseOrderTag = (value: string | null | undefined): string | null => {
   if (!text) {
     return null;
   }
+  // Keep generic English for unknown tags; these are rarely shown
   if (text === 'reverse-position') {
-    return 'reverse order';
+    return i18n.t('dashboard.orders.card.origin.tags.reverse_order', 'reverse order');
   }
   if (text === 'close-position') {
-    return 'close order';
+    return i18n.t('dashboard.orders.card.origin.tags.close_order', 'close order');
   }
   return text;
 };
@@ -41,21 +44,21 @@ export const resolveOrderStrategyLabel = (order: OrderItem): string => {
     const ruleCode = (order.ruleId ?? '').toUpperCase();
     switch (ruleCode) {
       case 'TP':
-        return '风控-止盈';
+        return `${i18n.t('dashboard.orders.card.origin.risk_prefix')}-${i18n.t('dashboard.orders.card.origin.risk.tp')}`;
       case 'TIME':
-        return '风控-超时';
+        return `${i18n.t('dashboard.orders.card.origin.risk_prefix')}-${i18n.t('dashboard.orders.card.origin.risk.time')}`;
       case 'SL':
       default:
-        return '风控-止损';
+        return `${i18n.t('dashboard.orders.card.origin.risk_prefix')}-${i18n.t('dashboard.orders.card.origin.risk.sl')}`;
     }
   }
 
   const strategyName = normaliseOrderTag(order.strategyName) ?? normaliseOrderTag(order.strategy);
   if (source === 'strategy') {
     if (strategyName) {
-      return `策略-${strategyName}`;
+      return `${i18n.t('dashboard.orders.card.origin.strategy_prefix')}-${strategyName}`;
     }
-    return '策略';
+    return i18n.t('dashboard.orders.card.origin.strategy_prefix');
   }
 
   const candidates = [strategyName, order.ruleId, order.source, order.orderSource];
@@ -83,11 +86,18 @@ const resolveAutoStopReasonLabel = (notes: OrderItem['notes']): string | null =>
   }
 
   const reasonCode = match[1].trim().toLowerCase();
+  const defaultLabel = i18n.t('dashboard.orders.card.origin.auto_stop.default');
   if (!reasonCode) {
-    return '自动止损';
+    return defaultLabel;
   }
 
-  return AUTO_STOP_REASON_LABELS[reasonCode] ?? `自动止损(${reasonCode})`;
+  const key = AUTO_STOP_REASON_KEYS[reasonCode];
+  if (key) {
+    return i18n.t(key);
+  }
+  const l = i18n.language === 'zh' ? '（' : '(';
+  const r = i18n.language === 'zh' ? '）' : ')';
+  return `${defaultLabel}${l}${reasonCode}${r}`;
 };
 
 export const resolveOrderOriginLabel = (order: OrderItem): string | null => {
@@ -97,7 +107,13 @@ export const resolveOrderOriginLabel = (order: OrderItem): string | null => {
   const autoStopReasonLabel = resolveAutoStopReasonLabel(order.notes);
 
   if (source === 'manual' || source === 'dashboard') {
-    return autoStopReasonLabel ? `Manual（${autoStopReasonLabel}）` : 'Manual';
+    const base = i18n.t('dashboard.orders.card.origin.manual');
+    if (!autoStopReasonLabel) {
+      return base;
+    }
+    const l = i18n.language === 'zh' ? '（' : '(';
+    const r = i18n.language === 'zh' ? '）' : ')';
+    return `${base}${l}${autoStopReasonLabel}${r}`;
   }
 
   const strategyLabel = resolveOrderStrategyLabel(order);
@@ -108,7 +124,9 @@ export const resolveOrderOriginLabel = (order: OrderItem): string | null => {
   }
 
   if (baseLabel) {
-    return `${baseLabel}（${autoStopReasonLabel}）`;
+    const l = i18n.language === 'zh' ? '（' : '(';
+    const r = i18n.language === 'zh' ? '）' : ')';
+    return `${baseLabel}${l}${autoStopReasonLabel}${r}`;
   }
 
   return autoStopReasonLabel;

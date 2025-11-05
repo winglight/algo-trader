@@ -4,6 +4,8 @@ import { useAppSelector } from '@store/hooks';
 import { useEffect, useMemo, useState } from 'react';
 import { listActiveSubscriptions, type ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import styles from './TopBar.module.css';
+import { useTranslation } from 'react-i18next';
+import { setLanguage } from '../../i18n';
 
 interface TopBarProps {
   onOpenData: () => void;
@@ -17,6 +19,7 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
   const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
   const { user } = useAppSelector((state) => state.auth);
   const token = useAppSelector((state) => state.auth.token);
+  const { t, i18n } = useTranslation();
 
   const [subscriptions, setSubscriptions] = useState<ActiveSubscriptionSummaryPayload[]>([]);
   const [subsError, setSubsError] = useState<string | null>(null);
@@ -40,7 +43,7 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
         }
       } catch (err) {
         if (mounted) {
-          setSubsError('加载订阅统计失败');
+          setSubsError(t('topbar.data.error'));
           setSubscriptions([]);
         }
       }
@@ -65,15 +68,20 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
   const isConnected = status === 'connected';
   const statusText =
     status === 'connected'
-      ? 'WebSocket 已连接'
+      ? t('topbar.status.connected')
       : status === 'connecting'
-        ? '正在连接'
-        : 'WebSocket 离线';
+        ? t('topbar.status.connecting')
+        : t('topbar.status.offline');
   const heartbeatLabel = lastHeartbeat
     ? new Date(lastHeartbeat).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     : status === 'connecting'
-      ? '握手中'
-      : '等待连接';
+      ? t('topbar.heartbeat.handshake')
+      : t('topbar.heartbeat.waiting');
+
+  const toggleLanguage = () => {
+    const next = i18n.language === 'zh' ? 'en' : 'zh';
+    setLanguage(next as 'zh' | 'en');
+  };
 
   return (
     <header className={styles.topBar}>
@@ -81,7 +89,7 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
         <div className={styles.branding}>
           <div className={styles.logo}>AT</div>
           <div className={styles.brandText}>
-            <div className={styles.title}>Algo Trader 控制台</div>
+            <div className={styles.title}>{t('topbar.brand.title')}</div>
           </div>
         </div>
       </div>
@@ -92,7 +100,7 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
         </div>
         <div className={styles.statusPill}>
           <span className={clsx(styles.statusDot, { [styles.statusDotDanger]: !isConnected })} />
-          上次心跳：{heartbeatLabel}
+          {t('topbar.heartbeat.prefix')}{heartbeatLabel}
         </div>
       </div>
       <div className={styles.rightGroup}>
@@ -101,26 +109,34 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
           {`D: ${domCount} K: ${klineCount} T: ${tickCount}`}
         </button>
         <button type="button" className={styles.iconButton} onClick={onOpenConfiguration}>
-          配置
+          {t('topbar.buttons.config')}
         </button>
         <button type="button" className={styles.iconButton} onClick={onOpenNotifications}>
-          通知
+          {t('topbar.buttons.notifications')}
           {unreadCount > 0 ? <span className={styles.badge}>{unreadCount}</span> : null}
         </button>
         <button type="button" className={styles.iconButton} onClick={onOpenLogs}>
-          日志
+          {t('topbar.buttons.logs')}
         </button>
         <button
           type="button"
           className={clsx(styles.iconButton, styles.linkButton)}
           onClick={() => window.open('/optimizer/plans', '_blank', 'noopener,noreferrer')}
         >
-          优化计划
+          {t('topbar.buttons.optimizerPlans')}
+        </button>
+        <button
+          type="button"
+          className={styles.iconButton}
+          onClick={toggleLanguage}
+          title={i18n.language === 'zh' ? t('topbar.lang.switch_to_en') : t('topbar.lang.switch_to_zh')}
+        >
+          {i18n.language === 'zh' ? 'EN' : '中文'}
         </button>
         <div className={styles.userBadge}>
           <div className={styles.userInfo}>
-            <span className={styles.userName}>{user?.username ?? '访客用户'}</span>
-            <span className={styles.userRole}>{roleLabel || '访客模式'}</span>
+            <span className={styles.userName}>{user?.username ?? t('topbar.user.guest')}</span>
+            <span className={styles.userRole}>{roleLabel || t('topbar.user.role_guest')}</span>
           </div>
         </div>
       </div>

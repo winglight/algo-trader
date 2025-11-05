@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import type { OrderItem } from '@features/dashboard/types';
 import { formatLocalDateTime } from '../utils/dateTime';
+import { useTranslation } from '@i18n';
 import { resolveOrderOriginLabel } from '../utils/orderLabels';
 import styles from './OrderSummaryCard.module.css';
 
@@ -12,13 +13,13 @@ interface OrderSummaryCardProps {
   cancelling?: boolean;
 }
 
-const statusInfo: Record<OrderItem['status'], { label: string; className: keyof typeof styles }> = {
-  working: { label: '挂单', className: 'statusWorking' },
-  pending: { label: '待触发', className: 'statusPending' },
-  filled: { label: '已成交', className: 'statusFilled' },
-  cancelled: { label: '已撤销', className: 'statusCancelled' },
-  rejected: { label: '拒单', className: 'statusRejected' },
-  inactive: { label: '已失效', className: 'statusInactive' }
+const statusClassMap: Record<OrderItem['status'], keyof typeof styles> = {
+  working: 'statusWorking',
+  pending: 'statusPending',
+  filled: 'statusFilled',
+  cancelled: 'statusCancelled',
+  rejected: 'statusRejected',
+  inactive: 'statusInactive'
 };
 
 const isCancellable = (order: OrderItem): boolean =>
@@ -31,22 +32,8 @@ const formatNumber = (value: number | null | undefined, fractionDigits = 2): str
   return value.toFixed(fractionDigits);
 };
 
-const formatSignedNumber = (value: number | null | undefined): string => {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return '—';
-  }
-  const magnitude = Math.abs(value).toFixed(2);
-  if (value > 0) {
-    return `+${magnitude}`;
-  }
-  if (value < 0) {
-    return `-${magnitude}`;
-  }
-  return '0.00';
-};
-
-const formatShortDateTime = (value: string | null | undefined): string =>
-  formatLocalDateTime(value);
+const formatShortDateTime = (value: string | null | undefined, locale?: string): string =>
+  formatLocalDateTime(value, locale, true);
 
 const buildLineItems = (
   items: Array<{ key: string; text: string; className?: string } | null | undefined>
@@ -60,7 +47,9 @@ function OrderSummaryCard({
   onCancel,
   cancelling
 }: OrderSummaryCardProps) {
-  const status = statusInfo[order.status] ?? statusInfo.working;
+  const { t, i18n } = useTranslation();
+  const statusClass = statusClassMap[order.status] ?? statusClassMap.working;
+  const statusLabel = t(`dashboard.orders.card.status.${order.status}`);
   const cancellable = onCancel ? isCancellable(order) : false;
 
   const cardClass = clsx(
@@ -76,20 +65,10 @@ function OrderSummaryCard({
     }
   );
 
-  const pnlValue = order.pnl ?? null;
-  const pnlClass =
-    pnlValue === null
-      ? styles.textMuted
-      : pnlValue > 0
-      ? styles.textPositive
-      : pnlValue < 0
-      ? styles.textNegative
-      : styles.textMuted;
-
   const quantityValue = Math.abs(order.quantity ?? 0);
   const symbolLabel = order.symbol || '—';
-  const sideText = order.side === 'buy' ? '买入' : '卖出';
-  const typeLabel = order.type === 'market' ? '市价' : order.type.toUpperCase();
+  const sideText = order.side === 'buy' ? t('dashboard.orders.card.side.buy') : t('dashboard.orders.card.side.sell');
+  const typeLabel = order.type === 'market' ? t('dashboard.orders.card.order_type.market') : order.type.toUpperCase();
   const entryPrice =
     order.type === 'market'
       ? order.fillPrice ?? null
@@ -104,15 +83,10 @@ function OrderSummaryCard({
     { key: 'type', text: typeSummary }
   ]);
 
-  const lineTwo = buildLineItems([
-    { key: 'pnl', text: `PnL ${formatSignedNumber(order.pnl)}`, className: pnlClass },
-    { key: 'commission', text: `手续费 ${formatNumber(order.commission, 2)}` }
-  ]);
-
   const originLabel = resolveOrderOriginLabel(order);
   const lineMeta = buildLineItems([
-    originLabel ? { key: 'origin', text: `来源 ${originLabel}` } : null,
-    { key: 'updated', text: `最新更新 ${formatShortDateTime(order.updatedAt)}` }
+    originLabel ? { key: 'origin', text: `${t('dashboard.orders.card.origin_prefix')}${originLabel}` } : null,
+    { key: 'updated', text: `${t('dashboard.orders.card.meta.last_updated_prefix')}${formatShortDateTime(order.updatedAt, i18n.language)}` }
   ]);
 
   const handleCardClick = () => {
@@ -149,7 +123,7 @@ function OrderSummaryCard({
           >
             {symbolLabel}
           </button>
-          <span className={clsx(styles.statusChip, styles[status.className])}>{status.label}</span>
+          <span className={clsx(styles.statusChip, styles[statusClass])}>{statusLabel}</span>
         </div>
         <div className={styles.actionGroup}>
           {onCancel ? (
@@ -162,7 +136,7 @@ function OrderSummaryCard({
               }}
               disabled={!cancellable || Boolean(cancelling)}
             >
-              {cancelling ? '撤单中…' : '撤单'}
+              {cancelling ? t('dashboard.orders.card.actions.cancelling') : t('dashboard.orders.card.actions.cancel')}
             </button>
           ) : null}
         </div>
@@ -178,15 +152,6 @@ function OrderSummaryCard({
         </div>
       ) : null}
 
-      {lineTwo.length ? (
-        <div className={styles.line}>
-          {lineTwo.map(({ key, text, className }) => (
-            <span key={key} className={clsx(styles.item, className)}>
-              {text}
-            </span>
-          ))}
-        </div>
-      ) : null}
 
       {lineMeta.length ? (
         <div className={styles.line}>

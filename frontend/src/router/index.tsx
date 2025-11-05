@@ -119,7 +119,7 @@ const routes: RouteObject[] = [
   ...testRoutes,
   {
     path: '*',
-    element: <RouteError status={404} message="未找到页面" />
+    element: <RouteError status={404} />
   }
 ];
 

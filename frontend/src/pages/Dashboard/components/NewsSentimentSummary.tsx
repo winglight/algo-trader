@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import type { NewsOverviewPayload } from '@services/integration';
+import { useTranslation } from '@i18n';
 import styles from './NewsSentimentSummary.module.css';
 
 interface NewsSentimentSummaryProps {
@@ -23,26 +24,27 @@ const formatSentiment = (value: number): JSX.Element => {
   return <span className={styles.sentimentPositive}>0.00</span>;
 };
 
-const renderState = (message: string, isError = false, onRetry?: () => void) => (
+const renderState = (message: string, isError = false, onRetry?: () => void, reloadLabel?: string) => (
   <div>
     <p className={`${styles.stateMessage} ${isError ? styles.error : ''}`}>{message}</p>
     {isError && onRetry ? (
       <button type="button" className={styles.linkButton} onClick={onRetry}>
-        重新加载
+        {reloadLabel ?? '重新加载'}
       </button>
     ) : null}
   </div>
 );
 
 function NewsSentimentSummary({ data, loading = false, error = null, onRetry }: NewsSentimentSummaryProps) {
+  const { t } = useTranslation();
   if (loading) {
     return (
       <section className={styles.card} aria-busy="true">
         <div className={styles.header}>
-          <h3 className={styles.title}>新闻情绪摘要</h3>
-          <span className={styles.linkButton}>加载中</span>
+          <h3 className={styles.title}>{t('dashboard.news_summary.title')}</h3>
+          <span className={styles.linkButton}>{t('dashboard.news_summary.loading')}</span>
         </div>
-        {renderState('正在聚合新闻情绪数据...')}
+        {renderState(t('dashboard.news_summary.loading_detail'))}
       </section>
     );
   }
@@ -51,9 +53,9 @@ function NewsSentimentSummary({ data, loading = false, error = null, onRetry }: 
     return (
       <section className={styles.card} aria-live="polite">
         <div className={styles.header}>
-          <h3 className={styles.title}>新闻情绪摘要</h3>
+          <h3 className={styles.title}>{t('dashboard.news_summary.title')}</h3>
         </div>
-        {renderState(error, true, onRetry)}
+        {renderState(error, true, onRetry, t('dashboard.news_summary.reload'))}
       </section>
     );
   }
@@ -62,9 +64,9 @@ function NewsSentimentSummary({ data, loading = false, error = null, onRetry }: 
     return (
       <section className={styles.card}>
         <div className={styles.header}>
-          <h3 className={styles.title}>新闻情绪摘要</h3>
+          <h3 className={styles.title}>{t('dashboard.news_summary.title')}</h3>
         </div>
-        {renderState('暂无新闻数据，请稍后刷新。')}
+        {renderState(t('dashboard.news_summary.empty_hint'))}
       </section>
     );
   }
@@ -77,32 +79,32 @@ function NewsSentimentSummary({ data, loading = false, error = null, onRetry }: 
   return (
     <section className={styles.card}>
       <div className={styles.header}>
-        <h3 className={styles.title}>新闻情绪摘要</h3>
+        <h3 className={styles.title}>{t('dashboard.news_summary.title')}</h3>
         <Link to="/news-workbench" className={styles.linkButton}>
-          查看详情
+          {t('dashboard.news_summary.view_details')}
         </Link>
       </div>
 
       <div className={styles.list}>
         <div className={styles.listItem}>
-          <span>活跃模型：</span>
-          <span>{activeModel ? activeModel.version : '未激活'}</span>
+          <span>{t('dashboard.news_summary.active_model')}: </span>
+          <span>{activeModel ? activeModel.version : t('dashboard.news_summary.inactive')}</span>
         </div>
         <div className={styles.listItem}>
-          <span>待训练任务：</span>
+          <span>{t('dashboard.news_summary.pending_training_jobs')}: </span>
           <span>{pendingTrainingJobs}</span>
         </div>
         <div className={styles.listItem}>
-          <span>热度榜：</span>
+          <span>{t('dashboard.news_summary.hot_list')}: </span>
           <span>
             {topSymbols.length > 0
               ? topSymbols.map((entry) => `${entry.symbol}(${entry.articles})`).join(' · ')
-              : '暂无数据'}
+              : t('dashboard.news_summary.no_data')}
           </span>
         </div>
         <div className={styles.listItem}>
-          <span>焦点事件：</span>
-          <span>{latestHeadline ? latestHeadline.title : '暂无'}</span>
+          <span>{t('dashboard.news_summary.focus_event')}: </span>
+          <span>{latestHeadline ? latestHeadline.title : t('dashboard.news_summary.none')}</span>
         </div>
       </div>
 
@@ -112,11 +114,11 @@ function NewsSentimentSummary({ data, loading = false, error = null, onRetry }: 
             <div key={signal.id} className={styles.signalCard}>
               <span className={styles.signalLabel}>{signal.modelVersion}</span>
               <span className={styles.signalValue}>{formatSentiment(signal.probability)}</span>
-              <span className={styles.signalLabel}>{signal.symbols.join(', ') || '未标注'}</span>
+              <span className={styles.signalLabel}>{signal.symbols.join(', ') || t('dashboard.news_summary.untagged')}</span>
             </div>
           ))
         ) : (
-          <span className={styles.empty}>暂无实时信号</span>
+          <span className={styles.empty}>{t('dashboard.news_summary.no_realtime_signals')}</span>
         )}
       </div>
     </section>

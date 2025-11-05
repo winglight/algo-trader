@@ -1,4 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from '@i18n';
 import Modal from './Modal';
 import styles from './StrategyEditorModal.module.css';
 import type {
@@ -369,6 +370,7 @@ function StrategyEditorModal({
   onSubmit,
   onClose
 }: StrategyEditorModalProps) {
+  const { t } = useTranslation();
   const [formState, setFormState] = useState<FormState>(defaultFormState);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [metadataAppliedFor, setMetadataAppliedFor] = useState<string | null>(null);
@@ -707,51 +709,51 @@ function StrategyEditorModal({
   return (
     <Modal
       open={open}
-      title={strategy ? '编辑策略' : '新增策略'}
+      title={strategy ? t('modals.strategy_editor.title_edit') : t('modals.strategy_editor.title_new')}
       size="lg"
       onClose={onClose}
     >
       <form className={styles.form} onSubmit={handleSubmit}>
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
-            <h3 className={styles.sectionTitle}>基本信息</h3>
+            <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.basic.title')}</h3>
           </div>
           <div className={styles.fieldGrid}>
             <label className={styles.field}>
-              <span className={styles.label}>策略名称</span>
+              <span className={styles.label}>{t('modals.strategy_editor.fields.name.label')}</span>
               <input
                 className={styles.input}
                 value={formState.name}
                 onChange={handleBasicChange('name')}
-                placeholder="例如：趋势策略 A"
+                placeholder={t('modals.strategy_editor.fields.name.placeholder')}
               />
             </label>
             <label className={styles.field}>
-              <span className={styles.label}>交易合约</span>
+              <span className={styles.label}>{t('modals.strategy_editor.fields.symbol.label')}</span>
               <input
                 className={styles.input}
                 value={formState.symbol}
                 onChange={handleBasicChange('symbol')}
-                placeholder="例如：MNQ"
+                placeholder={t('modals.strategy_editor.fields.symbol.placeholder')}
               />
             </label>
             <label className={styles.field}>
-              <span className={styles.label}>运行模式</span>
+              <span className={styles.label}>{t('modals.strategy_editor.fields.mode.label')}</span>
               <select className={styles.select} value={formState.mode} onChange={handleBasicChange('mode')}>
-                <option value="live">实盘</option>
-                <option value="paper">模拟盘</option>
-                <option value="backtest">回测</option>
+                <option value="live">{t('modals.strategy_editor.mode.live')}</option>
+                <option value="paper">{t('modals.strategy_editor.mode.paper')}</option>
+                <option value="backtest">{t('modals.strategy_editor.mode.backtest')}</option>
               </select>
             </label>
             <label className={styles.field}>
-              <span className={styles.label}>策略模板</span>
+              <span className={styles.label}>{t('modals.strategy_editor.fields.template.label')}</span>
               <div className={styles.templateActions}>
                 <select
                   className={styles.select}
                   value={formState.templateId}
                   onChange={handleTemplateChange}
                 >
-                  <option value="">手动配置</option>
+                  <option value="">{t('modals.strategy_editor.template.manual')}</option>
                   {availableTemplates.map((template) => (
                     <option key={template.id} value={template.id}>
                       {template.name}
@@ -764,20 +766,20 @@ function StrategyEditorModal({
                   onClick={onRefreshTemplates}
                   disabled={templatesLoading}
                 >
-                  刷新
+                  {t('modals.strategy_editor.actions.refresh')}
                 </button>
-                {templatesLoading ? <span className={styles.templateStatus}>加载模板中...</span> : null}
+                {templatesLoading ? <span className={styles.templateStatus}>{t('modals.strategy_editor.status.loading_templates')}</span> : null}
               </div>
             </label>
             <label className={styles.field}>
-              <span className={styles.label}>策略文件</span>
+              <span className={styles.label}>{t('modals.strategy_editor.fields.file.label')}</span>
               <div className={styles.templateActions}>
                 <select
                   className={styles.select}
                   value={selectedFileValue}
                   onChange={handleFileSelectChange}
                 >
-                  <option value="__new__">创建新文件</option>
+                  <option value="__new__">{t('modals.strategy_editor.file.create_new')}</option>
                   {files.map((file) => (
                     <option key={file.path} value={file.path}>
                       {file.path}
@@ -790,24 +792,24 @@ function StrategyEditorModal({
                   onClick={onRefreshFiles}
                   disabled={filesLoading}
                 >
-                  刷新
+                  {t('modals.strategy_editor.actions.refresh')}
                 </button>
-                {filesLoading ? <span className={styles.templateStatus}>加载文件中...</span> : null}
+                {filesLoading ? <span className={styles.templateStatus}>{t('modals.strategy_editor.status.loading_files')}</span> : null}
               </div>
               <span className={styles.fileHint}>
                 {selectedFileValue === '__new__'
-                  ? `将创建文件：${strategyFileDisplayPath}`
-                  : `已选择：${strategyFileDisplayPath}`}
+                  ? t('modals.strategy_editor.file_hint.new', { path: strategyFileDisplayPath })
+                  : t('modals.strategy_editor.file_hint.selected', { path: strategyFileDisplayPath })}
               </span>
             </label>
           </div>
           <label className={styles.field}>
-            <span className={styles.label}>策略说明</span>
+            <span className={styles.label}>{t('modals.strategy_editor.fields.description.label')}</span>
             <textarea
               className={styles.textarea}
               value={formState.description}
               onChange={handleBasicChange('description')}
-              placeholder="简要描述策略逻辑与风险提示"
+              placeholder={t('modals.strategy_editor.fields.description.placeholder')}
             />
           </label>
           <div className={styles.fieldGrid}>
@@ -817,7 +819,7 @@ function StrategyEditorModal({
                 checked={formState.enabled}
                 onChange={handleBasicChange('enabled')}
               />
-              <span className={styles.switchLabel}>启用策略</span>
+              <span className={styles.switchLabel}>{t('modals.strategy_editor.switches.enabled')}</span>
             </label>
             <label className={styles.switchGroup}>
               <input
@@ -825,7 +827,7 @@ function StrategyEditorModal({
                 checked={formState.active}
                 onChange={handleBasicChange('active')}
               />
-              <span className={styles.switchLabel}>立即进入运行态</span>
+              <span className={styles.switchLabel}>{t('modals.strategy_editor.switches.active')}</span>
             </label>
             <label className={styles.switchGroup}>
               <input
@@ -833,47 +835,47 @@ function StrategyEditorModal({
                 checked={formState.skipWeekends}
                 onChange={handleBasicChange('skipWeekends')}
               />
-              <span className={styles.switchLabel}>周末暂停</span>
+              <span className={styles.switchLabel}>{t('modals.strategy_editor.switches.skip_weekends')}</span>
             </label>
           </div>
           <label className={styles.field}>
-            <span className={styles.label}>标签</span>
+            <span className={styles.label}>{t('modals.strategy_editor.fields.tags.label')}</span>
             <input
               className={styles.input}
               value={formState.tags}
               onChange={handleBasicChange('tags')}
-              placeholder="使用逗号分隔，例如：趋势,短线"
+              placeholder={t('modals.strategy_editor.fields.tags.placeholder')}
             />
-            <span className={styles.tagsHint}>标签用于筛选与统计展示，可留空。</span>
+            <span className={styles.tagsHint}>{t('modals.strategy_editor.fields.tags.hint')}</span>
           </label>
         </section>
 
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
-            <h3 className={styles.sectionTitle}>交易时段</h3>
+            <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.windows.title')}</h3>
             <button type="button" className={styles.addButton} onClick={handleAddWindow}>
-              新增时段
+              {t('modals.strategy_editor.actions.add_window')}
             </button>
           </div>
           <div className={styles.windowList}>
             {formState.windows.map((window, index) => (
               <div key={window.id} className={styles.windowRow}>
                 <label className={styles.field}>
-                  <span className={styles.label}>开始时间</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.window_start.label')}</span>
                   <input
                     className={styles.input}
                     value={window.start}
                     onChange={handleWindowChange(window.id, 'start')}
-                    placeholder="09:30"
+                    placeholder={t('modals.strategy_editor.fields.window_start.placeholder')}
                   />
                 </label>
                 <label className={styles.field}>
-                  <span className={styles.label}>结束时间</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.window_end.label')}</span>
                   <input
                     className={styles.input}
                     value={window.end}
                     onChange={handleWindowChange(window.id, 'end')}
-                    placeholder="16:00"
+                    placeholder={t('modals.strategy_editor.fields.window_end.placeholder')}
                   />
                 </label>
                 {formState.windows.length > 1 ? (
@@ -882,13 +884,13 @@ function StrategyEditorModal({
                     className={styles.removeButton}
                     onClick={() => handleRemoveWindow(window.id)}
                   >
-                    删除
+                    {t('modals.strategy_editor.actions.remove')}
                   </button>
                 ) : (
                   <div />
                 )}
                 {index === 0 ? (
-                  <span className={styles.sectionHint}>时间格式支持 HH:mm 或 HH:mm:ss</span>
+                  <span className={styles.sectionHint}>{t('modals.strategy_editor.sections.windows.format_hint')}</span>
                 ) : null}
               </div>
             ))}
@@ -897,14 +899,14 @@ function StrategyEditorModal({
 
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
-            <h3 className={styles.sectionTitle}>参数配置</h3>
+            <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.parameters.title')}</h3>
             <button type="button" className={styles.addButton} onClick={handleAddParameter}>
-              新增参数
+              {t('modals.strategy_editor.actions.add_parameter')}
             </button>
           </div>
           {selectedTemplate && !formState.parameters.length ? (
             <div className={styles.sectionHint}>
-              模板 {selectedTemplate.name} 未提供可编辑参数，可根据实际需求新增。
+              {t('modals.strategy_editor.parameters.template_empty_hint', { name: selectedTemplate.name })}
             </div>
           ) : null}
           <div className={styles.parameterList}>
@@ -912,60 +914,60 @@ function StrategyEditorModal({
               <div key={parameter.id} className={styles.parameterCard}>
                 <div className={styles.parameterHeader}>
                   <div>
-                    <p className={styles.parameterTitle}>{parameter.label || parameter.name || '参数'}</p>
-                    <p className={styles.parameterMeta}>{parameter.type || '未指定类型'}</p>
+                    <p className={styles.parameterTitle}>{parameter.label || parameter.name || t('modals.strategy_editor.parameters.default_label')}</p>
+                    <p className={styles.parameterMeta}>{parameter.type || t('modals.strategy_editor.parameters.type_unset')}</p>
                   </div>
                   <button
                     type="button"
                     className={styles.removeButton}
                     onClick={() => handleRemoveParameter(parameter.id)}
                   >
-                    移除
+                    {t('modals.strategy_editor.actions.remove')}
                   </button>
                 </div>
                 <label className={styles.field}>
-                  <span className={styles.label}>名称</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_name.label')}</span>
                   <input
                     className={styles.input}
                     value={parameter.name}
                     onChange={handleParameterChange(parameter.id, 'name')}
-                    placeholder="参数标识"
+                    placeholder={t('modals.strategy_editor.fields.param_name.placeholder')}
                   />
                 </label>
                 <label className={styles.field}>
-                  <span className={styles.label}>显示名称</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_label.label')}</span>
                   <input
                     className={styles.input}
                     value={parameter.label}
                     onChange={handleParameterChange(parameter.id, 'label')}
-                    placeholder="界面展示名称"
+                    placeholder={t('modals.strategy_editor.fields.param_label.placeholder')}
                   />
                 </label>
                 <label className={styles.field}>
-                  <span className={styles.label}>类型</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_type.label')}</span>
                   <input
                     className={styles.input}
                     value={parameter.type}
                     onChange={handleParameterChange(parameter.id, 'type')}
-                    placeholder="例如：number / string / boolean"
+                    placeholder={t('modals.strategy_editor.fields.param_type.placeholder')}
                   />
                 </label>
                 <label className={styles.field}>
-                  <span className={styles.label}>取值</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_value.label')}</span>
                   <input
                     className={styles.input}
                     value={parameter.value}
                     onChange={handleParameterChange(parameter.id, 'value')}
-                    placeholder="请输入参数数值"
+                    placeholder={t('modals.strategy_editor.fields.param_value.placeholder')}
                   />
                 </label>
                 <label className={styles.field}>
-                  <span className={styles.label}>描述</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_desc.label')}</span>
                   <textarea
                     className={styles.textarea}
                     value={parameter.description}
                     onChange={handleParameterChange(parameter.id, 'description')}
-                    placeholder="参数用途说明"
+                    placeholder={t('modals.strategy_editor.fields.param_desc.placeholder')}
                   />
                 </label>
               </div>
@@ -978,14 +980,14 @@ function StrategyEditorModal({
 
         <div className={styles.footer}>
           <button type="button" className={`${styles.footerButton} ${styles.cancelButton}`} onClick={onClose}>
-            取消
+            {t('modals.common.cancel')}
           </button>
           <button
             type="submit"
             className={`${styles.footerButton} ${styles.submitButton}`}
             disabled={submitting}
           >
-            {submitting ? '保存中…' : '保存'}
+            {submitting ? t('modals.strategy_editor.actions.saving') : t('modals.strategy_editor.actions.save')}
           </button>
         </div>
       </form>

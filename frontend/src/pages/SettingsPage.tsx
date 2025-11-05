@@ -6,6 +6,8 @@ import layoutStyles from './PageLayout.module.css';
 import styles from './SettingsPage.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadServiceStatuses, loadSystemInfo } from '@store/thunks/system';
+import { useTranslation } from 'react-i18next';
+import i18next from 'i18next';
 
 const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) {
@@ -16,7 +18,9 @@ const formatTimestamp = (value: string | null | undefined): string => {
     if (Number.isNaN(date.getTime())) {
       return value;
     }
-    return new Intl.DateTimeFormat('zh-CN', {
+    const lang = i18next.language || 'zh';
+    const locale = lang.startsWith('zh') ? 'zh-CN' : 'en-US';
+    return new Intl.DateTimeFormat(locale, {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -30,16 +34,16 @@ const formatTimestamp = (value: string | null | undefined): string => {
   }
 };
 
-const formatBoolean = (value: boolean | undefined): string => (value ? '开启' : '关闭');
+const formatBoolean = (value: boolean | undefined): string => (value ? i18next.t('common.on') : i18next.t('common.off'));
 
 const statusLabel = (status: 'online' | 'error' | 'unknown'): string => {
   if (status === 'online') {
-    return '在线';
+    return i18next.t('settings.status.online');
   }
   if (status === 'error') {
-    return '异常';
+    return i18next.t('settings.status.error');
   }
-  return '未知';
+  return i18next.t('settings.status.unknown');
 };
 
 const statusClassName = (status: 'online' | 'error' | 'unknown'): string => {
@@ -52,15 +56,7 @@ const statusClassName = (status: 'online' | 'error' | 'unknown'): string => {
   return styles.statusUnknown;
 };
 
-const kindLabel = (kind: 'application' | 'gateway' | 'service'): string => {
-  if (kind === 'application') {
-    return '核心应用';
-  }
-  if (kind === 'gateway') {
-    return '网关服务';
-  }
-  return '下游服务';
-};
+// Removed unused legacy kindLabel; replaced by i18n-aware getKindLabel below.
 
 interface InfoItem {
   label: string;
@@ -71,6 +67,12 @@ function SettingsPage() {
   const dispatch = useAppDispatch();
   const { info, services, infoStatus, servicesStatus, infoError, servicesError, infoUpdatedAt, servicesUpdatedAt } =
     useAppSelector((state) => state.system);
+  const { t } = useTranslation();
+  const getKindLabel = (kind: 'application' | 'gateway' | 'service'): string => {
+    if (kind === 'application') return t('settings.kind.application');
+    if (kind === 'gateway') return t('settings.kind.gateway');
+    return t('settings.kind.service');
+  };
 
   useEffect(() => {
     if (infoStatus === 'idle') {
@@ -89,7 +91,7 @@ function SettingsPage() {
   const headerActions = useMemo(() => {
     return [
       {
-        label: '刷新',
+        label: t('settings.refresh'),
         variant: 'outline' as const,
         onClick: () => {
           void dispatch(loadSystemInfo());
@@ -98,23 +100,23 @@ function SettingsPage() {
         disabled: refreshing
       }
     ];
-  }, [dispatch, refreshing]);
+  }, [dispatch, refreshing, t]);
 
   const initialLoading = !info && !services.length && (infoStatus === 'loading' || servicesStatus === 'loading');
   if (initialLoading) {
-    return <LoadingIndicator message="正在加载系统配置..." />;
+    return <LoadingIndicator message={t('settings.loading_info')} />;
   }
 
   if (!info && infoStatus === 'failed') {
-    return <RouteError status={503} message={infoError ?? '无法加载系统信息'} />;
+    return <RouteError status={503} message={infoError ?? t('settings.error_load_info')} />;
   }
 
   const infoItems: InfoItem[] = [
-    { label: '系统名称', value: info?.name ?? '—' },
-    { label: '版本号', value: info?.version ?? '—' },
-    { label: '调试模式', value: info ? formatBoolean(info.debug) : '—' },
+    { label: t('settings.info.name'), value: info?.name ?? '—' },
+    { label: t('settings.info.version'), value: info?.version ?? '—' },
+    { label: t('settings.info.debug'), value: info ? formatBoolean(info.debug) : '—' },
     {
-      label: 'OpenAPI',
+      label: t('settings.info.openapi'),
       value: info?.openapiUrl ? (
         <a href={info.openapiUrl} target="_blank" rel="noreferrer" className={styles.link}>
           {info.openapiUrl}
@@ -124,7 +126,7 @@ function SettingsPage() {
       )
     },
     {
-      label: 'Swagger UI',
+      label: t('settings.info.swagger'),
       value: info?.docsUrl ? (
         <a href={info.docsUrl} target="_blank" rel="noreferrer" className={styles.link}>
           {info.docsUrl}
@@ -134,7 +136,7 @@ function SettingsPage() {
       )
     },
     {
-      label: 'ReDoc',
+      label: t('settings.info.redoc'),
       value: info?.redocUrl ? (
         <a href={info.redocUrl} target="_blank" rel="noreferrer" className={styles.link}>
           {info.redocUrl}
@@ -143,7 +145,7 @@ function SettingsPage() {
         '—'
       )
     },
-    { label: '最近更新时间', value: formatTimestamp(infoUpdatedAt ?? info?.timestamp) }
+    { label: t('settings.info.last_updated'), value: formatTimestamp(infoUpdatedAt ?? info?.timestamp) }
   ];
 
   const servicesEmpty = services.length === 0;
@@ -155,39 +157,39 @@ function SettingsPage() {
 
   const riskItems: InfoItem[] = riskDefaults
     ? [
-        { label: '止损比例', value: pct(riskDefaults.stopLossRatio) },
-        { label: '止盈比例', value: pct(riskDefaults.takeProfitRatio) },
-        { label: '触发阈值', value: pct(riskDefaults.priceThreshold) },
-        { label: '跟踪止盈止损', value: riskDefaults.enableTrailingSlTp ? '开启' : '关闭' },
-        { label: '指数杠杆', value: leverage(riskDefaults.leverageIndexDefault) },
-        { label: '微型指数杠杆', value: leverage(riskDefaults.leverageIndexMicroDefault) },
-        { label: 'ES 杠杆', value: leverage(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault) },
-        { label: 'MES 杠杆', value: leverage(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: 'NQ 杠杆', value: leverage(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault) },
-        { label: 'MNQ 杠杆', value: leverage(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: 'YM 杠杆', value: leverage(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault) },
-        { label: 'MYM 杠杆', value: leverage(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: 'RTY 杠杆', value: leverage(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault) },
-        { label: 'M2K 杠杆', value: leverage(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: 'VX 杠杆', value: leverage(riskDefaults.leverageOverrides.VX ?? 10) },
-        { label: '日亏损上限 (R)', value: riskDefaults.cbDailyR.toFixed(2) },
-        { label: '连续亏损次数', value: riskDefaults.cbStreak },
-        { label: '单笔风险 (R)', value: riskDefaults.riskPerTradeR.toFixed(3) },
-        { label: '波动参考值', value: riskDefaults.rvRefValue.toFixed(2) },
-        { label: '波动计算方式', value: riskDefaults.rvRefMethod },
-        { label: '波动窗口', value: riskDefaults.volWindow },
-        { label: '回撤步长', value: riskDefaults.ddStep.toFixed(2) },
-        { label: '最大回撤步数', value: riskDefaults.ddMaxSteps },
-        { label: '回撤缩放', value: riskDefaults.ddScale.toFixed(2) },
-        { label: '合约取整方式', value: riskDefaults.contractRounding }
+        { label: t('settings.risk.stop_loss_ratio'), value: pct(riskDefaults.stopLossRatio) },
+        { label: t('settings.risk.take_profit_ratio'), value: pct(riskDefaults.takeProfitRatio) },
+        { label: t('settings.risk.price_threshold'), value: pct(riskDefaults.priceThreshold) },
+        { label: t('settings.risk.trailing_sl_tp'), value: formatBoolean(riskDefaults.enableTrailingSlTp) },
+        { label: t('settings.risk.leverage_index'), value: leverage(riskDefaults.leverageIndexDefault) },
+        { label: t('settings.risk.leverage_index_micro'), value: leverage(riskDefaults.leverageIndexMicroDefault) },
+        { label: t('settings.risk.leverage_es'), value: leverage(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault) },
+        { label: t('settings.risk.leverage_mes'), value: leverage(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: t('settings.risk.leverage_nq'), value: leverage(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault) },
+        { label: t('settings.risk.leverage_mnq'), value: leverage(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: t('settings.risk.leverage_ym'), value: leverage(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault) },
+        { label: t('settings.risk.leverage_mym'), value: leverage(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: t('settings.risk.leverage_rty'), value: leverage(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault) },
+        { label: t('settings.risk.leverage_m2k'), value: leverage(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: t('settings.risk.leverage_vx'), value: leverage(riskDefaults.leverageOverrides.VX ?? 10) },
+        { label: t('settings.risk.cb_daily_r'), value: riskDefaults.cbDailyR.toFixed(2) },
+        { label: t('settings.risk.cb_streak'), value: riskDefaults.cbStreak },
+        { label: t('settings.risk.risk_per_trade_r'), value: riskDefaults.riskPerTradeR.toFixed(3) },
+        { label: t('settings.risk.rv_ref_value'), value: riskDefaults.rvRefValue.toFixed(2) },
+        { label: t('settings.risk.rv_ref_method'), value: riskDefaults.rvRefMethod },
+        { label: t('settings.risk.vol_window'), value: riskDefaults.volWindow },
+        { label: t('settings.risk.dd_step'), value: riskDefaults.ddStep.toFixed(2) },
+        { label: t('settings.risk.dd_max_steps'), value: riskDefaults.ddMaxSteps },
+        { label: t('settings.risk.dd_scale'), value: riskDefaults.ddScale.toFixed(2) },
+        { label: t('settings.risk.contract_rounding'), value: riskDefaults.contractRounding }
       ]
     : [];
 
   return (
     <div className={layoutStyles.page}>
       <PageHeader
-        title="系统配置"
-        description="查看主程序版本与下游服务状态，并执行必要的配置检查。"
+        title={t('settings.page.title')}
+        description={t('settings.page.description')}
         actions={headerActions}
       />
       <div className={styles.pageContent}>
@@ -203,8 +205,8 @@ function SettingsPage() {
           </div>
         </section>
         <section className={styles.riskSection}>
-          <h2>风控默认参数</h2>
-          <p className={styles.riskSubtitle}>以下参数来源于后端 .env 配置，供前端止盈止损计算参考。</p>
+          <h2>{t('settings.risk.title')}</h2>
+          <p className={styles.riskSubtitle}>{t('settings.risk.subtitle')}</p>
           {riskItems.length ? (
             <div className={styles.infoGrid}>
               {riskItems.map((item) => (
@@ -215,36 +217,36 @@ function SettingsPage() {
               ))}
             </div>
           ) : (
-            <div className={styles.emptyState}>暂未加载到风控配置，请检查系统状态后刷新。</div>
+            <div className={styles.emptyState}>{t('settings.risk.empty')}</div>
           )}
         </section>
 
         <section className={styles.servicesSection}>
           <div className={styles.servicesHeader}>
-            <h2>下游服务状态</h2>
-            <div className={styles.timestamp}>最近刷新：{formatTimestamp(servicesUpdatedAt ?? null)}</div>
+            <h2>{t('settings.services.title')}</h2>
+            <div className={styles.timestamp}>{t('settings.services.last_refresh_prefix')}{formatTimestamp(servicesUpdatedAt ?? null)}</div>
           </div>
           {servicesStatus === 'failed' ? <div className={styles.errorBanner}>{servicesError}</div> : null}
           {servicesEmpty ? (
-            <div className={styles.emptyState}>尚未配置任何下游服务。</div>
+            <div className={styles.emptyState}>{t('settings.services.empty')}</div>
           ) : (
             <div className={styles.tableWrapper}>
               <table className={styles.servicesTable}>
                 <thead>
                   <tr>
-                    <th>服务名称</th>
-                    <th>类型</th>
-                    <th>状态</th>
-                    <th>文档地址</th>
-                    <th>最近获取</th>
-                    <th>错误</th>
+                    <th>{t('settings.services.table.name')}</th>
+                    <th>{t('settings.services.table.type')}</th>
+                    <th>{t('settings.services.table.status')}</th>
+                    <th>{t('settings.services.table.doc')}</th>
+                    <th>{t('settings.services.table.fetched_at')}</th>
+                    <th>{t('settings.services.table.error')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {services.map((service) => (
                     <tr key={`${service.name}-${service.kind}`}>
                       <td>{service.name}</td>
-                      <td>{kindLabel(service.kind)}</td>
+                      <td>{getKindLabel(service.kind)}</td>
                       <td>
                         <span className={`${styles.statusBadge} ${statusClassName(service.status)}`}>
                           {statusLabel(service.status)}

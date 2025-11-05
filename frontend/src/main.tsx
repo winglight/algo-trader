@@ -5,6 +5,7 @@ import { Provider } from 'react-redux';
 import App from './App';
 import { store } from './store';
 import '@styles/global.css';
+import './i18n';
 
 const globalWithEnv = globalThis as typeof globalThis & {
   __VITE_ENV__?: Record<string, unknown>;
