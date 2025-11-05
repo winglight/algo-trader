@@ -723,6 +723,11 @@ class _SubscriptionHandle:
 
         await gate.acquire()
         try:
+            # Track whether any DOM snapshot has been successfully received
+            # during the lifetime of this stream task. If IB reports a
+            # permission/unsupported error after we have already seen data,
+            # treat it as transient and auto-restart instead of disabling DOM.
+            had_data = False
             while True:
                 client = await self.service._ensure_ib_client()
                 try:
@@ -731,6 +736,7 @@ class _SubscriptionHandle:
                         client.stream_market_depth(contract, depth=depth)
                     ) as stream:
                         async for snapshot in stream:
+                            had_data = True
                             await self.service._handle_dom_snapshot(self, snapshot)
                 except asyncio.CancelledError:
                     raise
@@ -743,7 +749,7 @@ class _SubscriptionHandle:
                     break
                 except IBMarketDataError as exc:
                     unsupported_detail = _detect_dom_unsupported(exc)
-                    if unsupported_detail:
+                    if unsupported_detail and not had_data:
                         LOGGER.warning(
                             "Depth stream unsupported for %s (%s): %s",
                             self.config.subscription_id,
@@ -768,6 +774,8 @@ class _SubscriptionHandle:
                         )
                         self.config.enable_dom = False
                         break
+                    # We have already received data before this error or cannot
+                    # confidently assert unsupported; treat as transient.
                     LOGGER.exception(
                         "Depth stream failed for %s", self.config.subscription_id
                     )
@@ -1976,10 +1984,13 @@ class MarketDataService:
                     self._latest_dom[snapshot_config.subscription_id] = dict(
                         placeholder
                     )
+                # If there is an active subscription, treat this error as transient
+                # and do not disable DOM capability globally.
+                if is_active:
+                    return placeholder
                 snapshot_config.enable_dom = False
                 await self._disable_dom_capability(snapshot_config.subscription_id)
-                if not is_active:
-                    await self._store_passive_config(snapshot_config)
+                await self._store_passive_config(snapshot_config)
                 return placeholder
             LOGGER.exception(
                 "Failed to fetch DOM snapshot for symbol lookup: %s",

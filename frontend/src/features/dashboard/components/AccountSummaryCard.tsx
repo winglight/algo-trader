@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './AccountSummaryCard.module.css';
@@ -30,6 +31,15 @@ function formatCurrencyTitle(value: number, currency: string | null | undefined)
 }
 
 function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics }: AccountSummaryCardProps) {
+  const [showAccountId, setShowAccountId] = useState(false);
+
+  const maskedAccountId = useMemo(() => {
+    const id = account.accountId ?? '';
+    const visible = 2;
+    if (id.length <= visible) return id;
+    return `${id.slice(0, visible)}${'*'.repeat(id.length - visible)}`;
+  }, [account.accountId]);
+
   const actions: PanelAction[] = [
     onViewAnalytics ? { label: 'Analytics', onClick: onViewAnalytics } : null,
     onRefresh ? { label: '刷新', onClick: onRefresh } : null,
@@ -95,7 +105,30 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
   return (
     <PanelCard title="账户概览" actions={actions} className={styles.card}>
       <div className={styles.metaRow}>
-        <div className={styles.accountId}>账户：{account.accountId}</div>
+        <div className={styles.accountGroup}>
+          <div className={styles.accountId}>账户：{showAccountId ? account.accountId : maskedAccountId}</div>
+          <button
+            type="button"
+            className={styles.visibilityToggle}
+            onClick={() => setShowAccountId((v) => !v)}
+            aria-pressed={showAccountId}
+            aria-label={showAccountId ? '隐藏帐号' : '显示帐号'}
+            title={showAccountId ? '隐藏帐号' : '显示帐号'}
+          >
+            {/* eye / eye-off icon */}
+            {showAccountId ? (
+              <svg viewBox="0 0 24 24" className={styles.eyeIcon} aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" strokeWidth="1.5"/>
+                <path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z" fill="none" stroke="currentColor" strokeWidth="1.5"/>
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" className={styles.eyeIcon} aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" strokeWidth="1.5"/>
+                <path d="M3 3l18 18" fill="none" stroke="currentColor" strokeWidth="1.5"/>
+              </svg>
+            )}
+          </button>
+        </div>
         {account.currency ? <div className={styles.currency}>币种：{account.currency}</div> : null}
       </div>
       <table className={styles.metricsTable}>
