@@ -1,4 +1,5 @@
 import PanelCard, { PanelAction } from './PanelCard';
+import { useTranslation } from '@i18n';
 import styles from './OrdersPanel.module.css';
 import OrderSummaryCard from '@components/OrderSummaryCard';
 import type { OrderItem } from '../types';
@@ -27,27 +28,28 @@ function OrdersPanel({
   lastUpdated,
   onCreateOrder
 }: OrdersPanelProps) {
+  const { t, i18n } = useTranslation();
   const actions: PanelAction[] = [
-    { label: '下单', onClick: onCreateOrder, variant: 'primary' },
+    { label: t('dashboard.orders.actions.place_order'), onClick: onCreateOrder, variant: 'primary' },
     onSync
       ? {
-          label: syncInProgress ? '同步中…' : '同步',
+          label: syncInProgress ? t('dashboard.orders.actions.syncing') : t('dashboard.orders.actions.sync'),
           onClick: syncInProgress ? undefined : onSync,
           disabled: Boolean(syncInProgress)
         }
       : null,
-    onRefresh ? { label: '刷新', onClick: onRefresh } : null
+    onRefresh ? { label: t('dashboard.orders.actions.refresh'), onClick: onRefresh } : null
   ].filter(Boolean) as PanelAction[];
 
   const formattedUpdated = lastUpdated
-    ? formatLocalDateTime(lastUpdated)
+    ? formatLocalDateTime(lastUpdated, i18n.language)
     : '—';
 
   return (
-    <PanelCard title="订单列表" actions={actions} className={styles.card}>
-      <div className={styles.meta}>最新同步：{formattedUpdated}</div>
+    <PanelCard title={t('dashboard.orders.title')} actions={actions} className={styles.card}>
+      <div className={styles.meta}>{t('dashboard.orders.last_sync_prefix')}{formattedUpdated}</div>
       {orders.length === 0 ? (
-        <div className={styles.empty}>暂无委托记录</div>
+        <div className={styles.empty}>{t('dashboard.orders.empty')}</div>
       ) : (
         <div className={styles.scrollArea}>
           <div className={styles.grid}>

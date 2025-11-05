@@ -12,6 +12,11 @@ const TIME_PART_OPTIONS: Intl.DateTimeFormatOptions = {
   second: '2-digit'
 };
 
+const TIME_PART_OPTIONS_24H: Intl.DateTimeFormatOptions = {
+  ...TIME_PART_OPTIONS,
+  hour12: false
+};
+
 const buildFormatter = (
   options: Intl.DateTimeFormatOptions,
   locale?: string | string[]
@@ -19,16 +24,18 @@ const buildFormatter = (
 
 const formatWithIntl = (
   date: Date,
-  locale?: string | string[]
+  locale?: string | string[],
+  use24Hour?: boolean
 ): string => {
   const dateFormatter = buildFormatter(DATE_PART_OPTIONS, locale);
-  const timeFormatter = buildFormatter(TIME_PART_OPTIONS, locale);
+  const timeFormatter = buildFormatter(use24Hour ? TIME_PART_OPTIONS_24H : TIME_PART_OPTIONS, locale);
   return `${dateFormatter.format(date)} ${timeFormatter.format(date)}`;
 };
 
 export const formatLocalDateTime = (
   value: string | number | Date | null | undefined,
-  locale?: string | string[]
+  locale?: string | string[],
+  use24Hour?: boolean
 ): string => {
   if (value === null || value === undefined) {
     return '—';
@@ -54,7 +61,7 @@ export const formatLocalDateTime = (
     return typeof value === 'string' ? value : '—';
   }
 
-  return formatWithIntl(date, locale);
+  return formatWithIntl(date, locale, use24Hour);
 };
 
 export default formatLocalDateTime;

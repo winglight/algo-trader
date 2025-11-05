@@ -1,4 +1,5 @@
 import { ReactNode, useEffect } from 'react';
+import { useTranslation } from '@i18n';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import styles from './Modal.module.css';
@@ -34,6 +35,7 @@ function Modal({
   headerActions,
   variant = 'default'
 }: ModalProps) {
+  const { t } = useTranslation();
   useEffect(() => {
     if (!modalRoot) {
       return;
@@ -86,7 +88,7 @@ function Modal({
                 type="button"
                 className={clsx(styles.closeButton, styles.framelessCloseButton)}
                 onClick={onClose}
-                aria-label="关闭"
+                aria-label={t('modals.common.close')}
               >
                 ×
               </button>
@@ -106,7 +108,7 @@ function Modal({
             </div>
             <div className={styles.headerControls}>
               {headerActions ? <div className={styles.headerActions}>{headerActions}</div> : null}
-              <button type="button" className={styles.closeButton} onClick={onClose} aria-label="关闭">
+              <button type="button" className={styles.closeButton} onClick={onClose} aria-label={t('modals.common.close')}>
                 ×
               </button>
             </div>

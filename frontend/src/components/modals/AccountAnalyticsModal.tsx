@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from '@i18n';
 import clsx from 'clsx';
 import Modal from './Modal';
 import styles from './AccountAnalyticsModal.module.css';
@@ -253,8 +254,10 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
     };
   }, [currentPoints]);
 
+  const { t } = useTranslation();
+
   return (
-    <Modal open={open} onClose={onClose} title="账户分析" size="lg">
+    <Modal open={open} onClose={onClose} title={t('modals.account_analytics.title')} size="lg">
       <div className={styles.container}>
         <div className={styles.rangeSelector}>
           {RANGE_OPTIONS.map((option) => {
@@ -271,7 +274,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                 disabled={!hasData}
                 onClick={() => setRange(option.value)}
               >
-                {option.label}
+                {t(`modals.account_analytics.range.${option.value}`)}
               </button>
             );
           })}
@@ -284,7 +287,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                 className={styles.chart}
                 viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
                 role="img"
-                aria-label="账户净值与盈亏走势"
+                aria-label={t('modals.account_analytics.chart_aria_label')}
               >
                 <defs>
                   <linearGradient id="equity-fill" x1="0" y1="0" x2="0" y2="1">
@@ -418,7 +421,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                   y={CHART_PADDING.top - 12}
                   textAnchor="start"
                 >
-                  净值 ({currencyCode})
+                  {t('modals.account_analytics.axis.equity', { currency: currencyCode })}
                 </text>
                 <text
                   className={styles.axisLabel}
@@ -426,11 +429,11 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                   y={CHART_PADDING.top - 12}
                   textAnchor="end"
                 >
-                  PnL ({currencyCode})
+                  {t('modals.account_analytics.axis.pnl', { currency: currencyCode })}
                 </text>
               </svg>
             ) : (
-              <div className={styles.emptyState}>暂无可用的分析数据。</div>
+              <div className={styles.emptyState}>{t('modals.account_analytics.empty')}</div>
             )}
           </div>
         </div>
@@ -438,18 +441,18 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
         <div className={styles.legend}>
           <div className={styles.legendItem}>
             <span className={styles.legendSwatch} style={{ background: 'rgba(56, 189, 248, 0.9)' }} />
-            <span>净值走势</span>
+            <span>{t('modals.account_analytics.legend.equity')}</span>
           </div>
           <div className={styles.legendItem}>
             <span className={styles.legendSwatch} style={{ background: 'rgba(248, 113, 113, 0.9)' }} />
-            <span>PnL 走势</span>
+            <span>{t('modals.account_analytics.legend.pnl')}</span>
           </div>
         </div>
 
         {summaryMetrics ? (
           <div className={styles.metrics}>
             <div className={styles.metricCard}>
-              <span className={styles.metricLabel}>区间净值变化</span>
+              <span className={styles.metricLabel}>{t('modals.account_analytics.metrics.equity_change')}</span>
               <span className={styles.metricValue}>{formatCurrency(summaryMetrics.lastPoint.equity, currencyCode)}</span>
               <span
                 className={clsx(
@@ -461,7 +464,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
               </span>
             </div>
             <div className={styles.metricCard}>
-              <span className={styles.metricLabel}>区间累计盈亏</span>
+              <span className={styles.metricLabel}>{t('modals.account_analytics.metrics.pnl_change')}</span>
               <span className={styles.metricValue}>{formatCurrency(summaryMetrics.lastPoint.pnl, currencyCode)}</span>
               <span
                 className={clsx(
@@ -473,14 +476,14 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
               </span>
             </div>
             <div className={styles.metricCard}>
-              <span className={styles.metricLabel}>平均每日盈亏</span>
+              <span className={styles.metricLabel}>{t('modals.account_analytics.metrics.avg_daily_pnl')}</span>
               <span className={styles.metricValue}>{formatCurrency(summaryMetrics.averageDailyPnl, currencyCode)}</span>
-              <span className={styles.metricDelta}>{range === '1m' ? '近30日均值' : range === '3m' ? '近90日均值' : '近一年均值'}</span>
+              <span className={styles.metricDelta}>{t(`modals.account_analytics.metrics.avg_daily_pnl_delta.${range}`)}</span>
             </div>
             <div className={styles.metricCard}>
-              <span className={styles.metricLabel}>最大回撤</span>
+              <span className={styles.metricLabel}>{t('modals.account_analytics.metrics.max_drawdown')}</span>
               <span className={styles.metricValue}>{formatPercent(summaryMetrics.maxDrawdown * 100)}</span>
-              <span className={styles.metricDelta}>基于净值时间序列估算</span>
+              <span className={styles.metricDelta}>{t('modals.account_analytics.metrics.max_drawdown_hint')}</span>
             </div>
           </div>
         ) : null}

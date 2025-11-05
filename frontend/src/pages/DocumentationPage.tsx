@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import i18n from '@i18n';
 import clsx from 'clsx';
 import PageHeader from './components/PageHeader';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
@@ -15,6 +17,11 @@ import WebSocketTester from './components/WebSocketTester';
 const AUTH_HEADER_NAME_KEY = 'docs.auth.headerName';
 const AUTH_HEADER_VALUE_KEY = 'docs.auth.headerValue';
 
+const getLocale = (): string => {
+  const lng = i18n.language;
+  return lng === 'zh' ? 'zh-CN' : 'en-US';
+};
+
 const formatTimestamp = (value: string | null): string => {
   if (!value) {
     return '—';
@@ -24,7 +31,7 @@ const formatTimestamp = (value: string | null): string => {
     if (Number.isNaN(date.getTime())) {
       return value;
     }
-    return new Intl.DateTimeFormat('zh-CN', {
+    return new Intl.DateTimeFormat(getLocale(), {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -38,14 +45,14 @@ const formatTimestamp = (value: string | null): string => {
   }
 };
 
-const kindLabel = (entry: ServiceDocEntry): string => {
+const kindLabel = (entry: ServiceDocEntry, t: (key: string) => string): string => {
   if (entry.kind === 'application') {
-    return '核心应用';
+    return t('settings.kind.application');
   }
   if (entry.kind === 'gateway') {
-    return '网关服务';
+    return t('settings.kind.gateway');
   }
-  return '下游服务';
+  return t('settings.kind.service');
 };
 
 const buildStatusClass = (entry: ServiceDocEntry): string => {
@@ -65,7 +72,7 @@ const formatSummaryValue = (value: number | undefined | null): string => {
   if (typeof value !== 'number' || Number.isNaN(value)) {
     return '0';
   }
-  return value.toLocaleString('zh-CN');
+  return value.toLocaleString(getLocale());
 };
 
 type HeaderAction = {
@@ -76,6 +83,7 @@ type HeaderAction = {
 };
 
 function DocumentationPage() {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const { status, summary, services, generatedAt, raw, error } = useAppSelector(
     (state) => state.documentation
@@ -116,7 +124,7 @@ function DocumentationPage() {
   const headerActions = useMemo<HeaderAction[]>(() => {
     const actions: HeaderAction[] = [
       {
-        label: '刷新',
+        label: t('documentation.actions.refresh'),
         variant: 'outline' as const,
         onClick: () => {
           void dispatch(loadDocumentation());
@@ -126,7 +134,7 @@ function DocumentationPage() {
     ];
 
     actions.push({
-      label: '下载聚合 JSON',
+      label: t('documentation.actions.download_json'),
       variant: 'primary' as const,
       onClick: () => {
         if (!raw) {
@@ -148,21 +156,21 @@ function DocumentationPage() {
     });
 
     return actions;
-  }, [dispatch, generatedAt, raw, status]);
+  }, [dispatch, generatedAt, raw, status, t]);
 
   if (status === 'loading' && services.length === 0) {
-    return <LoadingIndicator message="正在加载接口文档聚合..." />;
+    return <LoadingIndicator message={t('documentation.loading')} />;
   }
 
   if (status === 'failed' && services.length === 0) {
-    return <RouteError status={503} message={error ?? '无法加载接口文档聚合'} />;
+    return <RouteError status={503} message={error ?? t('documentation.error_load_failed')} />;
   }
 
   const summaryStats = [
-    { label: '服务总数', value: formatSummaryValue(summary?.serviceCount) },
-    { label: '在线服务', value: formatSummaryValue(summary?.onlineCount) },
-    { label: '接口路径', value: formatSummaryValue(summary?.totalPathCount) },
-    { label: '操作总数', value: formatSummaryValue(summary?.totalOperationCount) }
+    { label: t('documentation.summary.service_count'), value: formatSummaryValue(summary?.serviceCount) },
+    { label: t('documentation.summary.online_count'), value: formatSummaryValue(summary?.onlineCount) },
+    { label: t('documentation.summary.path_count'), value: formatSummaryValue(summary?.totalPathCount) },
+    { label: t('documentation.summary.operation_count'), value: formatSummaryValue(summary?.totalOperationCount) }
   ];
 
   const generatedLabel = generatedAt ? formatTimestamp(generatedAt) : '—';
@@ -181,13 +189,13 @@ function DocumentationPage() {
   return (
     <div className={layoutStyles.page}>
       <PageHeader
-        title="接口文档聚合"
-        description="查看主程序与各下游服务的 OpenAPI 状态与统计。"
+        title={t('documentation.page.title')}
+        description={t('documentation.page.description')}
         actions={headerActions}
       />
       <div className={styles.pageContent}>
         <section className={styles.summaryHeader}>
-          <div className={styles.summaryTimestamp}>聚合生成时间：{generatedLabel}</div>
+          <div className={styles.summaryTimestamp}>{t('documentation.summary.generated_at_prefix')} {generatedLabel}</div>
           {showErrorBanner ? <div className={styles.errorBanner}>{error}</div> : null}
           {uniqueTags.length > 0 ? (
             <div className={styles.tagsWrapper}>
@@ -211,17 +219,17 @@ function DocumentationPage() {
 
         <section className={styles.serviceTableWrapper}>
           {showEmptyState ? (
-            <div className={styles.emptyState}>暂无可用的服务文档</div>
+            <div className={styles.emptyState}>{t('documentation.empty')}</div>
           ) : (
             <table className={styles.serviceTable}>
               <thead>
                 <tr>
-                  <th>服务信息</th>
-                  <th>状态</th>
-                  <th>路径数</th>
-                  <th>操作数</th>
-                  <th>标签</th>
-                  <th>最近同步</th>
+                  <th>{t('documentation.table.name')}</th>
+                  <th>{t('documentation.table.status')}</th>
+                  <th>{t('documentation.table.paths')}</th>
+                  <th>{t('documentation.table.operations')}</th>
+                  <th>{t('documentation.table.tags')}</th>
+                  <th>{t('documentation.table.last_synced')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -234,7 +242,7 @@ function DocumentationPage() {
                       <td>
                         <div className={styles.serviceName}>{service.name}</div>
                         <div className={styles.serviceMeta}>
-                          <span>{kindLabel(service)}</span>
+                          <span>{kindLabel(service, t)}</span>
                           {service.url ? (
                             <a
                               href={service.url}
@@ -242,12 +250,12 @@ function DocumentationPage() {
                               rel="noopener noreferrer"
                               className={styles.link}
                             >
-                              打开 OpenAPI JSON
+                              {t('documentation.buttons.open_json')}
                             </a>
                           ) : (
-                            <span>未配置文档地址</span>
+                            <span>{t('documentation.labels.doc_url_missing')}</span>
                           )}
-                          {service.error ? <span>错误：{service.error}</span> : null}
+                          {service.error ? <span>{t('documentation.error_prefix')} {service.error}</span> : null}
                         </div>
                       </td>
                       <td>

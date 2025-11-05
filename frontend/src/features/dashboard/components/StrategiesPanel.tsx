@@ -1,5 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
+import { useTranslation } from '@i18n';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './StrategiesPanel.module.css';
 import type {
@@ -27,18 +28,18 @@ const statusClassMap: Record<StrategyItem['status'], string> = {
   starting: styles.statusStarting
 };
 
-const statusLabelMap: Record<StrategyItem['status'], string> = {
-  running: '运行中',
-  stopped: '已停止',
-  error: '异常',
-  starting: '启动中'
-};
+const buildStatusLabelMap = (t: (key: string) => string): Record<StrategyItem['status'], string> => ({
+  running: t('dashboard_strategies.card.status.running'),
+  stopped: t('dashboard_strategies.card.status.stopped'),
+  error: t('dashboard_strategies.card.status.error'),
+  starting: t('dashboard_strategies.card.status.starting')
+});
 
-const modeLabelMap: Record<StrategyItem['mode'], string> = {
-  live: '实盘',
-  paper: '模拟盘',
-  backtest: '回测'
-};
+const buildModeLabelMap = (t: (key: string) => string): Record<StrategyItem['mode'], string> => ({
+  live: t('dashboard_strategies.card.mode.live'),
+  paper: t('dashboard_strategies.card.mode.paper'),
+  backtest: t('dashboard_strategies.card.mode.backtest')
+});
 
 function StrategiesPanel({
   strategies,
@@ -51,15 +52,18 @@ function StrategiesPanel({
   performanceById,
   onSelectSymbol
 }: StrategiesPanelProps) {
+  const { t } = useTranslation();
+  const statusLabelMap = buildStatusLabelMap(t);
+  const modeLabelMap = buildModeLabelMap(t);
   const actions: PanelAction[] = [
-    { label: '新增', onClick: onCreate, variant: 'primary' },
-    onRefresh ? { label: '刷新', onClick: onRefresh } : null
+    { label: t('dashboard_strategies.actions.add'), onClick: onCreate, variant: 'primary' },
+    onRefresh ? { label: t('dashboard_strategies.actions.refresh'), onClick: onRefresh } : null
   ].filter(Boolean) as PanelAction[];
 
   return (
-    <PanelCard title="策略列表" actions={actions}>
+    <PanelCard title={t('dashboard_strategies.title')} actions={actions}>
       {strategies.length === 0 ? (
-        <div className={styles.empty}>暂无策略，点击“新增”快速创建。</div>
+        <div className={styles.empty}>{t('dashboard_strategies.empty')}</div>
       ) : (
         <div className={styles.grid}>
           {strategies.map((strategy) => {
@@ -135,13 +139,13 @@ function StrategiesPanel({
                 </div>
                 <div className={styles.metrics}>
                   <div className={styles.metricItem}>
-                    <span className={styles.metricLabel}>日内 PnL</span>
+                    <span className={styles.metricLabel}>{t('dashboard_strategies.card.metrics.daily_pnl')}</span>
                     <span className={`${styles.metricValue} ${pnlClass}`}>
                       {formatDailyPnl(dailyPnl)}
                     </span>
                   </div>
                   <div className={styles.metricItem}>
-                    <span className={styles.metricLabel}>日内交易次数</span>
+                    <span className={styles.metricLabel}>{t('dashboard_strategies.card.metrics.daily_trades')}</span>
                     <span className={styles.metricValue}>{formatDailyTrades(dailyTrades)}</span>
                   </div>
                 </div>
@@ -151,14 +155,14 @@ function StrategiesPanel({
                     className={`${styles.actionButton} ${styles.subtleButton}`}
                     onClick={handleEdit}
                   >
-                    编辑
+                    {t('dashboard_strategies.card.actions.edit')}
                   </button>
                   <button
                     type="button"
                     className={`${styles.actionButton} ${styles.primaryButton}`}
                     onClick={handleToggle}
                   >
-                    {strategy.status === 'running' ? '停止' : '启动'}
+                    {strategy.status === 'running' ? t('dashboard_strategies.card.actions.stop') : t('dashboard_strategies.card.actions.start')}
                   </button>
                 </div>
               </div>

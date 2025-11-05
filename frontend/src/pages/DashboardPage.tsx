@@ -71,6 +71,7 @@ import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
 import useOrdersRealtime from '../hooks/useOrdersRealtime';
 import DashboardOverview from '@pages/Dashboard';
+import { useTranslation } from 'react-i18next';
 const ANALYTICS_RANGE_DAYS: Record<AccountAnalyticsRange, number> = {
   '1m': 30,
   '3m': 90,
@@ -126,6 +127,7 @@ const buildAccountAnalyticsSeries = (account: AccountSummary | null): AccountAna
 };
 
 function DashboardPage() {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const store = useStore<RootState>();
 
@@ -1021,15 +1023,15 @@ function DashboardPage() {
   const marketLoading = (marketStatus === 'idle' || marketStatus === 'loading') && !marketReady;
 
   if (accountLoading || marketLoading) {
-    return <LoadingIndicator message="正在加载仪表盘数据..." />;
+    return <LoadingIndicator message={t('dashboard.loading')} />;
   }
 
   if (accountStatus === 'failed' || marketStatus === 'failed') {
-    return <RouteError status={500} message={marketError ?? '仪表盘数据加载失败'} />;
+    return <RouteError status={500} message={marketError ?? t('dashboard.error_load_failed')} />;
   }
 
   if (!accountReady || !marketReady) {
-    return <RouteError status={500} message="仪表盘数据缺失" />;
+    return <RouteError status={500} message={t('dashboard.error_data_missing')} />;
   }
 
   return (
@@ -1037,7 +1039,7 @@ function DashboardPage() {
       <DashboardOverview token={token} />
       {accountWarning ? (
         <div className={styles.accountWarningBanner} role="status">
-          账户服务提醒：{accountWarning}
+          {t('dashboard.account_warning_prefix')}{accountWarning}
         </div>
       ) : null}
       <div className={styles.layout} data-has-chart={monitorActive ? 'true' : 'false'}>
