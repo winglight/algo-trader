@@ -1,6 +1,6 @@
 .container {
   display: grid;
-  grid-template-columns: 320px 1fr;
+  grid-template-columns: 1fr;
   gap: 1.25rem;
 }
 
@@ -17,8 +17,8 @@
 }
 
 .section {
-  background: rgba(14, 18, 32, 0.85);
-  border: 1px solid rgba(122, 152, 255, 0.25);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 14px;
   padding: 1rem 1.25rem;
   display: flex;
@@ -33,7 +33,7 @@
 
 .sectionSubtitle {
   font-size: 0.8rem;
-  color: rgba(233, 236, 255, 0.6);
+  color: var(--color-text-secondary);
 }
 
 .serviceList {
@@ -134,8 +134,8 @@
 }
 
 .infoCard {
-  background: rgba(8, 12, 22, 0.8);
-  border: 1px solid rgba(122, 152, 255, 0.15);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 12px;
   padding: 0.75rem;
   display: flex;
@@ -145,18 +145,19 @@
 
 .infoLabel {
   font-size: 0.75rem;
-  color: rgba(233, 236, 255, 0.55);
+  color: var(--color-text-tertiary);
 }
 
 .link {
-  color: #93c5fd;
+  color: var(--color-primary);
   text-decoration: none;
 }
 
 .empty {
   padding: 1.5rem 1rem;
   text-align: center;
-  color: rgba(233, 236, 255, 0.55);
-  border: 1px dashed rgba(122, 152, 255, 0.28);
+  color: var(--color-text-secondary);
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px dashed rgba(148, 163, 184, 0.3);
   border-radius: 12px;
 }
