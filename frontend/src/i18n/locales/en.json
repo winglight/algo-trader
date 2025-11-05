@@ -4,7 +4,8 @@
     "loading_app": "Loading UI...",
     "on": "On",
     "off": "Off",
-    "boolean": { "yes": "Yes", "no": "No" }
+    "boolean": { "yes": "Yes", "no": "No" },
+    "unconfigured": "Not configured"
   },
   "topbar": {
     "brand": { "title": "Algo Trader Console" },
@@ -400,6 +401,62 @@
       "edit_current": "Edit Current",
       "refresh_list": "Refresh List",
       "reload_metrics": "Reload Metrics"
+    },
+    "kline": {
+      "summary": {
+        "title": "Kline Strategy Overview",
+        "labels": {
+          "primary_symbol": "Primary Symbol",
+          "data_feed": "Data Feed",
+          "kline_interval": "Kline Interval",
+          "lookback_window": "Lookback Window",
+          "aggregation": "Aggregation",
+          "trading_window": "Trading Window",
+          "timezone": "Timezone",
+          "description": "Strategy Description"
+        },
+        "placeholders": { "symbol": "e.g., MNQ" },
+        "fallback": {
+          "default_all_day": "Default: all day",
+          "market_data_feed": "Market Data Feed",
+          "description_none": "No description"
+        },
+        "actions": {
+          "edit": "Edit",
+          "edit_symbol_aria": "Edit primary symbol"
+        },
+        "optimizer": {
+          "saved_with_path": "Optimizer output saved: {{path}}",
+          "saved": "Optimizer output saved"
+        }
+      }
+    },
+    "runtime": {
+      "common": {
+        "awaiting_text": "Awaiting {{label}} data…",
+        "awaiting_hint": "Awaiting {{label}} data…",
+        "last_data_timestamp": "Last {{label}} {{timestamp}}",
+        "not_enabled": "Not enabled"
+      },
+      "ui": {
+        "title": "Runtime Metrics",
+        "status_prefix": "Status:",
+        "last_refresh_prefix": "Last refresh:",
+        "refresh": "Refresh",
+        "refreshing": "Refreshing…",
+        "refreshing_hint": "Refreshing; metrics may be delayed.",
+        "last_run_label": "Last run",
+        "empty_hint": "No runtime info",
+        "empty_body": "No runtime info for now"
+      },
+      "kline": {
+        "phases": {
+          "subscription": "Subscription",
+          "batch_aggregation": "Batch Aggregation",
+          "signal_generation": "Signal Generation",
+          "order_execution": "Order Execution"
+        }
+      }
     }
   },
 
@@ -419,6 +476,16 @@
     "common": {
       "cancel": "Cancel",
       "close": "Close"
+    },
+    "strategy_detail": {
+      "title": "Strategy Detail",
+      "title_with_name": "Strategy Detail · {{name}}",
+      "confirm_delete": "Confirm delete strategy {{name}}? This cannot be undone.",
+      "actions": {
+        "delete": "Delete",
+        "delete_aria": "Delete strategy {{name}}",
+        "delete_aria_generic": "Delete strategy"
+      }
     },
     "order_entry": {
       "title": "Place Order",

@@ -4,7 +4,8 @@
     "loading_app": "加载界面...",
     "on": "开启",
     "off": "关闭",
-    "boolean": { "yes": "是", "no": "否" }
+    "boolean": { "yes": "是", "no": "否" },
+    "unconfigured": "未配置"
   },
   "topbar": {
     "brand": { "title": "Algo Trader 控制台" },
@@ -400,6 +401,62 @@
       "edit_current": "编辑当前",
       "refresh_list": "刷新列表",
       "reload_metrics": "重新加载指标"
+    },
+    "kline": {
+      "summary": {
+        "title": "K 线策略概览",
+        "labels": {
+          "primary_symbol": "主符号",
+          "data_feed": "数据源",
+          "kline_interval": "K 线周期",
+          "lookback_window": "回溯窗口",
+          "aggregation": "聚合",
+          "trading_window": "交易时段",
+          "timezone": "时区",
+          "description": "策略描述"
+        },
+        "placeholders": { "symbol": "例如：MNQ" },
+        "fallback": {
+          "default_all_day": "默认全天",
+          "market_data_feed": "Market Data Feed",
+          "description_none": "暂无描述"
+        },
+        "actions": {
+          "edit": "编辑",
+          "edit_symbol_aria": "编辑主符号"
+        },
+        "optimizer": {
+          "saved_with_path": "优化器输出已保存：{{path}}",
+          "saved": "优化器输出已保存"
+        }
+      }
+    },
+    "runtime": {
+      "common": {
+        "awaiting_text": "Awaiting {{label}} data…",
+        "awaiting_hint": "等待{{label}}数据…",
+        "last_data_timestamp": "上次{{label}} {{timestamp}}",
+        "not_enabled": "未启用"
+      },
+      "ui": {
+        "title": "运行指标",
+        "status_prefix": "状态：",
+        "last_refresh_prefix": "上次刷新：",
+        "refresh": "刷新",
+        "refreshing": "刷新中…",
+        "refreshing_hint": "刷新中，指标可能延迟。",
+        "last_run_label": "上次运行",
+        "empty_hint": "暂无运行信息",
+        "empty_body": "暂时无运行信息"
+      },
+      "kline": {
+        "phases": {
+          "subscription": "行情订阅",
+          "batch_aggregation": "批量聚合",
+          "signal_generation": "信号生成",
+          "order_execution": "订单执行"
+        }
+      }
     }
   },
 
@@ -419,6 +476,16 @@
     "common": {
       "cancel": "取消",
       "close": "关闭"
+    },
+    "strategy_detail": {
+      "title": "策略详情",
+      "title_with_name": "策略详情 · {{name}}",
+      "confirm_delete": "确认删除策略 {{name}}? 删除后不可恢复。",
+      "actions": {
+        "delete": "删除",
+        "delete_aria": "删除策略 {{name}}",
+        "delete_aria_generic": "删除策略"
+      }
     },
     "order_entry": {
       "title": "下单",
