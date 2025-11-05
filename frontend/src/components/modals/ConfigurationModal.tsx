@@ -3,6 +3,7 @@ import Modal from './Modal';
 import styles from './ConfigurationModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadServiceStatuses, loadSystemInfo } from '@store/thunks/system';
+import { useTranslation } from '@i18n';
 
 interface ConfigurationModalProps {
   open: boolean;
@@ -20,20 +21,13 @@ const formatTimestamp = (value: string | null | undefined): string => {
   return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
 };
 
-const statusLabel = (status: 'online' | 'error' | 'unknown'): string => {
-  if (status === 'online') {
-    return '在线';
-  }
-  if (status === 'error') {
-    return '异常';
-  }
-  return '未知';
-};
+// 已移除服务状态面板，状态文案函数不再需要
 
 function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
   const dispatch = useAppDispatch();
   const systemState = useAppSelector((state) => state.system);
-  const { info, services, infoStatus, servicesStatus, infoUpdatedAt, servicesUpdatedAt } = systemState;
+  const { info, infoStatus, servicesStatus, infoUpdatedAt, servicesUpdatedAt } = systemState;
+  const { t } = useTranslation();
 
   useEffect(() => {
     if (!open) {
@@ -47,14 +41,14 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
     }
   }, [dispatch, infoStatus, servicesStatus, open]);
 
-  const refreshing = infoStatus === 'loading' || servicesStatus === 'loading';
+  // 左侧操作与服务状态面板已移除，此处无需刷新按钮状态
 
   const infoItems = [
-    { label: '系统名称', value: info?.name ?? '—' },
-    { label: '版本号', value: info?.version ?? '—' },
-    { label: '调试模式', value: info?.debug ? '开启' : '关闭' },
+    { label: t('settings.info.name'), value: info?.name ?? '—' },
+    { label: t('settings.info.version'), value: info?.version ?? '—' },
+    { label: t('settings.info.debug'), value: info?.debug ? t('common.on') : t('common.off') },
     {
-      label: 'OpenAPI',
+      label: t('settings.info.openapi'),
       value: info?.openapiUrl ? (
         <a className={styles.link} href={info.openapiUrl} target="_blank" rel="noreferrer">
           {info.openapiUrl}
@@ -64,7 +58,7 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
       )
     },
     {
-      label: 'Swagger UI',
+      label: t('settings.info.swagger'),
       value: info?.docsUrl ? (
         <a className={styles.link} href={info.docsUrl} target="_blank" rel="noreferrer">
           {info.docsUrl}
@@ -74,7 +68,7 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
       )
     },
     {
-      label: 'ReDoc',
+      label: t('settings.info.redoc'),
       value: info?.redocUrl ? (
         <a className={styles.link} href={info.redocUrl} target="_blank" rel="noreferrer">
           {info.redocUrl}
@@ -83,7 +77,7 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
         '—'
       )
     },
-    { label: '最近更新时间', value: formatTimestamp(infoUpdatedAt ?? info?.timestamp ?? null) }
+    { label: t('settings.info.last_updated'), value: formatTimestamp(infoUpdatedAt ?? info?.timestamp ?? null) }
   ];
 
   const riskDefaults = info?.riskDefaults ?? null;
@@ -96,31 +90,31 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
     const percent = (value: number): string => `${(value * 100).toFixed(2)}%`;
 
     return [
-      { label: '止损比例', value: percent(riskDefaults.stopLossRatio) },
-      { label: '止盈比例', value: percent(riskDefaults.takeProfitRatio) },
-      { label: '触发阈值', value: percent(riskDefaults.priceThreshold) },
-      { label: '启用跟踪SL/TP', value: riskDefaults.enableTrailingSlTp ? '是' : '否' },
-      { label: '指数合约杠杆', value: `${riskDefaults.leverageIndexDefault.toFixed(0)}x` },
-      { label: '微型指数杠杆', value: `${riskDefaults.leverageIndexMicroDefault.toFixed(0)}x` },
-      { label: 'ES 杠杆', value: `${(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: 'MES 杠杆', value: `${(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: 'NQ 杠杆', value: `${(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: 'MNQ 杠杆', value: `${(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: 'YM 杠杆', value: `${(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: 'MYM 杠杆', value: `${(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: 'RTY 杠杆', value: `${(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: 'M2K 杠杆', value: `${(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: 'VX 杠杆', value: `${(riskDefaults.leverageOverrides.VX ?? 10).toFixed(0)}x` },
-      { label: '日亏损上限 (R)', value: riskDefaults.cbDailyR.toFixed(2) },
-      { label: '连亏触发', value: `${riskDefaults.cbStreak}` },
-      { label: '单笔风险 (R)', value: riskDefaults.riskPerTradeR.toFixed(3) },
-      { label: '参考波动值', value: riskDefaults.rvRefValue.toFixed(2) },
-      { label: '波动计算方式', value: riskDefaults.rvRefMethod || 'static' },
-      { label: '波动窗口', value: `${riskDefaults.volWindow}` },
-      { label: '回撤步长', value: riskDefaults.ddStep.toFixed(2) },
-      { label: '最大回撤步数', value: `${riskDefaults.ddMaxSteps}` },
-      { label: '回撤缩放', value: riskDefaults.ddScale.toFixed(2) },
-      { label: '合约取整方式', value: riskDefaults.contractRounding }
+      { label: t('settings.risk.stop_loss_ratio'), value: percent(riskDefaults.stopLossRatio) },
+      { label: t('settings.risk.take_profit_ratio'), value: percent(riskDefaults.takeProfitRatio) },
+      { label: t('settings.risk.price_threshold'), value: percent(riskDefaults.priceThreshold) },
+      { label: t('settings.risk.trailing_sl_tp'), value: riskDefaults.enableTrailingSlTp ? t('common.boolean.yes') : t('common.boolean.no') },
+      { label: t('settings.risk.leverage_index'), value: `${riskDefaults.leverageIndexDefault.toFixed(0)}x` },
+      { label: t('settings.risk.leverage_index_micro'), value: `${riskDefaults.leverageIndexMicroDefault.toFixed(0)}x` },
+      { label: t('settings.risk.leverage_es'), value: `${(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_mes'), value: `${(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_nq'), value: `${(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_mnq'), value: `${(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_ym'), value: `${(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_mym'), value: `${(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_rty'), value: `${(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_m2k'), value: `${(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
+      { label: t('settings.risk.leverage_vx'), value: `${(riskDefaults.leverageOverrides.VX ?? 10).toFixed(0)}x` },
+      { label: t('settings.risk.cb_daily_r'), value: riskDefaults.cbDailyR.toFixed(2) },
+      { label: t('settings.risk.cb_streak'), value: `${riskDefaults.cbStreak}` },
+      { label: t('settings.risk.risk_per_trade_r'), value: riskDefaults.riskPerTradeR.toFixed(3) },
+      { label: t('settings.risk.rv_ref_value'), value: riskDefaults.rvRefValue.toFixed(2) },
+      { label: t('settings.risk.rv_ref_method'), value: riskDefaults.rvRefMethod || 'static' },
+      { label: t('settings.risk.vol_window'), value: `${riskDefaults.volWindow}` },
+      { label: t('settings.risk.dd_step'), value: riskDefaults.ddStep.toFixed(2) },
+      { label: t('settings.risk.dd_max_steps'), value: `${riskDefaults.ddMaxSteps}` },
+      { label: t('settings.risk.dd_scale'), value: riskDefaults.ddScale.toFixed(2) },
+      { label: t('settings.risk.contract_rounding'), value: riskDefaults.contractRounding }
     ];
   }, [riskDefaults]);
 
@@ -128,69 +122,15 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
     <Modal
       open={open}
       onClose={onClose}
-      title="配置中心"
-      subtitle="集中管理系统配置、下游服务与实时连接状态"
+      title={t('modals.configuration.title')}
+      subtitle={t('modals.configuration.subtitle')}
       size="lg"
     >
       <div className={styles.container}>
-        <div className={styles.sidebar}>
-          <div className={styles.section}>
-            <div className={styles.sectionTitle}>操作</div>
-            <div className={styles.sectionSubtitle}>刷新配置状态或同步最新参数</div>
-            <div className={styles.actions}>
-              <button
-                type="button"
-                className={styles.actionButton}
-                onClick={() => {
-                  void dispatch(loadSystemInfo());
-                  void dispatch(loadServiceStatuses());
-                }}
-                disabled={refreshing}
-              >
-                {refreshing ? '刷新中…' : '刷新状态'}
-              </button>
-            </div>
-          </div>
-          <div className={styles.section}>
-            <div className={styles.sectionTitle}>服务状态</div>
-            <div className={styles.sectionSubtitle}>监控风控、交易、行情等服务连接情况</div>
-            <div className={styles.serviceList}>
-              {services.length === 0 ? (
-                <div className={styles.empty}>尚未同步到服务状态，请先触发刷新。</div>
-              ) : (
-                services.map((service) => (
-                  <div key={`${service.name}-${service.kind}`} className={styles.serviceItem}>
-                    <div className={styles.serviceMeta}>
-                      <span className={styles.serviceName}>{service.name}</span>
-                      <span className={styles.serviceDescription}>
-                        {service.url ?? (service.error ? `异常：${service.error}` : '—')}
-                      </span>
-                      <span className={styles.sectionSubtitle}>
-                        类型：{service.kind === 'gateway' ? '网关' : service.kind === 'application' ? '应用' : '服务'} · 最近获取：
-                        {formatTimestamp(service.fetchedAt)}
-                      </span>
-                    </div>
-                    <span
-                      className={`${styles.statusBadge} ${
-                        service.status === 'online'
-                          ? styles.statusOnline
-                          : service.status === 'error'
-                            ? styles.statusError
-                            : styles.statusUnknown
-                      }`.trim()}
-                    >
-                      {statusLabel(service.status)}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>系统信息</div>
+          <div className={styles.sectionTitle}>{t('modals.configuration.system.title')}</div>
           <div className={styles.sectionSubtitle}>
-            最近刷新：{formatTimestamp(infoUpdatedAt ?? null)} · 服务刷新：{formatTimestamp(servicesUpdatedAt ?? null)}
+            {t('modals.configuration.system.last_refresh_prefix')}{formatTimestamp(infoUpdatedAt ?? null)} · {t('modals.configuration.system.services_refresh_prefix')}{formatTimestamp(servicesUpdatedAt ?? null)}
           </div>
           <div className={styles.infoGrid}>
             {infoItems.map((item) => (
@@ -202,8 +142,8 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
           </div>
         </div>
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>风险默认配置</div>
-          <div className={styles.sectionSubtitle}>同步后端 .env 中的风控参数，供前端自动计算参考。</div>
+          <div className={styles.sectionTitle}>{t('modals.configuration.risk.title')}</div>
+          <div className={styles.sectionSubtitle}>{t('modals.configuration.risk.subtitle')}</div>
           {riskItems.length ? (
             <div className={styles.infoGrid}>
               {riskItems.map((item) => (
@@ -214,7 +154,7 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
               ))}
             </div>
           ) : (
-            <div className={styles.empty}>未能获取风控配置，请确认后端配置后重新刷新。</div>
+            <div className={styles.empty}>{t('settings.risk.empty')}</div>
           )}
         </div>
       </div>

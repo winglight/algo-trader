@@ -518,6 +518,20 @@
       "save": "保存",
       "saving": "保存中…"
     },
+    "configuration": {
+      "title": "配置中心",
+      "subtitle": "集中管理系统配置、下游服务与实时连接状态",
+      "system": {
+        "title": "系统信息",
+        "last_refresh_prefix": "最近刷新：",
+        "services_refresh_prefix": "服务刷新："
+      },
+      "risk": {
+        "title": "风险默认配置",
+        "subtitle": "同步后端 .env 中的风控参数，供前端自动计算参考。",
+        "empty": "未能获取风控配置，请确认后端配置后重新刷新。"
+      }
+    },
     "strategy_detail": {
       "title": "策略详情",
       "title_with_name": "策略详情 · {{name}}",
