@@ -102,6 +102,11 @@ python scripts/generate_market_data_env.py
 
 脚本默认写入 `config/market_data_service.env`（可通过 `--output` 自定义路径），会读取当前环境中的 `REDIS_URL`、`MARKET_DATA_PATH` 与 `IB_*` 变量生成一份可编辑模板。部署时可根据目标环境补充频道前缀、节流参数或独立的 IB 客户端 ID，随后将 `.env.market_data` 注入服务进程即可。
 
+#### DOM 流断线重连与不支持检测
+
+- 服务仅在“从未接收到任何 DOM 数据”且出现 IB 错误（如 `10089`、`10092`、`309` 或文案包含“deep market data is not supported”）时，判定为不支持并禁用该订阅的 DOM 能力，同时发布占位快照。
+- 一旦已经成功接收过 DOM 数据，后续的 IB 错误会被视为瞬时问题，服务会按照 `restart_delay` 与 `should_auto_restart` 配置自动重启流，不会禁用订阅。这可避免“订阅成功后数秒即自断”的误判。
+
 ### Backfill 队列与历史数据落盘
 
 1. `.env.example` 已包含 `BACKFILL_QUEUE_NAME=backfill`，复制为 `.env` 后无需手动添加即可启用回补队列。主程序会在启动时使用 `QUEUE_*` 公共参数（可选）创建同名 `TaskQueue`。
