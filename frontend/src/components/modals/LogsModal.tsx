@@ -4,6 +4,7 @@ import styles from './LogsModal.module.css';
 import { DEFAULT_LOG_LEVELS, expandLevels, sortLevels } from '../../utils/logLevels';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { fetchLogs, pollLogs } from '@store/thunks/logs';
+import { useTranslation } from '@i18n';
 import {
   resetFilters,
   setAutoTail,
@@ -21,11 +22,6 @@ interface LogsModalProps {
   onClose: () => void;
 }
 
-const RANGE_OPTIONS: Array<{ value: 'today' | 'week' | 'custom'; label: string }> = [
-  { value: 'today', label: '今日' },
-  { value: 'week', label: '近一周' },
-  { value: 'custom', label: '自定义' }
-];
 
 const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) {
@@ -92,6 +88,7 @@ const resolveRange = (
 function LogsModal({ open, onClose }: LogsModalProps) {
   const dispatch = useAppDispatch();
   const logsState = useAppSelector((state) => state.logs);
+  const { t } = useTranslation();
   const [moduleSelect, setModuleSelect] = useState(logsState.filters.module);
   const [rangeSelect, setRangeSelect] = useState(logsState.filters.range);
   const [levelSelect, setLevelSelect] = useState(() => logsState.filters.levels[0] ?? 'all');
@@ -177,6 +174,15 @@ function LogsModal({ open, onClose }: LogsModalProps) {
     return ['all', ...ordered];
   }, [logsState.availableLevels]);
 
+  const rangeOptions = useMemo(
+    () => [
+      { value: 'today' as const, label: t('logs.modal.filters.range_options.today') },
+      { value: 'week' as const, label: t('logs.modal.filters.range_options.week') },
+      { value: 'custom' as const, label: t('logs.modal.filters.range_options.custom') }
+    ],
+    [t]
+  );
+
   const moduleOptions = useMemo(() => {
     const modules = logsState.availableModules.length > 0 ? logsState.availableModules : [];
     const unique = new Set<string>();
@@ -185,7 +191,6 @@ function LogsModal({ open, onClose }: LogsModalProps) {
         unique.add(module.trim());
       }
     });
-    const sorted = Array.from(unique.values()).sort((a, b) => a.localeCompare(b));
     const currentModule = logsState.filters.module;
     if (currentModule && currentModule !== 'all') {
       unique.add(currentModule);
@@ -269,19 +274,19 @@ function LogsModal({ open, onClose }: LogsModalProps) {
 
   const statusText = useMemo(() => {
     if (logsState.streamStatus === 'failed') {
-      return logsState.streamError ?? '实时日志更新失败';
+      return logsState.streamError ?? t('logs.modal.status.failed');
     }
     if (logsState.streamStatus === 'polling') {
-      return '拉取最新日志…';
+      return t('logs.modal.status.polling');
     }
     if (logsState.streamStatus === 'active') {
-      return '实时跟踪中';
+      return t('logs.modal.status.active');
     }
     if (logsState.status === 'loading') {
-      return '加载日志中…';
+      return t('logs.modal.status.loading');
     }
-    return '准备就绪';
-  }, [logsState.status, logsState.streamError, logsState.streamStatus]);
+    return t('logs.modal.status.ready');
+  }, [logsState.status, logsState.streamError, logsState.streamStatus, t]);
 
   const loading = logsState.status === 'loading';
 
@@ -383,13 +388,13 @@ function LogsModal({ open, onClose }: LogsModalProps) {
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="日志面板" size="lg">
+    <Modal open={open} onClose={onClose} title={t('logs.modal.title')} size="lg">
       <div className={styles.container}>
         <div className={styles.controlSection}>
           <div className={styles.controlRow}>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="logModule">
-                模块
+                {t('logs.modal.filters.module')}
               </label>
               <select
                 id="logModule"
@@ -399,14 +404,14 @@ function LogsModal({ open, onClose }: LogsModalProps) {
               >
                 {moduleOptions.map((option) => (
                   <option key={option} value={option}>
-                    {option === 'all' ? '全部模块' : option}
+                    {option === 'all' ? t('logs.modal.filters.module_all') : option}
                   </option>
                 ))}
               </select>
             </div>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="logRange">
-                时间范围
+                {t('logs.modal.filters.range')}
               </label>
               <select
                 id="logRange"
@@ -416,7 +421,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                   scheduleApply(() => setRangeSelect(event.target.value as 'today' | 'week' | 'custom'))
                 }
               >
-                {RANGE_OPTIONS.map((option) => (
+                {rangeOptions.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
                   </option>
@@ -425,7 +430,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
             </div>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="logLevel">
-                日志级别
+                {t('logs.modal.filters.level')}
               </label>
               <select
                 id="logLevel"
@@ -435,33 +440,33 @@ function LogsModal({ open, onClose }: LogsModalProps) {
               >
                 {levelOptions.map((level) => (
                   <option key={level} value={level}>
-                    {level === 'all' ? '全部' : level}
+                    {level === 'all' ? t('logs.modal.filters.level_all') : level}
                   </option>
                 ))}
               </select>
             </div>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="logRequest">
-                请求标识
+                {t('logs.modal.filters.request')}
               </label>
               <input
                 id="logRequest"
                 className={styles.input}
                 type="text"
-                placeholder="Request ID / Trace"
+                placeholder={t('logs.modal.placeholders.request')}
                 value={requestInput}
                 onChange={(event) => scheduleApply(() => setRequestInput(event.target.value))}
               />
             </div>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="logSearch">
-                搜索文本
+                {t('logs.modal.filters.search')}
               </label>
               <input
                 id="logSearch"
                 className={styles.input}
                 type="text"
-                placeholder="关键字 / 正则"
+                placeholder={t('logs.modal.placeholders.search')}
                 value={searchInput}
                 onChange={(event) => scheduleApply(() => setSearchInput(event.target.value))}
               />
@@ -471,7 +476,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
             <div className={styles.controlRow}>
               <div className={styles.field}>
                 <label className={styles.label} htmlFor="logStart">
-                  起始时间
+                  {t('logs.modal.filters.custom_start')}
                 </label>
                 <input
                   id="logStart"
@@ -483,7 +488,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
               </div>
               <div className={styles.field}>
                 <label className={styles.label} htmlFor="logEnd">
-                  结束时间
+                  {t('logs.modal.filters.custom_end')}
                 </label>
                 <input
                   id="logEnd"
@@ -497,9 +502,9 @@ function LogsModal({ open, onClose }: LogsModalProps) {
           ) : null}
           <div className={styles.actionsRow}>
             <button type="button" className={styles.secondaryButton} onClick={handleReset}>
-              重置
+              {t('logs.modal.actions.reset')}
             </button>
-            <span className={styles.autoHint}>筛选条件变更后会自动刷新</span>
+            <span className={styles.autoHint}>{t('logs.modal.hints.auto_refresh')}</span>
           </div>
         </div>
         <div className={styles.secondaryBar}>
@@ -509,14 +514,14 @@ function LogsModal({ open, onClose }: LogsModalProps) {
               className={styles.pageButton}
               onClick={() => handlePageChange(logsState.page - 1)}
             >
-              上一页
+              {t('logs.modal.pagination.prev')}
             </button>
             <button
               type="button"
               className={styles.pageButton}
               onClick={() => handlePageChange(logsState.page + 1)}
             >
-              下一页
+              {t('logs.modal.pagination.next')}
             </button>
           </div>
           <label className={styles.tailToggle}>
@@ -525,7 +530,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
               checked={logsState.autoTail}
               onChange={handleToggleTail}
             />
-            <span className={styles.tailLabel}>自动跟随</span>
+            <span className={styles.tailLabel}>{t('logs.modal.tail.auto_follow')}</span>
           </label>
           <div className={styles.status}>{statusText}</div>
         </div>
@@ -548,27 +553,33 @@ function LogsModal({ open, onClose }: LogsModalProps) {
             );
           })}
           {!sortedEntries.length && !loading ? (
-            <div className={styles.empty}>暂无日志记录。</div>
+            <div className={styles.empty}>{t('logs.modal.empty')}</div>
           ) : null}
-          {loading ? <div className={styles.loading}>正在加载日志...</div> : null}
+          {loading ? <div className={styles.loading}>{t('logs.modal.loading')}</div> : null}
         </div>
         <div className={styles.metaRow}>
           <div className={styles.pageInfo}>
-            第 {logsState.page} / {totalPages} 页
+            {t('logs.modal.meta.page_info', { page: logsState.page, total: totalPages })}
           </div>
           <div className={styles.metaDetails}>
             {logsState.sourcePaths.length > 0 ? (
               <span title={logsState.sourcePaths.join('\n')}>
-                源文件：{logsState.sourcePaths.length} 个
+                {t('logs.modal.meta.source_files', { count: logsState.sourcePaths.length })}
               </span>
             ) : logsState.sourcePath ? (
-              <span>源：{logsState.sourcePath}</span>
+              <span>{t('logs.modal.meta.source_path', { path: logsState.sourcePath })}</span>
             ) : null}
             {logsState.sourceUpdatedAt ? (
-              <span>更新：{formatTimestamp(logsState.sourceUpdatedAt)}</span>
+              <span>
+                {t('logs.modal.meta.updated_prefix')}
+                {formatTimestamp(logsState.sourceUpdatedAt)}
+              </span>
             ) : null}
             {logsState.generatedAt ? (
-              <span>快照：{formatTimestamp(logsState.generatedAt)}</span>
+              <span>
+                {t('logs.modal.meta.snapshot_prefix')}
+                {formatTimestamp(logsState.generatedAt)}
+              </span>
             ) : null}
           </div>
         </div>

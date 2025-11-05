@@ -32,6 +32,44 @@
       "switch_to_zh": "切换为中文"
     }
   },
+  "logs": {
+    "modal": {
+      "title": "日志面板",
+      "filters": {
+        "module": "模块",
+        "range": "时间范围",
+        "level": "日志级别",
+        "request": "请求标识",
+        "search": "搜索文本",
+        "module_all": "全部模块",
+        "level_all": "全部",
+        "range_options": { "today": "今日", "week": "近一周", "custom": "自定义" },
+        "custom_start": "起始时间",
+        "custom_end": "结束时间"
+      },
+      "placeholders": { "request": "请求 ID / Trace", "search": "关键字 / 正则" },
+      "actions": { "reset": "重置" },
+      "hints": { "auto_refresh": "筛选条件变更后会自动刷新" },
+      "pagination": { "prev": "上一页", "next": "下一页" },
+      "tail": { "auto_follow": "自动跟随" },
+      "status": {
+        "failed": "实时日志更新失败",
+        "polling": "拉取最新日志…",
+        "active": "实时跟踪中",
+        "loading": "加载日志中…",
+        "ready": "准备就绪"
+      },
+      "empty": "暂无日志记录。",
+      "loading": "正在加载日志...",
+      "meta": {
+        "page_info": "第 {{page}} / {{total}} 页",
+        "source_files": "源文件：{{count}} 个",
+        "source_path": "源：{{path}}",
+        "updated_prefix": "更新：",
+        "snapshot_prefix": "快照："
+      }
+    }
+  },
   "route_error": {
     "title": "无法加载页面",
     "default_message": "页面加载失败，请稍后再试。"
