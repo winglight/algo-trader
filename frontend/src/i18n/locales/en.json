@@ -518,6 +518,20 @@
       "save": "Save",
       "saving": "Saving…"
     },
+    "configuration": {
+      "title": "Configuration Center",
+      "subtitle": "Manage system config, downstream services and live connections",
+      "system": {
+        "title": "System Information",
+        "last_refresh_prefix": "Last refresh:",
+        "services_refresh_prefix": "Services refresh:"
+      },
+      "risk": {
+        "title": "Risk Default Configuration",
+        "subtitle": "Sync backend .env risk parameters for frontend calculations.",
+        "empty": "Failed to load risk defaults. Please check backend config and refresh."
+      }
+    },
     "strategy_detail": {
       "title": "Strategy Detail",
       "title_with_name": "Strategy Detail · {{name}}",
