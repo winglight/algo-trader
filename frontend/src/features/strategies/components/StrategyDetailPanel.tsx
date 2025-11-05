@@ -47,6 +47,7 @@ import {
   normalizeTimestampToUtc
 } from '@utils/timezone';
 import styles from './StrategyDetailPanel.module.css';
+import { useTranslation } from '@i18n';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import VolatilityRegimeMultipliersModal from './VolatilityRegimeMultipliersModal';
 import DisabledRegimesModal from './DisabledRegimesModal';
@@ -1684,6 +1685,7 @@ function StrategyDetailPanel({
   fallbackMode,
   initialTab = 'summary'
 }: StrategyDetailPanelProps) {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
@@ -4788,9 +4790,11 @@ function StrategyDetailPanel({
             <aside className={styles.runtimeCard}>
               <div className={styles.runtimeHeader}>
                 <div>
-                  <div className={styles.sectionHeader}>Runtime Metrics</div>
+                  <div className={styles.sectionHeader}>{t('strategies.runtime.ui.title')}</div>
                   <div className={styles.runtimeSubtext}>
-                    状态：{runtimeStatusText} · 上次刷新：{formatTimestamp(runtimeRefreshedAt)}
+                    {t('strategies.runtime.ui.status_prefix')} {runtimeStatusText} · {t(
+                      'strategies.runtime.ui.last_refresh_prefix'
+                    )} {formatTimestamp(runtimeRefreshedAt)}
                   </div>
                 </div>
                 <div className={styles.runtimeActions}>
@@ -4800,14 +4804,18 @@ function StrategyDetailPanel({
                     onClick={handleRefreshRuntime}
                     disabled={runtimeLoading || !strategy?.id}
                   >
-                    {runtimeLoading ? '刷新中...' : 'Refresh'}
+                    {runtimeLoading
+                      ? t('strategies.runtime.ui.refreshing')
+                      : t('strategies.runtime.ui.refresh')}
                   </button>
                 </div>
               </div>
               {runtimeError ? (
                 <div className={clsx(styles.statusMessage, styles.statusError)}>{runtimeError}</div>
               ) : null}
-              {runtimeLoading ? <div className={styles.formHint}>刷新中，指标可能延迟。</div> : null}
+              {runtimeLoading ? (
+                <div className={styles.formHint}>{t('strategies.runtime.ui.refreshing_hint')}</div>
+              ) : null}
               {summaryMode === 'scanner' ? (
                 <>
                   <div className={styles.runtimeMetricsGrid}>
@@ -4821,7 +4829,9 @@ function StrategyDetailPanel({
                           </div>
                         </div>
                         <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>上次运行</div>
+                          <div className={styles.runtimeMetricLabel}>
+                            {t('strategies.runtime.ui.last_run_label')}
+                          </div>
                           <div className={styles.runtimeMetricValue}>
                             {formatTimestamp(scannerRuntimeView.lastRun)}
                           </div>
@@ -4895,7 +4905,7 @@ function StrategyDetailPanel({
                         ) : null}
                       </>
                     ) : (
-                      <div className={styles.formHint}>暂无运行信息</div>
+                      <div className={styles.formHint}>{t('strategies.runtime.ui.empty_hint')}</div>
                     )}
                   </div>
                 </>
@@ -5120,7 +5130,7 @@ function StrategyDetailPanel({
                         })}
                       </ul>
                     ) : (
-                      <div className={styles.emptyBody}>暂时无运行信息</div>
+                      <div className={styles.emptyBody}>{t('strategies.runtime.ui.empty_hint')}</div>
                     )}
                   </div>
                 </>
