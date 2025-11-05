@@ -4,6 +4,8 @@ import styles from './OrderDetailModal.module.css';
 import type { OrderItem } from '@features/dashboard/types';
 import { resolveOrderSourceLabel, resolveOrderStrategyLabel } from '../../utils/orderLabels';
 import { formatLocalDateTime } from '../../utils/dateTime';
+import { useTranslation } from '@i18n';
+import type { TFunction } from 'i18next';
 
 interface OrderDetailModalProps {
   open: boolean;
@@ -44,7 +46,7 @@ const formatDetailLabel = (key: string): string => {
 
 const isTimestampKey = (key: string): boolean => /(time|date|timestamp)/i.test(key);
 
-const formatDetailValue = (key: string, value: unknown): string => {
+const formatDetailValue = (key: string, value: unknown, t: TFunction): string => {
   if (value === null || value === undefined) {
     return '—';
   }
@@ -52,7 +54,7 @@ const formatDetailValue = (key: string, value: unknown): string => {
     return Number.isFinite(value) ? value.toString() : '—';
   }
   if (typeof value === 'boolean') {
-    return value ? '是' : '否';
+    return value ? t('common.boolean.yes') : t('common.boolean.no');
   }
   if (typeof value === 'string') {
     if (isTimestampKey(key)) {
@@ -68,6 +70,7 @@ const formatDetailValue = (key: string, value: unknown): string => {
 };
 
 function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
+  const { t } = useTranslation();
   const remaining =
     order && order.remaining !== undefined
       ? order.remaining
@@ -79,32 +82,36 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
 
   const summaryCards = order
     ? [
-        { label: '合约', value: order.symbol ?? '—' },
+        { label: t('modals.order_detail.summary.contract'), value: order.symbol ?? '—' },
         {
-          label: '方向 / 类型',
-          value: `${order.side === 'buy' ? '买入' : '卖出'} · ${
-            order.type === 'market' ? '市价' : order.type.toUpperCase()
+          label: t('modals.order_detail.summary.side_type'),
+          value: `${order.side === 'buy' ? t('modals.order_entry.side.buy') : t('modals.order_entry.side.sell')} · ${
+            order.type === 'market'
+              ? t('modals.order_entry.type.market')
+              : order.type === 'limit'
+              ? t('modals.order_entry.type.limit')
+              : t('modals.order_entry.type.stop')
           }`
         },
-        { label: '数量 / 成交 / 剩余', value: `${order.quantity} / ${order.filled} / ${remaining}` },
+        { label: t('modals.order_detail.summary.quantity_filled_remaining'), value: `${order.quantity} / ${order.filled} / ${remaining}` },
         {
-          label: '委托价',
+          label: t('modals.order_detail.summary.limit_price'),
           value:
             order.limitPrice !== null && order.limitPrice !== undefined
               ? formatNumber(order.limitPrice, 4)
               : order.price !== undefined
               ? formatNumber(order.price, 4)
-              : '市价',
+              : t('modals.order_detail.market_label'),
           muted: order.limitPrice == null && order.price == null
         },
         {
-          label: '成交价',
+          label: t('modals.order_detail.summary.fill_price'),
           value: formatNumber(order.fillPrice, 4),
           muted: order.fillPrice == null
         },
-        { label: '状态', value: order.status },
+        { label: t('modals.order_detail.summary.status'), value: order.status ? t(`orders.status.${order.status}`) : '—' },
         {
-          label: 'PnL',
+          label: t('modals.order_detail.summary.pnl'),
           value: formatSignedNumber(order.pnl),
           valueClass:
             order.pnl === null || order.pnl === undefined
@@ -116,38 +123,38 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
               : styles.valueMuted
         },
         {
-          label: '已实现 / 未实现',
+          label: t('modals.order_detail.summary.realized_unrealized'),
           value: `${formatSignedNumber(order.realizedPnl)} / ${formatSignedNumber(order.unrealizedPnl)}`,
           muted: order.realizedPnl == null && order.unrealizedPnl == null
         },
         {
-          label: '佣金',
+          label: t('modals.order_detail.summary.commission'),
           value: formatNumber(order.commission, 2),
           muted: order.commission == null
         },
         {
-          label: '拒单原因',
+          label: t('modals.order_detail.summary.rejection_reason'),
           value: order.rejectionReason ?? '—',
           muted: !order.rejectionReason
         },
-        { label: '来源', value: sourceLabel, muted: sourceLabel === '—' },
+        { label: t('modals.order_detail.summary.origin'), value: sourceLabel, muted: sourceLabel === '—' },
         {
-          label: '策略 / 规则',
+          label: t('modals.order_detail.summary.strategy_rule'),
           value: strategyLabel,
           muted: strategyLabel === '—'
         },
         {
-          label: '交易所 / 品种',
+          label: t('modals.order_detail.summary.exchange_security_type'),
           value: `${order.exchange ?? '—'} / ${order.secType ?? '—'}`,
           muted: !(order.exchange || order.secType)
         },
-        { label: '账户', value: order.account ?? '—', muted: !order.account },
-        { label: 'IB 订单号', value: order.ibOrderId ?? '—', muted: !order.ibOrderId },
-        { label: '客户端订单号', value: order.clientOrderId ?? '—', muted: !order.clientOrderId },
-        { label: '父订单号', value: order.parentOrderId ?? '—', muted: !order.parentOrderId },
-        { label: '创建时间', value: formatTimestamp(order.createdAt), muted: !order.createdAt },
-        { label: '执行时间', value: formatTimestamp(order.executedAt), muted: !order.executedAt },
-        { label: '更新时间', value: formatTimestamp(order.updatedAt), muted: !order.updatedAt }
+        { label: t('modals.order_detail.summary.account'), value: order.account ?? '—', muted: !order.account },
+        { label: t('modals.order_detail.summary.ib_order_id'), value: order.ibOrderId ?? '—', muted: !order.ibOrderId },
+        { label: t('modals.order_detail.summary.client_order_id'), value: order.clientOrderId ?? '—', muted: !order.clientOrderId },
+        { label: t('modals.order_detail.summary.parent_order_id'), value: order.parentOrderId ?? '—', muted: !order.parentOrderId },
+        { label: t('modals.order_detail.summary.created_at'), value: formatTimestamp(order.createdAt), muted: !order.createdAt },
+        { label: t('modals.order_detail.summary.executed_at'), value: formatTimestamp(order.executedAt), muted: !order.executedAt },
+        { label: t('modals.order_detail.summary.updated_at'), value: formatTimestamp(order.updatedAt), muted: !order.updatedAt }
       ]
     : [];
 
@@ -160,8 +167,8 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
     <Modal
       open={open}
       onClose={onClose}
-      title={order ? `订单详情 · ${order.id}` : '订单详情'}
-      subtitle="查看委托的完整参数、成交进度与来源"
+      title={order ? t('modals.order_detail.title_with_id', { id: order.id }) : t('modals.order_detail.title')}
+      subtitle={t('modals.order_detail.subtitle')}
       size="md"
     >
       {order ? (
@@ -185,12 +192,12 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
 
           {rawEntries.length ? (
             <>
-              <h4 className={styles.sectionTitle}>数据库字段</h4>
+              <h4 className={styles.sectionTitle}>{t('modals.order_detail.raw_section_title')}</h4>
               <dl className={styles.detailList}>
                 {rawEntries.map(([key, value]) => (
                   <div key={key} className={styles.detailItem}>
                     <dt className={styles.detailKey}>{formatDetailLabel(key)}</dt>
-                    <dd className={styles.detailValue}>{formatDetailValue(key, value)}</dd>
+                    <dd className={styles.detailValue}>{formatDetailValue(key, value, t)}</dd>
                   </div>
                 ))}
               </dl>
