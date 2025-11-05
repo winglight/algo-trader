@@ -475,7 +475,9 @@
   "modals": {
     "common": {
       "cancel": "Cancel",
-      "close": "Close"
+      "close": "Close",
+      "save": "Save",
+      "saving": "Saving…"
     },
     "strategy_detail": {
       "title": "Strategy Detail",
@@ -560,6 +562,30 @@
       },
       "raw_section_title": "Database Fields",
       "market_label": "Market"
+    },
+    "volatility": {
+      "labels": {
+        "low": "Low Volatility",
+        "normal": "Normal Volatility",
+        "high": "High Volatility"
+      },
+      "desc": {
+        "low": "Calm market phase",
+        "normal": "Typical volatility range",
+        "high": "Turbulent phase"
+      }
+    },
+    "disabled_regimes": {
+      "title": "Edit \u201c{{parameter}}\u201d",
+      "subtitle": "Select volatility regimes to disable",
+      "empty_tag_hint": "No regimes disabled"
+    },
+    "volatility_multipliers": {
+      "title": "Edit \u201c{{parameter}}\u201d",
+      "subtitle": "Set multipliers per volatility regime",
+      "validation": {
+        "invalid_number": "Please enter valid numbers for all regimes"
+      }
     },
     "strategy_editor": {
       "title_edit": "Edit Strategy",

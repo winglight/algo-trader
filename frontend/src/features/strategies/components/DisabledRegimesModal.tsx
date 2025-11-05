@@ -1,9 +1,16 @@
 import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from '@i18n';
 import clsx from 'clsx';
 import Modal from '@components/modals/Modal';
 import styles from './StrategyDetailPanel.module.css';
 
 type RegimeKey = 'low' | 'normal' | 'high';
+
+interface RegimeOption {
+  value: RegimeKey;
+  label: string;
+  description: string;
+}
 
 interface DisabledRegimesModalProps {
   open: boolean;
@@ -15,18 +22,32 @@ interface DisabledRegimesModalProps {
   onSubmit: (values: string[]) => void | Promise<void>;
 }
 
-const REGIME_OPTIONS: Array<{ value: RegimeKey; label: string; description: string }> = [
-  { value: 'low', label: 'Low Volatility', description: '当市场较为平静时' },
-  { value: 'normal', label: 'Normal Volatility', description: '常规波动区间' },
-  { value: 'high', label: 'High Volatility', description: '剧烈波动阶段' }
-];
+const buildRegimeOptions = (t: (key: string, opts?: Record<string, unknown>) => string): RegimeOption[] => (
+  [
+    {
+      value: 'low' as RegimeKey,
+      label: t('modals.volatility.labels.low'),
+      description: t('modals.volatility.desc.low')
+    },
+    {
+      value: 'normal' as RegimeKey,
+      label: t('modals.volatility.labels.normal'),
+      description: t('modals.volatility.desc.normal')
+    },
+    {
+      value: 'high' as RegimeKey,
+      label: t('modals.volatility.labels.high'),
+      description: t('modals.volatility.desc.high')
+    }
+  ]
+);
 
-const toNormalizedSelection = (values: RegimeKey[]): Set<RegimeKey> => {
+const toNormalizedSelection = (values: RegimeKey[], options: RegimeOption[]): Set<RegimeKey> => {
   const normalized = new Set<RegimeKey>();
   values
     .map((value) => value.toLowerCase() as RegimeKey)
     .forEach((value) => {
-      if (REGIME_OPTIONS.some((option) => option.value === value)) {
+      if (options.some((option) => option.value === value)) {
         normalized.add(value);
       }
     });
@@ -42,14 +63,16 @@ function DisabledRegimesModal({
   onClose,
   onSubmit
 }: DisabledRegimesModalProps) {
-  const [selection, setSelection] = useState<Set<RegimeKey>>(() => toNormalizedSelection(initialValue));
+  const { t } = useTranslation();
+  const regimeOptions = useMemo(() => buildRegimeOptions(t), [t]);
+  const [selection, setSelection] = useState<Set<RegimeKey>>(() => toNormalizedSelection(initialValue, regimeOptions));
 
   useEffect(() => {
     if (!open) {
       return;
     }
-    setSelection(toNormalizedSelection(initialValue));
-  }, [open, initialValue]);
+    setSelection(toNormalizedSelection(initialValue, regimeOptions));
+  }, [open, initialValue, regimeOptions]);
 
   const handleToggle = (value: RegimeKey) => (event: ChangeEvent<HTMLInputElement>) => {
     const next = new Set(selection);
@@ -71,8 +94,8 @@ function DisabledRegimesModal({
   return (
     <Modal
       open={open}
-      title={`编辑「${parameterLabel}」`}
-      subtitle="选择需要禁用的波动率区间"
+      title={t('modals.disabled_regimes.title', { parameter: parameterLabel })}
+      subtitle={t('modals.disabled_regimes.subtitle')}
       onClose={onClose}
       size="md"
     >
@@ -82,7 +105,7 @@ function DisabledRegimesModal({
         data-testid="disabled-regimes-modal"
       >
         <div className={styles.modalCheckboxGroup}>
-          {REGIME_OPTIONS.map((option) => (
+          {regimeOptions.map((option) => (
             <label key={option.value} className={styles.modalCheckboxOption} htmlFor={`disabled-${option.value}`}>
               <input
                 id={`disabled-${option.value}`}
@@ -103,11 +126,11 @@ function DisabledRegimesModal({
           {selectedValues.length ? (
             selectedValues.map((value) => (
               <span key={value} className={styles.modalTag} data-testid="disabled-tag">
-                {REGIME_OPTIONS.find((option) => option.value === value)?.label ?? value}
+                {regimeOptions.find((option) => option.value === value)?.label ?? value}
               </span>
             ))
           ) : (
-            <span className={styles.modalEmptyTagHint}>当前未禁用任何区间</span>
+            <span className={styles.modalEmptyTagHint}>{t('modals.disabled_regimes.empty_tag_hint')}</span>
           )}
         </div>
         {error ? (
@@ -122,7 +145,7 @@ function DisabledRegimesModal({
             onClick={onClose}
             disabled={saving}
           >
-            取消
+            {t('modals.common.cancel')}
           </button>
           <button
             type="submit"
@@ -130,7 +153,7 @@ function DisabledRegimesModal({
             disabled={saving}
             data-testid="disabled-submit"
           >
-            {saving ? '保存中…' : '保存'}
+            {saving ? t('modals.common.saving') : t('modals.common.save')}
           </button>
         </div>
       </form>

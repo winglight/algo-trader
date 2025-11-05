@@ -1,4 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { useTranslation } from '@i18n';
 import clsx from 'clsx';
 import Modal from '@components/modals/Modal';
 import styles from './StrategyDetailPanel.module.css';
@@ -7,11 +8,11 @@ type RegimeKey = 'low' | 'normal' | 'high';
 
 const REGIME_ORDER: RegimeKey[] = ['low', 'normal', 'high'];
 
-const REGIME_LABELS: Record<RegimeKey, string> = {
-  low: 'Low Volatility',
-  normal: 'Normal Volatility',
-  high: 'High Volatility'
-};
+const buildRegimeLabels = (t: (key: string) => string): Record<RegimeKey, string> => ({
+  low: t('modals.volatility.labels.low'),
+  normal: t('modals.volatility.labels.normal'),
+  high: t('modals.volatility.labels.high')
+});
 
 const formatInitialValue = (value: number | undefined): string => {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -47,8 +48,10 @@ function VolatilityRegimeMultipliersModal({
   onClose,
   onSubmit
 }: VolatilityRegimeMultipliersModalProps) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState<DraftState>(INITIAL_DRAFT);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const REGIME_LABELS = buildRegimeLabels(t);
 
   useEffect(() => {
     if (!open) {
@@ -73,12 +76,12 @@ function VolatilityRegimeMultipliersModal({
     for (const key of REGIME_ORDER) {
       const raw = draft[key].trim();
       if (!raw) {
-        setValidationError('请为所有波动率区间输入有效的数字');
+        setValidationError(t('modals.volatility_multipliers.validation.invalid_number'));
         return;
       }
       const parsed = Number.parseFloat(raw);
       if (!Number.isFinite(parsed)) {
-        setValidationError('请为所有波动率区间输入有效的数字');
+        setValidationError(t('modals.volatility_multipliers.validation.invalid_number'));
         return;
       }
       parsedEntries.set(key, parsed);
@@ -94,8 +97,8 @@ function VolatilityRegimeMultipliersModal({
   return (
     <Modal
       open={open}
-      title={`编辑「${parameterLabel}」`}
-      subtitle="为不同波动率区间设置乘数"
+      title={t('modals.volatility_multipliers.title', { parameter: parameterLabel })}
+      subtitle={t('modals.volatility_multipliers.subtitle')}
       onClose={onClose}
       size="md"
     >
@@ -142,7 +145,7 @@ function VolatilityRegimeMultipliersModal({
             onClick={onClose}
             disabled={saving}
           >
-            取消
+            {t('modals.common.cancel')}
           </button>
           <button
             type="submit"
@@ -150,7 +153,7 @@ function VolatilityRegimeMultipliersModal({
             disabled={saving}
             data-testid="volatility-submit"
           >
-            {saving ? '保存中…' : '保存'}
+            {saving ? t('modals.common.saving') : t('modals.common.save')}
           </button>
         </div>
       </form>

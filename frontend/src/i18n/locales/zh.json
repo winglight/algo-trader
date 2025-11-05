@@ -475,7 +475,9 @@
   "modals": {
     "common": {
       "cancel": "取消",
-      "close": "关闭"
+      "close": "关闭",
+      "save": "保存",
+      "saving": "保存中…"
     },
     "strategy_detail": {
       "title": "策略详情",
@@ -560,6 +562,30 @@
       },
       "raw_section_title": "数据库字段",
       "market_label": "市价"
+    },
+    "volatility": {
+      "labels": {
+        "low": "Low Volatility",
+        "normal": "Normal Volatility",
+        "high": "High Volatility"
+      },
+      "desc": {
+        "low": "当市场较为平静时",
+        "normal": "常规波动区间",
+        "high": "剧烈波动阶段"
+      }
+    },
+    "disabled_regimes": {
+      "title": "编辑“{{parameter}}”",
+      "subtitle": "选择需要禁用的波动率区间",
+      "empty_tag_hint": "当前未禁用任何区间"
+    },
+    "volatility_multipliers": {
+      "title": "编辑“{{parameter}}”",
+      "subtitle": "为不同波动率区间设置乘数",
+      "validation": {
+        "invalid_number": "请为所有波动率区间输入有效的数字"
+      }
     },
     "strategy_editor": {
       "title_edit": "编辑策略",
