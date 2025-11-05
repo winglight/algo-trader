@@ -1526,6 +1526,17 @@ class MarketDataServiceClient:
                 await self.aclose()
 
         if self._client is None:
+            # Guard against an empty or missing base URL. When no base URL is
+            # configured (and no resolver has provided one), constructing the
+            # HTTP client would result in invalid requests. Raise a clear,
+            # non-retryable error instead so callers can surface a meaningful
+            # message and avoid httpx.InvalidURL.
+            if not self._base_url:
+                LOGGER.error("Market data client base URL is not configured")
+                raise MarketDataServiceUnavailable(
+                    "Market data client base URL is not configured",
+                    retryable=False,
+                )
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,
                 timeout=self._timeout,
