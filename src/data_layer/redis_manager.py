@@ -273,10 +273,48 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
         interval = request.interval or (request.options or {}).get("interval")
         if not interval:
             raise DataSourceError("Historical requests require an interval")
+        # Extract optional parameters from request options
+        options = request.options or {}
+        start_opt = options.get("start")
+        end_opt = options.get("end")
+        source_opt = options.get("source")
+        force_ib_opt = options.get("force_ib")
+
+        def _to_datetime(value: Any) -> datetime | None:
+            if value is None:
+                return None
+            if isinstance(value, datetime):
+                moment = value
+            elif isinstance(value, (int, float)):
+                try:
+                    moment = datetime.fromtimestamp(float(value), tz=timezone.utc)
+                except Exception:
+                    return None
+            elif isinstance(value, str):
+                text = value.strip()
+                if not text:
+                    return None
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                try:
+                    moment = datetime.fromisoformat(text)
+                except ValueError:
+                    return None
+            else:
+                return None
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            else:
+                moment = moment.astimezone(timezone.utc)
+            return moment
         try:
             response = await self._client.fetch_historical(
                 symbol=request.symbol,
                 timeframe=str(interval),
+                start=_to_datetime(start_opt),
+                end=_to_datetime(end_opt),
+                source=str(source_opt).strip() if isinstance(source_opt, str) and source_opt.strip() else None,
+                force_ib=force_ib_opt if isinstance(force_ib_opt, bool) else None,
             )
         except MarketDataServiceUnavailable as exc:
             raise DataSourceError("Market data service unavailable") from exc

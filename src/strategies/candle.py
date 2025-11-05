@@ -1436,11 +1436,23 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 return
         self._data_layer_manager = manager
         channel = self._resolve_bar_channel()
+        now = datetime.now(timezone.utc)
+        delta = self._interval_delta
+        # Compute a backfill window based on desired history_limit
+        try:
+            limit = max(1, int(self.history_limit))
+        except Exception:
+            limit = 1
+        start = _floor_to_interval(now - (delta * limit), delta)
         request = DataSubscriptionRequest(
             channel=channel,
             symbol=self.symbol,
             interval=self.interval,
-            options={"interval": self.interval},
+            options={
+                "interval": self.interval,
+                "start": start,
+                "end": now,
+            },
         )
         history: Sequence[Mapping[str, Any]] | None = None
         try:
