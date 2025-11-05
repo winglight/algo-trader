@@ -301,7 +301,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                   y={CHART_PADDING.top}
                   width={CHART_WIDTH - CHART_PADDING.left - CHART_PADDING.right}
                   height={CHART_HEIGHT - CHART_PADDING.top - CHART_PADDING.bottom}
-                  fill="rgba(15, 23, 42, 0.45)"
+                  fill="rgba(241, 245, 249, 0.85)"
                   rx={18}
                 />
 
@@ -363,7 +363,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                       cx={x}
                       cy={chartMetrics.scaleEquity(point.equity)}
                       r={4.5}
-                      fill="rgba(15, 23, 42, 0.95)"
+                      fill="#ffffff"
                       stroke="rgba(56, 189, 248, 0.9)"
                       strokeWidth={2}
                     />
@@ -384,7 +384,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                       cx={x}
                       cy={chartMetrics.scalePnl(point.pnl)}
                       r={3.5}
-                      fill="rgba(15, 23, 42, 0.95)"
+                      fill="#ffffff"
                       stroke="rgba(248, 113, 113, 0.9)"
                       strokeWidth={1.8}
                     />

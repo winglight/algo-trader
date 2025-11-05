@@ -198,10 +198,10 @@ export const dashboardMockData: DashboardData = {
   ],
   selectedSymbol: 'AAPL',
   timeframes: [
-    { value: '1m', label: '1分' },
-    { value: '5m', label: '5分' },
-    { value: '15m', label: '15分' },
-    { value: '1h', label: '1小时' }
+    { value: '1m', label: '1m' },
+    { value: '5m', label: '5m' },
+    { value: '15m', label: '15m' },
+    { value: '1h', label: '1h' }
   ],
   selectedTimeframe: '5m',
   marketKline: {

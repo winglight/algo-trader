@@ -184,7 +184,8 @@
       "monitor_paused": "Monitoring paused. Click \u201cMonitor\u201d to reload K-lines and resume realtime subscription.",
       "controls": {
         "hide": "Hide",
-        "hide_aria": "Hide candlestick chart"
+        "hide_aria": "Hide panel",
+        "risk": "Risk"
       },
       "subscription": {
         "mode_ws": "Realtime Mode: WebSocket Push",
@@ -204,6 +205,40 @@
         "1d": "1 day",
         "1w": "1 week",
         "1m": "1 month"
+      },
+      "timeframe": {
+        "1m": "1m",
+        "5m": "5m",
+        "15m": "15m",
+        "1h": "1h"
+      },
+      "overlay": {
+        "latest": "Latest",
+        "cost": "Cost"
+      },
+      "risk": {
+        "title": "Risk Rules",
+        "enable": "Enable",
+        "save": "Save",
+        "meta": {
+          "type_prefix": "Type: ",
+          "disabled_suffix": " · Disabled",
+          "none": "No dedicated risk rule configured"
+        },
+        "type_labels": {
+          "fixed": "Fixed",
+          "trailing": "Trail",
+          "atr_trailing": "ATR Trail"
+        },
+        "fields": {
+          "stop_loss": "Stop Loss",
+          "take_profit": "Take Profit"
+        },
+        "summary": {
+          "stop_loss_expectation": "Stop Loss Expectation",
+          "rrr": "RRR",
+          "take_profit_expectation": "Take Profit Expectation"
+        }
       },
       "chart": {
         "no_data": "No data",
@@ -633,12 +668,26 @@
       "chart_aria_label": "Equity and PnL trends",
       "empty": "No analytics data available.",
       "legend": { "equity": "Equity", "pnl": "PnL" },
+      "range": {
+        "1m": "1 month",
+        "3m": "3 months",
+        "1y": "1 year"
+      },
+      "axis": {
+        "equity": "Equity ({{currency}})",
+        "pnl": "PnL ({{currency}})"
+      },
       "metrics": {
         "equity_change": "Equity change over period",
         "pnl_change": "Cumulative PnL over period",
         "avg_daily_pnl": "Average daily PnL",
         "max_drawdown": "Max drawdown",
-        "max_drawdown_hint": "Estimated from equity time series"
+        "max_drawdown_hint": "Estimated from equity time series",
+        "avg_daily_pnl_delta": {
+          "1m": "Estimated from last 1 month",
+          "3m": "Estimated from last 3 months",
+          "1y": "Estimated from last 1 year"
+        }
       }
     }
   },
