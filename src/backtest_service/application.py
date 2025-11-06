@@ -182,11 +182,7 @@ def create_app(
         RequestIdMiddleware,
         header_name=resolved_settings.request_id_header,
     )
-    app.add_middleware(
-        AuthMiddleware,
-        secret=resolved_settings.jwt_secret,
-        exempt_paths=("/healthz",),
-    )
+    # AuthMiddleware removed: backtest service endpoints are now publicly accessible
 
     app.include_router(router)
 
