@@ -65,8 +65,8 @@ def _ensure_timezone(value: datetime | None) -> datetime | None:
 
 def _format_datetime(value: datetime) -> str:
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        raise ValueError("start datetime must be timezone-aware")
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _load_json(value: Any) -> Any:

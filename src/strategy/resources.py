@@ -1910,6 +1910,12 @@ class StrategyServiceResources:
                 "market_data_bootstrapper", self.market_data_bootstrapper
             )
 
+        market_timezone = (
+            getattr(active_settings, "market_timezone", None)
+            if active_settings is not None
+            else None
+        )
+
         session_factory = None
         if self.repository is not None:
             session_factory = self.repository.session_factory
@@ -1925,6 +1931,7 @@ class StrategyServiceResources:
             self.performance_service = StrategyPerformanceService(
                 store,
                 self.performance_repository,
+                market_timezone=market_timezone,
             )
             self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
         else:
@@ -1941,6 +1948,7 @@ class StrategyServiceResources:
                 self.performance_service = StrategyPerformanceService(
                     store,
                     metrics_repository,
+                    market_timezone=market_timezone,
                 )
             if self.metrics_scheduler is None:
                 self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
