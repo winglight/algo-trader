@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import clsx from 'clsx';
 import Modal from './Modal';
 import styles from './MarketDataModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -22,11 +23,7 @@ import {
   type MarketBackfillProgressEvent
 } from '@services/marketBackfillRealtime';
 import type { WebSocketSubscription } from '@services/websocketHub';
-import {
-  listActiveSubscriptions,
-  stopMarketSubscription,
-  type ActiveSubscriptionSummaryPayload
-} from '@services/marketApi';
+import { stopMarketSubscription, type ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 
 interface MarketDataModalProps {
   open: boolean;
@@ -141,6 +138,32 @@ const describeDataTypes = (stats: MarketDataCoverageStats | null): string => {
   return stats.dataTypes.join(', ');
 };
 
+const describeSubscriptionTelemetry = (telemetry?: Record<string, unknown>): string => {
+  if (!telemetry) {
+    return '—';
+  }
+  const resolveKey = (key: string): string | null => {
+    const raw = telemetry[key];
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+    return null;
+  };
+  const resolved = resolveKey('source') ?? resolveKey('origin') ?? resolveKey('channel');
+  if (resolved) {
+    return resolved;
+  }
+  try {
+    const serialized = JSON.stringify(telemetry);
+    return serialized.length > 2 ? serialized : '—';
+  } catch {
+    return '—';
+  }
+};
+
 function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const dispatch = useAppDispatch();
   const token = useAppSelector((state) => state.auth.token);
@@ -157,11 +180,16 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [selectedInterval, setSelectedInterval] = useState<'1s' | '1m' | '5m'>('1m');
   const [durationYears, setDurationYears] = useState<number>(10);
   const [error, setError] = useState<string | null>(null);
-  const [subsError, setSubsError] = useState<string | null>(null);
+  const {
+    items: subscriptionItems,
+    status: subscriptionStatus,
+    error: subscriptionError,
+    updatedAt: subscriptionUpdatedAt,
+    telemetry: subscriptionTelemetry
+  } = useAppSelector((state) => state.strategies.marketDataSubscriptions);
   const [backfillJob, setBackfillJob] = useState<HistoricalBackfillJobSummary | null>(null);
   const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
-  const [subsLoading, setSubsLoading] = useState(false);
-  const [subscriptions, setSubscriptions] = useState<ActiveSubscriptionSummaryPayload[]>([]);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
   const progressSubscriptionRef = useRef<WebSocketSubscription | null>(null);
 
   const clearProgressSubscription = useCallback(() => {
@@ -177,35 +205,6 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     }
     setSymbols(storeSymbols);
   }, [open, storeSymbols]);
-
-  const loadSubscriptions = useCallback(async () => {
-    if (!token) {
-      setSubsError('当前会话缺少认证信息');
-      setSubscriptions([]);
-      return;
-    }
-    setSubsLoading(true);
-    try {
-      const items = await listActiveSubscriptions(token);
-      setSubscriptions(items);
-      setSubsError(null);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : '获取订阅列表失败';
-      setSubsError(message);
-      setSubscriptions([]);
-    } finally {
-      setSubsLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    if (activeTab === 'subscriptions') {
-      void loadSubscriptions();
-    }
-  }, [activeTab, loadSubscriptions, open]);
 
   useEffect(() => {
     if (!open) {
@@ -319,6 +318,54 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return backfilling ? '提交中…' : '确认';
   }, [backfillJob, backfilling]);
 
+  const subscriptionAggregation = useMemo(() => {
+    const dom: ActiveSubscriptionSummaryPayload[] = [];
+    const bars: ActiveSubscriptionSummaryPayload[] = [];
+    const ticker: ActiveSubscriptionSummaryPayload[] = [];
+    for (const item of subscriptionItems) {
+      if (item.enableDom) {
+        dom.push(item);
+      }
+      if (item.enableBars) {
+        bars.push(item);
+      }
+      if (item.enableTicker) {
+        ticker.push(item);
+      }
+    }
+    return {
+      groups: [
+        { title: 'DOM 订阅', items: dom },
+        { title: 'Bars 订阅', items: bars },
+        { title: 'Ticker 订阅', items: ticker }
+      ].filter((group) => group.items.length > 0),
+      counts: {
+        dom: dom.length,
+        bars: bars.length,
+        ticker: ticker.length
+      }
+    };
+  }, [subscriptionItems]);
+
+  const subscriptionGroups = subscriptionAggregation.groups;
+  const subscriptionCounts = subscriptionAggregation.counts;
+
+  const subscriptionStatusText = subscriptionStatus === 'updating' ? '同步中…' : '已同步';
+  const subscriptionUpdatedAtLabel = useMemo(
+    () => formatTimestamp(subscriptionUpdatedAt ?? null),
+    [subscriptionUpdatedAt]
+  );
+  const subscriptionTelemetryLabel = useMemo(
+    () => describeSubscriptionTelemetry(subscriptionTelemetry),
+    [subscriptionTelemetry]
+  );
+  const subscriptionsSummaryText = useMemo(
+    () => `DOM ${subscriptionCounts.dom} · Bars ${subscriptionCounts.bars} · Ticker ${subscriptionCounts.ticker}`,
+    [subscriptionCounts.bars, subscriptionCounts.dom, subscriptionCounts.ticker]
+  );
+  const isSubscriptionsEmpty = subscriptionItems.length === 0;
+  const isSubscriptionsLoading = subscriptionStatus === 'updating' && isSubscriptionsEmpty;
+
   useEffect(() => {
     if (!open) {
       setConfirmOpen(false);
@@ -374,17 +421,19 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     void loadCoverage(selectedSymbol, true);
   }, [loadCoverage, selectedSymbol]);
 
-  const handleRefreshSubscriptions = useCallback(() => {
-    void loadSubscriptions();
-  }, [loadSubscriptions]);
-
   const handleStopSubscription = useCallback(
     async (subscriptionId: string, owners?: string[] | null) => {
       if (!token) {
-        setSubsError('当前会话缺少认证信息');
+        dispatch(
+          addToast({
+            message: '当前会话缺少认证信息',
+            variant: 'error'
+          })
+        );
         return;
       }
       try {
+        setStoppingId(subscriptionId);
         const currentOwnerId = clientId ? `ws:${clientId}` : undefined;
         const hasCurrentOwner = currentOwnerId
           ? Array.isArray(owners) && owners.includes(currentOwnerId)
@@ -397,19 +446,19 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             variant: 'success'
           })
         );
-        void loadSubscriptions();
       } catch (err) {
         const message = err instanceof Error ? err.message : '停止订阅失败';
-        setSubsError(message);
         dispatch(
           addToast({
             message: `停止订阅失败：${message}`,
             variant: 'error'
           })
         );
+      } finally {
+        setStoppingId(null);
       }
     },
-    [clientId, dispatch, loadSubscriptions, token]
+    [clientId, dispatch, token]
   );
 
   const handleDirectoryRefresh = useCallback(() => {
@@ -728,16 +777,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             </div>
           </div>
         ) : (
-          <div className={styles.controls}>
-            <div className={styles.buttonGroup}>
-              <button
-                type="button"
-                className={styles.secondaryButton}
-                onClick={handleRefreshSubscriptions}
-                disabled={subsLoading || !token}
-              >
-                {subsLoading ? '刷新中…' : '刷新列表'}
-              </button>
+          <div className={clsx(styles.controls, styles.subsControls)}>
+            <div className={styles.subsMeta} data-testid="market-data-subs-meta">
+              <div className={styles.subsMetaRow}>
+                <span className={styles.subsMetaLabel}>同步状态</span>
+                <span className={styles.subsMetaValue} data-testid="market-data-subs-status">
+                  <span
+                    className={clsx(styles.subsStatusDot, {
+                      [styles.subsStatusDotActive]: subscriptionStatus === 'updating'
+                    })}
+                  />
+                  {subscriptionStatusText}
+                </span>
+              </div>
+              <div className={styles.subsMetaRow}>
+                <span className={styles.subsMetaLabel}>最近更新</span>
+                <span className={styles.subsMetaValue} data-testid="market-data-subs-updated-at">
+                  {subscriptionUpdatedAtLabel}
+                </span>
+              </div>
+              <div className={styles.subsMetaRow}>
+                <span className={styles.subsMetaLabel}>来源</span>
+                <span className={styles.subsMetaValue} data-testid="market-data-subs-source">
+                  {subscriptionTelemetryLabel}
+                </span>
+              </div>
+              <div className={styles.subsMetaRow}>
+                <span className={styles.subsMetaLabel}>订阅统计</span>
+                <span className={styles.subsMetaValue} data-testid="market-data-subs-summary">
+                  {subscriptionsSummaryText}
+                </span>
+              </div>
             </div>
           </div>
         )}
@@ -766,61 +836,68 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           </>
         ) : (
           <>
-            {subsError ? <div className={styles.errorBanner}>{subsError}</div> : null}
-            {['DOM 订阅', 'Bars 订阅', 'Ticker 订阅'].map((groupTitle, groupIdx) => {
-              const groupItems = subscriptions.filter((s) =>
-                groupIdx === 0 ? !!s.enableDom : groupIdx === 1 ? !!s.enableBars : !!s.enableTicker
-              );
-              if (groupItems.length === 0) {
-                return null;
-              }
-              return (
-                <div key={groupTitle}>
-                  <div className={styles.subsGroupTitle}>{groupTitle}</div>
-                  <div className={styles.subsHeader}>
-                    <div>Symbol</div>
-                    <div>SecType</div>
-                    <div>Timeframe</div>
-                    <div>Owners</div>
-                    <div>状态</div>
-                    <div>开始时间</div>
-                    <div>连接时长</div>
-                    <div className={styles.subsActions}>操作</div>
-                  </div>
-                  {groupItems.map((item) => (
-                    <div className={styles.subsRow} key={`${groupTitle}-${item.subscriptionId}`}>
-                      <div>{item.symbol}</div>
-                      <div>{item.secType ?? '—'}</div>
-                      <div>{item.timeframe ?? '—'}</div>
-                      <div>
-                        {Array.isArray(item.owners) && item.owners.length
-                          ? item.owners.map((id) => formatOwnerId(id)).join(', ')
-                          : String(item.ownerCount ?? 0)}
-                      </div>
-                      <div>
-                        {(item.enableDom || item.enableBars || item.enableTicker)
-                          ? ['DOM', 'Bars', 'Ticker']
-                              .filter((label, idx) => [item.enableDom, item.enableBars, item.enableTicker][idx])
-                              .join(' · ')
-                          : '—'}
-                      </div>
-                      <div>{formatTimestamp(item.startedAt ?? null)}</div>
-                      <div>{formatDurationFrom(item.startedAt ?? null)}</div>
-                      <div className={styles.subsActions}>
-                        <button
-                          type="button"
-                          className={styles.secondaryButton}
-                          onClick={() => handleStopSubscription(item.subscriptionId, item.owners ?? null)}
-                          disabled={subsLoading}
-                        >
-                          停止
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+            {subscriptionError ? (
+              <div className={styles.errorBanner} data-testid="market-data-subs-error">
+                {subscriptionError}
+              </div>
+            ) : null}
+            {isSubscriptionsLoading ? (
+              <div className={styles.subsLoading} data-testid="market-data-subs-loading">
+                <span className={styles.subsLoadingSpinner} />
+                同步中…
+              </div>
+            ) : null}
+            {!subscriptionError && !isSubscriptionsLoading && subscriptionGroups.length === 0 ? (
+              <div className={styles.subsEmpty} data-testid="market-data-subs-empty">
+                当前没有实时订阅
+              </div>
+            ) : null}
+            {subscriptionGroups.map((group) => (
+              <div key={group.title}>
+                <div className={styles.subsGroupTitle}>{group.title}</div>
+                <div className={styles.subsHeader}>
+                  <div>Symbol</div>
+                  <div>SecType</div>
+                  <div>Timeframe</div>
+                  <div>Owners</div>
+                  <div>状态</div>
+                  <div>开始时间</div>
+                  <div>连接时长</div>
+                  <div className={styles.subsActions}>操作</div>
                 </div>
-              );
-            })}
+                {group.items.map((item) => (
+                  <div className={styles.subsRow} key={`${group.title}-${item.subscriptionId}`}>
+                    <div>{item.symbol}</div>
+                    <div>{item.secType ?? '—'}</div>
+                    <div>{item.timeframe ?? '—'}</div>
+                    <div>
+                      {Array.isArray(item.owners) && item.owners.length
+                        ? item.owners.map((id) => formatOwnerId(id)).join(', ')
+                        : String(item.ownerCount ?? 0)}
+                    </div>
+                    <div>
+                      {(item.enableDom || item.enableBars || item.enableTicker)
+                        ? ['DOM', 'Bars', 'Ticker']
+                            .filter((label, idx) => [item.enableDom, item.enableBars, item.enableTicker][idx])
+                            .join(' · ')
+                        : '—'}
+                    </div>
+                    <div>{formatTimestamp(item.startedAt ?? null)}</div>
+                    <div>{formatDurationFrom(item.startedAt ?? null)}</div>
+                    <div className={styles.subsActions}>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => handleStopSubscription(item.subscriptionId, item.owners ?? null)}
+                        disabled={stoppingId === item.subscriptionId}
+                      >
+                        {stoppingId === item.subscriptionId ? '停止中…' : '停止'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
           </>
         )}
       </div>
