@@ -10,7 +10,7 @@ import BacktestMetrics from '../components/BacktestMetrics';
 import BacktestRunLog from '../components/BacktestRunLog';
 import styles from '../components/BacktestDashboard.module.css';
 import { useBacktestLayoutContext } from './BacktestLayout';
-import type { BacktestRunStatus, BacktestRunSummary } from '../types';
+import type { BacktestPlaybackStatus, BacktestRunStatus, BacktestRunSummary } from '../types';
 
 const STATUS_LABELS: Record<BacktestRunStatus, string> = {
   pending: '排队',
@@ -41,6 +41,15 @@ const STATUS_ORDER: BacktestRunStatus[] = [
 
 const getName = (run: BacktestRunSummary): string => run.name?.trim() || run.id;
 
+const PLAYBACK_STATUS_LABELS: Record<BacktestPlaybackStatus, string> = {
+  idle: '实时',
+  loading: '加载中',
+  ready: '待播放',
+  playing: '播放中',
+  paused: '已暂停',
+  ended: '已结束'
+};
+
 export function BacktestOverviewPage() {
   const {
     runs,
@@ -49,16 +58,25 @@ export function BacktestOverviewPage() {
     selectedRun,
     selectedRunId,
     equityCurve,
+    priceBars,
     logs,
     metrics,
     account,
     artifacts,
+    playback,
     stream,
     actions
   } = useBacktestLayoutContext();
   const navigate = useNavigate();
 
   const isLoading = runsStatus === 'loading';
+  const hasPlayback = playback.timeline.length > 0;
+  const chartLoading = playback.status === 'loading' && playback.runId === selectedRunId;
+  const playbackActiveTimestamp =
+    playback.runId === selectedRunId && playback.mode === 'playback'
+      ? playback.cursorTimestamp
+      : null;
+  const playbackError = playback.runId === selectedRunId ? playback.error : undefined;
 
   const statusFilters = useMemo(
     () =>
@@ -204,13 +222,31 @@ export function BacktestOverviewPage() {
           pageSizeOptions={[5, 10, 20, 50]}
         />
       </PanelCard>
-      <BacktestChart equityCurve={equityCurve} status={selectedRun?.status ?? null} />
+      <BacktestChart
+        priceBars={priceBars}
+        equityCurve={equityCurve}
+        status={selectedRun?.status ?? null}
+        playbackMode={playback.mode}
+        playbackStatus={playback.status}
+        activeTimestamp={playbackActiveTimestamp}
+        streamStatus={stream.status}
+        hasPlayback={hasPlayback}
+        isLoading={chartLoading}
+        error={playbackError}
+        onSeek={actions.playbackSeekTo}
+      />
       <div className={styles.row}>
         <BacktestControls
           status={selectedRun?.status ?? null}
+          playbackStatus={playback.status}
+          hasPlayback={hasPlayback}
           onPause={actions.pause}
           onResume={actions.resume}
           onCancel={actions.cancel}
+          onPlaybackPlay={actions.playbackPlay}
+          onPlaybackPause={actions.playbackPause}
+          onPlaybackStop={actions.playbackStop}
+          onPlaybackStep={actions.playbackStep}
           disabled={!selectedRunId}
         />
         <div>
@@ -219,17 +255,31 @@ export function BacktestOverviewPage() {
             WebSocket：<strong>{stream.status}</strong>
           </p>
           <p>
+            回放：<strong>{PLAYBACK_STATUS_LABELS[playback.status]}</strong>
+          </p>
+          <p>
             最后心跳：{' '}
             {stream.lastHeartbeatAt
               ? new Date(stream.lastHeartbeatAt).toLocaleTimeString('zh-CN')
               : '—'}
           </p>
+          {playbackActiveTimestamp ? (
+            <p>
+              回放时间：<strong>{new Date(playbackActiveTimestamp).toLocaleString('zh-CN')}</strong>
+            </p>
+          ) : null}
         </div>
       </div>
       <div className={styles.split}>
         <BacktestRunLog entries={logs} />
         <div className={styles.row}>
-          <BacktestAccountPanel snapshot={account} />
+          <BacktestAccountPanel
+            snapshot={account}
+            mode={playback.mode}
+            playbackStatus={playback.status}
+            activeTimestamp={playbackActiveTimestamp}
+            isLoading={chartLoading}
+          />
           <BacktestMetrics metrics={metrics} />
           <BacktestArtifacts artifacts={artifacts} onDownload={actions.download} />
         </div>

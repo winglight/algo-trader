@@ -8,7 +8,175 @@
 }
 
 .chartPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(6px);
+  min-height: 360px;
+}
+
+.chartHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.chartHeader h2 {
+  margin: 0 0 4px;
+}
+
+.chartMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.85rem;
+  color: rgba(226, 232, 240, 0.72);
+}
+
+.chartMeta span strong {
+  color: #f8fafc;
+}
+
+.chartMetaTime {
+  margin-left: 4px;
+  font-style: normal;
+  color: rgba(148, 163, 184, 0.75);
+}
+
+.chartSummary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+  font-size: 0.85rem;
+  color: rgba(226, 232, 240, 0.8);
+}
+
+.chartSummary span strong {
+  color: #38bdf8;
+}
+
+.chartNotices {
+  list-style: none;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.12);
+  color: #bae6fd;
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chartBody {
+  position: relative;
   min-height: 320px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.chartCanvas {
+  position: absolute;
+  inset: 0;
+}
+
+.chartOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  text-align: center;
+  font-size: 0.95rem;
+}
+
+.chartOverlay p {
+  margin: 0;
+}
+
+.controlPanel {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.32);
+}
+
+.controlSection {
+  display: grid;
+  gap: 8px;
+}
+
+.controlSection h3 {
+  margin: 0;
+}
+
+.controlButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.controlButtons button {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(30, 41, 59, 0.6);
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.controlButtons button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.controlButtons button:not(:disabled):hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.4);
+  transform: translateY(-1px);
+}
+
+.controlHint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.accountPanel {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.3);
+}
+
+.accountPanel h3 {
+  margin: 0;
+}
+
+.accountStatus {
+  margin: 0;
+  font-size: 0.85rem;
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.accountStatus strong {
+  color: #f8fafc;
 }
 
 .split {

@@ -3,16 +3,24 @@ import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'rea
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   selectBacktestAccount,
+  selectBacktestAccountSnapshots,
   selectBacktestArtifacts,
+  selectBacktestEquityCurve,
   selectBacktestLogs,
   selectBacktestMetrics,
+  selectBacktestPlayback,
+  selectBacktestPriceBars,
   selectBacktestRunById,
   selectBacktestRuns,
   selectBacktestRunsError,
   selectBacktestRunsStatus,
   selectBacktestSelectedRunId,
   selectBacktestRun as selectBacktestRunAction,
-  refreshBacktestRuns
+  refreshBacktestRuns,
+  seekPlayback,
+  setPlaybackMode,
+  setPlaybackStatus,
+  stepPlayback
 } from '@store/slices/backtestSlice';
 import {
   cancelBacktestRunThunk,
@@ -31,6 +39,8 @@ import type {
   BacktestEquityPoint,
   BacktestFormValues,
   BacktestMetricPoint,
+  BacktestPlaybackState,
+  BacktestPriceBar,
   BacktestRunLogEntry,
   BacktestRunSummary,
   BacktestStreamState
@@ -48,6 +58,9 @@ export interface BacktestLayoutContextValue {
   account: BacktestAccountSnapshot | null;
   artifacts: BacktestArtifactDescriptor[];
   equityCurve: BacktestEquityPoint[];
+  priceBars: BacktestPriceBar[];
+  accountSnapshots: BacktestAccountSnapshot[];
+  playback: BacktestPlaybackState;
   stream: BacktestStreamState;
   actions: {
     selectRun: (runId: string | null) => void;
@@ -57,6 +70,11 @@ export interface BacktestLayoutContextValue {
     resume: () => void;
     cancel: () => void;
     download: (artifact: BacktestArtifactDescriptor) => void;
+    playbackPlay: () => void;
+    playbackPause: () => void;
+    playbackStop: () => void;
+    playbackStep: (step: number) => void;
+    playbackSeekTo: (timestamp: string) => void;
   };
 }
 
@@ -88,9 +106,19 @@ export function BacktestLayout() {
   const artifacts = useAppSelector((state) =>
     selectedRunId ? selectBacktestArtifacts(state, selectedRunId) : []
   );
+  const priceBarsRaw = useAppSelector((state) =>
+    selectedRunId ? selectBacktestPriceBars(state, selectedRunId) : []
+  );
+  const equityRaw = useAppSelector((state) =>
+    selectedRunId ? selectBacktestEquityCurve(state, selectedRunId) : []
+  );
+  const accountSnapshots = useAppSelector((state) =>
+    selectedRunId ? selectBacktestAccountSnapshots(state, selectedRunId) : []
+  );
   const runsStatus = useAppSelector(selectBacktestRunsStatus);
   const runsError = useAppSelector(selectBacktestRunsError);
   const stream = useBacktestStream(selectedRunId);
+  const playback = useAppSelector(selectBacktestPlayback);
   const pathname = location.pathname.endsWith('/') && location.pathname.length > 1
     ? location.pathname.slice(0, -1)
     : location.pathname;
@@ -113,23 +141,99 @@ export function BacktestLayout() {
     }
   }, [dispatch, selectedRunId, logs.length, metrics.length, account, artifacts.length]);
 
+  useEffect(() => {
+    if (
+      playback.mode !== 'playback' ||
+      playback.status !== 'playing' ||
+      playback.runId !== selectedRunId ||
+      !playback.timeline.length
+    ) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      dispatch(stepPlayback(1));
+    }, 1000);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [dispatch, playback.mode, playback.status, playback.runId, playback.timeline.length, selectedRunId]);
+
+  const playbackActiveTimestamp =
+    playback.mode === 'playback' && playback.runId === selectedRunId
+      ? playback.cursorTimestamp
+      : null;
+
   const equityCurve = useMemo(() => {
+    if (equityRaw.length) {
+      if (!playbackActiveTimestamp) {
+        return equityRaw;
+      }
+      const cutoff = Date.parse(playbackActiveTimestamp);
+      if (!Number.isFinite(cutoff)) {
+        return equityRaw;
+      }
+      return equityRaw.filter((point) => {
+        const ts = Date.parse(point.timestamp);
+        return Number.isFinite(ts) ? ts <= cutoff : true;
+      });
+    }
     if (!account) {
       return [] as BacktestEquityPoint[];
     }
     if (account.equityCurve?.length) {
       return account.equityCurve;
     }
-    const points: BacktestEquityPoint[] = [];
+    const fallback: BacktestEquityPoint[] = [];
     const now = Date.now();
     for (let i = 0; i < 10; i += 1) {
-      points.push({
+      fallback.push({
         timestamp: new Date(now - (10 - i) * 60_000).toISOString(),
         value: account.balance
       });
     }
-    return points;
-  }, [account]);
+    return fallback;
+  }, [account, equityRaw, playbackActiveTimestamp]);
+
+  const priceBars = useMemo(() => {
+    if (!priceBarsRaw.length) {
+      return priceBarsRaw;
+    }
+    if (!playbackActiveTimestamp) {
+      return priceBarsRaw;
+    }
+    const cutoff = Date.parse(playbackActiveTimestamp);
+    if (!Number.isFinite(cutoff)) {
+      return priceBarsRaw;
+    }
+    return priceBarsRaw.filter((bar) => {
+      const ts = Date.parse(bar.timestamp);
+      return Number.isFinite(ts) ? ts <= cutoff : true;
+    });
+  }, [playbackActiveTimestamp, priceBarsRaw]);
+
+  const displayAccount = useMemo(() => {
+    if (playback.mode === 'playback' && playback.runId === selectedRunId) {
+      if (playback.currentAccount) {
+        return playback.currentAccount;
+      }
+      if (playback.cursorTimestamp) {
+        const cutoff = Date.parse(playback.cursorTimestamp);
+        if (Number.isFinite(cutoff)) {
+          let candidate: BacktestAccountSnapshot | null = null;
+          for (const snapshot of accountSnapshots) {
+            const ts = Date.parse(snapshot.timestamp);
+            if (Number.isFinite(ts) && ts <= cutoff) {
+              candidate = snapshot;
+            }
+          }
+          if (candidate) {
+            return candidate;
+          }
+        }
+      }
+    }
+    return account;
+  }, [account, accountSnapshots, playback, selectedRunId]);
 
   const selectRun = useCallback(
     (runId: string | null) => {
@@ -178,6 +282,54 @@ export function BacktestLayout() {
     [dispatch, selectedRunId]
   );
 
+  const handlePlaybackPlay = useCallback(() => {
+    if (!selectedRunId || !playback.timeline.length) {
+      return;
+    }
+    dispatch(setPlaybackMode('playback'));
+    dispatch(setPlaybackStatus('playing'));
+  }, [dispatch, playback.timeline.length, selectedRunId]);
+
+  const handlePlaybackPause = useCallback(() => {
+    if (!selectedRunId) {
+      return;
+    }
+    dispatch(setPlaybackStatus('paused'));
+  }, [dispatch, selectedRunId]);
+
+  const handlePlaybackStop = useCallback(() => {
+    dispatch(setPlaybackStatus('idle'));
+    dispatch(setPlaybackMode('realtime'));
+  }, [dispatch]);
+
+  const handlePlaybackStep = useCallback(
+    (step: number) => {
+      if (!selectedRunId || !playback.timeline.length) {
+        return;
+      }
+      dispatch(setPlaybackMode('playback'));
+      dispatch(stepPlayback(step));
+      if (playback.status === 'idle') {
+        dispatch(setPlaybackStatus('paused'));
+      }
+    },
+    [dispatch, playback.status, playback.timeline.length, selectedRunId]
+  );
+
+  const handlePlaybackSeekTo = useCallback(
+    (timestamp: string) => {
+      if (!timestamp || !playback.timeline.length) {
+        return;
+      }
+      dispatch(setPlaybackMode('playback'));
+      dispatch(seekPlayback({ timestamp }));
+      if (playback.status === 'idle') {
+        dispatch(setPlaybackStatus('paused'));
+      }
+    },
+    [dispatch, playback.status, playback.timeline.length]
+  );
+
   const handleRunSelect = useCallback(
     (runId: string) => {
       selectRun(runId);
@@ -195,9 +347,12 @@ export function BacktestLayout() {
       selectedRun,
       logs,
       metrics,
-      account,
+      account: displayAccount,
+      priceBars,
+      accountSnapshots,
       artifacts,
       equityCurve,
+      playback,
       stream,
       actions: {
         selectRun,
@@ -206,7 +361,12 @@ export function BacktestLayout() {
         pause: handlePause,
         resume: handleResume,
         cancel: handleCancel,
-        download: handleDownload
+        download: handleDownload,
+        playbackPlay: handlePlaybackPlay,
+        playbackPause: handlePlaybackPause,
+        playbackStop: handlePlaybackStop,
+        playbackStep: handlePlaybackStep,
+        playbackSeekTo: handlePlaybackSeekTo
       }
     }),
     [
@@ -217,9 +377,12 @@ export function BacktestLayout() {
       selectedRun,
       logs,
       metrics,
-      account,
+      displayAccount,
+      priceBars,
+      accountSnapshots,
       artifacts,
       equityCurve,
+      playback,
       stream,
       selectRun,
       handleRefreshRuns,
@@ -227,7 +390,12 @@ export function BacktestLayout() {
       handlePause,
       handleResume,
       handleCancel,
-      handleDownload
+      handleDownload,
+      handlePlaybackPlay,
+      handlePlaybackPause,
+      handlePlaybackStop,
+      handlePlaybackStep,
+      handlePlaybackSeekTo
     ]
   );
 
