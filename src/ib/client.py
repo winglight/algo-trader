@@ -9,6 +9,7 @@ import math
 import sys
 import threading
 import time
+import random
 from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
@@ -98,6 +99,8 @@ class IBAsyncClient:
         *,
         ib_factory: Callable[[], IB] | None = None,
         call_runner: CallRunner | None = None,
+        ping_interval: float = 30.0,
+        max_backoff: float = 10.0,
     ) -> None:
         self._settings = settings
         self._ib_factory = ib_factory or IB
@@ -124,6 +127,15 @@ class IBAsyncClient:
             tuple[str, str],
             list[asyncio.Future[dict[str, float | None] | None]],
         ] = defaultdict(list)
+
+        # --- Reconnect, resubscribe, and keepalive management ---
+        self._error_listener: Callable[..., None] | None = None
+        self._reconnecting_lock = asyncio.Lock()
+        self._stop_event = asyncio.Event()
+        self._ping_task: asyncio.Task | None = None
+        self._ping_interval = float(ping_interval)
+        self._max_backoff = float(max_backoff)
+        self._resub_tasks: list[Callable[[], Awaitable[None]]] = []
 
     @property
     def is_connected(self) -> bool:
@@ -256,6 +268,9 @@ class IBAsyncClient:
                 self._client_id = client_id
                 if self._trade_update_handler is not None:
                     self._install_order_listeners(ib)
+
+                # Attach core listeners once connected
+                self._install_core_listeners_once(ib)
                 LOGGER.debug(
                     "Connected to IB gateway: host=%s port=%s client_id=%s",
                     self._settings.host,
@@ -289,6 +304,7 @@ class IBAsyncClient:
         if ib is not None:
             await self._reset_pnl_state(ib)
             self._remove_order_listeners(ib)
+            self._remove_core_listeners(ib)
             await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
             LOGGER.debug(
                 "Disconnected from IB gateway: host=%s port=%s client_id=%s",
@@ -310,16 +326,58 @@ class IBAsyncClient:
         await self.connect()
 
     async def ensure_connected(self) -> IB:
-        if not self._connected.is_set():
-            LOGGER.debug(
-                "IB gateway client is not connected; establishing connection: host=%s port=%s client_id=%s",
-                self._settings.host,
-                self._settings.port,
-                self._client_id,
-            )
-            await self.connect()
-        assert self._ib is not None
-        return self._ib
+        """Ensure there is an active connection, with exponential backoff if needed.
+
+        This method retries connection establishment using exponential backoff
+        to handle transient connectivity issues and gateway restarts.
+        """
+        if self._connected.is_set():
+            assert self._ib is not None
+            return self._ib
+
+        LOGGER.debug(
+            "IB gateway client is not connected; establishing connection: host=%s port=%s client_id=%s",
+            self._settings.host,
+            self._settings.port,
+            self._client_id,
+        )
+
+        backoff = 0.5
+        # Retry up to 12 times (~ up to max_backoff intervals)
+        for _ in range(12):
+            try:
+                await self.connect()
+            except IBConnectionError as exc:  # pragma: no cover - network failure
+                LOGGER.warning("IB connect attempt failed: %r", exc)
+            except Exception as exc:  # pragma: no cover - unexpected failure
+                LOGGER.warning("IB connect attempt raised: %r", exc)
+            else:
+                if self._connected.is_set() and self._ib is not None:
+                    return self._ib
+
+            # Exponential backoff with jitter
+            jitter = random.uniform(0.0, 0.3)
+            await asyncio.sleep(min(backoff + jitter, self._max_backoff))
+            backoff = min(backoff * 2.0, self._max_backoff)
+
+        raise IBConnectionError("Unable to connect to IB gateway after retries")
+
+    async def start(self) -> None:
+        """Start connection management: connect, install listeners, and keepalive ping."""
+        ib = await self.ensure_connected()
+        self._install_core_listeners_once(ib)
+        self._start_ping_loop()
+
+    async def close(self) -> None:
+        """Stop keepalive and disconnect gracefully."""
+        self._stop_event.set()
+        task = self._ping_task
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self._ping_task = None
+        await self.disconnect()
 
     @staticmethod
     def _should_retry_with_client_id_fallback(
@@ -1722,6 +1780,124 @@ class IBAsyncClient:
                 await self.reconnect()
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
+
+    # -------------------- Core listeners & keepalive --------------------
+    def _install_core_listeners_once(self, ib: IB) -> None:
+        """Install core error listeners once to detect connectivity changes."""
+        if self._error_listener is not None:
+            return
+
+        error_event = getattr(ib, "errorEvent", None)
+        if error_event is None:
+            return
+
+        def _handle_error(*args: Any) -> None:
+            # Support both (code, msg, obj) and (reqId, code, msg, obj)
+            if len(args) >= 4:
+                _, code, msg, _ = args[:4]
+            elif len(args) >= 2:
+                code, msg = args[:2]
+            else:
+                return
+            # Connectivity-related codes: 1100 (Connectivity between IBKR and TWS has been lost),
+            # 1101 (Connectivity restored), 1102 (Connectivity between IBKR and TWS has been restored - data lost)
+            if code in {1100, 1102}:
+                LOGGER.warning("IB disconnected or data lost (code %s): %s", code, msg)
+                asyncio.create_task(self._schedule_reconnect())
+            elif code == 1101:
+                # Connectivity restored; rely on ping loop to verify
+                LOGGER.debug("IB connectivity restored (code 1101): %s", msg)
+            else:
+                LOGGER.debug("IB error %s: %s", code, msg)
+
+        try:
+            error_event += _handle_error  # type: ignore[operator]
+        except Exception:  # pragma: no cover - event binding failures
+            LOGGER.exception("Failed to attach errorEvent handler")
+        else:
+            self._error_listener = _handle_error
+
+    def _remove_core_listeners(self, ib: IB) -> None:
+        error_event = getattr(ib, "errorEvent", None)
+        handler = self._error_listener
+        if error_event is not None and handler is not None:
+            try:
+                error_event -= handler  # type: ignore[operator]
+            except Exception:  # pragma: no cover - event removal failures
+                LOGGER.exception("Failed to detach errorEvent handler")
+        self._error_listener = None
+
+    def _start_ping_loop(self) -> None:
+        if self._ping_task is not None and not self._ping_task.done():
+            return
+        self._stop_event.clear()
+        self._ping_task = asyncio.create_task(self._ping_loop(), name="ib_keepalive")
+
+    async def _ping_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.sleep(self._ping_interval)
+            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+                return
+            if not self._connected.is_set():
+                continue
+            ib = self._ib
+            if ib is None:
+                continue
+            try:
+                method = getattr(ib, "reqCurrentTimeAsync", None)
+                if callable(method):
+                    await method()
+                else:
+                    sync_method = getattr(ib, "reqCurrentTime", None)
+                    if callable(sync_method):
+                        await self._run_in_sync_executor(lambda client: client.reqCurrentTime(), ib)
+                    else:
+                        # Fallback: perform a lightweight wait on updates
+                        wait_async = getattr(ib, "waitOnUpdateAsync", None)
+                        if callable(wait_async):
+                            await asyncio.wait_for(wait_async(timeout=self._settings.connect_timeout), timeout=self._settings.connect_timeout + 1.0)
+                        else:
+                            LOGGER.debug("No suitable keepalive method available on IB client")
+            except Exception as exc:  # pragma: no cover - network failure
+                LOGGER.warning("IB keepalive ping failed: %r; scheduling reconnect", exc)
+                await self._schedule_reconnect()
+
+    async def _schedule_reconnect(self) -> None:
+        if self._reconnecting_lock.locked():
+            return
+        async with self._reconnecting_lock:
+            if self._connected.is_set():
+                self._connected.clear()
+            ib = self._ib
+            if ib is not None:
+                with suppress(Exception):
+                    await self.disconnect()
+            # Use exponential backoff ensure_connected
+            try:
+                ib2 = await self.ensure_connected()
+            except Exception as exc:  # pragma: no cover - persistent failure
+                LOGGER.error("Reconnect failed: %r", exc)
+                return
+            # Reinstall listeners and resubscribe
+            self._install_core_listeners_once(ib2)
+            await self._resubscribe_after_reconnect()
+
+    # -------------------- Resubscription registry --------------------
+    def add_resub_task(self, coro_factory: Callable[[], Awaitable[None]]) -> None:
+        """Register a coroutine factory to be executed after reconnect.
+
+        Example:
+            client.add_resub_task(lambda: client.req_mkt_data(contract))
+        """
+        self._resub_tasks.append(coro_factory)
+
+    async def _resubscribe_after_reconnect(self) -> None:
+        for fn in list(self._resub_tasks):
+            try:
+                await fn()
+            except Exception as exc:  # pragma: no cover - subscription failure
+                LOGGER.error("Resubscribe task failed: %r", exc)
 
 
 def _cancel_historical_data(client: Any, bars: Any) -> None:
