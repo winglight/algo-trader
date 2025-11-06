@@ -351,6 +351,12 @@ def test_unified_subscription_retry_updates_telemetry(
 
     assert subscription["status"] == "waiting"
     assert subscription["status_code"] == "awaiting_connection"
+    assert subscription["status_reason"] == "Awaiting IBKR connection"
+    assert (
+        subscription["status_cause"]
+        == "Unified candle subscription awaiting IBKR connection"
+    )
+    assert subscription["status_cause_code"] == "subscription_awaiting_connection"
     assert any(
         log["message"].startswith("Unified candle subscription awaiting IBKR connection")
         for log in snapshot["logs"]
@@ -388,6 +394,15 @@ def test_unified_subscription_exception_updates_telemetry(
 
     assert subscription["status"] == "failed"
     assert subscription["status_code"] == "error"
+    assert (
+        subscription["status_reason"]
+        == "Unexpected error during unified candle subscription initialisation"
+    )
+    assert (
+        subscription["status_cause"]
+        == "Unexpected error during unified candle subscription initialisation"
+    )
+    assert subscription["status_cause_code"] == "subscription_error"
     assert snapshot["data_push"]["status_reason"] == "Unified candle subscription failed during initialisation"
     assert any(
         log["message"].startswith("Unified candle subscription failed") for log in snapshot["logs"]
