@@ -30,23 +30,103 @@
 }
 
 .runListPanel {
-  max-height: 420px;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
 }
 
-.runListPanel ul {
+.runListHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.runListHeader h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.runListCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: rgba(148, 163, 184, 0.2);
+  color: #e2e8f0;
+}
+
+.runListItems {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
 }
 
-.runListPanel li {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 8px 4px;
+.runListItem {
+  margin: 0;
 }
 
-.runListPanel li:last-child {
-  border-bottom: none;
+.runListButton {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.36);
+  color: inherit;
+  padding: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.runListButton:hover {
+  border-color: rgba(148, 163, 184, 0.36);
+  background: rgba(30, 41, 59, 0.76);
+  transform: translateY(-1px);
+}
+
+.runListButtonActive {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: 0 8px 18px rgba(56, 189, 248, 0.2);
+}
+
+.runListTitle {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.runListMeta {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.6);
+}
+
+.runListEmpty {
+  margin-top: 12px;
+  padding: 24px 16px;
+  text-align: center;
+  border: 1px dashed rgba(148, 163, 184, 0.36);
+  border-radius: 12px;
+  color: rgba(226, 232, 240, 0.72);
+  background: rgba(15, 23, 42, 0.36);
+}
+
+.runListEmpty h4 {
+  margin: 0 0 8px;
 }
 
 .formPanel {
