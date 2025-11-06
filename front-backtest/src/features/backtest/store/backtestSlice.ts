@@ -67,8 +67,27 @@ const ensureRun = (state: BacktestState, run: BacktestRunSummary): void => {
     state.runs[index] = { ...state.runs[index], ...run };
   }
   sortRuns(state.runs);
+};
+
+const resetStreamSelection = (state: BacktestState): void => {
+  state.stream.runId = null;
+  state.stream.status = 'idle';
+  state.stream.lastHeartbeatAt = null;
+  state.stream.lastEventAt = null;
+  state.stream.lastEvent = null;
+  state.stream.error = undefined;
+  state.stream.reconnectAttempts = 0;
+};
+
+const ensureSelectedRunExists = (state: BacktestState): void => {
   if (!state.selectedRunId) {
-    state.selectedRunId = state.runs[0]?.id ?? null;
+    resetStreamSelection(state);
+    return;
+  }
+  const exists = state.runs.some((run) => run.id === state.selectedRunId);
+  if (!exists) {
+    state.selectedRunId = null;
+    resetStreamSelection(state);
   }
 };
 
@@ -142,9 +161,7 @@ const backtestSlice = createSlice({
     setBacktestRuns(state, action: PayloadAction<BacktestRunSummary[]>) {
       state.runs = [...action.payload];
       sortRuns(state.runs);
-      if (!state.selectedRunId || !state.runs.some((run) => run.id === state.selectedRunId)) {
-        state.selectedRunId = state.runs[0]?.id ?? null;
-      }
+      ensureSelectedRunExists(state);
       state.runsStatus = 'succeeded';
       state.runsError = undefined;
     },
@@ -165,8 +182,13 @@ const backtestSlice = createSlice({
       state.formDefaults = action.payload;
     },
     selectBacktestRun(state, action: PayloadAction<string | null>) {
-      state.selectedRunId = action.payload;
-      state.stream.runId = action.payload;
+      const runId = action.payload;
+      state.selectedRunId = runId;
+      if (runId) {
+        state.stream.runId = runId;
+      } else {
+        resetStreamSelection(state);
+      }
     },
     replaceRunLogs(
       state,
@@ -349,9 +371,7 @@ const backtestSlice = createSlice({
       .addCase(loadBacktestRuns.fulfilled, (state, action) => {
         state.runs = [...action.payload];
         sortRuns(state.runs);
-        if (!state.selectedRunId || !state.runs.some((run) => run.id === state.selectedRunId)) {
-          state.selectedRunId = state.runs[0]?.id ?? null;
-        }
+        ensureSelectedRunExists(state);
         state.runsStatus = 'succeeded';
         state.runsError = undefined;
       })
@@ -362,6 +382,7 @@ const backtestSlice = createSlice({
       .addCase(startBacktestRun.fulfilled, (state, action) => {
         ensureRun(state, action.payload);
         state.selectedRunId = action.payload.id;
+        state.stream.runId = action.payload.id;
       })
       .addCase(reloadBacktestRun.fulfilled, (state, action) => {
         ensureRun(state, action.payload);
