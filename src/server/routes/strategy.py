@@ -1168,6 +1168,40 @@ async def get_strategy_metrics(
         raise _handle_response_error(exc) from exc
 
 
+@router.post(
+    "/{strategy_id}/metrics/reset",
+    summary="Reset cached metrics for a specific period",
+)
+async def reset_strategy_metrics(
+    strategy_id: str,
+    request: Request,
+    period: str = Query(
+        "day",
+        description="Aggregation period to clear (day, week, month, year, all)",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.reset_metrics_cache(strategy_id, period=period)
+    except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=metrics.reset strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 @router.get(
     "/{strategy_id}/risk-settings",
     summary="Fetch strategy risk settings",
@@ -1550,6 +1584,24 @@ async def legacy_get_metrics(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyMetricsPayload:
     return await get_strategy_metrics(
+        strategy_id=strategy_id,
+        request=request,
+        period=period,
+        user=user,
+    )
+
+
+@legacy_router.post("/{strategy_id}/metrics/reset")
+async def legacy_reset_metrics(
+    strategy_id: str,
+    request: Request,
+    period: str = Query(
+        "day",
+        description="Aggregation period to clear (day, week, month, year, all)",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await reset_strategy_metrics(
         strategy_id=strategy_id,
         request=request,
         period=period,

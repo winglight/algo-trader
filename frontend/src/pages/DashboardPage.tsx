@@ -59,6 +59,7 @@ import {
   deleteStrategy,
   createStrategy,
   updateStrategy,
+  loadStrategyRuntime,
   type SaveStrategyArgs
 } from '@store/thunks/strategies';
 import styles from './DashboardPage.module.css';
@@ -146,6 +147,7 @@ function DashboardPage() {
   const strategiesStatus = useAppSelector((state) => state.strategies.status);
   const strategyMetricsMap = useAppSelector((state) => state.strategies.metrics);
   const strategyPerformanceMap = useAppSelector((state) => state.strategies.performance);
+  const strategyRuntimeMap = useAppSelector((state) => state.strategies.runtime);
   const strategyPerformanceSnapshots = useMemo<Record<string, StrategyPerformanceSnapshot | null>>(() => {
     const result: Record<string, StrategyPerformanceSnapshot | null> = {};
     for (const [strategyId, periods] of Object.entries(strategyPerformanceMap)) {
@@ -922,7 +924,10 @@ function DashboardPage() {
 
   const handleRefreshStrategies = useCallback(() => {
     void dispatch(loadStrategies());
-  }, [dispatch]);
+    for (const s of strategies) {
+      void dispatch(loadStrategyRuntime({ strategyId: s.id, refresh: true }));
+    }
+  }, [dispatch, strategies]);
 
   const handleDeleteStrategy = useCallback(
     (strategyId: string) => {
@@ -1097,6 +1102,7 @@ function DashboardPage() {
             onRefresh={handleRefreshStrategies}
             metricsById={strategyMetricsMap}
             performanceById={strategyPerformanceSnapshots}
+            runtimeById={strategyRuntimeMap}
             onSelectSymbol={handleSelectSymbol}
           />
         </div>
