@@ -150,7 +150,14 @@ const createBaseRootState = (): RootState => {
       scannerChildError: {},
       scannerMetadata: null,
       scannerMetadataStatus: 'idle',
-      scannerMetadataError: undefined
+      scannerMetadataError: undefined,
+      marketDataSubscriptions: {
+        items: [],
+        status: 'idle',
+        error: null,
+        updatedAt: null,
+        telemetry: undefined
+      }
     }
   } as unknown as RootState;
 };
@@ -226,6 +233,35 @@ const recordDispatch = (state: RootState, actions: RecordedAction[]): ((action: 
         state.strategies = strategiesReducer(state.strategies as never, action as never);
         break;
       }
+      case 'strategies/setMarketDataSubscriptions': {
+        const payload = action.payload as {
+          items?: unknown[];
+          updatedAt?: string | null;
+          telemetry?: Record<string, unknown>;
+          error?: string | null;
+        };
+        if (payload.items !== undefined) {
+          state.strategies.marketDataSubscriptions.items = payload.items as never;
+        }
+        if (payload.updatedAt !== undefined) {
+          state.strategies.marketDataSubscriptions.updatedAt = payload.updatedAt;
+        }
+        if (payload.telemetry !== undefined) {
+          state.strategies.marketDataSubscriptions.telemetry = payload.telemetry;
+        }
+        if (payload.error !== undefined) {
+          state.strategies.marketDataSubscriptions.error = payload.error;
+        }
+        break;
+      }
+      case 'strategies/setMarketDataSubscriptionsStatus': {
+        const payload = action.payload as { status: 'idle' | 'updating'; error?: string | null };
+        state.strategies.marketDataSubscriptions.status = payload.status;
+        if (payload.error !== undefined) {
+          state.strategies.marketDataSubscriptions.error = payload.error;
+        }
+        break;
+      }
       default:
         break;
     }
@@ -243,18 +279,24 @@ const dependenciesFactory = () => {
     onOpen?: (event: unknown) => void;
     onMessage?: (payload: string) => void;
     onClose?: (event: CloseEventLike) => void;
+    messages: Record<string, unknown>[];
   }[] = [];
 
   type SubscribeWebSocket = typeof import('./websocketHub').subscribeWebSocket;
 
   const subscribeWebSocket = ((options: Parameters<SubscribeWebSocket>[0]) => {
-    subscribeInvocations.push({
+    const record = {
       onOpen: options.onOpen as unknown as (event: unknown) => void,
       onMessage: options.onMessage,
-      onClose: options.onClose as unknown as (event: CloseEventLike) => void
-    });
+      onClose: options.onClose as unknown as (event: CloseEventLike) => void,
+      messages: [] as Record<string, unknown>[]
+    };
+    subscribeInvocations.push(record);
     return {
-      send: () => true,
+      send: (message: Record<string, unknown>) => {
+        record.messages.push(message);
+        return true;
+      },
       isOpen: () => true,
       dispose: () => undefined
     };
@@ -573,6 +615,136 @@ const runDashboardModalRefreshScenario = async () => {
   await client.disconnect();
 };
 
+const runMarketDataSubscriptionScenario = async () => {
+  const actions: RecordedAction[] = [];
+  const state = createBaseRootState();
+  const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
+  let listCalls = 0;
+
+  const client = new StrategyRealtimeClient({
+    dispatch: recordDispatch(state, actions) as never,
+    tokenProvider: () => 'token-123',
+    stateProvider: () => state,
+    dependencies: {
+      subscribeWebSocket,
+      listStrategiesMapped: async () => {
+        listCalls += 1;
+        return state.strategies.items;
+      }
+    }
+  });
+
+  await client.connect();
+  assert(subscribeInvocations.length === 1, 'should open websocket connection for market data');
+  const subscription = subscribeInvocations[0];
+  subscription.onOpen?.(undefined);
+
+  const subscribeMessage = subscription.messages[0];
+  assert(subscribeMessage !== undefined, 'should emit subscribe payload when socket opens');
+  const topicsCandidate = (subscribeMessage as Record<string, unknown>).topics;
+  const topics = Array.isArray(topicsCandidate) ? topicsCandidate : [];
+  assert(
+    topics.includes('strategy.market_data'),
+    'subscribe payload should include strategy.market_data topic'
+  );
+
+  const liveSubscriptions = [
+    {
+      subscription_id: 'sub-1',
+      symbol: 'ESM4',
+      timeframe: '1m',
+      enable_dom: true,
+      enable_ticker: true,
+      enable_bars: false,
+      started_at: '2024-05-01T00:10:00Z',
+      owner_count: 2,
+      owners: ['alpha', 'beta'],
+      metadata: { venue: 'cme' }
+    }
+  ];
+
+  subscription.onMessage?.(
+    JSON.stringify({
+      type: 'event',
+      event: 'strategy.market_data',
+      timestamp: '2024-05-01T00:15:00Z',
+      payload: {
+        subscriptions: liveSubscriptions,
+        telemetry: { source: 'ws', sequence: 1 },
+        status: 'updating',
+        updated_at: '2024-05-01T00:15:00Z'
+      }
+    })
+  );
+
+  const subscriptionState = state.strategies.marketDataSubscriptions;
+  assert(subscriptionState.status === 'updating', 'market data status should reflect payload');
+  assertDeepEqual(
+    subscriptionState.items,
+    [
+      {
+        subscriptionId: 'sub-1',
+        symbol: 'ESM4',
+        timeframe: '1m',
+        enableDom: true,
+        enableTicker: true,
+        enableBars: false,
+        startedAt: '2024-05-01T00:10:00Z',
+        ownerCount: 2,
+        owners: ['alpha', 'beta'],
+        metadata: { venue: 'cme' }
+      }
+    ],
+    'market data subscriptions should mirror websocket payload entries'
+  );
+  assertDeepEqual(
+    subscriptionState.telemetry,
+    { source: 'ws', sequence: 1 },
+    'market data telemetry should update from payload'
+  );
+  assert(
+    subscriptionState.updatedAt === '2024-05-01T00:15:00Z',
+    'market data timestamp should originate from payload'
+  );
+  assert(subscriptionState.error === null, 'market data payload without errors should clear prior errors');
+  assert(listCalls === 0, 'market data updates should not trigger legacy list polling');
+  const unexpectedFallback = actions.find(
+    (action) =>
+      action.type === 'strategies/setStrategyFallbackMode' && action.payload === 'http-polling'
+  );
+  assert(unexpectedFallback === undefined, 'market data events should not force HTTP fallback');
+
+  const retainedItems = subscriptionState.items;
+  subscription.onMessage?.(
+    JSON.stringify({
+      type: 'event',
+      event: 'strategy.market_data',
+      timestamp: '2024-05-01T00:16:00Z',
+      payload: {
+        status: 'idle',
+        error: 'feed disconnected',
+        telemetry: { source: 'ws', sequence: 2 }
+      }
+    })
+  );
+
+  const errorState = state.strategies.marketDataSubscriptions;
+  assert(errorState.items === retainedItems, 'error payloads should retain prior subscription list');
+  assert(errorState.status === 'idle', 'market data status should downgrade to idle after error');
+  assert(errorState.error === 'feed disconnected', 'market data error message should propagate');
+  assertDeepEqual(
+    errorState.telemetry,
+    { source: 'ws', sequence: 2 },
+    'market data telemetry should refresh with error payloads'
+  );
+  assert(
+    errorState.updatedAt === '2024-05-01T00:16:00Z',
+    'error payload should rely on event timestamp when updatedAt missing'
+  );
+
+  await client.disconnect();
+};
+
 const runScannerResultsRetentionScenario = async () => {
   const actions: RecordedAction[] = [];
   const state = createBaseRootState();
@@ -654,6 +826,7 @@ const runScannerResultsRetentionScenario = async () => {
 (async () => {
   await runSelectedStrategyRefreshScenario();
   await runDashboardModalRefreshScenario();
+  await runMarketDataSubscriptionScenario();
   await runScannerResultsRetentionScenario();
   console.log('Strategy realtime integration tests passed');
 })();
