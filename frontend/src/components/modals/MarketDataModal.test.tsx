@@ -34,6 +34,9 @@ inputPrototype.detachEvent ??= () => undefined;
 
 const { marketBackfillRealtimeDependencies } = await import('../../services/marketBackfillRealtime');
 const { default: MarketDataModal } = await import('./MarketDataModal');
+const strategiesModule = await import('../../store/slices/strategiesSlice');
+const strategiesReducer = strategiesModule.default;
+const { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } = strategiesModule;
 
 interface FetchCall {
   url: string;
@@ -159,6 +162,48 @@ const createJsonResponse = (payload: unknown) => ({
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+const baseStrategiesState = strategiesReducer(undefined, { type: '@@INIT' } as never);
+
+const createStore = (
+  overrides?: {
+    strategies?: Partial<typeof baseStrategiesState>;
+    auth?: Record<string, unknown>;
+    market?: Record<string, unknown>;
+  }
+) => {
+  const authState = (overrides?.auth ?? { token: 'test-token' }) as Record<string, unknown>;
+  const marketState =
+    (overrides?.market ?? {
+      symbols: [
+        {
+          symbol: 'ES',
+          secType: 'FUT',
+          exchange: 'CME',
+          currency: 'USD',
+          name: 'E-mini S&P'
+        }
+      ]
+    }) as Record<string, unknown>;
+  const strategiesState = clone({
+    ...baseStrategiesState,
+    ...(overrides?.strategies ?? {})
+  });
+  const authReducer = (state = authState) => state;
+  const marketReducer = (state = marketState) => state;
+  return configureStore({
+    reducer: {
+      auth: authReducer,
+      market: marketReducer,
+      strategies: strategiesReducer
+    },
+    preloadedState: {
+      auth: authState,
+      market: marketState,
+      strategies: strategiesState
+    }
+  });
+};
+
 (globalThis as unknown as Record<string, unknown>).fetch = async (
   input: RequestInfo | URL,
   init?: RequestInit
@@ -210,25 +255,6 @@ const assert: Assertion = (condition, message) => {
   }
 };
 
-const store = configureStore({
-  reducer: {
-    auth: () => ({ token: 'test-token' }),
-    market: (
-      state = {
-        symbols: [
-          {
-            symbol: 'ES',
-            secType: 'FUT',
-            exchange: 'CME',
-            currency: 'USD',
-            name: 'E-mini S&P'
-          }
-        ]
-      }
-    ) => state
-  }
-});
-
 const originalSubscribeWebSocket = marketBackfillRealtimeDependencies.subscribeWebSocket;
 let progressHandlers: { onMessage?: (data: string) => void } = {};
 let subscriptionDisposed = false;
@@ -256,6 +282,7 @@ await (async () => {
   symbolRangeResponse = clone(initialSymbolRangeResponse);
   progressHandlers = {};
   subscriptionDisposed = false;
+  const store = createStore();
   const renderResult = render(
     <Provider store={store}>
       <MarketDataModal open onClose={() => undefined} />
@@ -506,6 +533,159 @@ await (async () => {
   symbolRangeResponse = clone(initialSymbolRangeResponse);
   progressHandlers = {};
   subscriptionDisposed = false;
+
+  const store = createStore();
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'updating' }));
+
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+
+  const subscriptionsTab = (await waitFor(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('实时订阅')
+    );
+    if (!button) {
+      throw new Error('Subscriptions tab button should exist');
+    }
+    return button;
+  })) as HTMLButtonElement;
+
+  await user.click(subscriptionsTab);
+
+  await waitFor(() => {
+    const loading = document.querySelector('[data-testid="market-data-subs-loading"]');
+    if (!loading) {
+      throw new Error('Loading indicator should render while status is updating');
+    }
+  });
+
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+
+  await waitFor(() => {
+    const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
+    if (!empty) {
+      throw new Error('Empty state should display when no subscriptions are present');
+    }
+  });
+
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: '同步失败' }));
+
+  await waitFor(() => {
+    const errorBanner = document.querySelector('[data-testid="market-data-subs-error"]');
+    if (!errorBanner || !errorBanner.textContent?.includes('同步失败')) {
+      throw new Error('Error banner should surface subscription errors from the store');
+    }
+  });
+
+  const sampleSubscriptions = [
+    {
+      subscriptionId: 'sub-dom',
+      symbol: 'ES',
+      secType: 'FUT',
+      timeframe: 'order_book',
+      enableDom: true,
+      enableBars: false,
+      enableTicker: false,
+      owners: ['ws:client-1'],
+      ownerCount: 1,
+      startedAt: '2023-01-01T00:00:00Z'
+    },
+    {
+      subscriptionId: 'sub-bars',
+      symbol: 'ES',
+      secType: 'FUT',
+      timeframe: 'bar_1m',
+      enableDom: false,
+      enableBars: true,
+      enableTicker: false,
+      owners: [],
+      ownerCount: 0,
+      startedAt: '2023-01-01T00:30:00Z'
+    },
+    {
+      subscriptionId: 'sub-ticker',
+      symbol: 'AAPL',
+      secType: 'STK',
+      timeframe: 'ticker',
+      enableDom: false,
+      enableBars: false,
+      enableTicker: true,
+      owners: null,
+      ownerCount: 3,
+      startedAt: '2023-01-01T01:00:00Z'
+    }
+  ];
+
+  store.dispatch(
+    setMarketDataSubscriptions({
+      items: sampleSubscriptions,
+      updatedAt: '2023-01-02T08:00:00Z',
+      telemetry: { source: 'ws-feed', sequence: 42 },
+      error: null
+    })
+  );
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+
+  await waitFor(() => {
+    const errorBanner = document.querySelector('[data-testid="market-data-subs-error"]');
+    if (errorBanner) {
+      throw new Error('Error banner should disappear once the error is cleared');
+    }
+    const summary = document.querySelector('[data-testid="market-data-subs-summary"]');
+    if (!summary || !summary.textContent?.includes('DOM 1') || !summary.textContent.includes('Bars 1')) {
+      throw new Error('Summary text should reflect subscription counts');
+    }
+    const source = document.querySelector('[data-testid="market-data-subs-source"]');
+    if (!source || !source.textContent?.includes('ws-feed')) {
+      throw new Error('Telemetry source should display the feed origin');
+    }
+    const statusText = document.querySelector('[data-testid="market-data-subs-status"]');
+    if (!statusText || !statusText.textContent?.includes('已同步')) {
+      throw new Error('Status indicator should show idle state after synchronization');
+    }
+  });
+
+  await waitFor(() => {
+    const domGroup = Array.from(document.querySelectorAll('.subsGroupTitle')).find((element) =>
+      element.textContent?.includes('DOM 订阅')
+    );
+    const tickerGroup = Array.from(document.querySelectorAll('.subsGroupTitle')).find((element) =>
+      element.textContent?.includes('Ticker 订阅')
+    );
+    if (!domGroup || !tickerGroup) {
+      throw new Error('Grouped subscription headings should render for each data type');
+    }
+    const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
+    if (empty) {
+      throw new Error('Empty state should be hidden once subscriptions are available');
+    }
+    const stopButton = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent === '停止'
+    );
+    if (!stopButton) {
+      throw new Error('Stop button should be available for active subscriptions');
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal subscriptions state test passed');
+
+await (async () => {
+  fetchCalls.length = 0;
+  directoryResponseItems = mockDirectoryItems;
+  directoryPreferredSymbol = null;
+  shouldFailRefreshRequest = false;
+  symbolRangeResponse = clone(initialSymbolRangeResponse);
+  progressHandlers = {};
+  subscriptionDisposed = false;
+  const store = createStore();
   const renderResult = render(
     <Provider store={store}>
       <MarketDataModal open onClose={() => undefined} />
@@ -571,6 +751,7 @@ await (async () => {
   progressHandlers = {};
   subscriptionDisposed = false;
 
+  const store = createStore();
   const renderResult = render(
     <Provider store={store}>
       <MarketDataModal open onClose={() => undefined} />
