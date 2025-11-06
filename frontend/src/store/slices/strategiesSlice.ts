@@ -26,7 +26,6 @@ import {
   loadStrategyFiles,
   startStrategy,
   stopStrategy,
-  resyncStrategySubscription,
   deleteStrategy,
   createStrategy,
   updateStrategy,
@@ -86,8 +85,6 @@ interface StrategiesState {
   performance: Record<string, Record<string, StrategyPerformanceSnapshot | null>>;
   operations: Record<string, RequestStatus>;
   operationErrors: Record<string, string | undefined>;
-  subscriptionResyncStatus: Record<string, RequestStatus>;
-  subscriptionResyncError: Record<string, string | undefined>;
   fallbackMode: StrategyFallbackMode;
   templates: StrategyTemplateItem[];
   templatesStatus: RequestStatus;
@@ -262,8 +259,6 @@ const initialState: StrategiesState = {
   performance: {},
   operations: {},
   operationErrors: {},
-  subscriptionResyncStatus: {},
-  subscriptionResyncError: {},
   fallbackMode: 'websocket',
   templates: [],
   templatesStatus: 'idle',
@@ -357,8 +352,6 @@ const strategiesSlice = createSlice({
       delete state.performance[action.payload];
       delete state.operations[action.payload];
       delete state.operationErrors[action.payload];
-      delete state.subscriptionResyncStatus[action.payload];
-      delete state.subscriptionResyncError[action.payload];
       delete state.details[action.payload];
       delete state.detailStatus[action.payload];
       delete state.detailError[action.payload];
@@ -633,8 +626,6 @@ const strategiesSlice = createSlice({
         state.risk[id] = risk;
         state.riskStatus[id] = 'succeeded';
         state.riskError[id] = undefined;
-        state.subscriptionResyncStatus[id] = 'idle';
-        state.subscriptionResyncError[id] = undefined;
         state.summaryStatus[id] = 'idle';
         state.summaryError[id] = undefined;
         state.riskSaveStatus[id] = 'idle';
@@ -697,8 +688,6 @@ const strategiesSlice = createSlice({
         state.runtime[id] = runtime;
         state.runtimeStatus[id] = 'succeeded';
         state.runtimeError[id] = undefined;
-        state.subscriptionResyncStatus[id] = 'idle';
-        state.subscriptionResyncError[id] = undefined;
         const detail = state.details[id];
         if (detail) {
           state.details[id] = {
@@ -721,22 +710,6 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.runtimeStatus[id] = 'failed';
         state.runtimeError[id] = action.error.message;
-      })
-      .addCase(resyncStrategySubscription.pending, (state, action) => {
-        const id = normalizeStrategyId(action.meta.arg.strategyId);
-        state.subscriptionResyncStatus[id] = 'loading';
-        state.subscriptionResyncError[id] = undefined;
-      })
-      .addCase(resyncStrategySubscription.fulfilled, (state, action) => {
-        const { id, refreshed, message } = action.payload;
-        state.subscriptionResyncStatus[id] = refreshed ? 'succeeded' : 'failed';
-        state.subscriptionResyncError[id] = refreshed ? undefined : message ?? undefined;
-      })
-      .addCase(resyncStrategySubscription.rejected, (state, action) => {
-        const id = normalizeStrategyId(action.meta.arg.strategyId);
-        state.subscriptionResyncStatus[id] = 'failed';
-        const payloadMessage = typeof action.payload === 'string' ? action.payload : undefined;
-        state.subscriptionResyncError[id] = payloadMessage ?? action.error.message;
       })
       .addCase(updateStrategySummarySettings.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
