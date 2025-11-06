@@ -7,6 +7,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
@@ -28,7 +29,6 @@ STRATEGY_TEMPLATE_PATH = ROOT_DIR / "config/backtest_strategy.env.example"
 DEFAULT_SERVICE_OUTPUT = Path("config/backtest_service.env")
 DEFAULT_STRATEGY_OUTPUT = Path("config/backtest_strategy.env")
 _SHARED_KEYS = (
-    "MARIADB_URL",
     "MARIADB_POOL_SIZE",
     "MARIADB_MAX_OVERFLOW",
     "MARIADB_POOL_RECYCLE",
@@ -72,6 +72,101 @@ def _redis_url(settings: RedisSettings, fallback: str | None) -> str:
     return f"{scheme}://{credentials}{settings.host}:{settings.port}/{settings.db}"
 
 
+def _rewrite_mariadb_url(raw: str | None) -> str | None:
+    """Rewrite MariaDB/MySQL DSN using username 'backtest' and database 'backtest'.
+
+    Keeps the original scheme, host, port and password. If the input is empty,
+    returns it unchanged.
+    """
+    if not raw:
+        return raw
+    try:
+        p = urlparse(raw)
+    except Exception:
+        return raw
+    if not p.scheme or (not p.scheme.startswith("mariadb") and not p.scheme.startswith("mysql")):
+        return raw
+    username = "backtest"
+    password = p.password
+    hostname = p.hostname or "127.0.0.1"
+    port = p.port
+    # netloc with credentials
+    if username and password:
+        cred = f"{username}:{password}@"
+    elif username and not password:
+        cred = f"{username}@"
+    elif not username and password:
+        cred = f":{password}@"
+    else:
+        cred = ""
+    hostport = hostname if port is None else f"{hostname}:{port}"
+    netloc = f"{cred}{hostport}"
+    # Force database path to /backtest
+    path = "/backtest"
+    # Preserve query/fragment
+    return urlunparse((p.scheme, netloc, path, "", p.query or "", p.fragment or ""))
+
+
+def _rewrite_redis_url(raw: str | None, *, db: int = 1) -> str | None:
+    """Rewrite Redis DSN to use the provided database index.
+
+    Preserves scheme/credentials/host/port and other query parameters.
+    If DSN encodes DB in the path or in the query ('db'), both are normalized
+    to the requested index.
+    """
+    if not raw:
+        return raw
+    try:
+        p = urlparse(raw)
+    except Exception:
+        return raw
+    if not p.scheme.startswith("redis"):
+        return raw
+    # rebuild netloc keeping username/password
+    username = p.username
+    password = p.password
+    hostname = p.hostname or "127.0.0.1"
+    port = p.port
+    if username and password:
+        cred = f"{username}:{password}@"
+    elif username and not password:
+        cred = f"{username}@"
+    elif not username and password:
+        cred = f":{password}@"
+    else:
+        cred = ""
+    hostport = hostname if port is None else f"{hostname}:{port}"
+    netloc = f"{cred}{hostport}"
+    # normalize query 'db' parameter
+    query_pairs = parse_qsl(p.query, keep_blank_values=True)
+    normalized_pairs = []
+    seen_db = False
+    for k, v in query_pairs:
+        if k == "db":
+            normalized_pairs.append((k, str(db)))
+            seen_db = True
+        else:
+            normalized_pairs.append((k, v))
+    if not seen_db and query_pairs:
+        # keep other params as-is
+        query = urlencode(normalized_pairs)
+    else:
+        query = urlencode(normalized_pairs) if normalized_pairs else ""
+    # path as '/<db>' regardless of original
+    path = f"/{db}"
+    return urlunparse((p.scheme, netloc, path, "", query, p.fragment or ""))
+
+
+def _derive_backtest_url(env: dict[str, str], template_defaults: dict[str, str]) -> str:
+    host = (env.get("BACKTEST_SERVICE_HOST") or env.get("BACKTEST_STACK_SERVICE_HOST") or "127.0.0.1").strip()
+    port = (env.get("BACKTEST_SERVICE_PORT") or env.get("BACKTEST_STACK_SERVICE_PORT") or "8108").strip()
+    if not host:
+        host = "127.0.0.1"
+    if not port:
+        port = "8108"
+    return f"http://{host}:{port}"
+
+
 def _build_environment() -> tuple[BacktestAppSettings, dict[str, str]]:
     template_defaults = load_env_file(SERVICE_TEMPLATE_PATH, keep_quotes=False)
     env: dict[str, str] = dict(template_defaults)
@@ -89,12 +184,24 @@ def _default_service_content(
     template_defaults = load_env_file(SERVICE_TEMPLATE_PATH, keep_quotes=False)
     config: dict[str, str] = dict(template_values)
 
+    # Apply root .env overrides first so our computed DSNs below take final precedence
+    # and will not be clobbered by late-stage overrides.
+    apply_root_env_overrides(config)
+
     db_settings = settings.database
-    redis_url_source = env.get("BACKTEST_REDIS_URL") or env.get("REDIS_URL")
+    # Prefer root .env REDIS_URL to avoid template default overriding user config
+    redis_url_source = env.get("REDIS_URL") or env.get("BACKTEST_REDIS_URL")
     mariadb_echo_default = template_defaults.get("MARIADB_ECHO", "false")
 
+    # Prefer DSNs from .env; then template; then computed defaults
+    raw_mariadb_url = env.get("MARIADB_URL") or template_defaults.get("MARIADB_URL") or db_settings.dsn
+    final_mariadb_url = _rewrite_mariadb_url(raw_mariadb_url) or raw_mariadb_url
+    raw_redis_url = redis_url_source or template_defaults.get("BACKTEST_REDIS_URL")
+    fallback_redis_url = _redis_url(settings.redis, None)
+    final_redis_url = _rewrite_redis_url(raw_redis_url or fallback_redis_url, db=1) or fallback_redis_url
+
     computed_values = {
-        "MARIADB_URL": _coerce_value(env, "MARIADB_URL", db_settings.dsn),
+        "MARIADB_URL": final_mariadb_url,
         "MARIADB_POOL_SIZE": _coerce_value(env, "MARIADB_POOL_SIZE", db_settings.pool_size),
         "MARIADB_MAX_OVERFLOW": _coerce_value(
             env, "MARIADB_MAX_OVERFLOW", db_settings.max_overflow
@@ -103,7 +210,7 @@ def _default_service_content(
             env, "MARIADB_POOL_RECYCLE", db_settings.pool_recycle
         ),
         "MARIADB_ECHO": _normalise_bool(env.get("MARIADB_ECHO"), default=mariadb_echo_default == "true"),
-        "BACKTEST_REDIS_URL": _redis_url(settings.redis, redis_url_source),
+        "BACKTEST_REDIS_URL": final_redis_url,
         "BACKTEST_JWT_SECRET": _coerce_value(env, "BACKTEST_JWT_SECRET", settings.jwt_secret),
         "BACKTEST_REDIS_STATE_PREFIX": _coerce_value(
             env, "BACKTEST_REDIS_STATE_PREFIX", settings.redis_channel_prefix
@@ -129,9 +236,9 @@ def _default_service_content(
     for key, value in computed_values.items():
         set_value_from_template(config, template_values, key, value)
 
+    # Apply shared overrides for pool tuning only (do not replace DSNs we've rewritten)
     shared_env = load_shared_env_values(_SHARED_KEYS, keep_quotes=True, prefer_env=False)
     apply_overrides(config, shared_env)
-    apply_root_env_overrides(config)
 
     return render_env_template(SERVICE_TEMPLATE_PATH, config)
 
@@ -144,13 +251,23 @@ def _default_strategy_content(
     template_defaults = load_env_file(STRATEGY_TEMPLATE_PATH, keep_quotes=False)
     config: dict[str, str] = dict(template_values)
 
+    # Apply root .env overrides first so our computed DSNs below take final precedence
+    apply_root_env_overrides(config)
+
     db_settings = settings.database
     redis_url_source = env.get("REDIS_URL") or env.get("BACKTEST_REDIS_URL")
     mariadb_echo_default = template_defaults.get("MARIADB_ECHO", "false")
 
+    raw_mariadb_url = env.get("MARIADB_URL") or template_defaults.get("MARIADB_URL") or db_settings.dsn
+    final_mariadb_url = _rewrite_mariadb_url(raw_mariadb_url) or raw_mariadb_url
+    raw_redis_url = redis_url_source or template_defaults.get("REDIS_URL")
+    fallback_redis_url = _redis_url(settings.redis, None)
+    final_redis_url = _rewrite_redis_url(raw_redis_url or fallback_redis_url, db=1) or fallback_redis_url
+    backtest_url = _derive_backtest_url(env, template_defaults)
+
     computed_values = {
-        "REDIS_URL": _redis_url(settings.redis, redis_url_source),
-        "MARIADB_URL": _coerce_value(env, "MARIADB_URL", db_settings.dsn),
+        "REDIS_URL": final_redis_url,
+        "MARIADB_URL": final_mariadb_url,
         "MARIADB_POOL_SIZE": _coerce_value(
             env, "MARIADB_POOL_SIZE", db_settings.pool_size
         ),
@@ -175,6 +292,8 @@ def _default_strategy_content(
         "LOG_STREAM": _normalise_bool(
             env.get("LOG_STREAM"), default=template_defaults.get("LOG_STREAM", "true") == "true"
         ),
+        "STRATEGY_MARKET_DATA_BASE_URL": backtest_url,
+        "STRATEGY_ORDERS_BASE_URL": backtest_url,
     }
 
     for key, value in computed_values.items():
@@ -186,8 +305,6 @@ def _default_strategy_content(
             "LOG_DIR",
             "LOG_LEVEL",
             "LOG_STREAM",
-            "REDIS_URL",
-            "MARIADB_URL",
             "MARIADB_POOL_SIZE",
             "MARIADB_MAX_OVERFLOW",
             "MARIADB_POOL_RECYCLE",
@@ -197,7 +314,6 @@ def _default_strategy_content(
         prefer_env=False,
     )
     apply_overrides(config, shared_env)
-    apply_root_env_overrides(config)
 
     return render_env_template(STRATEGY_TEMPLATE_PATH, config)
 
