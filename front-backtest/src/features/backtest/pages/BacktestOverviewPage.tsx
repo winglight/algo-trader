@@ -94,43 +94,53 @@ export function BacktestOverviewPage() {
         key: 'name',
         title: '名称',
         dataIndex: 'name',
-        sorter: (a, b) => getName(a).localeCompare(getName(b), 'zh-CN'),
-        render: (value, record) => value?.toString().trim() || record.id
+        sorter: (a: BacktestRunSummary, b: BacktestRunSummary) =>
+          getName(a).localeCompare(getName(b), 'zh-CN'),
+        render: (value: unknown, record: BacktestRunSummary) =>
+          (value != null ? String(value).trim() : '') || record.id
       },
       {
         key: 'strategyId',
         title: '策略',
         dataIndex: 'strategyId',
-        sorter: (a, b) => a.strategyId.localeCompare(b.strategyId, 'zh-CN'),
+        sorter: (a: BacktestRunSummary, b: BacktestRunSummary) =>
+          a.strategyId.localeCompare(b.strategyId, 'zh-CN'),
         filters: strategyFilters.length ? strategyFilters : undefined,
-        onFilter: (record, filterValue) => record.strategyId === filterValue
+        onFilter: (record: BacktestRunSummary, filterValue: string) =>
+          record.strategyId === filterValue
       },
       {
         key: 'symbol',
         title: '交易对',
         dataIndex: 'symbol',
-        sorter: (a, b) => a.symbol.localeCompare(b.symbol, 'zh-CN'),
+        sorter: (a: BacktestRunSummary, b: BacktestRunSummary) =>
+          a.symbol.localeCompare(b.symbol, 'zh-CN'),
         filters: symbolFilters.length ? symbolFilters : undefined,
-        onFilter: (record, filterValue) => record.symbol === filterValue
+        onFilter: (record: BacktestRunSummary, filterValue: string) =>
+          record.symbol === filterValue
       },
       {
         key: 'timeframe',
         title: '周期',
         dataIndex: 'timeframe',
-        sorter: (a, b) => a.timeframe.localeCompare(b.timeframe, 'zh-CN'),
+        sorter: (a: BacktestRunSummary, b: BacktestRunSummary) =>
+          a.timeframe.localeCompare(b.timeframe, 'zh-CN'),
         filters: timeframeFilters.length ? timeframeFilters : undefined,
-        onFilter: (record, filterValue) => record.timeframe === filterValue,
+        onFilter: (record: BacktestRunSummary, filterValue: string) =>
+          record.timeframe === filterValue,
         align: 'center'
       },
       {
         key: 'status',
         title: '状态',
         dataIndex: 'status',
-        sorter: (a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status),
+        sorter: (a: BacktestRunSummary, b: BacktestRunSummary) =>
+          STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status),
         filters: statusFilters.length ? statusFilters : undefined,
-        onFilter: (record, filterValue) => record.status === filterValue,
+        onFilter: (record: BacktestRunSummary, filterValue: string) =>
+          record.status === (filterValue as BacktestRunStatus),
         align: 'center',
-        render: (value) => {
+        render: (value: unknown) => {
           const status = (value as BacktestRunStatus) ?? 'pending';
           return (
             <span className={clsx(styles.statusBadge, STATUS_CLASSNAMES[status])}>
@@ -143,9 +153,10 @@ export function BacktestOverviewPage() {
         key: 'updatedAt',
         title: '最近更新',
         dataIndex: 'updatedAt',
-        sorter: (a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime(),
+        sorter: (a: BacktestRunSummary, b: BacktestRunSummary) =>
+          new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime(),
         align: 'right',
-        render: (value) => (value ? new Date(String(value)).toLocaleString('zh-CN') : '—')
+        render: (value: unknown) => (value ? new Date(String(value)).toLocaleString('zh-CN') : '—')
       }
     ],
     [statusFilters, strategyFilters, symbolFilters, timeframeFilters]
@@ -184,7 +195,7 @@ export function BacktestOverviewPage() {
         <DataTable
           columns={columns}
           dataSource={runs}
-          rowKey={(run) => run.id}
+          rowKey={(run: BacktestRunSummary) => run.id}
           loading={isLoading}
           emptyText="暂无回测任务"
           selectedRowKey={selectedRunId}

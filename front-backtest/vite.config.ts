@@ -2,7 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
-const devProxyTarget = process.env.VITE_DEV_PROXY_TARGET ?? 'http://localhost:8000';
+// 默认将代理目标指向本地回测服务（8108），可通过环境变量覆盖
+const devProxyTarget = process.env.VITE_DEV_PROXY_TARGET ?? 'http://localhost:8108';
 
 export default defineConfig({
   plugins: [react()],
@@ -24,11 +25,13 @@ export default defineConfig({
     proxy: {
       '/auth': {
         target: devProxyTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        ws: true
       },
       '/api': {
         target: devProxyTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        ws: true
       }
     }
   }

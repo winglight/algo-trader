@@ -169,55 +169,57 @@ export const fetchBacktestHistory = async (
   token: string,
   runId: string
 ): Promise<BacktestHistoryPayload> => {
-  const json = await requestJson<BacktestHistoryResponse>(`/backtests/${runId}/history`, token);
-  const runPayload = json.run ?? { id: runId };
-  const run = mapBacktestRunPayload({ ...runPayload, id: runId });
-  const logs = (json.logs ?? []).map((entry, index) => ({
-    id: entry.id ?? `${runId}-log-${index}`,
-    timestamp: entry.timestamp ?? new Date().toISOString(),
-    level: (entry.level ?? 'info') as BacktestRunLogEntry['level'],
-    message: entry.message ?? '回测日志',
-    context: entry.context ?? null
-  }));
-  const metrics = (json.metrics ?? []).map((point) => ({
-    metric: point.metric ?? 'equity',
-    timestamp: point.timestamp ?? new Date().toISOString(),
-    value: point.value ?? 0
-  }));
-  const artifacts: BacktestArtifactDescriptor[] = (json.artifacts ?? []).map((artifact, index) => ({
-    id: artifact.id ?? `${runId}-artifact-${index}`,
-    name: artifact.name ?? '导出文件',
-    type: artifact.type ?? 'application/octet-stream',
-    size: artifact.size ?? artifact.bytes ?? undefined,
-    createdAt: artifact.createdAt ?? artifact.created_at ?? new Date().toISOString(),
-    downloadUrl: artifact.downloadUrl ?? artifact.download_url ?? undefined
-  }));
+  // 后端未提供 /history 组合端点，这里组合 /backtests/{runId} 与 /backtests/{runId}/artifacts
+  const runJson = await requestJson<BacktestRunPayload>(`/backtests/${runId}`, token);
+  const run = mapBacktestRunPayload({ ...runJson, id: runId });
+  const artifactsJson = await requestJson<{ run_id: string; artifacts: Array<{
+    path?: string;
+    size?: number;
+    modified_at?: string;
+    content_type?: string;
+    download_url?: string;
+  }> }>(`/backtests/${runId}/artifacts`, token);
+  const artifacts: BacktestArtifactDescriptor[] = (artifactsJson.artifacts ?? []).map((artifact, index) => {
+    const id = (artifact.path ?? `${runId}-artifact-${index}`);
+    const name = id.split('/').pop() ?? id;
+    return {
+      id,
+      name,
+      type: artifact.content_type ?? 'application/octet-stream',
+      size: artifact.size ?? undefined,
+      createdAt: artifact.modified_at ?? new Date().toISOString(),
+      downloadUrl: artifact.download_url ?? undefined
+    };
+  });
   return {
     run,
-    logs,
-    metrics,
-    account: (json.account as BacktestHistoryPayload['account']) ?? null,
+    logs: [],
+    metrics: [],
+    account: null,
     artifacts
   };
 };
 
 export const pauseBacktestRun = async (token: string, runId: string): Promise<BacktestRunSummary> => {
-  const json = await requestJson<BacktestRunPayload>(`/backtests/${runId}/pause`, token, {
-    method: 'POST'
+  const json = await requestJson<BacktestRunPayload>(`/backtests/${runId}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'paused' })
   });
   return mapBacktestRunPayload({ ...json, id: runId });
 };
 
 export const resumeBacktestRun = async (token: string, runId: string): Promise<BacktestRunSummary> => {
-  const json = await requestJson<BacktestRunPayload>(`/backtests/${runId}/resume`, token, {
-    method: 'POST'
+  const json = await requestJson<BacktestRunPayload>(`/backtests/${runId}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'running' })
   });
   return mapBacktestRunPayload({ ...json, id: runId });
 };
 
 export const cancelBacktestRun = async (token: string, runId: string): Promise<BacktestRunSummary> => {
-  const json = await requestJson<BacktestRunPayload>(`/backtests/${runId}/cancel`, token, {
-    method: 'POST'
+  const json = await requestJson<BacktestRunPayload>(`/backtests/${runId}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'cancelled' })
   });
   return mapBacktestRunPayload({ ...json, id: runId });
 };
@@ -229,17 +231,22 @@ export const downloadBacktestArtifact = async (
   runId: string,
   artifactId: string
 ): Promise<BacktestArtifactDescriptor> => {
-  const json = await requestJson<ArtifactPayload | null>(
-    `/backtests/${runId}/artifacts/${artifactId}`,
-    token
-  );
-  const payload = json ?? {};
+  const json = await requestJson<{ run_id: string; artifacts: Array<{
+    path?: string;
+    size?: number;
+    modified_at?: string;
+    content_type?: string;
+    download_url?: string;
+  }> }>(`/backtests/${runId}/artifacts`, token);
+  const found = (json.artifacts ?? []).find((a) => a.path === artifactId || a.download_url?.includes(artifactId));
+  const id = found?.path ?? artifactId;
+  const name = id.split('/').pop() ?? id;
   return {
-    id: payload.id ?? artifactId,
-    name: payload.name ?? '导出文件',
-    type: payload.type ?? 'application/octet-stream',
-    size: payload.size ?? payload.bytes ?? undefined,
-    createdAt: payload.createdAt ?? payload.created_at ?? new Date().toISOString(),
-    downloadUrl: payload.downloadUrl ?? payload.download_url ?? undefined
+    id,
+    name,
+    type: found?.content_type ?? 'application/octet-stream',
+    size: found?.size ?? undefined,
+    createdAt: found?.modified_at ?? new Date().toISOString(),
+    downloadUrl: found?.download_url ?? undefined
   };
 };

@@ -239,11 +239,10 @@ const buildApiUrlFromOrigin = (path: string): string | null => {
     return null;
   }
   const origin = window.location.origin || inferLocalBackendBaseUrl();
-  const basePath = stripApiSuffix(window.location.pathname || '/');
   if (!origin) {
     return null;
   }
-  const urlPath = combineUrlPaths(basePath, ensureLeadingSlash(path));
+  const urlPath = ensureLeadingSlash(path);
   try {
     const url = new URL(urlPath, origin);
     return url.toString();
