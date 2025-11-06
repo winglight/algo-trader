@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo } from 'react';
-import { NavLink, Outlet, useNavigate, useOutletContext } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   selectBacktestAccount,
@@ -70,6 +70,7 @@ const navClassName = ({ isActive }: { isActive: boolean }) =>
 export function BacktestLayout() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
   const runs = useAppSelector(selectBacktestRuns);
   const selectedRunId = useAppSelector(selectBacktestSelectedRunId);
   const selectedRun = useAppSelector((state) =>
@@ -90,6 +91,12 @@ export function BacktestLayout() {
   const runsStatus = useAppSelector(selectBacktestRunsStatus);
   const runsError = useAppSelector(selectBacktestRunsError);
   const stream = useBacktestStream(selectedRunId);
+  const pathname = location.pathname.endsWith('/') && location.pathname.length > 1
+    ? location.pathname.slice(0, -1)
+    : location.pathname;
+  const isNewRoute = pathname === '/backtest/new';
+  const isRunScopedRoute = pathname.startsWith('/backtest/runs/');
+  const showEmptyState = !selectedRunId && isRunScopedRoute;
 
   useEffect(() => {
     if (runsStatus === 'idle') {
@@ -224,6 +231,25 @@ export function BacktestLayout() {
     ]
   );
 
+  const outletElement = <Outlet context={contextValue} />;
+  const showOverlay = isNewRoute;
+  const showBaseOutlet = !showOverlay && !showEmptyState;
+  const baseContent = showEmptyState ? (
+    <div className={styles.mainEmpty} data-testid="backtest-empty-state">
+      <div>
+        <h2>请选择回测任务</h2>
+        <p>从左侧列表选择一个回测以查看运行详情或结果。</p>
+      </div>
+    </div>
+  ) : showBaseOutlet ? (
+    outletElement
+  ) : (
+    <div className={styles.mainPlaceholder} aria-hidden="true" />
+  );
+
+  const sidebarLinkClassName = ({ isActive }: { isActive: boolean }) =>
+    isActive ? `${styles.sidebarLink} ${styles.sidebarLinkActive}` : styles.sidebarLink;
+
   return (
     <div className={styles.layout} data-testid="backtest-layout">
       <header className={styles.header}>
@@ -256,12 +282,25 @@ export function BacktestLayout() {
       <div className={styles.body}>
         <aside className={styles.sidebar}>
           <div className={styles.sidebarActions}>
-            <NavLink to="/backtest/new">+ 新建</NavLink>
+            <NavLink to="/backtest/new" className={sidebarLinkClassName}>
+              + 新建
+            </NavLink>
           </div>
-          <BacktestRunList runs={runs} selectedRunId={selectedRunId} onSelect={handleRunSelect} />
+          <div className={styles.sidebarScroll}>
+            <BacktestRunList
+              runs={runs}
+              selectedRunId={selectedRunId}
+              onSelect={handleRunSelect}
+            />
+          </div>
         </aside>
         <main className={styles.main}>
-          <Outlet context={contextValue} />
+          <div className={styles.mainContent}>{baseContent}</div>
+          {showOverlay ? (
+            <div className={styles.mainOverlay} role="dialog" aria-modal="true">
+              <div className={styles.mainOverlayCard}>{outletElement}</div>
+            </div>
+          ) : null}
         </main>
       </div>
     </div>

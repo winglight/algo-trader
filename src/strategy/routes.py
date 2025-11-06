@@ -15,6 +15,7 @@ from types import ModuleType
 from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
@@ -2276,6 +2277,61 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     return {
         "message": f"Strategy '{runtime_name}' stopped successfully",
         "strategy": payload,
+    }
+
+
+@router.post(
+    "/{strategy_id:int}/subscription/resync",
+    summary="Trigger a strategy market data subscription refresh",
+)
+async def resync_strategy_subscription(
+    strategy_id: int, request: Request
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    resources = _get_resources(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+
+    if resources is None or resources.subscription_coordinator is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Subscription coordinator is unavailable",
+        )
+
+    coordinator = resources.subscription_coordinator
+
+    try:
+        refreshed = await coordinator.refresh_subscription(record.name)
+    except Exception as exc:
+        message = (
+            f"Failed to trigger subscription refresh for '{record.name}': {exc}"
+        )
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "strategy_id": record.id,
+                "strategy": record.name,
+                "refreshed": False,
+                "message": message,
+            },
+        )
+
+    if not refreshed:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "strategy_id": record.id,
+                "strategy": record.name,
+                "refreshed": False,
+                "message": "Subscription coordinator declined refresh request",
+            },
+        )
+
+    return {
+        "strategy_id": record.id,
+        "strategy": record.name,
+        "refreshed": True,
+        "message": "Subscription refresh triggered",
     }
 
 
