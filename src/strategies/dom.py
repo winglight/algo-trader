@@ -680,14 +680,14 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
             is_active = await checker(self.name, "dom")
         except Exception:
             self.logger.exception(
-                "Failed to verify DOM stream health via market data coordinator"
+                "Failed to verify DOM subscription health via market data coordinator"
             )
             return
         if is_active:
             self._dom_subscription_active = True
             if self._dom_stream_missing_logged:
                 self._telemetry_log(
-                    "DOM stream restored via coordinator",
+                    "DOM subscription restored via coordinator",
                     level="INFO",
                     tone="positive",
                     deduplicate=False,
@@ -699,7 +699,7 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
         self._dom_subscription_active = False
         if not self._dom_stream_missing_logged:
             self._telemetry_log(
-                "DOM stream inactive; awaiting coordinator refresh",
+                "DOM subscription inactive; awaiting coordinator refresh",
                 level="WARN",
                 tone="warning",
                 deduplicate=False,
@@ -711,10 +711,10 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
                 refreshed = await refresher(self.name)
             except Exception:
                 self.logger.exception(
-                    "Failed to request DOM stream refresh via coordinator"
+                    "Failed to request DOM subscription refresh via coordinator"
                 )
                 self._telemetry_log(
-                    "DOM stream refresh request failed",
+                    "DOM subscription refresh request failed",
                     level="ERROR",
                     tone="negative",
                     deduplicate=False,
@@ -723,14 +723,14 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
             else:
                 if refreshed:
                     self._telemetry_log(
-                        "Requested DOM stream refresh via coordinator",
+                        "Requested DOM subscription refresh via coordinator",
                         level="INFO",
                         tone="neutral",
                         deduplicate=False,
                     )
                 else:
                     self._telemetry_log(
-                        "DOM stream refresh request rejected",
+                        "DOM subscription refresh request rejected",
                         level="ERROR",
                         tone="negative",
                         deduplicate=False,
