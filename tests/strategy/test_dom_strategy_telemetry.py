@@ -326,14 +326,21 @@ def test_dom_subscription_strategy_requests_refresh_when_stream_missing():
         assert refresh_calls == ["TestDOM"]
         snapshot = telemetry.snapshot(strategy.identifier)
         logs = [entry["message"] for entry in snapshot["logs"]]
-        assert any("DOM stream inactive" in message for message in logs)
+        assert any("DOM subscription inactive" in message for message in logs)
+        summary = snapshot["summary"]
+        assert summary["is_receiving_data"] is False
+        assert summary["awaiting_data"] is True
 
+        telemetry.record_dom_snapshot(strategy.identifier)
         await strategy._verify_dom_stream_health()
 
         assert refresh_calls == ["TestDOM"]
         recovery_snapshot = telemetry.snapshot(strategy.identifier)
         recovery_logs = [entry["message"] for entry in recovery_snapshot["logs"]]
-        assert any("DOM stream restored" in message for message in recovery_logs)
+        assert any("DOM subscription restored" in message for message in recovery_logs)
+        recovery_summary = recovery_snapshot["summary"]
+        assert recovery_summary["is_receiving_data"] is True
+        assert recovery_summary["awaiting_data"] is False
 
     asyncio.run(scenario())
 
