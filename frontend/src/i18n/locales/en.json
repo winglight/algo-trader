@@ -373,7 +373,13 @@
           "tags": { "reverse_order": "reverse order", "close_order": "close order" }
         },
         "meta": { "last_updated_prefix": "Last updated " },
-        "actions": { "cancel": "Cancel", "cancelling": "Cancelling…" }
+        "actions": { "cancel": "Cancel", "cancelling": "Cancelling…" },
+        "executed_tag": {
+          "today": "Today",
+          "yesterday": "Yesterday",
+          "day_before_yesterday": "The day before",
+          "earlier": "Earlier"
+        }
       }
     }
   },

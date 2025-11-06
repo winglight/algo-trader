@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import OrderSummaryCard from './OrderSummaryCard.js';
-import type { OrderItem } from '@features/dashboard/types';
+import type { OrderItem } from '../features/dashboard/types';
 import { formatLocalDateTime } from '../utils/dateTime.js';
 
 const assert = (condition: unknown, message: string): void => {
@@ -89,10 +89,21 @@ assert(
   'Orders with unknown auto stop reason should fall back to displaying the code'
 );
 
-const expectedTimestamp = formatLocalDateTime(baseOrder.updatedAt);
+const expectedTimestamp = formatLocalDateTime(baseOrder.createdAt);
 assert(
-  strategyRender.includes(`最新更新 ${expectedTimestamp}`),
-  'OrderSummaryCard should render updated timestamp using localized formatter'
+  strategyRender.includes(`创建时间 ${expectedTimestamp}`),
+  'OrderSummaryCard should render created timestamp when not filled'
+);
+
+const filledTodayOrder = makeOrder({ status: 'filled', executedAt: new Date().toISOString() });
+const filledTodayRender = renderOrder(filledTodayOrder);
+assert(
+  !filledTodayRender.includes('撤单'),
+  'Filled orders should not render cancel button'
+);
+assert(
+  filledTodayRender.includes('今天') || filledTodayRender.includes('Today'),
+  'Filled orders should render executed-day tag (today)'
 );
 
 console.log('OrderSummaryCard component test passed');
