@@ -10,6 +10,7 @@ from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
@@ -214,6 +215,63 @@ def create_app(
         docs_url=APP_DOCS_URL,
         openapi_url=APP_OPENAPI_URL,
     )
+
+    # Configure CORS for frontend access
+    cors_enabled_raw = env_map.get("AI_MODEL_OPS_CORS_ENABLED")
+    cors_enabled = True if cors_enabled_raw is None else (_parse_bool(cors_enabled_raw) is True)
+    if cors_enabled:
+        origins_raw = env_map.get("AI_MODEL_OPS_CORS_ALLOW_ORIGINS", "")
+        if origins_raw.strip():
+            cors_origins = [o.strip() for o in origins_raw.split(",") if o.strip()]
+        else:
+            cors_origins = [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://localhost:5174",
+                "http://127.0.0.1:5174",
+            ]
+
+        methods_raw = (env_map.get("AI_MODEL_OPS_CORS_ALLOW_METHODS", "*") or "").strip()
+        headers_raw = (env_map.get("AI_MODEL_OPS_CORS_ALLOW_HEADERS", "*") or "").strip()
+        allow_credentials_raw = env_map.get("AI_MODEL_OPS_CORS_ALLOW_CREDENTIALS")
+        allow_credentials = True if allow_credentials_raw is None else (
+            _parse_bool(allow_credentials_raw) is True
+        )
+
+        wildcard_credentials = allow_credentials and ("*" in cors_origins)
+        if wildcard_credentials:
+            allow_origin_regex = ".*"
+            allow_origins_list = [origin for origin in cors_origins if origin != "*"]
+            if not allow_origins_list:
+                allow_origins_list = ["*"]
+        else:
+            allow_origin_regex = None
+            allow_origins_list = list(cors_origins)
+            if "*" in cors_origins:
+                allow_origins_list = ["*"]
+
+        if methods_raw == "*" or methods_raw == "":
+            allow_methods = ["*"]
+        else:
+            normalized_methods = {m.strip().upper() for m in methods_raw.split(",") if m.strip()}
+            normalized_methods.add("OPTIONS")
+            allow_methods = sorted(normalized_methods)
+
+        if headers_raw == "*" or headers_raw == "":
+            allow_headers = ["*"]
+        else:
+            allow_headers = sorted({h.strip().lower() for h in headers_raw.split(",") if h.strip()})
+
+        cors_kwargs = dict(
+            allow_origins=allow_origins_list,
+            allow_methods=allow_methods,
+            allow_headers=allow_headers,
+            allow_credentials=allow_credentials,
+        )
+        if allow_origin_regex is not None:
+            cors_kwargs["allow_origin_regex"] = allow_origin_regex
+
+        app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     @app.get("/healthz", summary="Health check")
     async def health(request: Request) -> dict[str, object]:
