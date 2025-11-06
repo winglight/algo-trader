@@ -2430,6 +2430,10 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       normalizedMarkup.includes('Reconnects') && normalizedMarkup.includes('2'),
       `${scenarioLabel}应渲染阶段指标内容`
     );
+    assert(
+      normalizedMarkup.includes('websocket'),
+      `${scenarioLabel}应显示订阅阶段的详细原因`
+    );
   };
 
   const klineDetail: StrategyDetailSummary = {

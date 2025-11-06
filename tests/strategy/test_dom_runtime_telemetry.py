@@ -42,6 +42,8 @@ def test_snapshot_initial_state(
         "threshold_hits": 0,
         "buy_signals": 0,
         "sell_signals": 0,
+        "data_label": "DOM",
+        "data_label_display": "DOM",
     }
     assert snapshot["data_push"]["last_data_timestamp"] is None
     assert snapshot["data_push"]["status_reason"] == "Awaiting first DOM snapshot"
@@ -192,6 +194,9 @@ def test_phase_status_and_metrics(service: DomRuntimeTelemetryService, clock: Ma
     ingest_phase = next(phase for phase in snapshot["phases"] if phase["name"] == "ingest")
     assert ingest_phase["status"] == "running"
     assert ingest_phase["status_code"] == "active"
+    assert ingest_phase["status_reason"] is None
+    assert ingest_phase["status_cause"] is None
+    assert ingest_phase["status_cause_code"] is None
     assert ingest_phase["metrics"] == {"count": 0, "progress": 0.5}
     assert len(ingest_phase["logs"]) == 5
     assert ingest_phase["logs"][0]["message"] == "phase-log-2"
