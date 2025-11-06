@@ -661,6 +661,7 @@ class StrategyMarketDataCoordinator:
         self._health_facade = SimpleNamespace(
             get_subscription_health=self.get_subscription_health,
             refresh_subscription=self.refresh_subscription,
+            ensure_stream_active=self.ensure_stream_active,
         )
 
     @property
@@ -827,6 +828,38 @@ class StrategyMarketDataCoordinator:
                 self._record_failure_locked(strategy_id, timestamp)
                 self._last_failure_at = timestamp
         return refreshed
+
+    async def ensure_stream_active(self, strategy_id: str, stream: str) -> bool:
+        stream_name = _normalise_stream_name(stream)
+        if not stream_name:
+            return True
+
+        async with self._lock:
+            demand = self._strategy_targets.get(strategy_id)
+            if demand is None or not demand.is_active():
+                return False
+            if stream_name not in demand.streams:
+                health = self._strategy_health.get(strategy_id)
+                if health is not None:
+                    health.missing_streams.discard(stream_name)
+                return True
+            key = (demand.symbol or "", demand.timeframe)
+            state = self._subscription_counts.get(key)
+            active_streams = state.active_streams if state is not None else frozenset()
+            is_active = stream_name in active_streams
+            timestamp = datetime.now(timezone.utc)
+            health = self._get_or_create_health(strategy_id)
+            if is_active:
+                if stream_name in health.missing_streams:
+                    health.missing_streams.discard(stream_name)
+                if not health.missing_streams:
+                    health.last_success_at = timestamp
+                return True
+            health.missing_streams.add(stream_name)
+            health.last_failure_at = timestamp
+            health.last_reconcile_at = timestamp
+            self._last_failure_at = timestamp
+        return False
 
     async def _refresh_subscription(
         self,
