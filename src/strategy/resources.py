@@ -3305,6 +3305,10 @@ def _normalise_subscription_demand(
         return StrategySubscriptionDemand(
             symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
         )
+    # 默认修复：当订阅包含 bar 流但未指定 timeframe 时，默认订阅 1 分钟
+    # 说明：用户期望日志形如 "SYMBOL (bar_1m)"，避免出现 "(None)"
+    if timeframe is None and "bar" in streams:
+        timeframe = _normalise_timeframe("1m")
     return StrategySubscriptionDemand(
         symbol=symbol,
         timeframe=timeframe,
