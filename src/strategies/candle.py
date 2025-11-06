@@ -189,6 +189,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _cooldown_until: float = field(default=0.0, init=False, repr=False)
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_wall: float | None = field(default=None, init=False, repr=False)
+    _market_data_subscription_health: Any | None = field(
+        default=None, init=False, repr=False
+    )
+    _bar_stream_missing: bool = field(default=False, init=False, repr=False)
+    _bar_stream_refresh_inflight: bool = field(default=False, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -336,6 +341,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._connection_manager = connection_manager
         if runtime_telemetry is not None:
             self.runtime_telemetry = runtime_telemetry
+        facade = dependencies.get("market_data_subscription_health")
+        if facade is None:
+            facade = getattr(self, "market_data_subscription_health", None)
+        if facade is not None:
+            self._market_data_subscription_health = facade
 
     # ------------------------------------------------------------------
     def set_parameter_definitions(
@@ -1504,6 +1514,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             subscription_channel=request.channel,
             event_pattern=pattern,
         )
+        self._run_coro(self._check_bar_stream_health())
 
     # ------------------------------------------------------------------
     def _teardown_unified_subscription(self) -> None:
@@ -1880,6 +1891,104 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to log telemetry event")
+
+    def _coordinator_facade(self) -> Any | None:
+        facade = getattr(self, "market_data_subscription_health", None)
+        if facade is not None:
+            return facade
+        return self._market_data_subscription_health
+
+    async def _check_bar_stream_health(self) -> None:
+        facade = self._coordinator_facade()
+        if facade is None:
+            return
+        checker = getattr(facade, "ensure_stream_active", None)
+        refresher = getattr(facade, "refresh_subscription", None)
+        if checker is None or not callable(checker):
+            return
+        try:
+            is_active = await checker(self.name, "bar")
+        except Exception:
+            self.logger.exception(
+                "Failed to verify unified bar stream health via coordinator"
+            )
+            return
+        if is_active:
+            if self._bar_stream_missing or self._bar_stream_refresh_inflight:
+                self._bar_stream_missing = False
+                self._bar_stream_refresh_inflight = False
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connected",
+                    status_code="subscribed",
+                )
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    stream_status="active",
+                    missing_stream=None,
+                )
+                self._telemetry_log(
+                    "Unified bar stream restored",
+                    level="INFO",
+                    tone="positive",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=False,
+                )
+            return
+        if not self._bar_stream_missing:
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="waiting",
+                status_code="awaiting_bar_stream",
+                status_details={"stream": "bar"},
+            )
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                stream_status="missing",
+                missing_stream="bar",
+            )
+            self._telemetry_log(
+                "Unified bar stream inactive; awaiting coordinator refresh",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+            )
+        self._bar_stream_missing = True
+        if callable(refresher) and not self._bar_stream_refresh_inflight:
+            self._bar_stream_refresh_inflight = True
+            try:
+                refreshed = await refresher(self.name)
+            except Exception:
+                self.logger.exception(
+                    "Failed to request unified bar stream refresh via coordinator"
+                )
+                self._telemetry_log(
+                    "Unified bar stream refresh request failed",
+                    level="ERROR",
+                    tone="negative",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=False,
+                )
+                self._bar_stream_refresh_inflight = False
+            else:
+                if refreshed:
+                    self._telemetry_log(
+                        "Requested unified bar stream refresh via coordinator",
+                        level="INFO",
+                        tone="neutral",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                    )
+                else:
+                    self._telemetry_log(
+                        "Unified bar stream refresh request rejected",
+                        level="ERROR",
+                        tone="negative",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                    )
+                self._bar_stream_refresh_inflight = False
 
     def _telemetry_record_data_event(
         self, timestamp: datetime | None, volume: float | int | None

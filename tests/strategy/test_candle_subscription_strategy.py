@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Sequence
+from types import SimpleNamespace
 
 import pytest
 
@@ -288,6 +289,67 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         snapshot = telemetry.snapshot(strategy_id)
         _assert_candle_label(snapshot)
         assert snapshot["summary"]["is_receiving_data"] is False
+
+    asyncio.run(_run())
+
+
+def test_unified_subscription_requests_refresh_when_bar_stream_missing(monkeypatch):
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        manager = FakeDataLayerManager([])
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
+        refresh_calls: List[str] = []
+        ensure_results = [False, True]
+
+        async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+            return None
+
+        async def ensure_stream_active(strategy_id: str, stream: str) -> bool:
+            assert stream == "bar"
+            return ensure_results.pop(0) if ensure_results else True
+
+        async def refresh_subscription(strategy_id: str) -> bool:
+            refresh_calls.append(strategy_id)
+            return True
+
+        facade = SimpleNamespace(
+            ensure_stream_active=ensure_stream_active,
+            refresh_subscription=refresh_subscription,
+        )
+
+        strategy = RecordingCandleStrategy(name="health", symbol="ES")
+        strategy.set_dependencies(
+            event_dispatcher=dispatcher,
+            data_layer_manager=manager,
+            runtime_telemetry=telemetry,
+            market_data_subscription_health=facade,
+        )
+        strategy._telemetry_start_session()
+        strategy._use_unified_data = True
+        strategy._sync_required_market_streams()
+        strategy._ensure_unified_subscription()
+
+        assert refresh_calls == ["health"]
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        subscription_phase = _phase(snapshot, "subscription")
+        assert subscription_phase["status"] == "waiting"
+        assert subscription_phase["status_code"] == "awaiting_bar_stream"
+        metrics = subscription_phase["metrics"]
+        assert metrics.get("stream_status") == "missing"
+        assert metrics.get("missing_stream") == "bar"
+
+        await strategy._check_bar_stream_health()
+
+        assert refresh_calls == ["health"]
+        recovery_snapshot = telemetry.snapshot(strategy_id)
+        recovery_phase = _phase(recovery_snapshot, "subscription")
+        assert recovery_phase["status"] == "connected"
+        assert recovery_phase["status_code"] == "subscribed"
+        recovery_metrics = recovery_phase["metrics"]
+        assert recovery_metrics.get("stream_status") == "active"
 
     asyncio.run(_run())
 
