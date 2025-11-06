@@ -33,8 +33,10 @@ import {
   loadStrategyTemplates,
   saveScannerSchedule,
   saveScannerProfile,
-  saveScannerChildConfig
+  saveScannerChildConfig,
+  resyncStrategySubscription
 } from '@store/thunks/strategies';
+import { addToast } from '@store/slices/toastSlice';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
 import type { ScannerScheduleUpdatePayload } from '@services/strategyApi';
@@ -248,6 +250,16 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   let childPendingCount = 0;
   const schedulePayloads: ScannerScheduleUpdatePayload[] = [];
   const summaryUpdatePayloads: Record<string, unknown>[] = [];
+  const subscriptionResyncOutcomes: Array<
+    | { type: 'success'; message: string }
+    | { type: 'error'; message: string }
+  > = [
+    { type: 'success', message: 'Subscription refresh accepted' },
+    { type: 'error', message: 'Coordinator rejected refresh' }
+  ];
+  const subscriptionResyncInvocations: { strategyId: string }[] = [];
+  let subscriptionResyncInvocationCount = 0;
+  const toastNotifications: Array<{ message: string; variant: string }> = [];
 
   const getCurrentDetail = (): StrategyDetailSummary | null => {
     const state = store.getState() as RootState;
@@ -442,6 +454,39 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
         });
       }
 
+      if (typePrefix === resyncStrategySubscription.typePrefix) {
+        const arg = ((thunkAction as { arg?: { strategyId: string } }).arg) ?? { strategyId };
+        const meta = { arg };
+        const outcome =
+          subscriptionResyncOutcomes[
+            Math.min(subscriptionResyncInvocationCount, subscriptionResyncOutcomes.length - 1)
+          ] ?? subscriptionResyncOutcomes[subscriptionResyncOutcomes.length - 1];
+        subscriptionResyncInvocationCount += 1;
+        subscriptionResyncInvocations.push(arg);
+        if (outcome.type === 'success') {
+          const payload = {
+            id: arg.strategyId,
+            refreshed: true,
+            message: outcome.message,
+            strategy: strategy.name
+          };
+          return dispatchThunkLifecycle({
+            pendingType: resyncStrategySubscription.pending.type,
+            fulfilledType: resyncStrategySubscription.fulfilled.type,
+            rejectedType: resyncStrategySubscription.rejected.type,
+            meta,
+            payload
+          });
+        }
+        return dispatchThunkLifecycle({
+          pendingType: resyncStrategySubscription.pending.type,
+          fulfilledType: resyncStrategySubscription.fulfilled.type,
+          rejectedType: resyncStrategySubscription.rejected.type,
+          meta,
+          error: { message: outcome.message }
+        });
+      }
+
       return originalDispatch(((dispatch: typeof store.dispatch, getState: typeof store.getState, extra: unknown) => {
         return thunkAction(wrappedDispatch, getState, extra);
       }) as unknown as Parameters<typeof originalDispatch>[0]);
@@ -463,6 +508,12 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       }
       if (type === saveScannerChildConfig.pending.type) {
         childPendingCount += 1;
+      }
+      if (type === addToast.type) {
+        const payload = (action as { payload?: { message: string; variant: string } }).payload;
+        if (payload) {
+          toastNotifications.push({ message: payload.message, variant: payload.variant });
+        }
       }
     }
 
@@ -751,7 +802,32 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       status: { active: false, enabled: false },
       trigger_count: 0,
       snapshot: {
-        summary: { buy_signals: 0, sell_signals: 0 },
+        summary: {
+          buy_signals: 0,
+          sell_signals: 0,
+          is_receiving_data: false,
+          awaiting_data: false,
+          data_label: 'DOM',
+          data_push_reason: 'Coordinator refresh pending',
+          data_push_cause: 'Subscription stalled',
+          data_push_cause_code: 'subscription_failed'
+        },
+        data_push: {
+          status_reason: 'Coordinator refresh pending',
+          status_cause: 'Subscription stalled',
+          status_cause_code: 'subscription_failed',
+          symbol: 'BTCUSDT',
+          last_data_timestamp: '2024-05-01T08:55:00Z'
+        },
+        logs: [
+          {
+            id: 'dom-offline-1',
+            level: 'WARN',
+            tone: 'warning',
+            timestamp: '2024-05-01T08:55:00Z',
+            message: 'DOM stream inactive; awaiting coordinator refresh'
+          }
+        ],
         refreshedAt: '2024-05-01T09:01:00Z',
         scanner: scannerRuntimeSnapshot
       }
@@ -989,6 +1065,68 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     });
     await waitFor(() => {
       panel.getByText('Scanner 调度');
+    });
+    await waitFor(() => {
+      const maybeButton = panel.getByRole('button', {
+        name: /Coordinator refresh pending/i
+      });
+      if (!(maybeButton instanceof HTMLButtonElement)) {
+        throw new Error('Receiving status should render as a button when data feed is offline');
+      }
+      assert(!maybeButton.disabled, 'Resync control should be enabled before dispatch');
+    });
+    const receivingElement = panel.getByRole('button', {
+      name: /Coordinator refresh pending/i
+    });
+    if (!(receivingElement instanceof HTMLButtonElement)) {
+      throw new Error('Receiving status should render as a button when data feed is offline');
+    }
+    const receivingButton = receivingElement;
+    const initialResyncCount = subscriptionResyncInvocations.length;
+    await act(async () => {
+      fireEvent.click(receivingButton);
+      await waitForMicrotask();
+    });
+    await waitFor(() => {
+      assert(
+        subscriptionResyncInvocations.length === initialResyncCount + 1,
+        'Clicking the receiving status button should dispatch the resync thunk'
+      );
+    });
+    await waitFor(() => {
+      assert(
+        toastNotifications.some(
+          (toast) =>
+            toast.variant === 'success' && toast.message === 'Subscription refresh accepted'
+        ),
+        'Successful resync should emit a success toast message'
+      );
+    });
+    const postSuccessResyncCount = subscriptionResyncInvocations.length;
+    await act(async () => {
+      const retryElement = panel.getByRole('button', {
+        name: /Coordinator refresh pending/i
+      });
+      if (!(retryElement instanceof HTMLButtonElement)) {
+        throw new Error('Receiving status button should remain actionable when retried');
+      }
+      fireEvent.click(retryElement);
+      await waitForMicrotask();
+    });
+    await waitFor(() => {
+      assert(
+        subscriptionResyncInvocations.length === postSuccessResyncCount + 1,
+        'Subsequent resync attempts should invoke the thunk again when retried'
+      );
+    });
+    await waitFor(() => {
+      assert(
+        toastNotifications.some(
+          (toast) =>
+            toast.variant === 'error' && toast.message === 'Coordinator rejected refresh'
+        ),
+        'Rejected resync should produce an error toast message for operators'
+      );
     });
     const frequencyMarkers = panel.queryAllByText('执行频率');
     assert(frequencyMarkers.length > 0, 'Scanner schedule card should display the frequency label');
