@@ -7,9 +7,12 @@ import styles from './StrategiesPanel.module.css';
 import type {
   StrategyItem,
   StrategyMetricsSnapshot,
-  StrategyPerformanceSnapshot
+  StrategyPerformanceSnapshot,
+  StrategyRuntimeDetail
 } from '../types';
 import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
+import { buildDomRuntimeMetrics, buildKlineRuntimeMetrics } from '@features/strategies/components/runtimeMetrics';
+import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
 
 interface StrategiesPanelProps {
   strategies: StrategyItem[];
@@ -20,6 +23,7 @@ interface StrategiesPanelProps {
   onRefresh?: () => void;
   metricsById?: Record<string, StrategyMetricsSnapshot | null | undefined>;
   performanceById?: Record<string, StrategyPerformanceSnapshot | null | undefined>;
+  runtimeById?: Record<string, StrategyRuntimeDetail | null | undefined>;
   onSelectSymbol?: (symbol: string) => void;
 }
 
@@ -52,6 +56,7 @@ function StrategiesPanel({
   onRefresh,
   metricsById,
   performanceById,
+  runtimeById,
   onSelectSymbol
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
@@ -93,6 +98,24 @@ function StrategiesPanel({
     }
     return strategies.filter((strategy) => resolveStrategyKind(strategy) === selectedFilter);
   }, [strategies, selectedFilter]);
+
+  const DISPLAY_LOCALE = 'zh-CN';
+  const formatTimestamp = (value: string | null | undefined): string => {
+    if (!value) {
+      return '—';
+    }
+    const formatted = formatWithTimezone(
+      value,
+      {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      },
+      DISPLAY_LOCALE,
+      DEFAULT_MARKET_TIMEZONE
+    );
+    return formatted ?? value;
+  };
 
   return (
     <PanelCard
@@ -139,6 +162,48 @@ function StrategiesPanel({
                 : dailyPnl >= 0
                 ? styles.valuePositive
                 : styles.valueNegative;
+
+            const runtime: StrategyRuntimeDetail | null = (runtimeById?.[strategy.id] ?? null) as StrategyRuntimeDetail | null;
+            const strategyKind = resolveStrategyKind(strategy);
+            const domMetrics = strategyKind === 'DOM' ? buildDomRuntimeMetrics(runtime) : null;
+            const klineMetrics = strategyKind === 'Bar' ? buildKlineRuntimeMetrics(runtime) : null;
+            const hasSubscriptionData = !!(domMetrics || klineMetrics);
+            const receivingInfo = (() => {
+              // Desired format: "Dom/Bar: On/Off/Linking"
+              const makeLabel = (kind: 'DOM' | 'Bar' | 'Scanner' | 'AI' | null): string => {
+                if (kind === 'DOM') return 'Dom';
+                if (kind === 'Bar') return 'Bar';
+                return '';
+              };
+
+              const label = makeLabel(strategyKind);
+              if (domMetrics) {
+                const status: 'On' | 'Off' | 'Linking' =
+                  domMetrics.isReceivingData === true
+                    ? 'On'
+                    : domMetrics.awaitingData
+                    ? 'Linking'
+                    : 'Off';
+                return { label, status } as const;
+              }
+
+              if (klineMetrics) {
+                const sub = klineMetrics.phases.find((p) => p.key === 'subscription');
+                const tone = sub?.statusTone ?? null;
+                const status: 'On' | 'Off' | 'Linking' = tone === 'success' ? 'On' : tone === 'error' ? 'Off' : 'Linking';
+                return { label, status } as const;
+              }
+
+              return { label: label || '—', status: 'Off' as const };
+            })();
+            const receivingStatusText = `${receivingInfo.label}: ${receivingInfo.status}`;
+            const receivingStatusClass =
+              receivingInfo.status === 'On'
+                ? styles.runtimeStatusOn
+                : receivingInfo.status === 'Off'
+                ? styles.runtimeStatusOff
+                : styles.runtimeStatusLinking;
+            const runtimeRefreshedAt = runtime?.snapshot?.refreshedAt ?? null;
 
             const handleInspect = () => {
               onInspect(strategy);
@@ -208,6 +273,12 @@ function StrategiesPanel({
                     <span className={styles.metricLabel}>{t('dashboard_strategies.card.metrics.daily_trades')}</span>
                     <span className={styles.metricValue}>{formatDailyTrades(dailyTrades)}</span>
                   </div>
+                </div>
+                <div className={styles.runtimeRow}>
+                  {hasSubscriptionData && (
+                    <span className={`${styles.runtimeLabel} ${receivingStatusClass}`}>{receivingStatusText}</span>
+                  )}
+                  <span className={styles.runtimeTime}>@ {formatTimestamp(runtimeRefreshedAt)}</span>
                 </div>
                 <div className={styles.actionsRow}>
                   <button

@@ -171,6 +171,39 @@
   gap: 0.6rem;
 }
 
+.runtimeRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: rgba(226, 232, 240, 0.35);
+}
+
+.runtimeLabel {
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+}
+
+.runtimeTime {
+  font-size: 0.78rem;
+  color: var(--color-text-tertiary);
+}
+
+/* Receiving status colors */
+.runtimeStatusOn {
+  color: #16a34a;
+}
+
+.runtimeStatusOff {
+  color: #dc2626;
+}
+
+.runtimeStatusLinking {
+  color: #1d4ed8;
+}
+
 .actionButton {
   flex: 0 0 auto;
   padding: 0.5rem 1.1rem;
