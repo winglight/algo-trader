@@ -47,6 +47,15 @@ export interface BacktestMetricPoint {
   value: number;
 }
 
+export interface BacktestPriceBar {
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number | null;
+}
+
 export interface BacktestEquityPoint {
   timestamp: string;
   value: number;
@@ -101,6 +110,8 @@ export type BacktestStreamEventType =
   | 'account'
   | 'artifact'
   | 'artifacts'
+  | 'bar'
+  | 'bars'
   | 'history'
   | 'heartbeat';
 
@@ -120,6 +131,28 @@ export interface BacktestStreamEvent {
   type: BacktestStreamEventType;
   payload?: unknown;
   receivedAt: number;
+}
+
+export type BacktestPlaybackMode = 'realtime' | 'playback';
+
+export type BacktestPlaybackStatus = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'ended';
+
+export interface BacktestTimelineEvent {
+  timestamp: string;
+  type: 'log' | 'metric' | 'account' | 'equity' | 'bar';
+  payload: unknown;
+}
+
+export interface BacktestPlaybackState {
+  mode: BacktestPlaybackMode;
+  status: BacktestPlaybackStatus;
+  runId: string | null;
+  cursorIndex: number;
+  cursorTimestamp: string | null;
+  timeline: BacktestTimelineEvent[];
+  timelinesByRun: Record<string, BacktestTimelineEvent[]>;
+  currentAccount: BacktestAccountSnapshot | null;
+  error?: string;
 }
 
 export interface BacktestStreamState {
