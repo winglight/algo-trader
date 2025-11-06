@@ -139,13 +139,6 @@ export interface StrategyMutationResponse {
   warnings?: StrategyMutationWarningPayload[] | null;
 }
 
-export interface StrategySubscriptionResyncResponse {
-  strategy_id: string;
-  strategy: string;
-  refreshed: boolean;
-  message?: string | null;
-}
-
 export interface StrategyOrderPayload {
   order_id?: string | null;
   strategy_id?: string | null;
@@ -3452,17 +3445,6 @@ export const startStrategyRequest = async (
     method: 'POST'
   });
   return response.strategy;
-};
-
-export const resyncStrategySubscriptionRequest = async (
-  token: string,
-  strategyId: string
-): Promise<StrategySubscriptionResyncResponse> => {
-  return requestJson<StrategySubscriptionResyncResponse>(
-    `/strategy/${strategyId}/subscription/resync`,
-    token,
-    { method: 'POST' }
-  );
 };
 
 export const stopStrategyRequest = async (
