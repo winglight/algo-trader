@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import type { OrderItem } from '@features/dashboard/types';
 import { formatLocalDateTime } from '../utils/dateTime';
+import { normalizeTimestampToUtc } from '../utils/timezone';
 import { useTranslation } from '@i18n';
 import { resolveOrderOriginLabel } from '../utils/orderLabels';
 import styles from './OrderSummaryCard.module.css';
@@ -110,10 +111,35 @@ function OrderSummaryCard({
   ]);
 
   const originLabel = resolveOrderOriginLabel(order);
+  const isFilled = order.status === 'filled';
+  const displayTimestamp = isFilled
+    ? (order.executedAt ?? order.createdAt ?? null)
+    : (order.createdAt ?? null);
+  const timeLabelKey = isFilled && order.executedAt
+    ? 'modals.order_detail.summary.executed_at'
+    : 'modals.order_detail.summary.created_at';
+  const timeLabel = t(timeLabelKey);
+
   const lineMeta = buildLineItems([
     originLabel ? { key: 'origin', text: `${t('dashboard.orders.card.origin_prefix')}${originLabel}` } : null,
-    { key: 'updated', text: `${t('dashboard.orders.card.meta.last_updated_prefix')}${formatShortDateTime(order.updatedAt, i18n.language)}` }
+    { key: 'time', text: `${timeLabel} ${formatShortDateTime(displayTimestamp, i18n.language)}` }
   ]);
+
+  const getExecutedDayTag = (ts: string | null | undefined): string | null => {
+    if (!ts) return null;
+    const normalized = normalizeTimestampToUtc(ts) ?? ts;
+    const executed = new Date(normalized);
+    if (Number.isNaN(executed.getTime())) return null;
+    const now = new Date();
+    const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const diffDays = Math.floor((startOf(now).getTime() - startOf(executed).getTime()) / 86400000);
+    if (diffDays <= 0) return t('dashboard.orders.card.executed_tag.today');
+    if (diffDays === 1) return t('dashboard.orders.card.executed_tag.yesterday');
+    if (diffDays === 2) return t('dashboard.orders.card.executed_tag.day_before_yesterday');
+    return t('dashboard.orders.card.executed_tag.earlier');
+  };
+
+  const executedDayTag = isFilled ? getExecutedDayTag(order.executedAt ?? order.createdAt) : null;
 
   const handleCardClick = () => {
     if (onViewDetail) {
@@ -152,7 +178,9 @@ function OrderSummaryCard({
           <span className={clsx(styles.statusChip, styles[statusClass])}>{statusLabel}</span>
         </div>
         <div className={styles.actionGroup}>
-          {onCancel ? (
+          {isFilled ? (
+            <span className={styles.dateTag}>{executedDayTag}</span>
+          ) : onCancel ? (
             <button
               type="button"
               className={styles.actionButton}
