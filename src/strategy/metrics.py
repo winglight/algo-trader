@@ -278,6 +278,14 @@ class StrategyPerformanceService:
     async def update_on_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
         await self.refresh_from_database(strategy_id)
 
+    async def clear_period_cache(self, strategy_id: int | str, period: str) -> None:
+        """Clear cached metrics snapshot for a specific aggregation period.
+
+        This invalidates the stored snapshot so that the next access will recompute
+        from the database. It does not modify any underlying trade data.
+        """
+        await self._store.clear_period_cache(strategy_id, period)
+
     async def refresh_from_database(
         self,
         strategy_id: int | str,

@@ -657,6 +657,24 @@ class StrategyServiceClient:
         )
         return StrategyMetricsPayload.model_validate(payload)
 
+    async def reset_metrics_cache(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        period: str = "day",
+    ) -> Mapping[str, Any]:
+        params = {"period": period} if period else None
+        payload = await self._request(
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/metrics/reset",
+            params=params,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
     async def get_scanner_children(
         self, strategy_id: StrategyIdentifier
     ) -> ScannerChildrenResponse:

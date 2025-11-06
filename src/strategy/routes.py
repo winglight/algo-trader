@@ -3203,6 +3203,32 @@ async def get_realtime_metrics(
         payload["last_updated_at"] = last_updated_at
     return payload
 
+@router.post("/{strategy_id:int}/metrics/reset", summary="Reset cached metrics for period")
+async def reset_metrics_cache(
+    strategy_id: int,
+    request: Request,
+    period: str = Query(
+        "day",
+        description="Aggregation period to clear (day, week, month, year, all)",
+    ),
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    resolved_period = (period or "day").strip() or "day"
+
+    await performance.clear_period_cache(record.id, resolved_period)
+
+    return {
+        "strategy_id": strategy_id,
+        "id": record.id,
+        "name": record.name,
+        "period": resolved_period,
+        "status": "cleared",
+        "updated_at": _current_time_iso(performance),
+    }
+
 
 @router.get("/{strategy_id:int}/risk-settings", summary="Fetch strategy risk controls")
 async def get_strategy_risk_settings(

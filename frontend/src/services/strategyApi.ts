@@ -2899,6 +2899,34 @@ export const fetchStrategyMetrics = async (
   return requestJson<StrategyMetricsResponse>(endpoint, token);
 };
 
+export interface StrategyMetricsResetParams {
+  strategyId: number | string;
+  period?: string;
+}
+
+export interface StrategyMetricsResetResponse {
+  strategy_id?: number | string | null;
+  id?: number | string | null;
+  name?: string | null;
+  period?: string | null;
+  status?: string | null;
+  updated_at?: string | null;
+}
+
+export const resetStrategyMetricsCache = async (
+  token: string,
+  params: StrategyMetricsResetParams
+): Promise<StrategyMetricsResetResponse> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  if (params.period) {
+    searchParams.set('period', params.period);
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/metrics/reset${query ? `?${query}` : ''}`;
+  return requestJson<StrategyMetricsResetResponse>(endpoint, token, { method: 'POST' });
+};
+
 export const fetchStrategyDetail = async (
   token: string,
   strategyId: string
