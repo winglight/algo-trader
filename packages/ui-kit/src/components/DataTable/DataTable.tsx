@@ -145,7 +145,7 @@ export function DataTable<T>({
     if (!column.sorter) {
       return;
     }
-    setSortState((prev) => {
+    setSortState((prev: SortState | null) => {
       if (!prev || prev.key !== column.key) {
         return { key: column.key, order: 'ascend' };
       }
@@ -158,7 +158,7 @@ export function DataTable<T>({
   };
 
   const handleFilterChange = (columnKey: string, value: string) => {
-    setFilters((prev) => ({ ...prev, [columnKey]: value }));
+    setFilters((prev: Record<string, string>) => ({ ...prev, [columnKey]: value }));
     setCurrentPage(1);
   };
 
@@ -252,7 +252,7 @@ export function DataTable<T>({
                 </td>
               </tr>
             ) : pageData.length ? (
-              pageData.map((record) => {
+              pageData.map((record: T) => {
                 const key = resolveRowKey(rowKey, record);
                 return (
                   <tr
@@ -348,7 +348,7 @@ export function DataTable<T>({
             value={pageSize}
             onChange={(event) => handlePageSizeChange(Number(event.target.value))}
           >
-            {resolvedPageSizeOptions.map((option) => (
+            {resolvedPageSizeOptions.map((option: number) => (
               <option key={option} value={option}>
                 每页 {option} 条
               </option>
