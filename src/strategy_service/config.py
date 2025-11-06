@@ -80,6 +80,7 @@ class StrategyServiceSettings:
     publish_metric_events: bool = True
     metrics_refresh_interval: float = 5.0
     performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
+    market_timezone: str = "UTC"
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
     scanner_children_channel: str = "scanner_children"
@@ -467,6 +468,14 @@ def load_strategy_service_settings(
         _split_env_list(env_map.get("STRATEGY_PERFORMANCE_PERIODS"))
         or defaults.performance_periods
     )
+    config_market_timezone = defaults.market_timezone
+    if isinstance(config_data, Mapping):
+        config_tz_value = config_data.get("market_timezone")
+        if config_tz_value is not None:
+            config_market_timezone = str(config_tz_value).strip() or defaults.market_timezone
+    market_timezone = _coerce_optional_str(
+        env_map.get("STRATEGY_MARKET_TIMEZONE")
+    ) or config_market_timezone
     strategy_source_dir = env_map.get(
         "STRATEGY_SOURCE_DIR",
         defaults.strategy_source_dir,
@@ -767,6 +776,7 @@ def load_strategy_service_settings(
         publish_metric_events=publish_metric_events,
         metrics_refresh_interval=metrics_refresh_interval,
         performance_periods=performance_periods,
+        market_timezone=market_timezone,
         strategy_source_dir=strategy_source_dir,
         strategy_package=strategy_package,
         scanner_children_channel=scanner_children_channel,
