@@ -101,6 +101,7 @@ class IBAsyncClient:
         call_runner: CallRunner | None = None,
         ping_interval: float = 30.0,
         max_backoff: float = 10.0,
+        reconnect_cooldown: float = 3.0,
     ) -> None:
         self._settings = settings
         self._ib_factory = ib_factory or IB
@@ -136,6 +137,8 @@ class IBAsyncClient:
         self._ping_interval = float(ping_interval)
         self._max_backoff = float(max_backoff)
         self._resub_tasks: list[Callable[[], Awaitable[None]]] = []
+        self._reconnect_cooldown = float(reconnect_cooldown)
+        self._next_reconnect_allowed = 0.0
 
     @property
     def is_connected(self) -> bool:
@@ -342,6 +345,12 @@ class IBAsyncClient:
             self._client_id,
         )
 
+        # Gate rapid re-entry attempts across call sites
+        now = time.monotonic()
+        gate_delay = max(0.0, self._next_reconnect_allowed - now)
+        if gate_delay > 0.0:
+            await asyncio.sleep(gate_delay)
+
         backoff = 0.5
         # Retry up to 12 times (~ up to max_backoff intervals)
         for _ in range(12):
@@ -357,7 +366,9 @@ class IBAsyncClient:
 
             # Exponential backoff with jitter
             jitter = random.uniform(0.0, 0.3)
-            await asyncio.sleep(min(backoff + jitter, self._max_backoff))
+            delay = min(max(self._reconnect_cooldown, backoff + jitter), self._max_backoff)
+            self._next_reconnect_allowed = time.monotonic() + delay
+            await asyncio.sleep(delay)
             backoff = min(backoff * 2.0, self._max_backoff)
 
         raise IBConnectionError("Unable to connect to IB gateway after retries")
@@ -1867,6 +1878,12 @@ class IBAsyncClient:
         if self._reconnecting_lock.locked():
             return
         async with self._reconnecting_lock:
+            # Apply a small cooldown before attempting reconnect to avoid tight loops
+            now = time.monotonic()
+            delay = max(self._reconnect_cooldown, self._next_reconnect_allowed - now)
+            if delay > 0:
+                await asyncio.sleep(delay)
+
             if self._connected.is_set():
                 self._connected.clear()
             ib = self._ib

@@ -751,6 +751,7 @@ class AccountDataService:
             raise refresh_error
 
         scheduler_to_start: _SubscriptionScheduler | None = None
+        start_publisher_loop = False
         async with self._subscription_lock:
             self._subscription_count += 1
             current_subscriptions = self._subscription_count
@@ -758,8 +759,10 @@ class AccountDataService:
                 if not self._scheduler.is_running:
                     scheduler_to_start = self._scheduler
             elif self._publisher_task is None:
-                self._publisher_stop.clear()
-                self._publisher_task = asyncio.create_task(self._publisher_loop())
+                # Defer starting the fallback publisher loop until after the initial
+                # publish attempt, so that degraded pubsub is detected first and we
+                # avoid racing extra publishes during subscribe.
+                start_publisher_loop = True
         if scheduler_to_start is not None:
             await scheduler_to_start.start()
         await self._queue_event("subscribe")
@@ -767,6 +770,17 @@ class AccountDataService:
         if snapshot is not None:
             account, positions = snapshot
             await self._publish(account, positions)
+
+        # Start fallback publisher loop only when pubsub is available, ensuring
+        # degraded mode doesn't spin up the loop.
+        if (
+            start_publisher_loop
+            and self._scheduler is None
+            and self._publisher_task is None
+            and self._pubsub is not None
+        ):
+            self._publisher_stop.clear()
+            self._publisher_task = asyncio.create_task(self._publisher_loop())
 
         status = "subscribed"
         if snapshot is None or (
