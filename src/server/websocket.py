@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
@@ -11,7 +12,7 @@ from collections import defaultdict
 from datetime import date, datetime, time as datetime_time, timezone
 from decimal import Decimal
 from importlib.util import find_spec
-from typing import Any, Iterable, Mapping, MutableMapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence
 
 from fastapi import status
 from fastapi.websockets import WebSocket
@@ -385,6 +386,7 @@ async def forward_redis_events(
     listen_timeout: float = 1.0,
     channel_mappings: Mapping[str, Any] | None = None,
     event_store: JobEventStore | None = None,
+    event_hook: Callable[[str, Any], Awaitable[None] | None] | None = None,
 ) -> None:
     """Listen to Redis Pub/Sub channels and forward events to WebSocket clients."""
 
@@ -449,6 +451,15 @@ async def forward_redis_events(
                 )
                 normalized_payload = _ensure_market_payload_normalized(target, payload)
                 LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                if event_hook is not None:
+                    try:
+                        hook_result = event_hook(target, normalized_payload)
+                        if inspect.isawaitable(hook_result):
+                            await hook_result
+                    except Exception:
+                        LOGGER.exception(
+                            "Event hook failed while processing topic %s", target
+                        )
                 await hub.broadcast(target, normalized_payload)
     finally:
         try:
@@ -804,7 +815,10 @@ def _resolve_event_targets(
                     targets.append(candidate)
             if targets:
                 return tuple(targets)
-    return (event_type,)
+    targets = [event_type]
+    if raw_event_type and raw_event_type != event_type:
+        targets.append(raw_event_type)
+    return tuple(targets)
 
 
 # Import placed at end to avoid a hard dependency during type checking.

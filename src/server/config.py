@@ -255,8 +255,10 @@ class AppSettings:
                     )
         websocket_channels.add("strategy.status")
         websocket_channels.add("strategy.metric")
+        websocket_channels.add("strategy.market_data")
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
+        channel_mappings.setdefault("strategy.market_data", "strategy.market_data")
         if self.strategy_scanner_children_channel:
             websocket_channels.add(self.strategy_scanner_children_channel)
             channel_mappings.setdefault(
