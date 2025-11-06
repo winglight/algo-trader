@@ -2339,15 +2339,8 @@ def test_strategy_performance_allows_long_running_request(
 def test_strategy_subscription_resync_success(
     strategy_subscription_app_factory: Callable[[Any], tuple[TestClient, StrategyRecord]]
 ) -> None:
-    class _Coordinator:
-        def __init__(self) -> None:
-            self.calls: list[str] = []
-
-        async def refresh_subscription(self, strategy_name: str) -> bool:
-            self.calls.append(strategy_name)
-            return True
-
-    coordinator = _Coordinator()
+    refresh_subscription = AsyncMock(return_value=True)
+    coordinator = SimpleNamespace(refresh_subscription=refresh_subscription)
     client, record = strategy_subscription_app_factory(coordinator)
 
     with client:
@@ -2363,21 +2356,14 @@ def test_strategy_subscription_resync_success(
         "refreshed": True,
         "message": "Subscription refresh triggered",
     }
-    assert coordinator.calls == [record.name]
+    refresh_subscription.assert_awaited_once_with(record.name)
 
 
 def test_strategy_subscription_resync_rejected(
     strategy_subscription_app_factory: Callable[[Any], tuple[TestClient, StrategyRecord]]
 ) -> None:
-    class _Coordinator:
-        def __init__(self) -> None:
-            self.calls: list[str] = []
-
-        async def refresh_subscription(self, strategy_name: str) -> bool:
-            self.calls.append(strategy_name)
-            return False
-
-    coordinator = _Coordinator()
+    refresh_subscription = AsyncMock(return_value=False)
+    coordinator = SimpleNamespace(refresh_subscription=refresh_subscription)
     client, record = strategy_subscription_app_factory(coordinator)
 
     with client:
@@ -2391,21 +2377,14 @@ def test_strategy_subscription_resync_rejected(
     assert payload["strategy"] == record.name
     assert payload["refreshed"] is False
     assert "declined" in payload["message"]
-    assert coordinator.calls == [record.name]
+    refresh_subscription.assert_awaited_once_with(record.name)
 
 
 def test_strategy_subscription_resync_exception(
     strategy_subscription_app_factory: Callable[[Any], tuple[TestClient, StrategyRecord]]
 ) -> None:
-    class _Coordinator:
-        def __init__(self) -> None:
-            self.calls: list[str] = []
-
-        async def refresh_subscription(self, strategy_name: str) -> bool:
-            self.calls.append(strategy_name)
-            raise RuntimeError("service unavailable")
-
-    coordinator = _Coordinator()
+    refresh_subscription = AsyncMock(side_effect=RuntimeError("service unavailable"))
+    coordinator = SimpleNamespace(refresh_subscription=refresh_subscription)
     client, record = strategy_subscription_app_factory(coordinator)
 
     with client:
@@ -2419,7 +2398,7 @@ def test_strategy_subscription_resync_exception(
     assert payload["strategy"] == record.name
     assert payload["refreshed"] is False
     assert "service unavailable" in payload["message"]
-    assert coordinator.calls == [record.name]
+    refresh_subscription.assert_awaited_once_with(record.name)
 
 
 def test_optimizer_proxy_routes(
