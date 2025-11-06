@@ -32,6 +32,7 @@ from src.data_layer import (
     get_data_source_manager,
     is_unified_mode,
 )
+from src.market_data.history_chunks import HistoryReplayConfig, load_history_with_backoff
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
@@ -118,6 +119,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
     symbol: str = ""
     interval: str = "1m"
     history_limit: int = 200
+    history_chunk_max_bars: int = 100_000
+    history_chunk_max_span: timedelta = field(
+        default=timedelta(days=30), repr=False
+    )
+    history_retry_attempts: int = 3
+    history_retry_delay: float = 2.0
+    history_retry_backoff: float = 2.0
     ticker_channel: str = "market.ticker"
     redis_channel_prefix: str | None = None
     data_layer_channel: str = "market.bar"
@@ -1414,6 +1422,40 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return orders
 
     # ------------------------------------------------------------------
+    def _history_replay_config(self) -> HistoryReplayConfig:
+        base = HistoryReplayConfig()
+        try:
+            max_bars = max(1, int(self.history_chunk_max_bars))
+        except Exception:
+            max_bars = base.max_bars_per_request
+        span = self.history_chunk_max_span
+        if isinstance(span, (int, float)):
+            span = timedelta(seconds=float(span))
+        if not isinstance(span, timedelta):
+            span = base.max_span
+        if span <= timedelta(0):
+            span = base.max_span
+        try:
+            attempts = max(1, int(self.history_retry_attempts))
+        except Exception:
+            attempts = base.retry_attempts
+        try:
+            delay = max(0.0, float(self.history_retry_delay))
+        except Exception:
+            delay = base.retry_delay
+        try:
+            backoff = max(1.0, float(self.history_retry_backoff))
+        except Exception:
+            backoff = base.backoff_multiplier
+        return HistoryReplayConfig(
+            max_bars_per_request=max_bars,
+            max_span=span,
+            retry_attempts=attempts,
+            retry_delay=delay,
+            backoff_multiplier=backoff,
+        )
+
+    # ------------------------------------------------------------------
     def _ensure_unified_subscription(self) -> None:
         if not self._use_unified_data:
             return
@@ -1461,38 +1503,48 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 "end": now,
             },
         )
-        history: Sequence[Mapping[str, Any]] | None = None
+        config = self._history_replay_config()
         try:
-            history = self._run_coro(manager.history(request))
+            history_records = self._run_coro(
+                load_history_with_backoff(
+                    manager,
+                    request,
+                    start=start,
+                    end=now,
+                    interval=delta,
+                    config=config,
+                    logger=self.logger,
+                )
+            )
         except DataSourceError as exc:
             self._history_backfill_failed = True
-            self.logger.warning(
-                "Unified candle history unavailable for symbol=%s interval=%s: %s",
+            failure_reason = "Historical backfill failed after retries; awaiting coordinator retry"
+            detail = f"{failure_reason}: {exc}"
+            self.logger.error(
+                "Unified candle historical backfill failed for symbol=%s interval=%s: %s",
                 self.symbol,
                 self.interval,
                 exc,
             )
-            self._telemetry_set_phase_status(
-                self._PHASE_SUBSCRIPTION,
-                status="warning",
-                status_code="historical_backfill_unavailable",
-                status_details={
-                    "message": "Historical backfill unavailable; awaiting live bars",
-                    "reason": str(exc),
-                },
-            )
             self._telemetry_log(
-                "Historical backfill unavailable; awaiting live bars",
-                level="WARN",
-                tone="warning",
+                detail,
+                level="ERROR",
+                tone="negative",
                 phase=self._PHASE_SUBSCRIPTION,
                 deduplicate=False,
             )
-            history = []
-        if history:
+            raise DataSourceError(failure_reason) from exc
+
+        history_list = list(history_records or [])
+        total_replayed = len(history_list)
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            history_replay_count=total_replayed,
+        )
+        if total_replayed:
             aggregated_history: list[Mapping[str, Any]] = []
             self._reset_unified_bucket()
-            for candle in history[-self.history_limit :]:
+            for candle in history_list[-self.history_limit :]:
                 if not candle:
                     continue
                 symbol = str(candle.get("symbol") or "").upper()
@@ -1512,7 +1564,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         normalised = self._normalise_candle(candle, is_closed=True)
                         if normalised is not None:
                             self._candles.append(normalised)
-                self._history_backfill_failed = False
+                self.logger.info(
+                    "Replayed %d unified historical candle(s) for symbol=%s interval=%s",
+                    len(aggregated_history),
+                    self.symbol,
+                    self.interval,
+                )
+                self._telemetry_log(
+                    f"Replayed {len(aggregated_history)} historical candle(s) from unified feed",
+                    level="INFO",
+                    tone="positive",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=False,
+                )
+        self._history_backfill_failed = False
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
         pattern = self._resolve_unified_event_channel()
         self._unified_event_channel = pattern
