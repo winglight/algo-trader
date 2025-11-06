@@ -9,7 +9,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Tuple
+from types import SimpleNamespace
+from typing import Any, Callable, Iterable, Iterator, Mapping, Tuple
 from urllib.error import URLError
 from urllib.request import Request
 
@@ -21,7 +22,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("anyio")
 
 import anyio
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 
@@ -68,6 +69,8 @@ from queue_manager.settings import QueueSettings
 from src.app_logging.config import LoggingConfig
 from src.server.routes.websocket import _json_safe
 from src.strategy.scanner.models import ScannerScheduleConfig
+from src.strategy.repository import StrategyRecord
+from src.strategy.routes import router as strategy_router
 
 
 HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -1242,6 +1245,57 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 
 
 @pytest.fixture()
+def strategy_subscription_app_factory() -> Callable[[Any], tuple[TestClient, StrategyRecord]]:
+    def _factory(coordinator: Any) -> tuple[TestClient, StrategyRecord]:
+        now = datetime(2024, 5, 1, tzinfo=timezone.utc)
+        record = StrategyRecord(
+            id=321,
+            strategy_type="mean-reversion",
+            strategy_origin="internal",
+            title="mean-reversion",
+            description="",
+            file_path=None,
+            enabled=True,
+            parameters={},
+            schedule=None,
+            scanner_profile=None,
+            scanner_schedule=None,
+            scanner_filter_definitions=None,
+            child_strategy_type=None,
+            child_parameters={},
+            max_children=None,
+            selection_limit=None,
+            primary_symbol=None,
+            data_source=None,
+            trigger_count=0,
+            last_triggered_at=None,
+            created_at=now,
+            updated_at=now,
+        )
+
+        class _StubRepository:
+            def __init__(self, strategy_record: StrategyRecord) -> None:
+                self._record = strategy_record
+
+            async def get_record(self, strategy_id: int) -> StrategyRecord | None:
+                if strategy_id != self._record.id:
+                    return None
+                return self._record
+
+        app = FastAPI()
+        app.include_router(strategy_router)
+        app.state.strategy_repository = _StubRepository(record)
+        app.state.strategy_resources = SimpleNamespace(
+            subscription_coordinator=coordinator
+        )
+
+        client = TestClient(app)
+        return client, record
+
+    return _factory
+
+
+@pytest.fixture()
 def slow_strategy_app() -> Iterator[TestClient]:
     strategy_payload = {
         "id": "slow-1",
@@ -2280,6 +2334,71 @@ def test_strategy_performance_allows_long_running_request(
     payload = response.json()
     assert payload["summary"]["total_pnl"] == 42.0
     assert payload["orders"]["items"][0]["name"] == "slow-strategy"
+
+
+def test_strategy_subscription_resync_success(
+    strategy_subscription_app_factory: Callable[[Any], tuple[TestClient, StrategyRecord]]
+) -> None:
+    refresh_subscription = AsyncMock(return_value=True)
+    coordinator = SimpleNamespace(refresh_subscription=refresh_subscription)
+    client, record = strategy_subscription_app_factory(coordinator)
+
+    with client:
+        response = client.post(
+            f"/strategies/{record.id}/subscription/resync"
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload == {
+        "strategy_id": record.id,
+        "strategy": record.name,
+        "refreshed": True,
+        "message": "Subscription refresh triggered",
+    }
+    refresh_subscription.assert_awaited_once_with(record.name)
+
+
+def test_strategy_subscription_resync_rejected(
+    strategy_subscription_app_factory: Callable[[Any], tuple[TestClient, StrategyRecord]]
+) -> None:
+    refresh_subscription = AsyncMock(return_value=False)
+    coordinator = SimpleNamespace(refresh_subscription=refresh_subscription)
+    client, record = strategy_subscription_app_factory(coordinator)
+
+    with client:
+        response = client.post(
+            f"/strategies/{record.id}/subscription/resync"
+        )
+
+    assert response.status_code == 503
+    payload = response.json()
+    assert payload["strategy_id"] == record.id
+    assert payload["strategy"] == record.name
+    assert payload["refreshed"] is False
+    assert "declined" in payload["message"]
+    refresh_subscription.assert_awaited_once_with(record.name)
+
+
+def test_strategy_subscription_resync_exception(
+    strategy_subscription_app_factory: Callable[[Any], tuple[TestClient, StrategyRecord]]
+) -> None:
+    refresh_subscription = AsyncMock(side_effect=RuntimeError("service unavailable"))
+    coordinator = SimpleNamespace(refresh_subscription=refresh_subscription)
+    client, record = strategy_subscription_app_factory(coordinator)
+
+    with client:
+        response = client.post(
+            f"/strategies/{record.id}/subscription/resync"
+        )
+
+    assert response.status_code == 502
+    payload = response.json()
+    assert payload["strategy_id"] == record.id
+    assert payload["strategy"] == record.name
+    assert payload["refreshed"] is False
+    assert "service unavailable" in payload["message"]
+    refresh_subscription.assert_awaited_once_with(record.name)
 
 
 def test_optimizer_proxy_routes(
