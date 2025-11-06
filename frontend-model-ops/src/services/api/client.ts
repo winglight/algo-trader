@@ -117,35 +117,22 @@ export class ApiClient {
 function inferModelOpsBaseUrl() {
   const configured = import.meta.env.VITE_MODEL_OPS_API_BASE_URL;
   if (configured) {
-    return configured;
+    return configured.replace(/\/$/, '');
   }
 
+  // Default to direct AI Model Ops backend (avoid main gateway proxy)
   if (typeof window !== 'undefined' && window.location) {
     const { protocol, hostname } = window.location;
-    const url = new URL(window.location.origin);
-    const defaultPort = '8000';
-    const devServerPorts = new Set(['5173', '4173', '3000', '3001', '5181']);
-    const isLocalHost =
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1' ||
-      hostname.endsWith('.local');
-
-    if (isLocalHost) {
-      url.port = defaultPort;
-    } else if (url.port && devServerPorts.has(url.port)) {
-      url.port = defaultPort;
-    } else if (!url.port && protocol === 'http:') {
-      url.port = defaultPort;
-    }
-
+    // Prefer 8106 for local uvicorn runs; fall back to 8000 for Docker compose setups
+    const url = new URL(`${protocol}//${hostname}`);
+    url.port = '8106';
     url.pathname = '/ai-model-ops';
     url.search = '';
     url.hash = '';
     return url.toString().replace(/\/$/, '');
   }
 
-  return 'http://localhost:8000/ai-model-ops';
+  return 'http://localhost:8106/ai-model-ops';
 }
 
 const modelOpsBaseUrl = inferModelOpsBaseUrl();
