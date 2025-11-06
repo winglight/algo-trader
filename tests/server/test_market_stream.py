@@ -107,7 +107,9 @@ class DummyClient:
             ask=100.2,
         )
 
-    async def fetch_latest_bar(self, subscription_id: str) -> MarketLatestBarResponse:
+    async def fetch_latest_bar(
+        self, subscription_id: str, *, force_refresh: bool = False
+    ) -> MarketLatestBarResponse:
         self.calls[("bar", subscription_id)] += 1
         if self.freeze_bar:
             return self._frozen_bar.model_copy(

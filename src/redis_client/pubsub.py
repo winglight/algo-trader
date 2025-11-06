@@ -165,6 +165,10 @@ class PubSubChannel:
             )
 
         async def _generator() -> AsyncIterator[Any]:
+            # Ensure assignments update the outer-scoped variable rather than
+            # creating a new local, preventing UnboundLocalError when we
+            # re-create the pubsub on reconnect.
+            nonlocal pubsub
             listener = pubsub.listen()
             if redis_exceptions is not None:  # pragma: no branch - small tuple creation
                 timeout_errors = (
@@ -178,6 +182,9 @@ class PubSubChannel:
             else:
                 timeout_errors = (asyncio.TimeoutError,)
                 reconnect_errors = ()
+
+            # Small pause used to avoid tight retry loops in adverse conditions.
+            retry_pause = 0.25
 
             try:
                 while True:
@@ -216,7 +223,7 @@ class PubSubChannel:
                             exc,
                         )
                         listener = pubsub.listen()
-                        await asyncio.sleep(0)
+                        await asyncio.sleep(retry_pause)
                         continue
                     except Exception as exc:
                         if reconnect_errors and isinstance(exc, reconnect_errors):
@@ -243,7 +250,7 @@ class PubSubChannel:
                             # Resubscribe
                             pubsub = await self.subscribe(channel)
                             listener = pubsub.listen()
-                            await asyncio.sleep(0)
+                            await asyncio.sleep(retry_pause)
                             continue
             finally:
                 await _cleanup()

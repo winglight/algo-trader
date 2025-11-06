@@ -1428,11 +1428,16 @@ class MarketDataServiceClient:
             }
         return configs
 
-    async def fetch_latest_bar(self, subscription_id: str) -> MarketLatestBarResponse:
+    async def fetch_latest_bar(
+        self, subscription_id: str, *, force_refresh: bool = False
+    ) -> MarketLatestBarResponse:
+        params: dict[str, Any] = {"subscription_id": subscription_id}
+        if force_refresh:
+            params["force_refresh"] = "true"
         payload = await self._request(
             "GET",
             "/market/bar/latest",
-            params={"subscription_id": subscription_id},
+            params=params,
         )
         hints = self._subscription_cache.get(subscription_id, {})
         normalized = self._normalize_snapshot_payload(
