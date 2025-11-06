@@ -13,6 +13,9 @@ import type {
 import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 import { buildDomRuntimeMetrics, buildKlineRuntimeMetrics } from '@features/strategies/components/runtimeMetrics';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import { resyncStrategySubscription } from '@store/thunks/strategies';
+import { addToast } from '@store/slices/toastSlice';
 
 interface StrategiesPanelProps {
   strategies: StrategyItem[];
@@ -60,7 +63,10 @@ function StrategiesPanel({
   onSelectSymbol
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
+  const dispatch = useAppDispatch();
   const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
+  const subscriptionResyncStatus = useAppSelector((state) => state.strategies.subscriptionResyncStatus);
+  const subscriptionResyncError = useAppSelector((state) => state.strategies.subscriptionResyncError);
   const statusLabelMap = buildStatusLabelMap(t);
   const modeLabelMap = buildModeLabelMap(t);
   const actions: PanelAction[] = [
@@ -211,6 +217,57 @@ function StrategiesPanel({
                 ? styles.runtimeStatusOff
                 : styles.runtimeStatusLinking;
             const runtimeRefreshedAt = runtime?.snapshot?.refreshedAt ?? null;
+            const resyncStatus = subscriptionResyncStatus?.[strategy.id] ?? 'idle';
+            const resyncError = subscriptionResyncError?.[strategy.id];
+            const resyncPending = resyncStatus === 'loading';
+
+            const handleRuntimeResync = async (event: MouseEvent<HTMLButtonElement>) => {
+              event.stopPropagation();
+              if (resyncPending) {
+                return;
+              }
+              try {
+                const result = await dispatch(
+                  resyncStrategySubscription({ strategyId: strategy.id })
+                ).unwrap();
+                if (result.refreshed) {
+                  dispatch(
+                    addToast({
+                      message:
+                        result.message ?? `${strategy.name ?? '策略'}订阅已重新同步`,
+                      variant: 'success',
+                      preventDuplicates: true
+                    })
+                  );
+                } else {
+                  const message =
+                    result.message ??
+                    resyncError ??
+                    `${strategy.name ?? '策略'}订阅状态未更新，请稍后重试`;
+                  dispatch(
+                    addToast({
+                      message,
+                      variant: 'error',
+                      preventDuplicates: true
+                    })
+                  );
+                }
+              } catch (error) {
+                const message =
+                  typeof error === 'string'
+                    ? error
+                    : error instanceof Error && error.message
+                    ? error.message
+                    : `${strategy.name ?? '策略'}订阅重新同步失败`;
+                dispatch(
+                  addToast({
+                    message,
+                    variant: 'error',
+                    preventDuplicates: true
+                  })
+                );
+              }
+            };
 
             const handleInspect = () => {
               onInspect(strategy);
@@ -283,7 +340,20 @@ function StrategiesPanel({
                 </div>
                 <div className={styles.runtimeRow}>
                   {hasSubscriptionData && (
-                    <span className={`${styles.runtimeLabel} ${receivingStatusClass}`}>{receivingStatusText}</span>
+                    receivingInfo.status === 'Off' ? (
+                      <button
+                        type="button"
+                        className={`${styles.runtimeLabel} ${styles.runtimeStatusButton} ${receivingStatusClass}`}
+                        onClick={handleRuntimeResync}
+                        disabled={resyncPending}
+                      >
+                        {resyncPending ? t('strategies.runtime.ui.refreshing') : receivingStatusText}
+                      </button>
+                    ) : (
+                      <span className={`${styles.runtimeLabel} ${receivingStatusClass}`}>
+                        {receivingStatusText}
+                      </span>
+                    )
                   )}
                   <span className={styles.runtimeTime}>@ {formatTimestamp(runtimeRefreshedAt)}</span>
                 </div>
