@@ -1,5 +1,9 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
-import reducer, { setRealtimeScannerSelections } from './strategiesSlice';
+import reducer, {
+  setMarketDataSubscriptions,
+  setMarketDataSubscriptionsStatus,
+  setRealtimeScannerSelections
+} from './strategiesSlice';
 import { loadScannerSelections } from '../thunks/strategies';
 
 const assert = (condition: unknown, message: string): void => {
@@ -9,6 +13,114 @@ const assert = (condition: unknown, message: string): void => {
 };
 
 const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
+
+(() => {
+  const baseState = createBaseState();
+  assert(
+    Array.isArray(baseState.marketDataSubscriptions.items),
+    'marketDataSubscriptions should provide an items array in the initial state'
+  );
+  assert(
+    baseState.marketDataSubscriptions.status === 'idle',
+    'marketDataSubscriptions should default to idle status'
+  );
+  assert(
+    baseState.marketDataSubscriptions.error === null,
+    'marketDataSubscriptions should default to null error'
+  );
+  assert(
+    baseState.marketDataSubscriptions.updatedAt === null,
+    'marketDataSubscriptions should start without an updated timestamp'
+  );
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const subscriptions = [
+    {
+      subscriptionId: 'sub-1',
+      symbol: 'AAPL',
+      enableDom: true,
+      ownerCount: 1
+    },
+    {
+      subscriptionId: 'sub-2',
+      symbol: 'ES',
+      enableBars: false
+    }
+  ];
+  const telemetry = { source: 'ws', durationMs: 42 };
+  const updatedAt = '2024-07-01T08:30:00.000Z';
+  const nextState = reducer(
+    baseState,
+    setMarketDataSubscriptions({
+      items: subscriptions,
+      telemetry,
+      updatedAt,
+      error: null
+    })
+  );
+  assert(
+    nextState.marketDataSubscriptions.items.length === 2,
+    'setMarketDataSubscriptions should persist the provided list of subscriptions'
+  );
+  assert(
+    nextState.marketDataSubscriptions.items[0]?.subscriptionId === 'sub-1',
+    'setMarketDataSubscriptions should store entries verbatim'
+  );
+  assert(
+    nextState.marketDataSubscriptions.telemetry?.source === 'ws',
+    'setMarketDataSubscriptions should record telemetry metadata'
+  );
+  assert(
+    nextState.marketDataSubscriptions.updatedAt === updatedAt,
+    'setMarketDataSubscriptions should record the updated timestamp'
+  );
+  assert(
+    nextState.marketDataSubscriptions.error === null,
+    'setMarketDataSubscriptions should allow clearing previous errors'
+  );
+  const followUp = reducer(
+    nextState,
+    setMarketDataSubscriptions({ telemetry: { source: 'follow-up' } })
+  );
+  assert(
+    followUp.marketDataSubscriptions.items === nextState.marketDataSubscriptions.items,
+    'setMarketDataSubscriptions should preserve existing items when no replacement list is provided'
+  );
+  assert(
+    followUp.marketDataSubscriptions.telemetry?.source === 'follow-up',
+    'setMarketDataSubscriptions should update telemetry independently of items'
+  );
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const updatingState = reducer(
+    baseState,
+    setMarketDataSubscriptionsStatus({ status: 'updating' })
+  );
+  assert(
+    updatingState.marketDataSubscriptions.status === 'updating',
+    'setMarketDataSubscriptionsStatus should update the loading flag'
+  );
+  assert(
+    updatingState.marketDataSubscriptions.error === null,
+    'setMarketDataSubscriptionsStatus should retain prior errors when none provided'
+  );
+  const erroredState = reducer(
+    updatingState,
+    setMarketDataSubscriptionsStatus({ status: 'idle', error: 'failed to sync' })
+  );
+  assert(
+    erroredState.marketDataSubscriptions.status === 'idle',
+    'setMarketDataSubscriptionsStatus should allow returning to idle state'
+  );
+  assert(
+    erroredState.marketDataSubscriptions.error === 'failed to sync',
+    'setMarketDataSubscriptionsStatus should capture provided error messages'
+  );
+})();
 
 (() => {
   const baseState = createBaseState();

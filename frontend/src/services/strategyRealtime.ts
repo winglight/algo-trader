@@ -7,7 +7,9 @@ import {
   setStrategyCandles,
   updateStrategyStatus,
   setRealtimeScannerChildren,
-  setRealtimeScannerSelections
+  setRealtimeScannerSelections,
+  setMarketDataSubscriptions,
+  setMarketDataSubscriptionsStatus
 } from '@store/slices/strategiesSlice';
 import { logout } from '@store/slices/authSlice';
 import type {
@@ -30,6 +32,10 @@ import {
   type StrategyRecordPayload,
   type StrategyMetricsResponse
 } from './strategyApi';
+import type {
+  ActiveSubscriptionSummaryPayload,
+  StrategyMarketDataEventPayload
+} from './marketApi';
 import {
   isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
@@ -207,7 +213,16 @@ export class StrategyRealtimeClient {
       onOpen: () => {
         this.dispatch(setStrategyFallbackMode('websocket'));
         this.stopPolling();
-        this.send({ action: 'subscribe', topics: ['strategy.status', 'strategy.metric', 'scanner_children', 'scanner_results'] });
+        this.send({
+          action: 'subscribe',
+          topics: [
+            'strategy.status',
+            'strategy.metric',
+            'strategy.market_data',
+            'scanner_children',
+            'scanner_results'
+          ]
+        });
       },
       onMessage: (data) => {
         this.handleMessage(data);
@@ -258,20 +273,24 @@ export class StrategyRealtimeClient {
     try {
       const payload: WebSocketEnvelope = JSON.parse(raw);
       if (payload.type === 'event' && payload.event) {
-        this.handleEvent(payload.event, payload.payload);
+        this.handleEvent(payload.event, payload.payload, payload.timestamp);
       }
     } catch (error) {
       console.warn('无法解析策略推送：', raw, error);
     }
   }
 
-  private handleEvent(event: string, payload: unknown) {
+  private handleEvent(event: string, payload: unknown, timestamp?: string) {
     if (event === 'strategy.status') {
       this.handleStatus(payload as StrategyStatusEventPayload | undefined);
       return;
     }
     if (event === 'strategy.metric') {
       this.handleMetric(payload as StrategyMetricEventPayload | undefined);
+      return;
+    }
+    if (event === 'strategy.market_data') {
+      this.handleMarketData(payload, timestamp);
       return;
     }
     if (event === 'scanner_children') {
@@ -435,6 +454,266 @@ export class StrategyRealtimeClient {
     }
     this.queueMetricsRefresh(targetId);
     this.queueDetailRefresh(targetId);
+  }
+
+  private handleMarketData(payload: unknown, timestamp?: string) {
+    const normalized = this.normalizeMarketDataEvent(payload);
+    if (!normalized) {
+      const errorMessage = '收到无效的策略行情订阅推送';
+      console.warn(errorMessage, payload);
+      this.dispatch(
+        setMarketDataSubscriptionsStatus({ status: 'idle', error: errorMessage })
+      );
+      this.dispatch(
+        setMarketDataSubscriptions({
+          items: [],
+          updatedAt: timestamp ?? null,
+          error: errorMessage
+        })
+      );
+      return;
+    }
+    const updatedAt = normalized.updatedAt ?? timestamp ?? null;
+    this.dispatch(
+      setMarketDataSubscriptionsStatus({
+        status: normalized.status,
+        error: normalized.error ?? null
+      })
+    );
+    const nextUpdate: {
+      items?: ActiveSubscriptionSummaryPayload[];
+      updatedAt?: string | null;
+      telemetry?: Record<string, unknown>;
+      error?: string | null;
+    } = {};
+    if (normalized.items !== undefined) {
+      nextUpdate.items = normalized.items;
+    }
+    nextUpdate.updatedAt = updatedAt;
+    if (normalized.telemetry !== undefined) {
+      nextUpdate.telemetry = normalized.telemetry;
+    }
+    if (normalized.error !== undefined) {
+      nextUpdate.error = normalized.error;
+    }
+    this.dispatch(setMarketDataSubscriptions(nextUpdate));
+  }
+
+  private normalizeMarketDataEvent(
+    payload: unknown
+  ): {
+    items?: ActiveSubscriptionSummaryPayload[];
+    telemetry?: Record<string, unknown>;
+    updatedAt?: string | null;
+    status: 'idle' | 'updating';
+    error?: string | null;
+  } | null {
+    if (!payload || typeof payload !== 'object') {
+      return null;
+    }
+    const record = payload as StrategyMarketDataEventPayload & Record<string, unknown>;
+    const rawSubscriptions =
+      record.subscriptions ?? (record as Record<string, unknown>)['items'];
+    let items: ActiveSubscriptionSummaryPayload[] | undefined;
+    if (Array.isArray(rawSubscriptions)) {
+      items = rawSubscriptions
+        .map((entry) => this.normalizeMarketDataSubscription(entry))
+        .filter(
+          (entry): entry is ActiveSubscriptionSummaryPayload => entry !== null
+        );
+    } else if (rawSubscriptions === null) {
+      items = [];
+    } else if (rawSubscriptions !== undefined) {
+      items = [];
+    }
+    const telemetryCandidate = record.telemetry;
+    const telemetry =
+      telemetryCandidate &&
+      typeof telemetryCandidate === 'object' &&
+      !Array.isArray(telemetryCandidate)
+        ? (telemetryCandidate as Record<string, unknown>)
+        : undefined;
+    const updatedRaw =
+      (record as Record<string, unknown>)['updated_at'] ??
+      record.updated_at ??
+      record.updatedAt;
+    let updatedAt: string | null | undefined;
+    if (typeof updatedRaw === 'string') {
+      updatedAt = updatedRaw;
+    } else if (updatedRaw === null) {
+      updatedAt = null;
+    }
+    const statusCandidate = record.status;
+    const status: 'idle' | 'updating' =
+      statusCandidate === 'updating' ? 'updating' : 'idle';
+    const errorMessage = this.extractMarketDataError(record);
+    return { items, telemetry, updatedAt, status, error: errorMessage };
+  }
+
+  private normalizeMarketDataSubscription(
+    value: unknown
+  ): ActiveSubscriptionSummaryPayload | null {
+    if (!value || typeof value !== 'object') {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const subscriptionId = this.pickIdentifier(
+      record,
+      'subscriptionId',
+      'subscription_id',
+      'id'
+    );
+    if (!subscriptionId) {
+      return null;
+    }
+    const symbolText = this.pickText(record, 'symbol');
+    const symbol =
+      typeof symbolText === 'string' && symbolText.trim()
+        ? symbolText
+        : subscriptionId;
+    const result: ActiveSubscriptionSummaryPayload = {
+      subscriptionId,
+      symbol
+    };
+    const secType = this.pickText(record, 'secType', 'sec_type');
+    if (secType !== undefined) {
+      result.secType = secType;
+    }
+    const timeframe = this.pickText(record, 'timeframe');
+    if (timeframe !== undefined) {
+      result.timeframe = timeframe;
+    }
+    const enableDom = this.pickBoolean(record, 'enableDom', 'enable_dom');
+    if (enableDom !== undefined) {
+      result.enableDom = enableDom;
+    }
+    const enableTicker = this.pickBoolean(
+      record,
+      'enableTicker',
+      'enable_ticker'
+    );
+    if (enableTicker !== undefined) {
+      result.enableTicker = enableTicker;
+    }
+    const enableBars = this.pickBoolean(record, 'enableBars', 'enable_bars');
+    if (enableBars !== undefined) {
+      result.enableBars = enableBars;
+    }
+    const startedAt = this.pickText(record, 'startedAt', 'started_at');
+    if (startedAt !== undefined) {
+      result.startedAt = startedAt;
+    }
+    const ownerCountRaw = record['ownerCount'] ?? record['owner_count'];
+    if (typeof ownerCountRaw === 'number' && Number.isFinite(ownerCountRaw)) {
+      result.ownerCount = ownerCountRaw;
+    } else if (typeof ownerCountRaw === 'string') {
+      const parsed = Number(ownerCountRaw);
+      if (!Number.isNaN(parsed)) {
+        result.ownerCount = parsed;
+      }
+    } else if (ownerCountRaw === null) {
+      result.ownerCount = null;
+    }
+    const ownersRaw = record['owners'];
+    if (Array.isArray(ownersRaw)) {
+      const owners = ownersRaw
+        .map((owner) => {
+          if (typeof owner === 'string') {
+            const trimmed = owner.trim();
+            return trimmed || null;
+          }
+          if (typeof owner === 'number' && Number.isFinite(owner)) {
+            return String(owner);
+          }
+          return null;
+        })
+        .filter((owner): owner is string => Boolean(owner));
+      result.owners = owners.length > 0 ? owners : [];
+    } else if (ownersRaw === null) {
+      result.owners = null;
+    }
+    const metadataRaw = record['metadata'];
+    if (
+      metadataRaw &&
+      typeof metadataRaw === 'object' &&
+      !Array.isArray(metadataRaw)
+    ) {
+      result.metadata = metadataRaw as Record<string, unknown>;
+    } else if (metadataRaw === null) {
+      result.metadata = null;
+    }
+    return result;
+  }
+
+  private extractMarketDataError(
+    payload: StrategyMarketDataEventPayload & Record<string, unknown>
+  ): string | null {
+    const errorCandidate = payload.error;
+    if (typeof errorCandidate === 'string' && errorCandidate.trim()) {
+      return errorCandidate.trim();
+    }
+    const messageCandidate = (payload as Record<string, unknown>).message;
+    if (typeof messageCandidate === 'string' && messageCandidate.trim()) {
+      return messageCandidate.trim();
+    }
+    return null;
+  }
+
+  private pickIdentifier(
+    record: Record<string, unknown>,
+    ...keys: string[]
+  ): string | null {
+    for (const key of keys) {
+      const value = record[key];
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed) {
+          return trimmed;
+        }
+      } else if (typeof value === 'number' && Number.isFinite(value)) {
+        return String(value);
+      }
+    }
+    return null;
+  }
+
+  private pickText(
+    record: Record<string, unknown>,
+    ...keys: string[]
+  ): string | null | undefined {
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) {
+        continue;
+      }
+      const value = record[key];
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed || null;
+      }
+      if (value === null) {
+        return null;
+      }
+    }
+    return undefined;
+  }
+
+  private pickBoolean(
+    record: Record<string, unknown>,
+    ...keys: string[]
+  ): boolean | null | undefined {
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) {
+        continue;
+      }
+      const value = record[key];
+      if (typeof value === 'boolean') {
+        return value;
+      }
+      if (value === null) {
+        return null;
+      }
+    }
+    return undefined;
   }
 
   private handleScannerChildren(payload: unknown) {

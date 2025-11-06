@@ -17,6 +17,7 @@ import type {
   StrategyRiskLogEntry,
   ScannerFilterDefinition
 } from '@features/dashboard/types';
+import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
   loadStrategies,
@@ -135,6 +136,13 @@ interface StrategiesState {
   } | null;
   scannerMetadataStatus: RequestStatus;
   scannerMetadataError?: string;
+  marketDataSubscriptions: {
+    items: ActiveSubscriptionSummaryPayload[];
+    status: 'idle' | 'updating';
+    error: string | null;
+    updatedAt: string | null;
+    telemetry?: Record<string, unknown>;
+  };
 }
 
 const createStrategyItem = (
@@ -303,7 +311,14 @@ const initialState: StrategiesState = {
   scannerChildError: {},
   scannerMetadata: null,
   scannerMetadataStatus: 'idle',
-  scannerMetadataError: undefined
+  scannerMetadataError: undefined,
+  marketDataSubscriptions: {
+    items: [],
+    status: 'idle',
+    error: null,
+    updatedAt: null,
+    telemetry: undefined
+  }
 };
 
 const strategiesSlice = createSlice({
@@ -451,6 +466,37 @@ const strategiesSlice = createSlice({
     },
     setStrategyFallbackMode(state, action: PayloadAction<StrategyFallbackMode>) {
       state.fallbackMode = action.payload;
+    },
+    setMarketDataSubscriptions(
+      state,
+      action: PayloadAction<{
+        items?: ActiveSubscriptionSummaryPayload[];
+        updatedAt?: string | null;
+        telemetry?: Record<string, unknown>;
+        error?: string | null;
+      }>
+    ) {
+      if (action.payload.items !== undefined) {
+        state.marketDataSubscriptions.items = action.payload.items;
+      }
+      if (action.payload.updatedAt !== undefined) {
+        state.marketDataSubscriptions.updatedAt = action.payload.updatedAt;
+      }
+      if (action.payload.telemetry !== undefined) {
+        state.marketDataSubscriptions.telemetry = action.payload.telemetry;
+      }
+      if (action.payload.error !== undefined) {
+        state.marketDataSubscriptions.error = action.payload.error;
+      }
+    },
+    setMarketDataSubscriptionsStatus(
+      state,
+      action: PayloadAction<{ status: 'idle' | 'updating'; error?: string | null }>
+    ) {
+      state.marketDataSubscriptions.status = action.payload.status;
+      if (action.payload.error !== undefined) {
+        state.marketDataSubscriptions.error = action.payload.error;
+      }
     },
     setStrategyOperationStatus(
       state,
@@ -1273,6 +1319,8 @@ export const {
   setStrategyPerformance,
   setStrategyCandles,
   setStrategyFallbackMode,
+  setMarketDataSubscriptions,
+  setMarketDataSubscriptionsStatus,
   setStrategyOperationStatus,
   resetStrategySave,
   setRealtimeScannerChildren,
