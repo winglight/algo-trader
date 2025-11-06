@@ -150,9 +150,24 @@ class RedisClientManager:
 
     def _create_client(self) -> Any:
         """Instantiate a ``redis.asyncio.Redis`` client."""
-
         factory = self._client_factory or self._default_factory
-        return factory(self._settings.client_kwargs())
+        kwargs = dict(self._settings.client_kwargs())
+
+        # Add automatic retry/backoff when supported and enabled
+        try:
+            if self._settings.retry_enabled and "retry" not in kwargs:
+                from redis.retry import Retry  # type: ignore
+                from redis.backoff import ExponentialBackoff  # type: ignore
+
+                kwargs["retry"] = Retry(
+                    ExponentialBackoff(cap=self._settings.retry_backoff_cap),
+                    retries=self._settings.retry_retries,
+                )
+        except Exception:
+            # Retry helpers unavailable; proceed without explicit retry
+            LOGGER.debug("Redis retry helpers unavailable; skipping retry configuration")
+
+        return factory(kwargs)
 
     @staticmethod
     def _default_factory(kwargs: dict[str, Any]) -> Any:
@@ -162,3 +177,36 @@ class RedisClientManager:
             ) from _import_error
 
         return redis_asyncio.Redis(**kwargs)
+
+    async def ensure_connected(
+        self,
+        *,
+        attempts: int = 6,
+        initial_delay: float = 0.5,
+        max_delay: float = 5.0,
+    ) -> bool:
+        """Ensure Redis is reachable by pinging with exponential backoff.
+
+        Returns ``True`` when connectivity is confirmed, ``False`` otherwise.
+        """
+
+        delay = initial_delay
+        for _ in range(attempts):
+            try:
+                client = await self.get_client()
+                await client.ping()
+                return True
+            except Exception:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, max_delay)
+                # Attempt to recreate the client on failure
+                try:
+                    await self.close()
+                except Exception:
+                    LOGGER.debug("Error during Redis client close; continuing")
+                try:
+                    await self.init_pool()
+                except Exception:
+                    LOGGER.debug("Error reinitialising Redis client; retrying")
+                    continue
+        return False
