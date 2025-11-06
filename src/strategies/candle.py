@@ -548,6 +548,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         self._PHASE_SUBSCRIPTION,
                         status="waiting",
                         status_code="awaiting_connection",
+                        status_reason="Awaiting IBKR connection",
+                        status_cause="Unified candle subscription awaiting IBKR connection",
+                        status_cause_code="subscription_awaiting_connection",
                     )
                     self._telemetry_log(
                         "Unified candle subscription awaiting IBKR connection",
@@ -557,13 +560,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     self._start_retry_thread()
                     return True
                 self.logger.error("Failed to initialise candle subscription: %s", exc)
+                failure_message = f"Unified candle subscription failed: {exc}"
                 self._telemetry_set_phase_status(
                     self._PHASE_SUBSCRIPTION,
                     status="failed",
                     status_code="error",
+                    status_reason="Unified candle subscription failed",
+                    status_cause=failure_message,
+                    status_cause_code="subscription_failed",
                 )
                 self._telemetry_log(
-                    f"Unified candle subscription failed: {exc}",
+                    failure_message,
                     level="ERROR",
                     tone="negative",
                 )
@@ -572,13 +579,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 return False
             except Exception as exc:
                 self.logger.exception("Failed to initialise candle subscription: %s", exc)
+                failure_message = "Unexpected error during unified candle subscription initialisation"
                 self._telemetry_set_phase_status(
                     self._PHASE_SUBSCRIPTION,
                     status="failed",
                     status_code="error",
+                    status_reason=failure_message,
+                    status_cause=failure_message,
+                    status_cause_code="subscription_error",
                 )
                 self._telemetry_log(
-                    "Unexpected error during unified candle subscription initialisation",
+                    failure_message,
                     level="ERROR",
                     tone="negative",
                 )
@@ -602,6 +613,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self._PHASE_SUBSCRIPTION,
                 status="failed",
                 status_code="error",
+                status_reason="Legacy candle subscription missing dependencies",
+                status_cause="Legacy candle subscription missing dependencies",
+                status_cause_code="subscription_missing_dependencies",
             )
             super().stop()
             self._telemetry_stop_session(
@@ -1716,13 +1730,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             "Failed to restore candle subscription after reconnect: %s",
                             exc,
                         )
+                        failure_message = f"Failed to restore candle subscription: {exc}"
                         self._telemetry_set_phase_status(
                             self._PHASE_SUBSCRIPTION,
                             status="failed",
                             status_code="error",
+                            status_reason="Failed to restore candle subscription",
+                            status_cause=failure_message,
+                            status_cause_code="subscription_failed",
                         )
                         self._telemetry_log(
-                            f"Failed to restore candle subscription: {exc}",
+                            failure_message,
                             level="ERROR",
                             tone="negative",
                         )
@@ -1732,13 +1750,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         "Unexpected error while restoring candle subscription: %s",
                         exc,
                     )
+                    failure_message = "Unexpected error while restoring candle subscription"
                     self._telemetry_set_phase_status(
                         self._PHASE_SUBSCRIPTION,
                         status="failed",
                         status_code="error",
+                        status_reason=failure_message,
+                        status_cause=failure_message,
+                        status_cause_code="subscription_error",
                     )
                     self._telemetry_log(
-                        "Unexpected error while restoring candle subscription",
+                        failure_message,
                         level="ERROR",
                         tone="negative",
                     )
@@ -1813,6 +1835,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         *,
         status: str | None,
         status_code: str | None = None,
+        status_reason: str | None = None,
+        status_cause: str | None = None,
+        status_cause_code: str | None = None,
         status_details: Mapping[str, Any] | None = None,
         timestamp: datetime | None = None,
     ) -> None:
@@ -1825,6 +1850,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 phase,
                 status=status,
                 status_code=status_code,
+                status_reason=status_reason,
+                status_cause=status_cause,
+                status_cause_code=status_cause_code,
                 status_details=status_details,
                 timestamp=timestamp,
             )

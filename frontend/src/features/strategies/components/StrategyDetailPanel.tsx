@@ -5155,6 +5155,9 @@ function StrategyDetailPanel({
                             {phase.statusDescriptor ? (
                               <div className={styles.runtimePhaseDescriptor}>{phase.statusDescriptor}</div>
                             ) : null}
+                            {phase.statusCause && phase.statusCause !== phase.statusDescriptor ? (
+                              <div className={styles.runtimePhaseCause}>{phase.statusCause}</div>
+                            ) : null}
                           </div>
                           {phase.metrics.length ? (
                             <dl className={styles.runtimePhaseMetrics}>
