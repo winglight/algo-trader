@@ -99,6 +99,9 @@ class _PhaseState:
     name: str
     status: str | None = None
     status_code: str | None = None
+    status_reason: str | None = None
+    status_cause: str | None = None
+    status_cause_code: str | None = None
     status_at: datetime | None = None
     status_details: Mapping[str, Any] | None = None
     metrics: Dict[str, Any] = field(default_factory=dict)
@@ -109,11 +112,17 @@ class _PhaseState:
         *,
         status: str | None,
         status_code: str | None,
+        status_reason: str | None,
+        status_cause: str | None,
+        status_cause_code: str | None,
         status_at: datetime | None,
         status_details: Mapping[str, Any] | None,
     ) -> None:
         self.status = status
         self.status_code = status_code
+        self.status_reason = status_reason
+        self.status_cause = status_cause
+        self.status_cause_code = status_cause_code
         self.status_at = status_at
         self.status_details = status_details
 
@@ -135,6 +144,9 @@ class _PhaseState:
             "name": self.name,
             "status": self.status,
             "status_code": self.status_code,
+            "status_reason": self.status_reason,
+            "status_cause": self.status_cause,
+            "status_cause_code": self.status_cause_code,
             "status_at": self.status_at.isoformat() if self.status_at is not None else None,
             "metrics": dict(self.metrics),
             "logs": [entry.as_dict() for entry in self.iter_logs()],
@@ -354,6 +366,9 @@ class DomRuntimeTelemetryService:
         *,
         status: str | None,
         status_code: str | None = None,
+        status_reason: str | None = None,
+        status_cause: str | None = None,
+        status_cause_code: str | None = None,
         status_details: Mapping[str, Any] | None = None,
         timestamp: datetime | None = None,
     ) -> None:
@@ -364,6 +379,9 @@ class DomRuntimeTelemetryService:
         phase_state.set_status(
             status=status,
             status_code=status_code,
+            status_reason=status_reason,
+            status_cause=status_cause,
+            status_cause_code=status_cause_code,
             status_at=ts,
             status_details=status_details,
         )

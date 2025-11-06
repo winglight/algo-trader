@@ -55,6 +55,8 @@ export interface KlineRuntimePhaseViewModel {
   title: string;
   status: string | null;
   statusDescriptor: string | null;
+  statusReason: string | null;
+  statusCause: string | null;
   statusTone: RuntimeLogTone;
   metrics: RuntimeMetricItem[];
   logs: RuntimeLogEntry[];
@@ -201,13 +203,13 @@ const normalizeLogTone = (value: string | null | undefined): RuntimeLogTone => {
   if (!normalized) {
     return 'info';
   }
-  if (['error', 'err', 'fatal', 'critical', 'severe'].includes(normalized)) {
+  if (['error', 'err', 'fatal', 'critical', 'severe', 'negative'].includes(normalized)) {
     return 'error';
   }
   if (['warn', 'warning', 'caution'].includes(normalized)) {
     return 'warning';
   }
-  if (['success', 'ok', 'passed', 'pass'].includes(normalized)) {
+  if (['success', 'ok', 'passed', 'pass', 'positive'].includes(normalized)) {
     return 'success';
   }
   if (['debug', 'trace', 'verbose'].includes(normalized)) {
@@ -218,6 +220,57 @@ const normalizeLogTone = (value: string | null | undefined): RuntimeLogTone => {
   }
   return 'info';
 };
+
+const normalizeDescriptorText = (value: string | null | undefined): string =>
+  typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+const includesKeyword = (text: string, keywords: readonly string[]): boolean => {
+  if (!text) {
+    return false;
+  }
+  return keywords.some((keyword) => keyword && text.includes(keyword));
+};
+
+const FAILURE_KEYWORDS = [
+  'fail',
+  'error',
+  'lost',
+  'drop',
+  '断',
+  '掉线',
+  '中断',
+  '失联',
+  'inactive',
+  'missing',
+  'broken',
+  '断开',
+  '停用',
+  '异常'
+] as const;
+
+const AWAITING_KEYWORDS = [
+  'await',
+  'wait',
+  '等待',
+  '重连',
+  '恢复',
+  'refresh',
+  'retry',
+  'pending',
+  'link',
+  '链接',
+  '连接',
+  'queue',
+  '排队',
+  '重试',
+  '初始化',
+  'starting',
+  '准备'
+] as const;
+
+const hasFailureSignal = (text: string): boolean => includesKeyword(text, FAILURE_KEYWORDS);
+
+const hasAwaitingSignal = (text: string): boolean => includesKeyword(text, AWAITING_KEYWORDS);
 
 const parseLogTimestamp = (value: unknown): string | null => {
   if (typeof value === 'string') {
@@ -1154,24 +1207,34 @@ const buildKlinePhase = (
   );
   const status = statusRaw ? statusRaw.trim().toUpperCase() : null;
 
+  const statusReason = pickString(
+    phaseRecord.status_reason,
+    phaseRecord.reason,
+    phaseRecord.message,
+    phaseRecord.description
+  );
+  const statusCause = pickString(
+    phaseRecord.status_cause,
+    phaseRecord.cause,
+    phaseRecord.error,
+    phaseRecord.error_detail
+  );
+  const statusCauseCode = pickString(
+    phaseRecord.status_cause_code,
+    phaseRecord.code,
+    phaseRecord.status_code,
+    phaseRecord.error_code
+  );
   const descriptorParts = new Set<string>();
-  const descriptorCandidates = [
-    pickString(phaseRecord.status_reason, phaseRecord.reason, phaseRecord.message, phaseRecord.description),
-    pickString(phaseRecord.status_cause, phaseRecord.cause, phaseRecord.error, phaseRecord.error_detail),
-    pickString(
-      phaseRecord.status_cause_code,
-      phaseRecord.code,
-      phaseRecord.status_code,
-      phaseRecord.error_code
-    )
-  ];
-  descriptorCandidates.forEach((candidate) => {
-    if (candidate) {
-      descriptorParts.add(candidate);
-    }
-  });
+  if (statusReason) {
+    descriptorParts.add(statusReason);
+  }
+  if (statusCauseCode) {
+    descriptorParts.add(statusCauseCode);
+  }
   const statusDescriptor = descriptorParts.size ? Array.from(descriptorParts).join(' · ') : null;
-  const statusTone = determinePhaseTone(status, statusDescriptor);
+  const toneContext = statusDescriptor ?? statusCause ?? null;
+  const statusTone = determinePhaseTone(status, toneContext);
   const metrics = collectPhaseMetrics(phaseRecord);
   const logs = collectPhaseLogs(record);
   const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
@@ -1182,6 +1245,8 @@ const buildKlinePhase = (
     title,
     status,
     statusDescriptor,
+    statusReason: statusReason ?? null,
+    statusCause: statusCause ?? null,
     statusTone,
     metrics,
     logs,
@@ -1401,6 +1466,8 @@ export const buildDomRuntimeMetrics = (
     getSummaryValue('isReceivingData')
   );
 
+  let effectiveIsReceivingData = isReceivingData;
+
   const receivingReason = pickString(
     getDataPushValue('status_reason'),
     getSummaryValue('data_push_reason'),
@@ -1425,7 +1492,7 @@ export const buildDomRuntimeMetrics = (
       getSummaryValue('awaiting_data')
     ) ?? false;
 
-  const awaitingData = awaitingDataRaw && isReceivingData !== true;
+  let awaitingData = awaitingDataRaw && isReceivingData !== true;
 
   const dataPushSubscription = pickString(
     getDataPushValue('subscription'),
@@ -1512,6 +1579,26 @@ export const buildDomRuntimeMetrics = (
 
   const dataFeedLogs = dataFeedLogsRaw.slice(0, 20);
 
+  const latestLog = dataFeedLogs.length ? dataFeedLogs[0] : null;
+  const normalizedReason = normalizeDescriptorText(receivingReason);
+  const normalizedCause = normalizeDescriptorText(receivingCause);
+  const normalizedCauseCode = normalizeDescriptorText(receivingCauseCode);
+  const normalizedMessage = normalizeDescriptorText(latestLog?.message);
+  const latestTone = latestLog?.tone ?? null;
+
+  const failureByTone = latestTone === 'error' || latestTone === 'warning';
+  const failureByCauseCode = hasFailureSignal(normalizedCauseCode);
+  const failureByCause = hasFailureSignal(normalizedCause);
+  if (failureByTone || failureByCauseCode || failureByCause) {
+    effectiveIsReceivingData = false;
+    const awaitingFromSignals =
+      hasAwaitingSignal(normalizedCauseCode) ||
+      hasAwaitingSignal(normalizedCause) ||
+      hasAwaitingSignal(normalizedReason) ||
+      hasAwaitingSignal(normalizedMessage);
+    awaitingData = awaitingData || latestTone === 'warning' || awaitingFromSignals;
+  }
+
   const dataLabel = normalizeDataLabel(
     pickString(
       getSummaryValue('data_label'),
@@ -1522,7 +1609,7 @@ export const buildDomRuntimeMetrics = (
   );
 
   return {
-    isReceivingData,
+    isReceivingData: effectiveIsReceivingData,
     receivingReason,
     receivingCause,
     receivingCauseCode,
