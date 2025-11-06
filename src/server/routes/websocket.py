@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import inspect
 import uuid
 from datetime import date, datetime, time
@@ -139,6 +140,17 @@ async def websocket_events(websocket: WebSocket) -> None:
                 LOGGER.debug("No response generated for payload from %s", client_id)
                 continue
 
+            subscribed_topics: list[str] = []
+            if action == "subscribe":
+                raw_topics = response.get("topics")
+                if isinstance(raw_topics, list):
+                    subscribed_topics = [
+                        topic for topic in raw_topics if isinstance(topic, str)
+                    ]
+                elif isinstance(raw_topics, str):
+                    subscribed_topics = [raw_topics]
+            strategy_market_topics: list[str] = []
+
             if (
                 coordinator
                 and action == "subscribe"
@@ -153,7 +165,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                     if isinstance(raw_timeframe, str) and raw_timeframe.strip()
                     else None
                 )
-                topics = response.get("topics") or []
+                topics = subscribed_topics or []
                 if coordinator.topics_require_symbol(topics):
                     if not symbol:
                         await hub.unsubscribe(client_id, topics)
@@ -208,6 +220,13 @@ async def websocket_events(websocket: WebSocket) -> None:
                                     exc,
                                 )
 
+            if action == "subscribe" and response.get("type") == "ack":
+                strategy_market_topics = [
+                    topic
+                    for topic in subscribed_topics
+                    if topic.endswith("strategy.market_data")
+                ]
+
             if (
                 coordinator
                 and action == "unsubscribe"
@@ -228,6 +247,21 @@ async def websocket_events(websocket: WebSocket) -> None:
 
             LOGGER.info("Sending WebSocket response to %s: %s", client_id, response)
             await _send_json_safe(websocket, response)
+            if strategy_market_topics:
+                snapshot = getattr(app.state, "strategy_market_data_snapshot", None)
+                if isinstance(snapshot, Mapping):
+                    snapshot_payload = copy.deepcopy(snapshot)
+                    timestamp_value = datetime.now(timezone.utc).isoformat()
+                    for topic in strategy_market_topics:
+                        await hub.send_direct(
+                            client_id,
+                            {
+                                "type": "event",
+                                "event": topic,
+                                "payload": snapshot_payload,
+                                "timestamp": timestamp_value,
+                            },
+                        )
     except WebSocketDisconnect:
         LOGGER.info("WebSocket client %s disconnected", client_id)
         pass
