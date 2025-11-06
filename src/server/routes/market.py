@@ -229,11 +229,14 @@ async def list_active_market_subscriptions(
 async def get_latest_bar(
     request: Request,
     subscription_id: str = Query(..., min_length=1),
+    force_refresh: bool = Query(
+        False, description="Force refresh from IB for the latest bar"
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestBarResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_latest_bar(subscription_id)
+        return await client.fetch_latest_bar(subscription_id, force_refresh=force_refresh)
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

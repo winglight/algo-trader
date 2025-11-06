@@ -321,31 +321,43 @@ async def get_latest_bar(
     exchange: str | None = Query(None, description="Exchange"),
     currency: str | None = Query(None, description="Currency"),
     local_symbol: str | None = Query(None, description="Local symbol"),
+    force_refresh: bool = Query(
+        False,
+        description="Force refresh the latest bar snapshot for active subscriptions",
+    ),
     ensure_snapshot: bool = Query(
         True,
         description="Fetch a historical snapshot if the symbol is not subscribed",
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
-    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
-        _resolve_symbol_params(
-            subscription_id=subscription_id,
-            symbol=symbol,
-            sec_type=sec_type,
-            exchange=exchange,
-            currency=currency,
-            local_symbol=local_symbol,
-        )
-    )
     try:
-        latest = await service.get_latest_bar_by_symbol(
-            symbol_value,
-            sec_type=sec_type_value,
-            exchange=exchange_value,
-            currency=currency_value,
-            local_symbol=local_symbol_value,
-            ensure_snapshot=ensure_snapshot,
-        )
+        # Prefer subscription-based lookup when an id is provided, allowing
+        # callers to control refresh behavior explicitly.
+        if subscription_id:
+            latest = await service.get_latest_bar(
+                subscription_id,
+                force_refresh=force_refresh,
+            )
+        else:
+            symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
+                _resolve_symbol_params(
+                    subscription_id=subscription_id,
+                    symbol=symbol,
+                    sec_type=sec_type,
+                    exchange=exchange,
+                    currency=currency,
+                    local_symbol=local_symbol,
+                )
+            )
+            latest = await service.get_latest_bar_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                ensure_snapshot=ensure_snapshot,
+            )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
