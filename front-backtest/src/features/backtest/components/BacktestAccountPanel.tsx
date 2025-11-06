@@ -1,8 +1,16 @@
 import styles from './BacktestDashboard.module.css';
-import type { BacktestAccountSnapshot } from '../types';
+import type {
+  BacktestAccountSnapshot,
+  BacktestPlaybackMode,
+  BacktestPlaybackStatus
+} from '../types';
 
 export interface BacktestAccountPanelProps {
   snapshot: BacktestAccountSnapshot | null;
+  mode: BacktestPlaybackMode;
+  playbackStatus: BacktestPlaybackStatus;
+  activeTimestamp?: string | null;
+  isLoading?: boolean;
 }
 
 const formatCurrency = (value: number | null | undefined): string => {
@@ -12,12 +20,59 @@ const formatCurrency = (value: number | null | undefined): string => {
   return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(value);
 };
 
-export function BacktestAccountPanel({ snapshot }: BacktestAccountPanelProps) {
+const MODE_LABELS: Record<BacktestPlaybackMode, string> = {
+  realtime: '实时追踪',
+  playback: '历史回放'
+};
+
+const PLAYBACK_STATUS_LABELS: Record<BacktestPlaybackStatus, string> = {
+  idle: '实时',
+  loading: '加载中',
+  ready: '待播放',
+  playing: '播放中',
+  paused: '已暂停',
+  ended: '已结束'
+};
+
+const formatTimestamp = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return new Date(parsed).toLocaleString('zh-CN');
+};
+
+export function BacktestAccountPanel({
+  snapshot,
+  mode,
+  playbackStatus,
+  activeTimestamp,
+  isLoading = false
+}: BacktestAccountPanelProps) {
+  const modeLabel = MODE_LABELS[mode] ?? mode;
+  const playbackLabel = PLAYBACK_STATUS_LABELS[playbackStatus] ?? playbackStatus;
+  const referenceTimestamp = mode === 'playback' ? activeTimestamp ?? snapshot?.timestamp : snapshot?.timestamp;
+  const formattedReference = formatTimestamp(referenceTimestamp);
+
+  if (isLoading) {
+    return (
+      <div className={styles.accountPanel} data-testid="backtest-account-loading">
+        <h3>账户概览</h3>
+        <p className={styles.accountStatus}>数据加载中，请稍候…</p>
+      </div>
+    );
+  }
+
   if (!snapshot) {
     return (
       <div className={styles.accountPanel} data-testid="backtest-account-empty">
         <h3>账户概览</h3>
-        <p>当前未选择回测或尚无账户数据。</p>
+        <p className={styles.accountStatus}>
+          {mode === 'playback' ? '尚无历史账户快照。' : '当前未选择回测或尚无账户数据。'}
+        </p>
       </div>
     );
   }
@@ -25,9 +80,16 @@ export function BacktestAccountPanel({ snapshot }: BacktestAccountPanelProps) {
   return (
     <div className={styles.accountPanel} data-testid="backtest-account">
       <h3>账户概览</h3>
+      <p className={styles.accountStatus}>
+        模式：<strong>{modeLabel}</strong>
+        {mode === 'playback' ? <span>（{playbackLabel}）</span> : null}
+      </p>
+      {formattedReference ? (
+        <p className={styles.accountStatus}>
+          参考时间：<strong>{formattedReference}</strong>
+        </p>
+      ) : null}
       <dl>
-        <dt>更新时间</dt>
-        <dd>{new Date(snapshot.timestamp).toLocaleString('zh-CN')}</dd>
         <dt>账户余额</dt>
         <dd>{formatCurrency(snapshot.balance)}</dd>
         <dt>现金</dt>

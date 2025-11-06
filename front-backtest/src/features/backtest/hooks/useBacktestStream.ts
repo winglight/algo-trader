@@ -34,6 +34,14 @@ const resolveEventType = (envelope: BacktestStreamEnvelope): BacktestStreamEvent
     case 'account':
     case 'position':
       return 'account';
+    case 'bar':
+    case 'candlestick':
+    case 'kline':
+      return 'bar';
+    case 'bars':
+    case 'candlesticks':
+    case 'klines':
+      return 'bars';
     case 'artifact':
     case 'artifacts':
       return Array.isArray(envelope.payload) ? 'artifacts' : 'artifact';
