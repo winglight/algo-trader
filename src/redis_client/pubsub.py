@@ -171,8 +171,13 @@ class PubSubChannel:
                     asyncio.TimeoutError,
                     redis_exceptions.TimeoutError,
                 )
+                reconnect_errors = (
+                    redis_exceptions.ConnectionError,
+                    redis_exceptions.RedisError,
+                )
             else:
                 timeout_errors = (asyncio.TimeoutError,)
+                reconnect_errors = ()
 
             try:
                 while True:
@@ -213,6 +218,33 @@ class PubSubChannel:
                         listener = pubsub.listen()
                         await asyncio.sleep(0)
                         continue
+                    except Exception as exc:
+                        if reconnect_errors and isinstance(exc, reconnect_errors):
+                            LOGGER.warning(
+                                "Redis pubsub connection error on %s: %s - reconnecting",
+                                channel,
+                                exc,
+                            )
+                            try:
+                                await self._safe_unsubscribe(
+                                    pubsub,
+                                    channel,
+                                    pattern=is_pattern,
+                                    loop=loop,
+                                )
+                            except Exception:
+                                # Best-effort cleanup
+                                pass
+                            # Ensure manager client reconnects
+                            try:
+                                await self._manager.ensure_connected()
+                            except Exception:
+                                LOGGER.debug("ensure_connected failed; proceeding to resubscribe")
+                            # Resubscribe
+                            pubsub = await self.subscribe(channel)
+                            listener = pubsub.listen()
+                            await asyncio.sleep(0)
+                            continue
             finally:
                 await _cleanup()
 
