@@ -19,7 +19,8 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/ai-model-ops': {
-        target: 'http://localhost:8000',
+        // Direct to AI Model Ops backend for local development
+        target: 'http://localhost:8106',
         changeOrigin: true
       }
     }
