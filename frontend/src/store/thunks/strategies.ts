@@ -26,6 +26,7 @@ import {
   mapStrategyRecord,
   startStrategyRequest,
   stopStrategyRequest,
+  resyncStrategySubscriptionRequest,
   createStrategyRequest,
   updateStrategyRequest,
   type StrategyMetricsParams,
@@ -580,6 +581,32 @@ export const stopStrategy = createAsyncThunk<
   }
   const record = await stopStrategyRequest(token, params);
   return mapRecordToItem(record);
+});
+
+export const resyncStrategySubscription = createAsyncThunk<
+  { id: string; refreshed: boolean; message: string | null; strategy?: string | null },
+  { strategyId: string | number },
+  { state: RootState; rejectValue: string }
+>('strategies/resyncSubscription', async ({ strategyId }, thunkAPI) => {
+  try {
+    const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法重新同步订阅');
+    const id = normalizeStrategyId(strategyId);
+    const response = await resyncStrategySubscriptionRequest(token, id);
+    return {
+      id,
+      refreshed: response.refreshed,
+      message: response.message ?? null,
+      strategy: response.strategy ?? null
+    };
+  } catch (error) {
+    let message = '重新同步策略订阅失败';
+    if (error instanceof StrategyApiError && error.message) {
+      message = error.message;
+    } else if (error instanceof Error && error.message) {
+      message = error.message;
+    }
+    return thunkAPI.rejectWithValue(message);
+  }
 });
 
 export const deleteStrategy = createAsyncThunk<
