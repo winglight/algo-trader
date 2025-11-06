@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
+import copy
 from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from collections.abc import Iterable
@@ -744,6 +745,12 @@ def create_app(
                 else:
                     channel_patterns.add(channel)
             patterns = tuple(sorted(channel_patterns))
+            app.state.strategy_market_data_snapshot = None
+
+            def _cache_strategy_market_data(topic: str, payload: Any) -> None:
+                if isinstance(topic, str) and topic.endswith("strategy.market_data"):
+                    app.state.strategy_market_data_snapshot = copy.deepcopy(payload)
+
             redis_forward_task = asyncio.create_task(
                 forward_redis_events(
                     resources.redis_manager,
@@ -753,6 +760,7 @@ def create_app(
                     channel_prefix=settings.websocket_channel_prefix,
                     channel_mappings=channel_mappings or None,
                     event_store=resources.ai_model_ops_event_store,
+                    event_hook=_cache_strategy_market_data,
                 )
             )
 

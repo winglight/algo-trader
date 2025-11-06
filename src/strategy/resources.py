@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import importlib.util
 import inspect
@@ -624,6 +625,7 @@ class StrategyMarketDataCoordinator:
         channels: dict[str, str] = field(default_factory=dict)
         metadata: dict[str, str] = field(default_factory=dict)
         subscription_id: str | None = None
+        started_at: datetime | None = None
 
     @dataclass(slots=True)
     class _StrategyHealth:
@@ -641,6 +643,7 @@ class StrategyMarketDataCoordinator:
         owner_id: str,
         throttles: Mapping[str, float | None],
         metrics: SubscriptionHealthMetrics | None = None,
+        on_state_change: Callable[[], Awaitable[None] | None] | None = None,
     ) -> None:
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
@@ -663,6 +666,7 @@ class StrategyMarketDataCoordinator:
             refresh_subscription=self.refresh_subscription,
             ensure_stream_active=self.ensure_stream_active,
         )
+        self._on_state_change = on_state_change
 
     @property
     def health_facade(self) -> SimpleNamespace:
@@ -687,18 +691,64 @@ class StrategyMarketDataCoordinator:
             "last_success_at": health.last_success_at,
         }
 
+    def set_state_change_callback(
+        self, callback: Callable[[], Awaitable[None] | None] | None
+    ) -> None:
+        self._on_state_change = callback
+
+    async def _invoke_state_change_callback(self) -> None:
+        callback = self._on_state_change
+        if callback is None:
+            return
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            LOGGER.exception(
+                "Failed to execute strategy market data state-change callback"
+            )
+
+    async def _notify_state_change_async(self) -> None:
+        if self._on_state_change is None:
+            return
+        await self._invoke_state_change_callback()
+
+    def _notify_state_change_from_sync(self) -> None:
+        if self._on_state_change is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            callback = self._on_state_change
+            if callback is None:
+                return
+            try:
+                result = callback()
+                if inspect.isawaitable(result):
+                    asyncio.run(result)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to execute strategy market data state-change callback"
+                )
+            return
+        loop.create_task(self._invoke_state_change_callback())
+
     def _record_success_locked(self, strategy_id: str, timestamp: datetime) -> None:
         health = self._get_or_create_health(strategy_id)
         health.missing_streams.clear()
         health.last_success_at = timestamp
+        self._notify_state_change_from_sync()
 
     def _record_failure_locked(self, strategy_id: str, timestamp: datetime) -> None:
         health = self._get_or_create_health(strategy_id)
         health.last_failure_at = timestamp
+        self._notify_state_change_from_sync()
 
     def _record_refresh_locked(self, strategy_id: str, timestamp: datetime) -> None:
         health = self._get_or_create_health(strategy_id)
         health.last_refresh_at = timestamp
+        self._notify_state_change_from_sync()
 
     def _record_reconcile_locked(
         self, strategy_id: str, missing: Iterable[str], timestamp: datetime
@@ -710,6 +760,7 @@ class StrategyMarketDataCoordinator:
             health.last_failure_at = timestamp
         else:
             health.last_success_at = timestamp
+        self._notify_state_change_from_sync()
 
     def configure_reconciliation(
         self,
@@ -852,13 +903,16 @@ class StrategyMarketDataCoordinator:
             if is_active:
                 if stream_name in health.missing_streams:
                     health.missing_streams.discard(stream_name)
+                    self._notify_state_change_from_sync()
                 if not health.missing_streams:
                     health.last_success_at = timestamp
+                    self._notify_state_change_from_sync()
                 return True
             health.missing_streams.add(stream_name)
             health.last_failure_at = timestamp
             health.last_reconcile_at = timestamp
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
         return False
 
     async def _refresh_subscription(
@@ -905,6 +959,7 @@ class StrategyMarketDataCoordinator:
         except MarketDataServiceUnavailable as exc:
             timestamp = datetime.now(timezone.utc)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.warning(
                 "Market data service unavailable when refreshing subscription for %s (%s): %s",
                 symbol,
@@ -921,6 +976,7 @@ class StrategyMarketDataCoordinator:
         except Exception:
             timestamp = datetime.now(timezone.utc)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.exception(
                 "Failed to refresh market data subscription for %s (%s)",
                 symbol,
@@ -946,6 +1002,7 @@ class StrategyMarketDataCoordinator:
         except MarketDataServiceUnavailable as exc:
             timestamp = datetime.now(timezone.utc)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.warning(
                 "Market data service unavailable when listing subscriptions: %s",
                 exc,
@@ -955,6 +1012,7 @@ class StrategyMarketDataCoordinator:
         except Exception:
             timestamp = datetime.now(timezone.utc)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.exception(
                 "Failed to list market data subscriptions during reconciliation",
                 extra={"event": "strategy.market_data.subscription_list_failure"},
@@ -1081,31 +1139,60 @@ class StrategyMarketDataCoordinator:
         normalised = _normalise_subscription_demand(demand)
 
         self._maybe_start_reconciliation_task()
+        state_changed = False
+        result = True
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current == normalised:
-                return True
-            if current is not None and current.is_active():
-                await self._release_target_locked(strategy_id, current)
+                result = True
             else:
-                self._strategy_targets.pop(strategy_id, None)
-            if normalised is None or not normalised.is_active():
-                self._strategy_targets[strategy_id] = normalised
-                self._strategy_health.pop(strategy_id, None)
-                return True
-            return await self._ensure_target_locked(strategy_id, normalised, metadata)
+                if current is not None and current.is_active():
+                    await self._release_target_locked(strategy_id, current)
+                    state_changed = True
+                else:
+                    removed = self._strategy_targets.pop(strategy_id, None)
+                    if removed is not None:
+                        state_changed = True
+                if normalised is None or not normalised.is_active():
+                    self._strategy_targets[strategy_id] = normalised
+                    self._strategy_health.pop(strategy_id, None)
+                    state_changed = True
+                    result = True
+                else:
+                    ensured = await self._ensure_target_locked(
+                        strategy_id,
+                        normalised,
+                        metadata,
+                    )
+                    result = ensured
+                    if ensured:
+                        state_changed = True
+        if state_changed:
+            await self._notify_state_change_async()
+        return result
 
     async def release(self, strategy_id: str) -> None:
         self._maybe_start_reconciliation_task()
+        state_changed = False
+        missing = False
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current is None:
-                return
-            if current.is_active():
-                await self._release_target_locked(strategy_id, current)
+                missing = True
             else:
-                self._strategy_targets.pop(strategy_id, None)
-            self._strategy_health.pop(strategy_id, None)
+                if current.is_active():
+                    await self._release_target_locked(strategy_id, current)
+                    state_changed = True
+                else:
+                    removed = self._strategy_targets.pop(strategy_id, None)
+                    if removed is not None:
+                        state_changed = True
+                if self._strategy_health.pop(strategy_id, None) is not None:
+                    state_changed = True
+        if missing:
+            return
+        if state_changed:
+            await self._notify_state_change_async()
 
     async def list_symbols(self) -> set[str]:
         async with self._lock:
@@ -1156,14 +1243,24 @@ class StrategyMarketDataCoordinator:
         return success
 
     async def release_all(self) -> None:
+        state_changed = False
         async with self._lock:
             pending = list(self._strategy_targets.items())
             for strategy_id, demand in pending:
                 if demand is not None and demand.is_active():
                     await self._release_target_locked(strategy_id, demand)
-            self._strategy_targets.clear()
-            self._subscription_counts.clear()
-            self._strategy_health.clear()
+                    state_changed = True
+            if self._strategy_targets:
+                self._strategy_targets.clear()
+                state_changed = True
+            if self._subscription_counts:
+                self._subscription_counts.clear()
+                state_changed = True
+            if self._strategy_health:
+                self._strategy_health.clear()
+                state_changed = True
+        if state_changed:
+            await self._notify_state_change_async()
 
     async def _ensure_target_locked(
         self,
@@ -1187,6 +1284,7 @@ class StrategyMarketDataCoordinator:
         previous_counts = dict(state.stream_counts)
         previous_active = state.active_streams
         previous_channels = dict(state.channels)
+        previous_subscription_id = state.subscription_id
 
         state.total += 1
         for stream in demand.streams:
@@ -1242,6 +1340,7 @@ class StrategyMarketDataCoordinator:
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.warning(
                 "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
                 symbol,
@@ -1269,6 +1368,7 @@ class StrategyMarketDataCoordinator:
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.exception(
                 "Failed to ensure strategy market data for %s (%s)",
                 symbol,
@@ -1296,6 +1396,7 @@ class StrategyMarketDataCoordinator:
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
             LOGGER.warning(
                 "Failed to ensure strategy market data for %s (%s): %s",
                 symbol,
@@ -1315,6 +1416,12 @@ class StrategyMarketDataCoordinator:
         state.subscription_id = result.subscription_id
         state.metadata.clear()
         state.metadata.update(metadata_payload)
+        if state.subscription_id and (
+            previous_total == 0
+            or not previous_subscription_id
+            or previous_subscription_id != state.subscription_id
+        ):
+            state.started_at = datetime.now(timezone.utc)
         self._strategy_targets[strategy_id] = demand
         timestamp = datetime.now(timezone.utc)
         self._record_success_locked(strategy_id, timestamp)
@@ -1420,6 +1527,8 @@ class StrategyMarketDataCoordinator:
 
         if result.success:
             state.active_streams = frozenset(result.enabled_streams or desired_streams)
+            if state.total == 0:
+                state.started_at = None
             self._strategy_targets.pop(strategy_id, None)
             return
 
@@ -1467,9 +1576,67 @@ class StrategyMarketDataCoordinator:
                 self._get_or_create_health(strategy_id).last_retry_at = timestamp
         else:
             loop.create_task(_update())
+        self._notify_state_change_from_sync()
 
     def metrics_snapshot(self) -> Mapping[str, int]:
         return dict(self._metrics.snapshot())
+
+    async def snapshot_state(self) -> Mapping[str, Any]:
+        async with self._lock:
+            subscriptions: list[dict[str, Any]] = []
+            for (symbol_key, timeframe), state in self._subscription_counts.items():
+                if state.total <= 0 or not state.subscription_id:
+                    continue
+                symbol_value = symbol_key or None
+                strategies: list[str] = []
+                for sid, demand in self._strategy_targets.items():
+                    if demand is None or not demand.is_active():
+                        continue
+                    if (demand.symbol or "") != symbol_key:
+                        continue
+                    if demand.timeframe != timeframe:
+                        continue
+                    strategies.append(sid)
+                subscriptions.append(
+                    {
+                        "subscription_id": state.subscription_id,
+                        "symbol": symbol_value,
+                        "timeframe": timeframe,
+                        "streams": sorted(state.active_streams),
+                        "channels": dict(state.channels),
+                        "metadata": dict(state.metadata),
+                        "owner_id": self._owner_id,
+                        "started_at": state.started_at,
+                        "strategy_ids": sorted(strategies),
+                        "ref_count": state.total,
+                    }
+                )
+            strategies_snapshot: dict[str, Any] = {}
+            for sid, demand in self._strategy_targets.items():
+                if demand is None:
+                    continue
+                strategies_snapshot[sid] = {
+                    "symbol": demand.symbol,
+                    "timeframe": demand.timeframe,
+                    "streams": sorted(demand.streams),
+                    "channels": dict(demand.channels),
+                    "active": demand.is_active(),
+                }
+            health_snapshot = {
+                sid: self._export_health(health)
+                for sid, health in self._strategy_health.items()
+            }
+            last_failure = self._last_failure_at
+            last_retry = self._last_retry_at
+        metrics = self.metrics_snapshot()
+        return {
+            "subscriptions": subscriptions,
+            "strategies": strategies_snapshot,
+            "health": health_snapshot,
+            "last_failure_at": last_failure,
+            "last_retry_at": last_retry,
+            "metrics": dict(metrics),
+        }
 
 
 @dataclass(slots=True)
@@ -1636,6 +1803,129 @@ class StrategyServiceResources:
     _strategies_by_symbol: dict[str, set[StrategyIdentifier]] = field(
         default_factory=dict, init=False, repr=False
     )
+    _market_data_snapshot_lock: asyncio.Lock = field(init=False, repr=False)
+    _latest_market_data_snapshot: dict[str, Any] | None = field(
+        default=None, init=False, repr=False
+    )
+    _market_data_snapshot_seeded: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._market_data_snapshot_lock = asyncio.Lock()
+
+    def _attach_market_data_snapshot_handlers(self) -> None:
+        callback = self._publish_market_data_snapshot
+        has_source = False
+        coordinator = self.subscription_coordinator
+        if coordinator is not None:
+            coordinator.set_state_change_callback(callback)
+            has_source = True
+        telemetry = self.runtime_telemetry
+        if telemetry is not None:
+            telemetry.set_update_callback(callback)
+            has_source = True
+        if has_source and not self._market_data_snapshot_seeded:
+            self._schedule_market_data_snapshot_publish()
+            self._market_data_snapshot_seeded = True
+
+    def _schedule_market_data_snapshot_publish(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                asyncio.run(self._publish_market_data_snapshot())
+            except Exception:
+                LOGGER.exception(
+                    "Failed to publish strategy market data snapshot"
+                )
+            return
+        loop.create_task(self._publish_market_data_snapshot())
+
+    async def _publish_market_data_snapshot(self) -> None:
+        coordinator_snapshot: Mapping[str, Any] | None = None
+        coordinator = self.subscription_coordinator
+        if coordinator is not None:
+            try:
+                coordinator_snapshot = await coordinator.snapshot_state()
+            except Exception:
+                LOGGER.exception(
+                    "Failed to build strategy market data snapshot from coordinator"
+                )
+        telemetry_snapshot: Mapping[str, Any] = {}
+        telemetry = self.runtime_telemetry
+        if telemetry is not None:
+            try:
+                telemetry_snapshot = telemetry.snapshot_all()
+            except Exception:
+                LOGGER.exception(
+                    "Failed to collect runtime telemetry snapshot for market data"
+                )
+                telemetry_snapshot = {}
+
+        def _isoformat(value: Any) -> Any:
+            if isinstance(value, datetime):
+                if value.tzinfo is None:
+                    value = value.replace(tzinfo=timezone.utc)
+                else:
+                    value = value.astimezone(timezone.utc)
+                return value.isoformat()
+            return value
+
+        timestamp = datetime.now(timezone.utc).isoformat()
+        payload: dict[str, Any] = {
+            "timestamp": timestamp,
+            "subscriptions": [],
+            "telemetry": telemetry_snapshot,
+        }
+
+        if coordinator_snapshot is not None:
+            subscriptions_payload: list[dict[str, Any]] = []
+            for entry in coordinator_snapshot.get("subscriptions", []):
+                record = dict(entry)
+                record["started_at"] = _isoformat(record.get("started_at"))
+                subscriptions_payload.append(record)
+            payload["subscriptions"] = subscriptions_payload
+
+            strategies_snapshot = coordinator_snapshot.get("strategies")
+            if strategies_snapshot:
+                payload["strategies"] = copy.deepcopy(strategies_snapshot)
+
+            health_snapshot = coordinator_snapshot.get("health")
+            if health_snapshot:
+                normalised_health: dict[str, dict[str, Any]] = {}
+                for sid, details in health_snapshot.items():
+                    converted = {}
+                    for key, value in details.items():
+                        converted[key] = _isoformat(value)
+                    normalised_health[sid] = converted
+                payload["health"] = normalised_health
+
+            metrics_snapshot = coordinator_snapshot.get("metrics")
+            if metrics_snapshot:
+                payload["metrics"] = dict(metrics_snapshot)
+
+            last_failure = coordinator_snapshot.get("last_failure_at")
+            if last_failure:
+                payload["last_failure_at"] = _isoformat(last_failure)
+            last_retry = coordinator_snapshot.get("last_retry_at")
+            if last_retry:
+                payload["last_retry_at"] = _isoformat(last_retry)
+
+        async with self._market_data_snapshot_lock:
+            self._latest_market_data_snapshot = payload
+
+        channel = self.pubsub_channel
+        if channel is None:
+            return
+        try:
+            await channel.publish("strategy.market_data", payload)
+        except Exception:
+            LOGGER.exception("Failed to publish strategy market data snapshot")
+
+    def get_latest_market_data_snapshot(self) -> Mapping[str, Any] | None:
+        snapshot = self._latest_market_data_snapshot
+        if snapshot is None:
+            return None
+        return copy.deepcopy(snapshot)
 
     def _index_strategy_config(self, config: StrategyConfigModel | None) -> None:
         if config is None:
@@ -2429,6 +2719,7 @@ class StrategyServiceResources:
         if self.runtime_telemetry is None:
             self.runtime_telemetry = DomRuntimeTelemetryService()
         self.shared_dependencies.setdefault("runtime_telemetry", self.runtime_telemetry)
+        self._attach_market_data_snapshot_handlers()
         if self.risk_manager is None:
             self.risk_manager = StrategyRiskManager()
         self.shared_dependencies.setdefault("risk_manager", self.risk_manager)
@@ -2920,6 +3211,7 @@ class StrategyServiceResources:
                     owner_id=_MARKET_DATA_OWNER_ID,
                     throttles=self.market_data_throttles,
                     metrics=self.subscription_metrics,
+                    on_state_change=self._publish_market_data_snapshot,
                 )
         if self.subscription_coordinator is not None:
             coordinator = self.subscription_coordinator
@@ -2938,6 +3230,7 @@ class StrategyServiceResources:
             updates["market_data_subscription_health"] = coordinator.health_facade
         else:
             self.shared_dependencies.pop("market_data_subscription_health", None)
+        self._attach_market_data_snapshot_handlers()
         if not updates:
             return
         self.shared_dependencies.update(updates)
