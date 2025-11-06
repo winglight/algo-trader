@@ -3,12 +3,12 @@ export type { PanelCardProps, PanelAction } from './components/PanelCard/PanelCa
 export { Heading, Text, Caption } from './components/Typography/Typography';
 export type { CaptionProps } from './components/Typography/Typography';
 export * from './components/Typography/Typography';
-export { DataTable } from './components/DataTable';
+export { DataTable } from './components/DataTable/DataTable';
 export type {
   DataTableProps,
   DataTableColumn,
   DataTableFilterOption,
   DataTableSortOrder
-} from './components/DataTable';
+} from './components/DataTable/DataTable';
 import './styles/theme.css';
 
