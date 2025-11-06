@@ -746,11 +746,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if base_channel:
             channel = self._resolve_channel(base_channel).rstrip(".")
         else:
-            interval = (self.interval or "").strip().lower()
             base_channel = (self.data_layer_channel or "").strip() or "market.bar"
             channel = self._resolve_channel(base_channel).rstrip(".")
-            if interval:
-                channel = f"{channel}.{interval}"
         if any(token in channel for token in ("*", "?")):
             return channel
         identifier = (self.symbol or "").strip().upper()
@@ -772,9 +769,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
         else:
             base_channel = (self.data_layer_channel or "").strip() or "market.bar"
             channel = self._resolve_channel(base_channel).rstrip(".")
-            interval = (self.interval or "").strip()
-            if interval:
-                channel = f"{channel}.{interval}"
         symbol = (self.symbol or "").strip().upper()
         if symbol:
             suffix = f"-{symbol}"
@@ -1293,17 +1287,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return False
 
         with self._pending_orders_lock:
-            if any(existing == normalised for existing in self._pending_orders):
-                self.logger.debug(
-                    "Duplicate order suppressed for strategy %s: %s",
-                    self.name,
-                    normalised,
-                )
-                self._telemetry_log(
-                    "Duplicate order suppressed",
-                    tone="neutral",
-                )
-                return False
             self._pending_orders.append(normalised)
             pending_count = len(self._pending_orders)
 

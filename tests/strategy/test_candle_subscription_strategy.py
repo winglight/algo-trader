@@ -237,7 +237,7 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
 
         assert strategy.start() is True
         strategy_id = strategy._telemetry_strategy_id()
-        expected_channel = "feed.market.bar.1m-ES"
+        expected_channel = "feed.market.bar-ES"
         assert manager.history_calls
         assert all(request.channel == expected_channel for request in manager.history_calls)
         assert manager.subscribe_calls
@@ -385,7 +385,7 @@ def test_unified_subscription_continues_when_history_unavailable(
         assert strategy.start() is True
         assert manager.subscribe_calls
         assert manager.history_calls
-        expected_channel = "market.bar.1m-ES"
+        expected_channel = "market.bar-ES"
         assert all(request.channel == expected_channel for request in manager.subscribe_calls)
         assert all(request.channel == expected_channel for request in manager.history_calls)
         strategy_id = strategy._telemetry_strategy_id()
@@ -411,7 +411,7 @@ def test_unified_subscription_continues_when_history_unavailable(
             "volume": 8.0,
             "is_closed": True,
         }
-        topic = f"market.bar.{strategy.interval}-{strategy.symbol}"
+        topic = f"market.bar-{strategy.symbol}"
         manager.event_bus.emit(
             topic=expected_channel,
             payload={"symbol": "ES", "bar": bar_payload},

@@ -126,13 +126,13 @@ async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
         "bar_1m",
         {},
         streams={"bar"},
-        channels={"bar": "market.bar.1m-ES"},
+        channels={"bar": "market.bar-ES"},
     )
 
     assert result.success
     payload = client.last_start_payloads[-1]
     assert payload["enable_bars"] is True
-    assert payload["bar_channel"] == "market.bar.1m-ES"
+    assert payload["bar_channel"] == "market.bar-ES"
 
 
 @pytest.mark.anyio

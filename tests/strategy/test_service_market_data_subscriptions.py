@@ -394,8 +394,8 @@ async def test_mixed_strategies_downgrade_streams_on_stop(
     _, _, _, _, union_streams, _, union_channels = helper.ensured[-1]
     assert candle_streams == frozenset({"bar"})
     assert union_streams == frozenset({"bar", "dom"})
-    assert candle_channels.get("bar") == "market.bar.1m-ES"
-    assert union_channels.get("bar") == "market.bar.1m-ES"
+    assert candle_channels.get("bar") == "market.bar-ES"
+    assert union_channels.get("bar") == "market.bar-ES"
     assert union_channels.get("dom") == "market.dom-ES"
 
     await runner._dispatch_stopped(candle)
