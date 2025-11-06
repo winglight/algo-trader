@@ -47,6 +47,34 @@ export interface BacktestMetricPoint {
   value: number;
 }
 
+export interface BacktestMetricAggregate {
+  metric: string;
+  latest: BacktestMetricPoint | null;
+  first: BacktestMetricPoint | null;
+  min: number | null;
+  max: number | null;
+  average: number | null;
+  count: number;
+}
+
+export interface BacktestMetricAggregationResult {
+  latest: BacktestMetricPoint[];
+  aggregates: BacktestMetricAggregate[];
+}
+
+export interface BacktestPerformanceStats {
+  initialEquity: number | null;
+  finalEquity: number | null;
+  netProfit: number | null;
+  totalReturn: number | null;
+  maxDrawdown: number | null;
+  winRate: number | null;
+  tradeCount: number | null;
+  sharpeRatio: number | null;
+  profitFactor: number | null;
+  lastUpdatedAt: string | null;
+}
+
 export interface BacktestPriceBar {
   timestamp: string;
   open: number;
