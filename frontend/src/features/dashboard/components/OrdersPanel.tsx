@@ -31,6 +31,7 @@ function OrdersPanel({
 }: OrdersPanelProps) {
   const { t, i18n } = useTranslation();
   const [selectedSymbol, setSelectedSymbol] = useState<string>('__ALL__');
+  const [selectedStrategy, setSelectedStrategy] = useState<string>('__ALL__');
   const actions: PanelAction[] = [
     { label: t('dashboard.orders.actions.place_order'), onClick: onCreateOrder, variant: 'primary' },
     onSync
@@ -52,17 +53,48 @@ function OrdersPanel({
     return uniq.sort((a, b) => a.localeCompare(b));
   }, [orders]);
 
+  const strategyOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const o of orders) {
+      const id = o.strategy ?? o.strategyName ?? null;
+      if (!id) continue;
+      const label = o.strategyName ?? o.strategy ?? id;
+      if (!map.has(id)) {
+        map.set(id, label);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([id, label]) => ({ id, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [orders]);
+
   const visibleOrders = useMemo(() => {
-    return selectedSymbol === '__ALL__'
+    const bySymbol = selectedSymbol === '__ALL__'
       ? orders
       : orders.filter((o) => o.symbol === selectedSymbol);
-  }, [orders, selectedSymbol]);
+
+    const filtered = selectedStrategy === '__ALL__'
+      ? bySymbol
+      : bySymbol.filter((o) => o.strategy === selectedStrategy || o.strategyName === selectedStrategy);
+
+    const parseCreated = (o: OrderItem): number => {
+      const ts = o.createdAt ?? null;
+      const t = ts ? Date.parse(ts) : NaN;
+      return Number.isNaN(t) ? 0 : t;
+    };
+
+    return filtered.slice().sort((a, b) => parseCreated(b) - parseCreated(a));
+  }, [orders, selectedSymbol, selectedStrategy]);
 
   const handleSelectTag = (symbol: string | '__ALL__') => {
     setSelectedSymbol(symbol);
     if (symbol !== '__ALL__') {
       onSelectSymbol(symbol);
     }
+  };
+
+  const handleSelectStrategyTag = (strategy: string | '__ALL__') => {
+    setSelectedStrategy(strategy);
   };
 
   return (
@@ -89,6 +121,25 @@ function OrdersPanel({
                 onClick={() => handleSelectTag(sym)}
               >
                 {sym}
+              </button>
+            ))}
+          </div>
+          <div className={styles.assetTags}>
+            <button
+              type="button"
+              className={`${styles.tag} ${selectedStrategy === '__ALL__' ? styles.tagSelected : ''}`}
+              onClick={() => handleSelectStrategyTag('__ALL__')}
+            >
+              {t('dashboard.orders.filter_all')}
+            </button>
+            {strategyOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`${styles.tag} ${selectedStrategy === opt.id ? styles.tagSelected : ''}`}
+                onClick={() => handleSelectStrategyTag(opt.id)}
+              >
+                {opt.label}
               </button>
             ))}
           </div>

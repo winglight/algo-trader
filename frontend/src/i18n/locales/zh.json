@@ -373,7 +373,13 @@
           "tags": { "reverse_order": "反向订单", "close_order": "平仓订单" }
         },
         "meta": { "last_updated_prefix": "最新更新 " },
-        "actions": { "cancel": "撤单", "cancelling": "撤单中…" }
+        "actions": { "cancel": "撤单", "cancelling": "撤单中…" },
+        "executed_tag": {
+          "today": "今天",
+          "yesterday": "昨天",
+          "day_before_yesterday": "前天",
+          "earlier": "更早"
+        }
       }
     }
   },
