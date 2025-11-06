@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, MutableMapping, Optional
 
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 __all__ = ["DomRuntimeTelemetryService"]
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -180,6 +186,7 @@ class DomRuntimeTelemetryService:
         self._default_initial_status = "Awaiting first DOM snapshot"
         self._default_stale_template = "No {data_label} data received for {seconds} seconds"
         self._default_initial_code = "awaiting_data"
+        self._on_update: Callable[[], Awaitable[None] | None] | None = None
 
     @staticmethod
     def _default_clock() -> datetime:
@@ -271,6 +278,7 @@ class DomRuntimeTelemetryService:
         session.status_reason = None
         self._clear_status_cause(session)
         session.stale_logged = False
+        self._notify_update()
         return now
 
     def record_dom_snapshot(
@@ -292,6 +300,7 @@ class DomRuntimeTelemetryService:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         session.threshold_hits += 1
+        self._notify_update()
 
     def record_signal(self, strategy_id: StrategyIdentifier, side: str) -> None:
         key = self._normalise_strategy_id(strategy_id)
@@ -303,6 +312,7 @@ class DomRuntimeTelemetryService:
             session.sell_signals += 1
         else:
             raise ValueError(f"Unsupported signal side: {side!r}")
+        self._notify_update()
 
     def record_stop_levels(
         self,
@@ -323,6 +333,7 @@ class DomRuntimeTelemetryService:
             session.take_profit_enabled = take_profit_enabled
         if take_profit_price is not None or take_profit_enabled is False:
             session.take_profit_price = take_profit_price
+        self._notify_update()
 
     def log_event(
         self,
@@ -358,6 +369,7 @@ class DomRuntimeTelemetryService:
             self._set_status_cause(session, message, "warning", ts)
         elif level_upper in {"ERROR", "CRITICAL"}:
             self._set_status_cause(session, message, "error", ts)
+        self._notify_update()
 
     def set_phase_status(
         self,
@@ -385,6 +397,7 @@ class DomRuntimeTelemetryService:
             status_at=ts,
             status_details=status_details,
         )
+        self._notify_update()
 
     def update_phase_metrics(
         self,
@@ -402,6 +415,16 @@ class DomRuntimeTelemetryService:
         if kwargs:
             combined.update(kwargs)
         phase_state.update_metrics(combined)
+        self._notify_update()
+
+    def snapshot_all(self) -> Mapping[str, Any]:
+        snapshots: Dict[str, Any] = {}
+        for key in list(self._sessions.keys()):
+            try:
+                snapshots[key] = self.snapshot(key)
+            except KeyError:
+                continue
+        return snapshots
 
     def snapshot(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
         key = self._normalise_strategy_id(strategy_id)
@@ -574,6 +597,7 @@ class DomRuntimeTelemetryService:
                 ts,
             )
             session.status_reason = session.initial_status_reason
+        self._notify_update()
 
     def _update_session_label_logs(
         self, session: _Session, previous_label: str
@@ -592,6 +616,7 @@ class DomRuntimeTelemetryService:
     # Convenience for tests to clear sessions
     def reset(self) -> None:
         self._sessions.clear()
+        self._notify_update()
 
     def _set_status_cause(
         self,
@@ -614,6 +639,42 @@ class DomRuntimeTelemetryService:
         session.status_cause = None
         session.status_cause_code = None
         session.status_cause_at = None
+
+    def set_update_callback(
+        self, callback: Callable[[], Awaitable[None] | None] | None
+    ) -> None:
+        """Register a callback invoked when telemetry state mutates."""
+
+        self._on_update = callback
+
+    async def _invoke_update_callback(self) -> None:
+        callback = self._on_update
+        if callback is None:
+            return
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            LOGGER.exception("Failed to execute telemetry update callback")
+
+    def _notify_update(self) -> None:
+        if self._on_update is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            callback = self._on_update
+            if callback is None:
+                return
+            try:
+                result = callback()
+                if inspect.isawaitable(result):
+                    asyncio.run(result)
+            except Exception:
+                LOGGER.exception("Failed to execute telemetry update callback")
+            return
+        loop.create_task(self._invoke_update_callback())
 
     def _humanise_data_label(self, label: str | None) -> str | None:
         if label is None:
