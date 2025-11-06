@@ -5,9 +5,11 @@ import {
   selectBacktestAccount,
   selectBacktestAccountSnapshots,
   selectBacktestArtifacts,
+  selectBacktestMetricAggregates,
   selectBacktestEquityCurve,
   selectBacktestLogs,
   selectBacktestMetrics,
+  selectBacktestPerformanceStats,
   selectBacktestPlayback,
   selectBacktestPriceBars,
   selectBacktestRunById,
@@ -38,7 +40,9 @@ import type {
   BacktestArtifactDescriptor,
   BacktestEquityPoint,
   BacktestFormValues,
+  BacktestMetricAggregationResult,
   BacktestMetricPoint,
+  BacktestPerformanceStats,
   BacktestPlaybackState,
   BacktestPriceBar,
   BacktestRunLogEntry,
@@ -55,6 +59,8 @@ export interface BacktestLayoutContextValue {
   selectedRun: BacktestRunSummary | null;
   logs: BacktestRunLogEntry[];
   metrics: BacktestMetricPoint[];
+  metricAggregation: BacktestMetricAggregationResult;
+  performance: BacktestPerformanceStats | null;
   account: BacktestAccountSnapshot | null;
   artifacts: BacktestArtifactDescriptor[];
   equityCurve: BacktestEquityPoint[];
@@ -85,6 +91,11 @@ export function useBacktestLayoutContext(): BacktestLayoutContextValue {
 const navClassName = ({ isActive }: { isActive: boolean }) =>
   isActive ? `${styles.navLink} ${styles.navLinkActive}` : styles.navLink;
 
+const EMPTY_METRIC_AGGREGATION: BacktestMetricAggregationResult = {
+  latest: [],
+  aggregates: []
+};
+
 export function BacktestLayout() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
@@ -99,6 +110,12 @@ export function BacktestLayout() {
   );
   const metrics = useAppSelector((state) =>
     selectedRunId ? selectBacktestMetrics(state, selectedRunId) : []
+  );
+  const metricAggregation = useAppSelector((state) =>
+    selectedRunId ? selectBacktestMetricAggregates(state, selectedRunId) : EMPTY_METRIC_AGGREGATION
+  );
+  const performance = useAppSelector((state) =>
+    selectedRunId ? selectBacktestPerformanceStats(state, selectedRunId) : null
   );
   const account = useAppSelector((state) =>
     selectedRunId ? selectBacktestAccount(state, selectedRunId) : null
@@ -347,6 +364,8 @@ export function BacktestLayout() {
       selectedRun,
       logs,
       metrics,
+      metricAggregation,
+      performance,
       account: displayAccount,
       priceBars,
       accountSnapshots,
@@ -377,6 +396,8 @@ export function BacktestLayout() {
       selectedRun,
       logs,
       metrics,
+      metricAggregation,
+      performance,
       displayAccount,
       priceBars,
       accountSnapshots,

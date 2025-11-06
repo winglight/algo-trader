@@ -26,6 +26,8 @@ export function BacktestRunDetailPage() {
     priceBars,
     logs,
     metrics,
+    metricAggregation,
+    performance,
     account,
     playback,
     stream,
@@ -47,6 +49,9 @@ export function BacktestRunDetailPage() {
   const playbackError = playback.runId === selectedRunId ? playback.error : undefined;
 
   const playbackStatusLabel = PLAYBACK_STATUS_LABELS[playback.status] ?? playback.status;
+
+  const metricsUpdatedAt = performance?.lastUpdatedAt
+    ?? (metrics.length ? metrics[metrics.length - 1].timestamp : null);
 
   return (
     <div style={{ display: 'grid', gap: 16 }} data-testid="backtest-run-detail-page">
@@ -134,7 +139,12 @@ export function BacktestRunDetailPage() {
             activeTimestamp={playbackActiveTimestamp}
             isLoading={chartLoading}
           />
-          <BacktestMetrics metrics={metrics} />
+          <BacktestMetrics
+            metrics={metrics}
+            aggregates={metricAggregation.aggregates}
+            runStatus={selectedRun?.status ?? null}
+            lastUpdatedAt={metricsUpdatedAt}
+          />
         </div>
       </div>
     </div>

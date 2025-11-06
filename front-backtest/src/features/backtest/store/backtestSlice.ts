@@ -1,11 +1,14 @@
-import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import { createSelector, createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type {
   BacktestAccountSnapshot,
   BacktestArtifactDescriptor,
   BacktestEquityPoint,
   BacktestFormValues,
   BacktestHistoryPayload,
+  BacktestMetricAggregate,
+  BacktestMetricAggregationResult,
   BacktestMetricPoint,
+  BacktestPerformanceStats,
   BacktestPlaybackMode,
   BacktestPlaybackState,
   BacktestPlaybackStatus,
@@ -397,6 +400,228 @@ const upsertArtifact = (
   }
   list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   state.artifactsByRun[runId] = list;
+};
+
+const normalizeMetricKey = (value: string): string =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gi, '_')
+    .replace(/^_+|_+$/g, '');
+
+const computeMetricAggregation = (
+  metrics: BacktestMetricPoint[]
+): BacktestMetricAggregationResult => {
+  if (!metrics.length) {
+    return { latest: [], aggregates: [] };
+  }
+  const map = new Map<
+    string,
+    {
+      metric: string;
+      latest: BacktestMetricPoint | null;
+      first: BacktestMetricPoint | null;
+      min: number | null;
+      max: number | null;
+      sum: number;
+      count: number;
+    }
+  >();
+  for (const point of metrics) {
+    const key = normalizeMetricKey(point.metric || 'metric');
+    const entry = map.get(key) ?? {
+      metric: point.metric,
+      latest: null,
+      first: null,
+      min: null,
+      max: null,
+      sum: 0,
+      count: 0
+    };
+    if (!entry.first) {
+      entry.first = point;
+    }
+    entry.latest = point;
+    entry.count += 1;
+    entry.sum += point.value;
+    entry.min = entry.min == null ? point.value : Math.min(entry.min, point.value);
+    entry.max = entry.max == null ? point.value : Math.max(entry.max, point.value);
+    entry.metric = entry.metric ?? point.metric;
+    map.set(key, entry);
+  }
+  const latest: BacktestMetricPoint[] = [];
+  const aggregates: BacktestMetricAggregate[] = [];
+  for (const entry of map.values()) {
+    if (entry.latest) {
+      latest.push(entry.latest);
+    }
+    aggregates.push({
+      metric: entry.metric ?? 'metric',
+      latest: entry.latest,
+      first: entry.first,
+      min: entry.min,
+      max: entry.max,
+      average: entry.count ? entry.sum / entry.count : null,
+      count: entry.count
+    });
+  }
+  latest.sort((a, b) => a.metric.localeCompare(b.metric));
+  aggregates.sort((a, b) => a.metric.localeCompare(b.metric));
+  return { latest, aggregates };
+};
+
+const getLatestMetricValue = (
+  metrics: BacktestMetricPoint[],
+  candidateKeys: string[]
+): BacktestMetricPoint | null => {
+  if (!metrics.length) {
+    return null;
+  }
+  const normalizedKeys = candidateKeys.map((key) => normalizeMetricKey(key));
+  let latest: BacktestMetricPoint | null = null;
+  for (const point of metrics) {
+    const key = normalizeMetricKey(point.metric);
+    if (normalizedKeys.some((candidate) => key === candidate || key.endsWith(`_${candidate}`))) {
+      latest = point;
+    }
+  }
+  return latest;
+};
+
+const computeMaxDrawdown = (values: number[]): number | null => {
+  if (!values.length) {
+    return null;
+  }
+  let peak = values[0];
+  let maxDrawdown = 0;
+  for (const value of values) {
+    if (value > peak) {
+      peak = value;
+    }
+    if (peak > 0) {
+      const drawdown = (peak - value) / peak;
+      if (drawdown > maxDrawdown) {
+        maxDrawdown = drawdown;
+      }
+    }
+  }
+  return maxDrawdown;
+};
+
+const computePerformanceStats = (
+  metrics: BacktestMetricPoint[],
+  equity: BacktestEquityPoint[],
+  snapshots: BacktestAccountSnapshot[],
+  account: BacktestAccountSnapshot | null
+): BacktestPerformanceStats | null => {
+  if (!metrics.length && !equity.length && !snapshots.length && !account) {
+    return null;
+  }
+
+  const equityValues = equity
+    .map((point) => (Number.isFinite(point.value) ? point.value : null))
+    .filter((value): value is number => value != null);
+
+  const sortedSnapshots = [...snapshots].sort(
+    (a, b) => timestampToNumber(a.timestamp) - timestampToNumber(b.timestamp)
+  );
+
+  const resolveBalance = (snapshot: BacktestAccountSnapshot | null | undefined): number | null => {
+    if (!snapshot) {
+      return null;
+    }
+    if (Number.isFinite(snapshot.balance)) {
+      return snapshot.balance;
+    }
+    const equityPoint = snapshot.equityCurve?.[snapshot.equityCurve.length - 1];
+    return equityPoint && Number.isFinite(equityPoint.value) ? equityPoint.value : null;
+  };
+
+  let initialEquity: number | null = equityValues.length ? equityValues[0] : null;
+  let finalEquity: number | null = equityValues.length ? equityValues[equityValues.length - 1] : null;
+
+  if (initialEquity == null) {
+    initialEquity = resolveBalance(sortedSnapshots[0]) ?? resolveBalance(account);
+  }
+  if (finalEquity == null) {
+    finalEquity = resolveBalance(sortedSnapshots[sortedSnapshots.length - 1]) ?? resolveBalance(account);
+  }
+
+  const netProfit =
+    initialEquity != null && finalEquity != null ? finalEquity - initialEquity : null;
+  const totalReturn =
+    initialEquity != null && initialEquity !== 0 && finalEquity != null
+      ? netProfit! / initialEquity
+      : null;
+
+  let maxDrawdown = computeMaxDrawdown(equityValues);
+  if (maxDrawdown == null) {
+    const drawdownMetric = getLatestMetricValue(metrics, [
+      'max_drawdown',
+      '最大回撤',
+      'maxDrawdown'
+    ]);
+    if (drawdownMetric && Number.isFinite(drawdownMetric.value)) {
+      const drawdownValue = Math.abs(drawdownMetric.value);
+      maxDrawdown = drawdownValue > 1 ? drawdownValue / 100 : drawdownValue;
+    }
+  }
+
+  const winRateMetric = getLatestMetricValue(metrics, [
+    'win_rate',
+    'winRate',
+    '胜率'
+  ]);
+  const tradeCountMetric = getLatestMetricValue(metrics, [
+    'trade_count',
+    'trades',
+    '交易次数'
+  ]);
+  const winsMetric = getLatestMetricValue(metrics, ['wins', 'win_trades', '盈利次数']);
+
+  let winRate: number | null = null;
+  if (winRateMetric && Number.isFinite(winRateMetric.value)) {
+    winRate = winRateMetric.value > 1 ? winRateMetric.value / 100 : winRateMetric.value;
+  } else if (winsMetric?.value != null && tradeCountMetric?.value) {
+    winRate = tradeCountMetric.value ? winsMetric.value / tradeCountMetric.value : null;
+  }
+
+  const sharpeMetric = getLatestMetricValue(metrics, ['sharpe_ratio', 'sharpe']);
+  const profitFactorMetric = getLatestMetricValue(metrics, ['profit_factor']);
+
+  const timestamps: string[] = [];
+  if (equity.length) {
+    timestamps.push(equity[equity.length - 1].timestamp);
+  }
+  if (metrics.length) {
+    timestamps.push(metrics[metrics.length - 1].timestamp);
+  }
+  if (sortedSnapshots.length) {
+    timestamps.push(sortedSnapshots[sortedSnapshots.length - 1].timestamp);
+  }
+
+  const lastUpdatedAt = timestamps.length
+    ? new Date(
+        Math.max(
+          ...timestamps
+            .map((value) => timestampToNumber(value))
+            .filter((value) => Number.isFinite(value))
+        )
+      ).toISOString()
+    : null;
+
+  return {
+    initialEquity,
+    finalEquity,
+    netProfit,
+    totalReturn,
+    maxDrawdown,
+    winRate,
+    tradeCount: tradeCountMetric?.value ?? null,
+    sharpeRatio: sharpeMetric?.value ?? null,
+    profitFactor: profitFactorMetric?.value ?? null,
+    lastUpdatedAt
+  };
 };
 
 const toRunStatus = (value: unknown): BacktestRunStatus | undefined => {
@@ -965,3 +1190,27 @@ export const selectBacktestAccountSnapshots = (
   runId: string
 ) => state.backtest.accountSnapshotsByRun[runId] ?? [];
 export const selectBacktestPlayback = (state: { backtest: BacktestState }) => state.backtest.playback;
+
+const selectMetricsInternal = (state: { backtest: BacktestState }, runId: string) =>
+  state.backtest.metricsByRun[runId] ?? [];
+const selectEquityInternal = (state: { backtest: BacktestState }, runId: string) =>
+  state.backtest.equityByRun[runId] ?? [];
+const selectSnapshotsInternal = (state: { backtest: BacktestState }, runId: string) =>
+  state.backtest.accountSnapshotsByRun[runId] ?? [];
+const selectAccountInternal = (state: { backtest: BacktestState }, runId: string) =>
+  state.backtest.accountByRun[runId] ?? null;
+
+export const selectBacktestMetricAggregates = createSelector(
+  [selectMetricsInternal],
+  (metrics): BacktestMetricAggregationResult => computeMetricAggregation(metrics)
+);
+
+export const selectBacktestPerformanceStats = createSelector(
+  [selectMetricsInternal, selectEquityInternal, selectSnapshotsInternal, selectAccountInternal],
+  (
+    metrics,
+    equity,
+    snapshots,
+    account
+  ): BacktestPerformanceStats | null => computePerformanceStats(metrics, equity, snapshots, account)
+);
