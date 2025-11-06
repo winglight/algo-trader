@@ -15,6 +15,7 @@ from src.data_layer import (
     EventEnvelope,
 )
 from src.strategy.runtime import DomRuntimeTelemetryService
+from src.strategies import candle as candle_module
 from src.strategies.candle import CandleSubscriptionStrategy
 
 
@@ -408,3 +409,132 @@ def test_unified_subscription_exception_updates_telemetry(
         log["message"].startswith("Unified candle subscription failed") for log in snapshot["logs"]
     )
     assert len(snapshot["logs"]) <= 20
+
+
+def test_unified_history_replay_success_transitions_subscription_to_connected(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    telemetry: RecordingTelemetryService,
+) -> None:
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        manager = FakeDataLayerManager([])
+        loader_calls: list[tuple[DataSubscriptionRequest, Mapping[str, Any]]] = []
+
+        async def fake_loader(
+            manager_arg: Any,
+            request: DataSubscriptionRequest,
+            **kwargs: Any,
+        ) -> list[Mapping[str, Any]]:
+            loader_calls.append((request, kwargs))
+            return [
+                {
+                    "symbol": "ES",
+                    "timestamp": datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),
+                    "open": 100.0,
+                    "high": 101.0,
+                    "low": 99.5,
+                    "close": 100.5,
+                    "volume": 10.0,
+                }
+            ]
+
+        monkeypatch.setattr(candle_module, "load_history_with_backoff", fake_loader)
+
+        async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+            return None
+
+        strategy = RecordingCandleStrategy(name="history-success", symbol="ES")
+        strategy.history_retry_delay = 0.0
+        strategy.set_dependencies(
+            event_dispatcher=dispatcher,
+            data_layer_manager=manager,
+            runtime_telemetry=telemetry,
+        )
+
+        assert strategy.start() is True
+        assert loader_calls, "expected history loader to be invoked"
+
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        subscription = _phase(snapshot, strategy._PHASE_SUBSCRIPTION)
+
+        assert subscription["status"] == "connected"
+        metrics = subscription["metrics"]
+        assert metrics.get("history_replay_count") == 1
+
+        statuses = [
+            call[2]["status"]
+            for call in telemetry.calls
+            if call[0] == "set_phase_status"
+            and call[1] == strategy._PHASE_SUBSCRIPTION
+        ]
+        assert "connecting" in statuses
+        assert statuses[-1] == "connected"
+
+        strategy.stop()
+
+    asyncio.run(_run())
+
+
+def test_unified_history_replay_failure_marks_subscription_off(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    telemetry: RecordingTelemetryService,
+) -> None:
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        manager = FakeDataLayerManager([])
+        loader_calls: list[tuple[DataSubscriptionRequest, Mapping[str, Any]]] = []
+
+        async def failing_loader(
+            manager_arg: Any,
+            request: DataSubscriptionRequest,
+            **kwargs: Any,
+        ) -> list[Mapping[str, Any]]:
+            loader_calls.append((request, kwargs))
+            raise DataSourceError("service unavailable")
+
+        monkeypatch.setattr(candle_module, "load_history_with_backoff", failing_loader)
+
+        async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+            return None
+
+        strategy = RecordingCandleStrategy(name="history-failure", symbol="ES")
+        strategy.history_retry_delay = 0.0
+        strategy.set_dependencies(
+            event_dispatcher=dispatcher,
+            data_layer_manager=manager,
+            runtime_telemetry=telemetry,
+        )
+
+        assert strategy.start() is False
+        assert loader_calls, "expected history loader to be invoked"
+
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        subscription = _phase(snapshot, strategy._PHASE_SUBSCRIPTION)
+
+        assert subscription["status"] == "failed"
+        assert subscription["status_code"] == "error"
+        cause_text = subscription.get("status_cause") or ""
+        assert "Historical backfill failed" in cause_text
+
+        statuses = [
+            call[2]["status"]
+            for call in telemetry.calls
+            if call[0] == "set_phase_status"
+            and call[1] == strategy._PHASE_SUBSCRIPTION
+        ]
+        assert statuses[-1] == "failed"
+
+        log_messages = [
+            message
+            for method, message, _details in telemetry.calls
+            if method == "log_event"
+        ]
+        assert any("Historical backfill failed" in message for message in log_messages)
+
+        strategy.stop()
+
+    asyncio.run(_run())

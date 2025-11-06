@@ -28,17 +28,22 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.market_data.history_chunks import (
+    DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
+    DEFAULT_HISTORY_MAX_SPAN,
+    iter_chunk_ranges,
+)
+from src.market_data.storage import HistoricalDataProvider
 from src.server.market_data import (
     BackfillManager,
     MarketDataCatalog,
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
 )
-from src.market_data.storage import HistoricalDataProvider
 
 
-MAX_BARS_PER_REQUEST = 100_000
-ONE_MONTH = timedelta(days=30)
+MAX_BARS_PER_REQUEST = DEFAULT_HISTORY_MAX_BARS_PER_REQUEST
+ONE_MONTH = DEFAULT_HISTORY_MAX_SPAN
 _TIMEFRAME_PATTERN = re.compile(r"^bar_(\d+)([smhdw])$")
 
 # 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
@@ -108,40 +113,6 @@ def _parse_timeframe_interval(timeframe: str) -> timedelta:
     return interval
 
 
-def _iter_chunk_ranges(
-    start: datetime,
-    end: datetime,
-    interval: timedelta,
-    *,
-    max_bars: int = MAX_BARS_PER_REQUEST,
-    max_span: timedelta = ONE_MONTH,
-) -> Iterator[tuple[datetime, datetime]]:
-    """Yield inclusive chunk ranges covering ``[start, end]`` without overlap."""
-
-    if end < start:
-        raise ValueError("end must be greater than or equal to start")
-    if interval <= timedelta(0):
-        raise ValueError("interval must be greater than zero")
-    if max_bars < 1:
-        raise ValueError("max_bars must be at least 1")
-    if max_span <= timedelta(0):
-        raise ValueError("max_span must be greater than zero")
-
-    current_start = start
-    while current_start <= end:
-        limit_by_bars = current_start + interval * (max_bars - 1)
-        limit_by_time = current_start + max_span
-        chunk_end = min(end, limit_by_bars, limit_by_time)
-        if chunk_end < current_start:
-            chunk_end = current_start
-
-        yield current_start, chunk_end
-
-        if chunk_end >= end:
-            break
-        current_start = chunk_end + interval
-
-
 def _is_index_future_symbol(symbol: str) -> bool:
     token = (symbol or "").strip().upper()
     if not token:
@@ -199,7 +170,7 @@ async def run_backfill(
     client = MarketDataServiceClient(args.service_url, timeout=timeout)
 
     chunk_ranges = list(
-        _iter_chunk_ranges(
+        iter_chunk_ranges(
             start,
             end,
             interval,
