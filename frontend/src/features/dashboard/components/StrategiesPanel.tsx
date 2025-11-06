@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
-import { useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
 import { useTranslation } from '@i18n';
 import PanelCard, { PanelAction } from './PanelCard';
@@ -16,6 +16,87 @@ import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/time
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { resyncStrategySubscription } from '@store/thunks/strategies';
 import { addToast } from '@store/slices/toastSlice';
+import { ReactReduxContext } from 'react-redux';
+import type { RequestStatus } from '@store/slices/strategiesSlice';
+
+interface StrategiesPanelResyncController {
+  statusById: Record<string, RequestStatus>;
+  errorById: Record<string, string | undefined>;
+  resync: (strategy: StrategyItem) => Promise<void>;
+}
+
+const noopResync: StrategiesPanelResyncController['resync'] = async () => {};
+
+function useStrategiesResyncController(): StrategiesPanelResyncController {
+  const reduxContext = useContext(ReactReduxContext);
+
+  if (!reduxContext) {
+    return {
+      statusById: {},
+      errorById: {},
+      resync: noopResync
+    };
+  }
+
+  const dispatch = useAppDispatch();
+  const subscriptionResyncStatus = useAppSelector((state) => state.strategies.subscriptionResyncStatus);
+  const subscriptionResyncError = useAppSelector((state) => state.strategies.subscriptionResyncError);
+  const subscriptionResyncErrorRef = useRef(subscriptionResyncError);
+
+  useEffect(() => {
+    subscriptionResyncErrorRef.current = subscriptionResyncError;
+  }, [subscriptionResyncError]);
+
+  const handleResync = useCallback<StrategiesPanelResyncController['resync']>(
+    async (strategy: StrategyItem) => {
+      try {
+        const result = await dispatch(resyncStrategySubscription({ strategyId: strategy.id })).unwrap();
+        if (result.refreshed) {
+          dispatch(
+            addToast({
+              message: result.message ?? `${strategy.name ?? '策略'}订阅已重新同步`,
+              variant: 'success',
+              preventDuplicates: true
+            })
+          );
+        } else {
+          const message =
+            result.message ??
+            subscriptionResyncErrorRef.current?.[strategy.id] ??
+            `${strategy.name ?? '策略'}订阅状态未更新，请稍后重试`;
+          dispatch(
+            addToast({
+              message,
+              variant: 'error',
+              preventDuplicates: true
+            })
+          );
+        }
+      } catch (error) {
+        const message =
+          typeof error === 'string'
+            ? error
+            : error instanceof Error && error.message
+            ? error.message
+            : `${strategy.name ?? '策略'}订阅重新同步失败`;
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+      }
+    },
+    [dispatch]
+  );
+
+  return {
+    statusById: subscriptionResyncStatus,
+    errorById: subscriptionResyncError,
+    resync: handleResync
+  };
+}
 
 interface StrategiesPanelProps {
   strategies: StrategyItem[];
@@ -63,10 +144,9 @@ function StrategiesPanel({
   onSelectSymbol
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
-  const dispatch = useAppDispatch();
   const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
-  const subscriptionResyncStatus = useAppSelector((state) => state.strategies.subscriptionResyncStatus);
-  const subscriptionResyncError = useAppSelector((state) => state.strategies.subscriptionResyncError);
+  const { statusById: subscriptionResyncStatus, errorById: subscriptionResyncError, resync } =
+    useStrategiesResyncController();
   const statusLabelMap = buildStatusLabelMap(t);
   const modeLabelMap = buildModeLabelMap(t);
   const actions: PanelAction[] = [
@@ -226,47 +306,7 @@ function StrategiesPanel({
               if (resyncPending) {
                 return;
               }
-              try {
-                const result = await dispatch(
-                  resyncStrategySubscription({ strategyId: strategy.id })
-                ).unwrap();
-                if (result.refreshed) {
-                  dispatch(
-                    addToast({
-                      message:
-                        result.message ?? `${strategy.name ?? '策略'}订阅已重新同步`,
-                      variant: 'success',
-                      preventDuplicates: true
-                    })
-                  );
-                } else {
-                  const message =
-                    result.message ??
-                    resyncError ??
-                    `${strategy.name ?? '策略'}订阅状态未更新，请稍后重试`;
-                  dispatch(
-                    addToast({
-                      message,
-                      variant: 'error',
-                      preventDuplicates: true
-                    })
-                  );
-                }
-              } catch (error) {
-                const message =
-                  typeof error === 'string'
-                    ? error
-                    : error instanceof Error && error.message
-                    ? error.message
-                    : `${strategy.name ?? '策略'}订阅重新同步失败`;
-                dispatch(
-                  addToast({
-                    message,
-                    variant: 'error',
-                    preventDuplicates: true
-                  })
-                );
-              }
+              await resync(strategy);
             };
 
             const handleInspect = () => {
