@@ -23,7 +23,7 @@ const assertEqual = (left: unknown, right: unknown, message: string): void => {
 const runtimeLogs = Array.from({ length: 22 }, (_, index) => ({
   id: `log-${index}`,
   level: index % 2 === 0 ? 'ERROR' : 'error',
-  tone: index % 4 === 0 ? 'neutral' : undefined,
+  tone: index === 21 ? 'info' : index % 4 === 0 ? 'neutral' : undefined,
   message: `event-${index}`,
   timestamp: '2024-05-01T00:00:00Z',
   details: index === 5 ? { code: 'RETRY', attempts: 3 } : undefined
@@ -179,6 +179,43 @@ awaitingDetail.snapshot.summary = {
 };
 const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail);
 assertEqual(awaitingDomMetrics.awaitingData, true, 'Awaiting should remain true when feed active but no DOM received');
+
+const warningDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
+if (warningDetail.snapshot?.data_push) {
+  warningDetail.snapshot.data_push.status_cause = '订阅掉线，等待刷新';
+  warningDetail.snapshot.data_push.status_cause_code = 'subscription_failed';
+}
+warningDetail.snapshot.logs = [
+  {
+    id: 'warn-1',
+    level: 'WARN',
+    tone: 'warning',
+    timestamp: '2024-05-01T00:03:00Z',
+    message: 'Subscription lost; awaiting refresh'
+  }
+];
+const warningMetrics = buildDomRuntimeMetrics(warningDetail);
+assertEqual(warningMetrics.isReceivingData, false, 'Warning tone should disable receiving state');
+assertEqual(warningMetrics.awaitingData, true, 'Warning tone should mark awaiting state from log context');
+assertEqual(warningMetrics.receivingCauseCode, 'subscription_failed', 'Warning state should preserve the failure cause code');
+
+const errorDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
+if (errorDetail.snapshot?.data_push) {
+  errorDetail.snapshot.data_push.status_cause = '订阅失败，需要人工干预';
+  errorDetail.snapshot.data_push.status_cause_code = 'subscription_error';
+}
+errorDetail.snapshot.logs = [
+  {
+    id: 'err-1',
+    level: 'ERROR',
+    tone: 'error',
+    timestamp: '2024-05-01T00:04:00Z',
+    message: 'Subscription failure detected'
+  }
+];
+const errorMetrics = buildDomRuntimeMetrics(errorDetail);
+assertEqual(errorMetrics.isReceivingData, false, 'Error tone should disable receiving state');
+assertEqual(errorMetrics.awaitingData, false, 'Error tone without waiting hints should not mark awaiting state');
 
 const dataFeedHint = formatDataFeedHint(domMetrics);
 assert(dataFeedHint?.includes('接收中'), 'Active feed hint should include 接收中 state');
@@ -449,6 +486,8 @@ if (subscriptionPhase) {
     subscriptionPhase.statusDescriptor?.includes('订阅稳定') ?? false,
     '订阅阶段描述应包含状态原因'
   );
+  assertEqual(subscriptionPhase.statusReason, '订阅稳定', '订阅阶段应暴露独立的状态原因');
+  assertEqual(subscriptionPhase.statusCause, 'websocket', '订阅阶段应暴露独立的故障原因');
   const reconnectMetric = subscriptionPhase.metrics.find((metric) => metric.key === 'reconnects');
   assertEqual(reconnectMetric?.value, '2', '订阅阶段应包含重连次数指标');
   const heartbeatMetric = subscriptionPhase.metrics.find((metric) => metric.key === 'heartbeat_ok');
@@ -509,6 +548,7 @@ if (executionPhase) {
     executionPhase.statusDescriptor?.includes('router/ok') ?? false,
     '执行阶段描述应包含状态代码'
   );
+  assertEqual(executionPhase.statusCause, null, '执行阶段在无故障时应缺省原因信息');
   const failedMetric = executionPhase.metrics.find((metric) => metric.key === 'orders_failed');
   assertEqual(failedMetric?.value, '1', '执行阶段应提取失败订单数量');
   const executionLog = executionPhase.logs[0];
