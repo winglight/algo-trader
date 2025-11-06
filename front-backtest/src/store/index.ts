@@ -1,11 +1,15 @@
 import { configureStore } from '@reduxjs/toolkit';
 import authReducer from './slices/authSlice';
 import backtestReducer from './slices/backtestSlice';
+import strategyReducer from './slices/strategySlice';
+import marketDataReducer from './slices/marketDataSlice';
 
 export const store = configureStore({
   reducer: {
     auth: authReducer,
-    backtest: backtestReducer
+    backtest: backtestReducer,
+    strategy: strategyReducer,
+    marketData: marketDataReducer
   }
 });
 

@@ -232,7 +232,7 @@ export function BacktestLayout() {
   );
 
   const outletElement = <Outlet context={contextValue} />;
-  const showOverlay = isNewRoute;
+  const showOverlay = false;
   const showBaseOutlet = !showOverlay && !showEmptyState;
   const baseContent = showEmptyState ? (
     <div className={styles.mainEmpty} data-testid="backtest-empty-state">
@@ -250,6 +250,15 @@ export function BacktestLayout() {
   const sidebarLinkClassName = ({ isActive }: { isActive: boolean }) =>
     isActive ? `${styles.sidebarLink} ${styles.sidebarLinkActive}` : styles.sidebarLink;
 
+  const creationState = useMemo(
+    () => ({
+      from: pathname,
+      strategyId: selectedRun?.strategyId,
+      symbol: selectedRun?.symbol
+    }),
+    [pathname, selectedRun?.strategyId, selectedRun?.symbol]
+  );
+
   return (
     <div className={styles.layout} data-testid="backtest-layout">
       <header className={styles.header}>
@@ -261,7 +270,7 @@ export function BacktestLayout() {
           <NavLink to="/backtest/overview" className={navClassName} end>
             概览
           </NavLink>
-          <NavLink to="/backtest/new" className={navClassName}>
+          <NavLink to="/backtest/new" className={navClassName} state={creationState}>
             新建回测
           </NavLink>
           {selectedRunId ? (
@@ -282,7 +291,7 @@ export function BacktestLayout() {
       <div className={styles.body}>
         <aside className={styles.sidebar}>
           <div className={styles.sidebarActions}>
-            <NavLink to="/backtest/new" className={sidebarLinkClassName}>
+            <NavLink to="/backtest/new" className={sidebarLinkClassName} state={creationState}>
               + 新建
             </NavLink>
           </div>
