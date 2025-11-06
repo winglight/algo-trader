@@ -198,6 +198,11 @@ const warningMetrics = buildDomRuntimeMetrics(warningDetail);
 assertEqual(warningMetrics.isReceivingData, false, 'Warning tone should disable receiving state');
 assertEqual(warningMetrics.awaitingData, true, 'Warning tone should mark awaiting state from log context');
 assertEqual(warningMetrics.receivingCauseCode, 'subscription_failed', 'Warning state should preserve the failure cause code');
+assertEqual(
+  warningMetrics.receivingCause,
+  '订阅掉线，等待刷新',
+  'Warning state should surface the last failure cause'
+);
 
 const errorDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
 if (errorDetail.snapshot?.data_push) {

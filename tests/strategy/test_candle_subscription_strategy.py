@@ -340,7 +340,11 @@ def test_unified_subscription_requests_refresh_when_bar_stream_missing(monkeypat
         metrics = subscription_phase["metrics"]
         assert metrics.get("stream_status") == "missing"
         assert metrics.get("missing_stream") == "bar"
+        summary = snapshot["summary"]
+        assert summary["is_receiving_data"] is False
+        assert summary["awaiting_data"] is True
 
+        telemetry.record_dom_snapshot(strategy_id)
         await strategy._check_bar_stream_health()
 
         assert refresh_calls == ["health"]
@@ -350,6 +354,9 @@ def test_unified_subscription_requests_refresh_when_bar_stream_missing(monkeypat
         assert recovery_phase["status_code"] == "subscribed"
         recovery_metrics = recovery_phase["metrics"]
         assert recovery_metrics.get("stream_status") == "active"
+        recovery_summary = recovery_snapshot["summary"]
+        assert recovery_summary["is_receiving_data"] is True
+        assert recovery_summary["awaiting_data"] is False
 
     asyncio.run(_run())
 
