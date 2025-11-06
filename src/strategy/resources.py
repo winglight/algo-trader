@@ -3280,13 +3280,7 @@ def _resolve_strategy_channels(
             if CandleSubscriptionStrategy is not None and isinstance(
                 strategy, CandleSubscriptionStrategy
             ):
-                interval_token = _resolve_interval_token(strategy, timeframe)
-                if interval_token:
-                    suffix = interval_token
-                    base = base_channel.rstrip(".")
-                    hints.setdefault("bar", _apply_channel_rules(f"{base}.{suffix}"))
-                else:
-                    hints.setdefault("bar", _apply_channel_rules(base_channel))
+                hints.setdefault("bar", _apply_channel_rules(base_channel))
 
     filtered = {
         stream: channel
