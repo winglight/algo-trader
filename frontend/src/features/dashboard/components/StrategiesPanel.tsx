@@ -190,7 +190,14 @@ function StrategiesPanel({
               if (klineMetrics) {
                 const sub = klineMetrics.phases.find((p) => p.key === 'subscription');
                 const tone = sub?.statusTone ?? null;
-                const status: 'On' | 'Off' | 'Linking' = tone === 'success' ? 'On' : tone === 'error' ? 'Off' : 'Linking';
+                let status: 'On' | 'Off' | 'Linking';
+                if (tone === 'success') {
+                  status = 'On';
+                } else if (tone === 'error' || tone === 'warning') {
+                  status = 'Off';
+                } else {
+                  status = 'Linking';
+                }
                 return { label, status } as const;
               }
 

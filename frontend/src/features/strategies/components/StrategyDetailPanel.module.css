@@ -614,6 +614,13 @@
   word-break: break-word;
 }
 
+.runtimePhaseCause {
+  font-size: 0.75rem;
+  color: var(--color-text-danger, var(--color-text-secondary));
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .runtimePhaseMetrics {
   display: grid;
   grid-template-columns: auto 1fr;

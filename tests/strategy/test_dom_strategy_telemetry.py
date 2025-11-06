@@ -2,13 +2,14 @@ import asyncio
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 from src.strategy.base import StrategyManager
 from src.strategy.runner import StrategyRunner
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
-from src.dom.service import DomSnapshot, DomLevel
+from src.dom.service import DomSnapshot, DomLevel, DomSymbolConfig
 
 
 class _FakeStream:
@@ -268,6 +269,78 @@ def test_dom_structure_strategy_logs_risk_reason(monkeypatch):
         assert not captured_events
 
         assert strategy.stop() is True
+
+    asyncio.run(scenario())
+
+
+def test_dom_subscription_strategy_requests_refresh_when_stream_missing():
+    async def scenario() -> None:
+        telemetry = DomRuntimeTelemetryService(
+            clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+        )
+
+        class _DummyDomService:
+            def __init__(self) -> None:
+                self.configs: list[DomSymbolConfig] = []
+
+            async def start(self) -> None:
+                return None
+
+            def is_running(self) -> bool:
+                return True
+
+            async def start_symbol(self, config: DomSymbolConfig) -> None:
+                self.configs.append(config)
+
+        dom_service = _DummyDomService()
+        refresh_calls: list[str] = []
+        ensure_results = [False, True]
+
+        async def ensure_stream_active(strategy_id: str, stream: str) -> bool:
+            assert stream == "dom"
+            return ensure_results.pop(0) if ensure_results else True
+
+        async def refresh_subscription(strategy_id: str) -> bool:
+            refresh_calls.append(strategy_id)
+            return True
+
+        facade = SimpleNamespace(
+            ensure_stream_active=ensure_stream_active,
+            refresh_subscription=refresh_subscription,
+        )
+
+        strategy = DOMSubscriptionStrategy(name="TestDOM", symbol="ES")
+        strategy.identifier = 404
+        strategy.set_dependencies(
+            dom_service=dom_service,
+            runtime_telemetry=telemetry,
+            market_data_subscription_health=facade,
+        )
+        strategy._telemetry_start_session()
+        strategy.active = True
+        strategy._dom_subscription_symbol = "ES"
+        strategy._dom_subscription_depth_levels = 10
+
+        await strategy._dom_ensure_subscription()
+
+        assert refresh_calls == ["TestDOM"]
+        snapshot = telemetry.snapshot(strategy.identifier)
+        logs = [entry["message"] for entry in snapshot["logs"]]
+        assert any("DOM subscription inactive" in message for message in logs)
+        summary = snapshot["summary"]
+        assert summary["is_receiving_data"] is False
+        assert summary["awaiting_data"] is True
+
+        telemetry.record_dom_snapshot(strategy.identifier)
+        await strategy._verify_dom_stream_health()
+
+        assert refresh_calls == ["TestDOM"]
+        recovery_snapshot = telemetry.snapshot(strategy.identifier)
+        recovery_logs = [entry["message"] for entry in recovery_snapshot["logs"]]
+        assert any("DOM subscription restored" in message for message in recovery_logs)
+        recovery_summary = recovery_snapshot["summary"]
+        assert recovery_summary["is_receiving_data"] is True
+        assert recovery_summary["awaiting_data"] is False
 
     asyncio.run(scenario())
 
