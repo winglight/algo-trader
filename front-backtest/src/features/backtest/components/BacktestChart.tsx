@@ -81,7 +81,7 @@ export function BacktestChart({
 }: BacktestChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const candlestickSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const equitySeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
 
@@ -215,7 +215,7 @@ export function BacktestChart({
   }, []);
 
   useEffect(() => {
-    const series = candleSeriesRef.current;
+    const series = candlestickSeriesRef.current;
     const chart = chartRef.current;
     if (!series) {
       return;
@@ -235,7 +235,7 @@ export function BacktestChart({
   }, [equityData]);
 
   useEffect(() => {
-    const series = candleSeriesRef.current;
+    const series = candlestickSeriesRef.current;
     if (!series || playbackMode !== 'playback') {
       series?.setMarkers([]);
       return;
