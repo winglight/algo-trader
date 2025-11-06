@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
@@ -237,6 +238,96 @@ def test_refresh_from_database_updates_cached_summary():
     assert abs(summary["total_pnl"] - 7.5) < 1e-9
     assert orders["total"] == 2
     assert snapshot["summary"]["trade_count"] == 2
+
+
+def test_market_timezone_boundaries_filter_fills():
+    market_tz = ZoneInfo("America/New_York")
+    base_time = datetime(2024, 5, 6, 20, 0, 0, tzinfo=timezone.utc)
+
+    async def scenario():
+        engine, session_factory, repository = await _create_repository()
+        try:
+            strategy_id = 505
+            market_now = base_time.astimezone(market_tz)
+            day_start_market = market_now.replace(hour=0, minute=0, second=0, microsecond=0)
+            within_day_market = market_now - timedelta(hours=2)
+            previous_day_market = day_start_market - timedelta(minutes=30)
+            older_market = day_start_market - timedelta(days=8) + timedelta(hours=12)
+
+            await _insert_order(
+                session_factory,
+                executed_at=within_day_market.astimezone(timezone.utc),
+                quantity=1,
+                price=101.0,
+                pnl=5.0,
+                strategy_id=strategy_id,
+                strategy_name="theta",
+            )
+            await _insert_order(
+                session_factory,
+                executed_at=previous_day_market.astimezone(timezone.utc),
+                quantity=1,
+                price=102.0,
+                pnl=7.0,
+                strategy_id=strategy_id,
+                strategy_name="theta",
+            )
+            await _insert_order(
+                session_factory,
+                executed_at=older_market.astimezone(timezone.utc),
+                quantity=1,
+                price=99.0,
+                pnl=9.0,
+                strategy_id=strategy_id,
+                strategy_name="theta",
+            )
+
+            store = InMemoryMetricsStore()
+            service = StrategyPerformanceService(
+                store,
+                repository,
+                clock=lambda: base_time,
+                market_timezone=market_tz,
+            )
+            start_day = service._period_start("day")
+            start_seven = service._period_start("7d")
+            day_fills = await repository.fetch_fills(strategy_id, start=start_day)
+            seven_fills = await repository.fetch_fills(strategy_id, start=start_seven)
+            day_summary = await service.summarize(strategy_id, "day")
+            seven_summary = await service.summarize(strategy_id, "7d")
+            day_orders = await service.list_orders(strategy_id, "day", page=1, page_size=10)
+            return (
+                day_summary,
+                seven_summary,
+                day_fills,
+                seven_fills,
+                day_orders,
+                start_day,
+                start_seven,
+            )
+        finally:
+            await engine.dispose()
+
+    (
+        day_summary,
+        seven_summary,
+        day_fills,
+        seven_fills,
+        day_orders,
+        start_day,
+        start_seven,
+    ) = asyncio.run(scenario())
+
+    assert start_day.tzinfo is not None
+    assert start_seven.tzinfo is not None
+    assert day_summary["trade_count"] == 1
+    assert day_summary["total_pnl"] == 5.0
+    assert len(day_fills.fills) == 1
+    assert day_orders["total"] == 1
+    assert len(day_orders["items"]) == 1
+    assert seven_summary["trade_count"] == 2
+    assert seven_summary["total_pnl"] == 12.0
+    assert len(seven_fills.fills) == 2
 
 
 def test_metrics_snapshot_returns_summary_and_metadata():

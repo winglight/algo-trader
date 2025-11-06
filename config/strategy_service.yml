@@ -1,3 +1,7 @@
+# Align strategy performance windows (day/week/month) with the trading session.
+# Accepts any IANA timezone string such as "America/New_York".
+market_timezone: UTC
+
 predictive:
   # Channel that broadcasts structured results from the AI Model Ops service. The
   # live runner listens to this feed to hydrate predictive model states.

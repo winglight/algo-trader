@@ -7,7 +7,7 @@ import copy
 from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import inspect
 import logging
 import math
@@ -24,6 +24,8 @@ from typing import (
     Sequence,
     Tuple,
 )
+
+from zoneinfo import ZoneInfo
 
 from src.server.market_data import (
     MarketDataKlineResponse,
@@ -256,6 +258,7 @@ class StrategyPerformanceService:
         repository: "StrategyPerformanceRepository",
         *,
         clock: Callable[[], datetime] | None = None,
+        market_timezone: str | tzinfo | None = timezone.utc,
         periods: Sequence[str] | None = None,
         runtime_observer: RuntimeObserver | None = None,
     ) -> None:
@@ -264,6 +267,29 @@ class StrategyPerformanceService:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._periods = tuple(periods or self.DEFAULT_PERIODS)
         self._runtime_observer = runtime_observer
+        self._market_timezone = self._resolve_market_timezone(market_timezone)
+
+    @staticmethod
+    def _resolve_market_timezone(value: str | tzinfo | None) -> tzinfo:
+        if value is None:
+            return timezone.utc
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return timezone.utc
+            try:
+                return ZoneInfo(text)
+            except Exception as exc:  # pragma: no cover - invalid tz string should surface
+                raise ValueError(f"Invalid market timezone: {value!r}") from exc
+        if isinstance(value, tzinfo):
+            return value
+        raise TypeError(f"Unsupported timezone type: {type(value)!r}")
+
+    @staticmethod
+    def _ensure_timezone(value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
     def set_runtime_observer(self, observer: RuntimeObserver | None) -> None:
         """Register a callback invoked whenever a runtime snapshot is published."""
@@ -402,22 +428,31 @@ class StrategyPerformanceService:
         period = period.lower()
         if period in {"all", "lifetime"}:
             return None
-        now = self._clock()
+        now = self._ensure_timezone(self._clock())
+        market_now = now.astimezone(self._market_timezone)
         if period == "day":
-            return now.replace(hour=0, minute=0, second=0, microsecond=0)
+            start = market_now.replace(hour=0, minute=0, second=0, microsecond=0)
+            return start.astimezone(timezone.utc)
         if period == "week":
-            start_of_week = now - timedelta(days=now.weekday())
-            return start_of_week.replace(hour=0, minute=0, second=0, microsecond=0)
+            start_of_week = market_now - timedelta(days=market_now.weekday())
+            start = start_of_week.replace(hour=0, minute=0, second=0, microsecond=0)
+            return start.astimezone(timezone.utc)
         if period == "month":
-            return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            start = market_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            return start.astimezone(timezone.utc)
         if period in {"year", "ytd"}:
-            return now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+            start = market_now.replace(
+                month=1, day=1, hour=0, minute=0, second=0, microsecond=0
+            )
+            return start.astimezone(timezone.utc)
         if period.endswith("d") and period[:-1].isdigit():
             days = int(period[:-1])
-            return now - timedelta(days=days)
+            start = market_now - timedelta(days=days)
+            return start.astimezone(timezone.utc)
         if period.endswith("w") and period[:-1].isdigit():
             weeks = int(period[:-1])
-            return now - timedelta(weeks=weeks)
+            start = market_now - timedelta(weeks=weeks)
+            return start.astimezone(timezone.utc)
         raise ValueError(f"Unsupported period: {period}")
 
     async def _ensure_period_snapshot(
