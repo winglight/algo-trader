@@ -673,6 +673,16 @@ export interface ActiveSubscriptionSummaryPayload {
   metadata?: Record<string, unknown> | null;
 }
 
+export interface StrategyMarketDataEventPayload {
+  subscriptions?: ActiveSubscriptionSummaryPayload[] | null;
+  telemetry?: Record<string, unknown> | null;
+  updated_at?: string | null;
+  updatedAt?: string | null;
+  status?: 'idle' | 'updating' | (string & {});
+  error?: string | null;
+  message?: string | null;
+}
+
 // Precise payload type for the backend response of active subscriptions
 interface ActiveSubscriptionResponseItem {
   subscription_id: string;
