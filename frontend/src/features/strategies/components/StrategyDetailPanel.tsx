@@ -1,4 +1,4 @@
-import type { ChangeEvent, KeyboardEvent } from 'react';
+import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type {
@@ -36,7 +36,8 @@ import {
   loadStrategyTemplates,
   saveScannerSchedule,
   saveScannerProfile,
-  saveScannerChildConfig
+  saveScannerChildConfig,
+  resyncStrategySubscription
 } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
@@ -1687,6 +1688,7 @@ function StrategyDetailPanel({
 }: StrategyDetailPanelProps) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
+  const strategyKey = strategy?.id !== undefined && strategy?.id !== null ? String(strategy.id) : null;
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
@@ -1706,6 +1708,12 @@ function StrategyDetailPanel({
   const [sectionErrors, setSectionErrors] = useState<
     Partial<Record<StrategyPerformanceSection, string | null>>
   >({});
+  const subscriptionResyncStatus = useAppSelector((state) =>
+    strategyKey ? state.strategies.subscriptionResyncStatus[strategyKey] ?? 'idle' : 'idle'
+  );
+  const subscriptionResyncError = useAppSelector((state) =>
+    strategyKey ? state.strategies.subscriptionResyncError[strategyKey] : undefined
+  );
   const summaryLoading = Boolean(sectionLoading.summary);
   const ordersSectionLoading = Boolean(sectionLoading.orders);
   const chartsLoading = Boolean(sectionLoading.charts);
@@ -2739,6 +2747,63 @@ function StrategyDetailPanel({
       domRuntimeMetrics.receivingCauseCode,
       domRuntimeMetrics.receivingCause
     ]
+  );
+  const domReceivingIsOff =
+    domRuntimeMetrics.isReceivingData === false && !domRuntimeMetrics.awaitingData;
+  const runtimeResyncStatus = subscriptionResyncStatus;
+  const runtimeResyncError = subscriptionResyncError;
+  const runtimeResyncPending = runtimeResyncStatus === 'loading';
+
+  const handleRuntimeResync = useCallback(
+    async (event: MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      if (!strategyKey || runtimeResyncPending) {
+        return;
+      }
+      try {
+        const result = await dispatch(
+          resyncStrategySubscription({ strategyId: strategyKey })
+        ).unwrap();
+        const strategyName = strategy?.name ?? '策略';
+        if (result.refreshed) {
+          dispatch(
+            addToast({
+              message: result.message ?? `${strategyName}订阅已重新同步`,
+              variant: 'success',
+              preventDuplicates: true
+            })
+          );
+        } else {
+          const message =
+            result.message ??
+            runtimeResyncError ??
+            `${strategyName}订阅状态未更新，请稍后重试`;
+          dispatch(
+            addToast({
+              message,
+              variant: 'error',
+              preventDuplicates: true
+            })
+          );
+        }
+      } catch (error) {
+        const strategyName = strategy?.name ?? '策略';
+        const message =
+          typeof error === 'string'
+            ? error
+            : error instanceof Error && error.message
+            ? error.message
+            : `${strategyName}订阅重新同步失败`;
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+      }
+    },
+    [dispatch, strategyKey, runtimeResyncPending, strategy?.name, runtimeResyncError]
   );
 
   const handleResubscribeConIdChange = useCallback(
@@ -4914,18 +4979,35 @@ function StrategyDetailPanel({
                   <div className={styles.runtimeMetricsGrid}>
                     <div className={styles.runtimeMetric}>
                       <div className={styles.runtimeMetricLabel}>Receiving Data</div>
-                      <div
-                        className={clsx(
-                          styles.runtimeMetricValue,
-                          domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
-                          domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
-                          domRuntimeMetrics.isReceivingData === false && !domRuntimeMetrics.awaitingData
-                            ? styles.runtimeMetricNegative
-                            : null
-                        )}
-                      >
-                        {formatReceivingStatus(domRuntimeMetrics)}
-                      </div>
+                      {domReceivingIsOff ? (
+                        <button
+                          type="button"
+                          className={clsx(
+                            styles.runtimeMetricValue,
+                            styles.runtimeStatusButton,
+                            domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
+                            domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
+                            domReceivingIsOff ? styles.runtimeMetricNegative : null
+                          )}
+                          onClick={handleRuntimeResync}
+                          disabled={runtimeResyncPending || !strategyKey}
+                        >
+                          {runtimeResyncPending
+                            ? t('strategies.runtime.ui.refreshing')
+                            : formatReceivingStatus(domRuntimeMetrics)}
+                        </button>
+                      ) : (
+                        <div
+                          className={clsx(
+                            styles.runtimeMetricValue,
+                            domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
+                            domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
+                            domReceivingIsOff ? styles.runtimeMetricNegative : null
+                          )}
+                        >
+                          {formatReceivingStatus(domRuntimeMetrics)}
+                        </div>
+                      )}
                       {receivingHintText ? (
                         <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
                       ) : null}
