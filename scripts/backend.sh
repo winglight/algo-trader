@@ -64,12 +64,12 @@ pid_names=()
 RELOAD_ENABLED=1
 
 SERVICE_ORDER=(
+  market_data
   account
   orders
-  market_data
   risk
-  backtest
   strategy
+  backtest
   optimizer
   ai_model_ops
   news
@@ -640,6 +640,7 @@ start_services_in_background() {
     else
       run_service "$key" background
     fi
+    sleep 3
   done
 }
 
