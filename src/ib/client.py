@@ -958,21 +958,26 @@ class IBAsyncClient:
 
         bars.updateEvent += handle  # type: ignore[attr-defined]
 
-        try:
-            while True:
-                yield await queue.get()
-        finally:
-            bars.updateEvent -= handle  # type: ignore[attr-defined]
-            if bars is not None:
-                async def _cancel(
-                    ib: IB,
-                    *,
-                    _cancel_fn: Callable[[Any, Any], None] = _cancel_historical_data,
-                    _bars: Any = bars,
-                ) -> None:
-                    _cancel_fn(ib, _bars)
+        async def iterator() -> AsyncIterator[HistoricalBar]:
+            try:
+                while True:
+                    yield await queue.get()
+            finally:
+                bars.updateEvent -= handle  # type: ignore[attr-defined]
+                if bars is not None:
+                    async def _cancel(
+                        ib: IB,
+                        *,
+                        _cancel_fn: Callable[[Any, Any], None] = _cancel_historical_data,
+                        _bars: Any = bars,
+                    ) -> None:
+                        _cancel_fn(ib, _bars)
 
-                await self._run_with_ib_async(_cancel)
+                    await self._run_with_ib_async(_cancel)
+
+        stream = iterator()
+        setattr(stream, "req_id", getattr(bars, "reqId", None))
+        return stream
 
     async def stream_market_depth(
         self,
@@ -1091,72 +1096,79 @@ class IBAsyncClient:
                 error_handler = _handle_error
                 failure_future = future
 
-        try:
-            while True:
-                if failure_future is None:
-                    yield await queue.get()
-                    continue
+        async def iterator() -> AsyncIterator[DOMSnapshot]:
+            try:
+                while True:
+                    if failure_future is None:
+                        yield await queue.get()
+                        continue
 
-                queue_task = asyncio.create_task(queue.get())
-                try:
-                    done, _ = await asyncio.wait(
-                        {queue_task, failure_future},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                except asyncio.CancelledError:
-                    queue_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await queue_task
-                    raise
+                    queue_task = asyncio.create_task(queue.get())
+                    try:
+                        done, _ = await asyncio.wait(
+                            {queue_task, failure_future},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    except asyncio.CancelledError:
+                        queue_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await queue_task
+                        raise
 
-                if failure_future in done:
-                    queue_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await queue_task
+                    if failure_future in done:
+                        queue_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await queue_task
 
-                    if failure_future.cancelled():  # pragma: no cover - defensive cleanup path
-                        raise asyncio.CancelledError()
+                        if (
+                            failure_future.cancelled()
+                        ):  # pragma: no cover - defensive cleanup path
+                            raise asyncio.CancelledError()
 
-                    code, error_message = failure_future.result()
-                    log_method = LOGGER.error
-                    if code in _MARKET_DEPTH_PERMISSION_ERROR_CODES:
-                        log_method = LOGGER.warning
+                        code, error_message = failure_future.result()
+                        log_method = LOGGER.error
+                        if code in _MARKET_DEPTH_PERMISSION_ERROR_CODES:
+                            log_method = LOGGER.warning
 
-                    log_method(
-                        "Market depth subscription failed",
-                        extra={
-                            "contract": contract_info,
-                            "req_id": target_req_id,
-                            "error_code": code,
-                            "error_message": error_message,
-                        },
-                    )
-                    error_code_display = code if code is not None else "unknown"
-                    raise IBMarketDataError(
-                        f"Market depth subscription failed: Error {error_code_display}: {error_message}"
-                    )
+                        log_method(
+                            "Market depth subscription failed",
+                            extra={
+                                "contract": contract_info,
+                                "req_id": target_req_id,
+                                "error_code": code,
+                                "error_message": error_message,
+                            },
+                        )
+                        error_code_display = code if code is not None else "unknown"
+                        raise IBMarketDataError(
+                            f"Market depth subscription failed: Error {error_code_display}: {error_message}"
+                        )
 
-                yield queue_task.result()
-        finally:
-            ticker.updateEvent -= handle  # type: ignore[attr-defined]
+                    yield queue_task.result()
+            finally:
+                ticker.updateEvent -= handle  # type: ignore[attr-defined]
 
-            if error_handler is not None and error_event is not None:
-                with suppress(Exception):
-                    error_event -= error_handler  # type: ignore[operator]
+                if error_handler is not None and error_event is not None:
+                    with suppress(Exception):
+                        error_event -= error_handler  # type: ignore[operator]
 
-            if failure_future is not None and not failure_future.done():
-                failure_future.cancel()
+                if failure_future is not None and not failure_future.done():
+                    failure_future.cancel()
 
-            def _cancel_depth(
-                client: Any,
-                *,
-                _cancel_fn: Callable[[Any, Any, Any], None] = _cancel_market_depth,
-                _ticker: Any = ticker,
-                _contract: Any = request_contract,
-            ) -> None:
-                _cancel_fn(client, _ticker, _contract)
+                def _cancel_depth(
+                    client: Any,
+                    *,
+                    _cancel_fn: Callable[[Any, Any, Any], None] = _cancel_market_depth,
+                    _ticker: Any = ticker,
+                    _contract: Any = request_contract,
+                ) -> None:
+                    _cancel_fn(client, _ticker, _contract)
 
-            await self._run_with_ib(_cancel_depth)
+                await self._run_with_ib(_cancel_depth)
+
+        stream = iterator()
+        setattr(stream, "req_id", getattr(ticker, "reqId", None))
+        return stream
 
     async def stream_real_time_price(
         self,
@@ -1221,15 +1233,22 @@ class IBAsyncClient:
             LOGGER.debug("pendingTickersEvent unavailable; falling back to per-ticker updates")
             ticker.updateEvent += handle_update  # type: ignore[attr-defined]
 
-        try:
-            while True:
-                yield await queue.get()
-        finally:
-            if use_pending:
-                pending_event -= handle_pending  # type: ignore[attr-defined]
-            else:  # pragma: no cover - fallback when pending event unavailable
-                ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: _cancel_market_data(client, ticker, contract))
+        async def iterator() -> AsyncIterator[RealTimePrice]:
+            try:
+                while True:
+                    yield await queue.get()
+            finally:
+                if use_pending:
+                    pending_event -= handle_pending  # type: ignore[attr-defined]
+                else:  # pragma: no cover - fallback when pending event unavailable
+                    ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
+                await self._run_with_ib(
+                    lambda client: _cancel_market_data(client, ticker, contract)
+                )
+
+        stream = iterator()
+        setattr(stream, "req_id", getattr(ticker, "reqId", None))
+        return stream
 
     async def stream_tick_by_tick_data(
         self,
