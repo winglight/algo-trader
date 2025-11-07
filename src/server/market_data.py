@@ -1170,6 +1170,12 @@ class MarketDataSubscriptionStreamSubscriber(BaseModel):
     source: str | None = Field(
         None, description="Origin service contributing the subscriber"
     )
+    name: str | None = Field(
+        None, description="Display name resolved for the owner where available"
+    )
+    subscribed_at: int | None = Field(
+        None, description="Epoch timestamp (ms) capturing the latest attachment time"
+    )
 
 
 class MarketDataSubscriptionStream(BaseModel):
@@ -1177,6 +1183,9 @@ class MarketDataSubscriptionStream(BaseModel):
 
     subscription_id: str = Field(..., description="Owning subscription identifier")
     stream_type: str = Field(..., description="Feature type (dom/ticker/bars)")
+    request_id: int | None = Field(
+        None, description="Downstream request identifier if available"
+    )
     enabled: bool | None = Field(
         None, description="Whether the downstream service reports the stream active"
     )

@@ -91,6 +91,129 @@ def _extract_relevant_topic_map(topics: Iterable[str]) -> dict[str, str]:
     return mapping
 
 
+def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
+    request_id: int | None = None
+    enabled: bool | None = None
+    owner_count: int | None = None
+    total_references: int | None = None
+    subscribers: list[dict[str, Any]] = []
+
+    request_raw = block.get("request_id")
+    if isinstance(request_raw, int):
+        request_id = request_raw
+    enabled_candidate = block.get("enabled")
+    if isinstance(enabled_candidate, bool):
+        enabled = enabled_candidate
+    owner_candidate = block.get("owner_count")
+    if isinstance(owner_candidate, int):
+        owner_count = owner_candidate
+    total_candidate = block.get("total_references")
+    if isinstance(total_candidate, int):
+        total_references = total_candidate
+
+    raw_subscribers = block.get("subscribers", [])
+    if isinstance(raw_subscribers, Iterable):
+        for entry in raw_subscribers:
+            if not isinstance(entry, Mapping):
+                continue
+            owner_id = entry.get("owner_id")
+            if not isinstance(owner_id, str) or not owner_id:
+                continue
+            reference_count = entry.get("reference_count")
+            if not isinstance(reference_count, int):
+                attachments = entry.get("attachments")
+                if isinstance(attachments, Iterable):
+                    reference_count = sum(
+                        1
+                        for attachment in attachments
+                        if isinstance(attachment, Mapping)
+                    )
+                else:
+                    reference_count = 0
+            metadata_obj = entry.get("metadata")
+            metadata_payload = (
+                dict(metadata_obj) if isinstance(metadata_obj, Mapping) else None
+            )
+            subscriber_payload: dict[str, Any] = {
+                "owner_id": owner_id,
+                "reference_count": reference_count,
+            }
+            if metadata_payload:
+                subscriber_payload["metadata"] = metadata_payload
+            name_obj = entry.get("name")
+            if isinstance(name_obj, str) and name_obj:
+                subscriber_payload["name"] = name_obj
+            subscribed_at_obj = entry.get("subscribed_at")
+            if isinstance(subscribed_at_obj, (int, float)):
+                subscriber_payload["subscribed_at"] = int(subscribed_at_obj)
+            features_obj = entry.get("features")
+            if isinstance(features_obj, Mapping):
+                subscriber_payload["features"] = {
+                    key: bool(value)
+                    for key, value in features_obj.items()
+                    if isinstance(key, str)
+                }
+            attachments_obj = entry.get("attachments")
+            if isinstance(attachments_obj, Iterable):
+                attachments_payload: list[dict[str, Any]] = []
+                for attachment in attachments_obj:
+                    if not isinstance(attachment, Mapping):
+                        continue
+                    attachment_payload: dict[str, Any] = {}
+                    for attr_key in ("owner_id", "name", "subscribed_at"):
+                        value = attachment.get(attr_key)
+                        if value is not None:
+                            attachment_payload[attr_key] = value
+                    features = attachment.get("features")
+                    if isinstance(features, Mapping):
+                        attachment_payload["features"] = {
+                            key: bool(val)
+                            for key, val in features.items()
+                            if isinstance(key, str)
+                        }
+                    metadata = attachment.get("metadata")
+                    if isinstance(metadata, Mapping):
+                        attachment_payload["metadata"] = dict(metadata)
+                    if attachment_payload:
+                        attachments_payload.append(attachment_payload)
+                if attachments_payload:
+                    subscriber_payload["attachments"] = attachments_payload
+            subscribers.append(subscriber_payload)
+
+    computed_total = sum(entry.get("reference_count", 0) for entry in subscribers)
+    if owner_count is None:
+        owner_count = len(subscribers)
+    if total_references is None and computed_total > 0:
+        total_references = computed_total
+
+    payload: dict[str, Any] = {
+        "subscribers": subscribers,
+        "owner_count": owner_count,
+    }
+    if request_id is not None:
+        payload["request_id"] = request_id
+    if enabled is not None:
+        payload["enabled"] = enabled
+    if total_references is not None:
+        payload["total_references"] = total_references
+    return payload
+
+
+def _separate_stream_metadata(
+    metadata: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    general: dict[str, Any] = {}
+    streams: dict[str, Any] = {}
+    if not isinstance(metadata, Mapping):
+        return general, streams
+    for key, value in metadata.items():
+        if key in {"dom", "ticker", "bars"} and isinstance(value, Mapping):
+            streams[key] = _normalise_stream_block(value)
+        else:
+            general[key] = value
+    return general, streams
+
+
 @dataclass(slots=True, frozen=True)
 class SubscriptionKey:
     """Grouping key for downstream market data subscriptions."""
@@ -227,8 +350,11 @@ class SubscriptionRecord:
             "enable_dom": self.enable_dom,
             "enable_ticker": self.enable_ticker,
             "enable_bars": self.enable_bars,
-            "metadata": dict(self.metadata),
         }
+        metadata_copy, stream_blocks = _separate_stream_metadata(self.metadata)
+        payload["metadata"] = dict(metadata_copy)
+        if stream_blocks:
+            payload["streams"] = stream_blocks
         if self.owners:
             payload["owners"] = {
                 owner: state.to_payload() for owner, state in self.owners.items()

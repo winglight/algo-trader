@@ -150,12 +150,21 @@ class SubscriptionStreamSubscriberResponse(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None, description="Caller-provided metadata merged for the owner"
     )
+    name: str | None = Field(
+        None, description="Latest resolved display name for the owner"
+    )
+    subscribed_at: int | None = Field(
+        None, description="Epoch timestamp (ms) when the owner last attached"
+    )
 
 
 class SubscriptionStreamResponse(BaseModel):
     subscription_id: str = Field(..., description="Underlying subscription identifier")
     stream_type: Literal["dom", "ticker", "bars"] = Field(
         ..., description="Logical stream feature type"
+    )
+    request_id: int | None = Field(
+        None, description="Downstream request identifier associated with the stream"
     )
     enabled: bool | None = Field(
         None, description="Whether the downstream stream is currently enabled"
@@ -428,11 +437,21 @@ async def list_subscriptions(
                     if isinstance(metadata_obj, Mapping)
                     else None
                 )
+                name_obj = entry.get("name")
+                name_value = name_obj if isinstance(name_obj, str) and name_obj else None
+                subscribed_at_obj = entry.get("subscribed_at")
+                subscribed_at_value = (
+                    int(subscribed_at_obj)
+                    if isinstance(subscribed_at_obj, (int, float))
+                    else None
+                )
                 subscribers.append(
                     SubscriptionStreamSubscriberResponse(
                         owner_id=owner_id,
                         reference_count=reference_count,
                         metadata=metadata_payload,
+                        name=name_value,
+                        subscribed_at=subscribed_at_value,
                     )
                 )
                 total_references += reference_count
@@ -440,18 +459,47 @@ async def list_subscriptions(
                 continue
             stream_metadata: dict[str, Any] | None = None
             if isinstance(stream_payload, Mapping):
-                stream_metadata = _flatten_subscription_metadata(
-                    {stream_key: stream_payload}
-                )
+                flattened = _flatten_subscription_metadata({stream_key: stream_payload})
+                stream_metadata = flattened or None
             if stream_metadata == {}:
                 stream_metadata = None
+            request_id_value: int | None = None
+            if isinstance(stream_payload, Mapping):
+                candidate = stream_payload.get("request_id")
+                if isinstance(candidate, int):
+                    request_id_value = candidate
+            enabled_override: bool | None = None
+            if isinstance(stream_payload, Mapping):
+                enabled_candidate = stream_payload.get("enabled")
+                if isinstance(enabled_candidate, bool):
+                    enabled_override = enabled_candidate
+            owner_count_value: int | None = None
+            if isinstance(stream_payload, Mapping):
+                owner_candidate = stream_payload.get("owner_count")
+                if isinstance(owner_candidate, int):
+                    owner_count_value = owner_candidate
+            if owner_count_value is None:
+                owner_count_value = len(subscribers)
+            total_reference_value: int | None = None
+            if isinstance(stream_payload, Mapping):
+                total_candidate = stream_payload.get("total_references")
+                if isinstance(total_candidate, int) and total_candidate > 0:
+                    total_reference_value = total_candidate
+            if total_reference_value is None:
+                total_reference_value = total_references or None
+            enabled_flag = (
+                enabled_override
+                if enabled_override is not None
+                else (bool(enabled) if enabled is not None else None)
+            )
             streams.append(
                 SubscriptionStreamResponse(
                     subscription_id=config.subscription_id,
                     stream_type=stream_key,
-                    enabled=bool(enabled),
-                    owner_count=len(subscribers),
-                    total_references=total_references or None,
+                    request_id=request_id_value,
+                    enabled=enabled_flag,
+                    owner_count=owner_count_value,
+                    total_references=total_reference_value,
                     metadata=stream_metadata,
                     subscribers=subscribers,
                 )
