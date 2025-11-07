@@ -16,6 +16,7 @@ class SlowBootstrapper:
     def __init__(self) -> None:
         self.ensure_called = asyncio.Event()
         self._resume = asyncio.Event()
+        self.metadata_calls: list[dict] = []
 
     async def ensure_subscription(
         self,
@@ -28,6 +29,7 @@ class SlowBootstrapper:
         metadata=None,
     ) -> SubscriptionEnsureResult:
         self.ensure_called.set()
+        self.metadata_calls.append(dict(metadata or {}))
         await self._resume.wait()
         return SubscriptionEnsureResult(
             success=True,
@@ -37,7 +39,14 @@ class SlowBootstrapper:
         )
 
     async def release_subscription(
-        self, owner_id, symbol, timeframe, *, streams=None, throttles=None
+        self,
+        owner_id,
+        symbol,
+        timeframe,
+        *,
+        streams=None,
+        throttles=None,
+        metadata=None,
     ) -> SubscriptionReleaseResult:
         return SubscriptionReleaseResult(
             success=True,
@@ -53,6 +62,7 @@ class SlowBootstrapper:
 class FailingBootstrapper:
     def __init__(self) -> None:
         self.ensure_calls = 0
+        self.metadata_calls: list[dict] = []
 
     async def ensure_subscription(
         self,
@@ -65,10 +75,18 @@ class FailingBootstrapper:
         metadata=None,
     ) -> SubscriptionEnsureResult:
         self.ensure_calls += 1
+        self.metadata_calls.append(dict(metadata or {}))
         raise MarketDataServiceUnavailable("service unavailable")
 
     async def release_subscription(
-        self, owner_id, symbol, timeframe, *, streams=None, throttles=None
+        self,
+        owner_id,
+        symbol,
+        timeframe,
+        *,
+        streams=None,
+        throttles=None,
+        metadata=None,
     ) -> SubscriptionReleaseResult:
         return SubscriptionReleaseResult(
             success=True,
@@ -90,6 +108,13 @@ async def test_rule_update_does_not_wait_for_slow_subscription():
     result = await asyncio.wait_for(service.upsert_rule(rule), timeout=0.1)
     assert result.id == "slow"
     await asyncio.wait_for(helper.ensure_called.wait(), timeout=0.1)
+    assert helper.metadata_calls
+    metadata = helper.metadata_calls[0]
+    subscribers = metadata.get("subscribers")
+    assert isinstance(subscribers, list) and subscribers
+    first_subscriber = subscribers[0]
+    assert first_subscriber.get("rules") == ["slow"]
+    assert first_subscriber.get("metadata", {}).get("rules") == "slow"
 
     await service.shutdown()
 
@@ -112,6 +137,11 @@ async def test_rule_update_suppresses_service_unavailable_error_and_retries():
 
     await asyncio.wait_for(_wait_for_condition(_failure_recorded), timeout=0.5)
     assert helper.ensure_calls >= 1
+    assert helper.metadata_calls
+    first_call = helper.metadata_calls[0]
+    subscribers = first_call.get("subscribers")
+    assert isinstance(subscribers, list) and subscribers
+    assert subscribers[0].get("metadata", {}).get("rules") == "fail"
     refresh_task = service._subscription_refresh_task
     assert refresh_task is not None and not refresh_task.done()
 

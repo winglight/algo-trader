@@ -54,6 +54,7 @@ class DummyMarketDataClient(MarketDataServiceClient):
 class DummyBootstrapper:
     def __init__(self, client: DummyMarketDataClient) -> None:
         self._client = client
+        self.metadata_calls: list[dict] = []
 
     async def ensure_subscription(
         self,
@@ -66,6 +67,7 @@ class DummyBootstrapper:
         metadata,
         channels,
     ) -> SubscriptionEnsureResult:
+        self.metadata_calls.append(dict(metadata))
         return SubscriptionEnsureResult(
             success=True,
             subscription_id="sub-1",
@@ -111,7 +113,19 @@ async def test_reconcile_missing_stream_triggers_refresh() -> None:
         enable_dom=False,
         enable_ticker=False,
         enable_bars=True,
-        metadata={"owner_id": "strategy-service", "timeframe": "bar_1m"},
+        metadata={
+            "owner_id": "strategy-service",
+            "timeframe": "bar_1m",
+            "subscribers": [
+                {
+                    "owner_id": "strategy-service",
+                    "timeframe": "bar_1m",
+                    "streams": ["bar"],
+                    "strategy_id": "alpha",
+                    "metadata": {"strategy_id": "alpha"},
+                }
+            ],
+        },
     )
     client = DummyMarketDataClient([config])
     bootstrapper = DummyBootstrapper(client)
@@ -195,6 +209,42 @@ async def test_retry_attempt_updates_health_metadata() -> None:
 
 
 @pytest.mark.asyncio
+async def test_metadata_includes_multiple_subscribers() -> None:
+    client = DummyMarketDataClient([])
+    bootstrapper = DummyBootstrapper(client)
+    coordinator = StrategyMarketDataCoordinator(
+        bootstrapper,
+        owner_id="strategy-service",
+        throttles={"dom": 0.1, "bar": 1.0},
+        metrics=SubscriptionHealthMetrics(),
+    )
+
+    demand = StrategySubscriptionDemand(
+        symbol="ES",
+        timeframe="1m",
+        streams=frozenset({"dom", "bar"}),
+        channels={},
+    )
+
+    await coordinator.ensure("alpha", demand, metadata={"strategy_id": "alpha"})
+    await coordinator.ensure("beta", demand, metadata={"strategy_id": "beta"})
+
+    assert len(bootstrapper.metadata_calls) >= 2
+    second_call = bootstrapper.metadata_calls[-1]
+    subscribers = second_call.get("subscribers")
+    assert isinstance(subscribers, list)
+    assert len(subscribers) == 2
+    strategies = {
+        entry.get("metadata", {}).get("strategy_id")
+        for entry in subscribers
+        if isinstance(entry, dict)
+    }
+    assert strategies == {"alpha", "beta"}
+    for entry in subscribers:
+        assert sorted(entry.get("streams", [])) == ["bar", "dom"]
+
+
+@pytest.mark.asyncio
 async def test_reconcile_missing_stream_marks_strategy_offline() -> None:
     missing = MarketDataSubscriptionConfig(
         subscription_id="sub-1",
@@ -205,7 +255,17 @@ async def test_reconcile_missing_stream_marks_strategy_offline() -> None:
         enable_dom=False,
         enable_bars=True,
         enable_ticker=False,
-        metadata={"owner_id": "strategy-service"},
+        metadata={
+            "owner_id": "strategy-service",
+            "subscribers": [
+                {
+                    "owner_id": "strategy-service",
+                    "streams": ["bar"],
+                    "strategy_id": "alpha",
+                    "metadata": {"strategy_id": "alpha"},
+                }
+            ],
+        },
     )
     client = _RetryingClient([missing])
     bootstrapper = DummyBootstrapper(client)
@@ -287,7 +347,17 @@ async def test_reconcile_missing_stream_marks_strategy_offline() -> None:
         enable_dom=True,
         enable_bars=True,
         enable_ticker=False,
-        metadata={"owner_id": "strategy-service"},
+        metadata={
+            "owner_id": "strategy-service",
+            "subscribers": [
+                {
+                    "owner_id": "strategy-service",
+                    "streams": ["dom", "bar"],
+                    "strategy_id": "alpha",
+                    "metadata": {"strategy_id": "alpha"},
+                }
+            ],
+        },
     )
     client.update_configs([restored])
 

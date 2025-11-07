@@ -356,10 +356,16 @@ class RiskService:
 
     def _build_subscription_metadata(
         self, symbol: str, timeframe: str | None, rule_ids: set[str]
-    ) -> Mapping[str, str]:
-        metadata: dict[str, str] = {"source": "risk-service", "symbol": symbol}
+    ) -> Mapping[str, Any]:
+        metadata: dict[str, Any] = {"source": "risk-service", "symbol": symbol}
+        subscriber_metadata: dict[str, str] = {"source": "risk-service", "symbol": symbol}
         if rule_ids:
-            metadata["rules"] = ",".join(sorted(rule_ids))
+            ordered_rules = sorted(rule_ids)
+            rules_value = ",".join(ordered_rules)
+            metadata["rules"] = rules_value
+            metadata["rule_ids"] = ordered_rules
+            subscriber_metadata["rules"] = rules_value
+            subscriber_metadata["rule_ids"] = ordered_rules
         if self._market_data_metadata_factory is not None:
             try:
                 custom = self._market_data_metadata_factory(
@@ -371,7 +377,15 @@ class RiskService:
                 for key, value in custom.items():
                     if value is None:
                         continue
-                    metadata[str(key)] = str(value)
+                    text_value = str(value)
+                    metadata[str(key)] = text_value
+                    subscriber_metadata[str(key)] = text_value
+        metadata["subscribers"] = [
+            {
+                "metadata": subscriber_metadata,
+                "rules": sorted(rule_ids),
+            }
+        ]
         return metadata
 
     async def _sync_market_data_subscriptions_locked(self) -> bool:

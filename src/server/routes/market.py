@@ -7,7 +7,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
-from typing import Any
+from typing import Any, Mapping
 
 from ..market_data import (
     BackfillManager,
@@ -200,7 +200,18 @@ async def list_active_market_subscriptions(
                         owners = list(record.owners.keys())
                 timeframe = record.timeframe
         if timeframe is None and isinstance(config.metadata, dict):
-            tf = config.metadata.get("timeframe")
+            metadata = config.metadata
+            tf = metadata.get("timeframe")
+            if not tf:
+                subscribers = metadata.get("subscribers")
+                if isinstance(subscribers, list):
+                    for entry in subscribers:
+                        if not isinstance(entry, Mapping):
+                            continue
+                        tf_candidate = entry.get("timeframe")
+                        if isinstance(tf_candidate, str) and tf_candidate.strip():
+                            tf = tf_candidate
+                            break
             if isinstance(tf, str) and tf.strip():
                 timeframe = tf
         summaries.append(
