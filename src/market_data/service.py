@@ -994,6 +994,21 @@ class MarketDataService:
                     ) or (
                         existing_config.enable_bars and not config.enable_bars
                     )
+                    if disable_requested:
+                        active_owner_slots = sum(
+                            1 for count in owners.values() if count > 0
+                        )
+                        if active_owner_slots > 1:
+                            if existing_config.enable_dom and not config.enable_dom:
+                                config.enable_dom = True
+                            if (
+                                existing_config.enable_ticker
+                                and not config.enable_ticker
+                            ):
+                                config.enable_ticker = True
+                            if existing_config.enable_bars and not config.enable_bars:
+                                config.enable_bars = True
+                            disable_requested = False
                     self._passive_configs.pop(subscription_id, None)
                     if disable_requested:
                         owners_to_assign = dict(owners)
