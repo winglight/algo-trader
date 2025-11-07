@@ -1167,6 +1167,9 @@ class MarketDataSubscriptionStreamSubscriber(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None, description="Merged metadata provided by the owner"
     )
+    source: str | None = Field(
+        None, description="Origin service contributing the subscriber"
+    )
 
 
 class MarketDataSubscriptionStream(BaseModel):
