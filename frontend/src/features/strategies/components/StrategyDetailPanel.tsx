@@ -2403,7 +2403,9 @@ function StrategyDetailPanel({
     if (ordersSectionLoading) {
       return;
     }
-    if (performancePage === ordersPage && !ordersSectionError) {
+    const ordersLoadedForPeriod =
+      !!loadedSections.orders && performance?.period === selectedPeriod;
+    if (performancePage === ordersPage && !ordersSectionError && ordersLoadedForPeriod) {
       return;
     }
     if (
@@ -2425,6 +2427,9 @@ function StrategyDetailPanel({
     ordersSectionLoading,
     ordersSectionError,
     performancePage,
+    loadedSections.orders,
+    performance?.period,
+    selectedPeriod,
     requestPerformanceSection
   ]);
 
