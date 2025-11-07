@@ -618,6 +618,13 @@ class StrategyMarketDataCoordinator:
     """Track strategy lifecycles and manage shared market data subscriptions."""
 
     @dataclass(slots=True)
+    class EnsureOutcome:
+        success: bool
+        cause_code: str | None = None
+        message: str | None = None
+        subscription_id: str | None = None
+
+    @dataclass(slots=True)
     class _SubscriptionState:
         total: int = 0
         stream_counts: Counter[str] = field(default_factory=Counter)
@@ -1135,16 +1142,16 @@ class StrategyMarketDataCoordinator:
         demand: StrategySubscriptionDemand | None,
         *,
         metadata: Mapping[str, str] | None = None,
-    ) -> bool:
+    ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         normalised = _normalise_subscription_demand(demand)
 
         self._maybe_start_reconciliation_task()
         state_changed = False
-        result = True
+        outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current == normalised:
-                result = True
+                outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
             else:
                 if current is not None and current.is_active():
                     await self._release_target_locked(strategy_id, current)
@@ -1157,19 +1164,19 @@ class StrategyMarketDataCoordinator:
                     self._strategy_targets[strategy_id] = normalised
                     self._strategy_health.pop(strategy_id, None)
                     state_changed = True
-                    result = True
+                    outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
                 else:
                     ensured = await self._ensure_target_locked(
                         strategy_id,
                         normalised,
                         metadata,
                     )
-                    result = ensured
-                    if ensured:
+                    outcome = ensured
+                    if ensured.success:
                         state_changed = True
         if state_changed:
             await self._notify_state_change_async()
-        return result
+        return outcome
 
     async def release(self, strategy_id: str) -> None:
         self._maybe_start_reconciliation_task()
@@ -1229,7 +1236,7 @@ class StrategyMarketDataCoordinator:
                 demand,
                 metadata=metadata,
             )
-            if not ensured:
+            if not ensured.success:
                 success = False
 
         async with self._lock:
@@ -1267,7 +1274,7 @@ class StrategyMarketDataCoordinator:
         strategy_id: str,
         demand: StrategySubscriptionDemand,
         metadata: Mapping[str, str] | None,
-    ) -> bool:
+    ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         if not self._throttles:
             self._strategy_targets[strategy_id] = demand
             return True
@@ -1354,8 +1361,12 @@ class StrategyMarketDataCoordinator:
                     "reason": "unavailable",
                 },
             )
-            return False
-        except Exception:
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/unavailable",
+                message=str(exc),
+            )
+        except Exception as exc:
             state.total = previous_total
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
@@ -1381,7 +1392,11 @@ class StrategyMarketDataCoordinator:
                     "reason": "unexpected_error",
                 },
             )
-            return False
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/unexpected_error",
+                message=str(exc),
+            )
 
         if not result.success:
             state.total = previous_total
@@ -1410,7 +1425,11 @@ class StrategyMarketDataCoordinator:
                     "reason": "rejected",
                 },
             )
-            return False
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/rejected",
+                message=str(result.error or "subscription rejected"),
+            )
 
         state.active_streams = frozenset(result.enabled_streams or desired_streams)
         state.subscription_id = result.subscription_id
@@ -1425,7 +1444,10 @@ class StrategyMarketDataCoordinator:
         self._strategy_targets[strategy_id] = demand
         timestamp = datetime.now(timezone.utc)
         self._record_success_locked(strategy_id, timestamp)
-        return True
+        return StrategyMarketDataCoordinator.EnsureOutcome(
+            success=True,
+            subscription_id=state.subscription_id,
+        )
 
     async def _release_target_locked(
         self, strategy_id: str, demand: StrategySubscriptionDemand
@@ -3573,33 +3595,114 @@ class StrategyServiceResources:
         if reason:
             metadata["refresh_reason"] = reason
 
+        telemetry_logger = getattr(strategy, "_telemetry_log", None)
+        telemetry_service = getattr(strategy, "runtime_telemetry", None) or self.runtime_telemetry
+
+        def _emit_telemetry(
+            message: str,
+            *,
+            level: str = "INFO",
+            tone: str = "neutral",
+            cause_code: str | None = None,
+            cause_category: str | None = None,
+            extra: Mapping[str, Any] | None = None,
+        ) -> None:
+            details: dict[str, Any] = {
+                "strategy": strategy.name,
+            }
+            if symbol:
+                details["symbol"] = symbol
+            if timeframe:
+                details["timeframe"] = timeframe
+            if reason:
+                details["refresh_reason"] = reason
+            if extra:
+                for key, value in extra.items():
+                    if value is not None:
+                        details[str(key)] = value
+            if cause_code:
+                details["cause_code"] = cause_code
+            if cause_category:
+                details["cause_category"] = cause_category
+            payload = details or None
+            try:
+                if callable(telemetry_logger):
+                    telemetry_logger(
+                        message,
+                        level=level,
+                        tone=tone,
+                        deduplicate=False,
+                        details=payload,
+                    )
+                elif telemetry_service is not None:
+                    identifier = getattr(strategy, "identifier", None) or strategy.name
+                    telemetry_service.log_event(
+                        identifier,
+                        message,
+                        level=level,
+                        tone=tone,
+                        details=payload,
+                    )
+            except Exception:  # pragma: no cover - defensive
+                LOGGER.exception(
+                    "Failed to emit DOM refresh telemetry for strategy %s", strategy.name
+                )
+
         success = True
+        coordinator_outcome: StrategyMarketDataCoordinator.EnsureOutcome | None = None
         if coordinator is not None:
             try:
-                ensured = await coordinator.ensure(
+                coordinator_outcome = await coordinator.ensure(
                     strategy.name,
                     demand,
                     metadata=metadata,
                 )
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception(
                     "Failed to ensure market data subscription for %s (%s)",
                     strategy.name,
                     symbol,
                 )
-                ensured = False
-            if not ensured:
+                coordinator_outcome = StrategyMarketDataCoordinator.EnsureOutcome(
+                    success=False,
+                    cause_code="market_data/unexpected_error",
+                    message=str(exc),
+                )
+            if coordinator_outcome is not None and not coordinator_outcome.success:
                 success = False
+                cause_code = (
+                    coordinator_outcome.cause_code or "market_data/error"
+                )
+                level = "ERROR" if cause_code.endswith("unexpected_error") else "WARN"
+                tone = "negative" if level == "ERROR" else "warning"
+                _emit_telemetry(
+                    "Market data coordinator failed to ensure DOM stream",
+                    level=level,
+                    tone=tone,
+                    cause_code=cause_code,
+                    cause_category="market_data",
+                    extra={
+                        "failure_reason": coordinator_outcome.message,
+                    },
+                )
         if dom_service is not None and symbol:
             try:
                 refreshed = await dom_service.refresh_symbol(symbol)
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception(
                     "Failed to refresh DOM symbol %s for strategy %s",
                     symbol,
                     strategy.name,
                 )
                 success = False
+                _emit_telemetry(
+                    "DOM service refresh failed",
+                    level="ERROR",
+                    tone="negative",
+                    cause_code="strategy/dom_refresh_error",
+                    cause_category="strategy",
+                    extra={"failure_reason": str(exc)},
+                )
             else:
                 if not refreshed:
                     depth_levels_raw = getattr(strategy, "depth_levels", 10)
@@ -3615,15 +3718,30 @@ class StrategyServiceResources:
                                 metadata=metadata,
                             )
                         )
-                    except Exception:
+                    except Exception as exc:
                         LOGGER.exception(
                             "Failed to restart DOM symbol %s for strategy %s",
                             symbol,
                             strategy.name,
                         )
                         success = False
+                        _emit_telemetry(
+                            "DOM service restart failed",
+                            level="ERROR",
+                            tone="negative",
+                            cause_code="strategy/dom_restart_failed",
+                            cause_category="strategy",
+                            extra={"failure_reason": str(exc)},
+                        )
         else:
             success = False
+            _emit_telemetry(
+                "DOM service unavailable for refresh",
+                level="ERROR",
+                tone="negative",
+                cause_code="strategy/dom_service_unavailable",
+                cause_category="strategy",
+            )
 
         if success:
             LOGGER.info(
@@ -3632,6 +3750,13 @@ class StrategyServiceResources:
                 symbol or "unknown",
                 f" due to {reason}" if reason else "",
             )
+            _emit_telemetry(
+                "DOM stream refresh completed",
+                level="INFO",
+                tone="positive",
+                cause_code="dom/refresh_success",
+                cause_category="dom_service",
+            )
         else:
             LOGGER.warning(
                 "DOM stream refresh incomplete for strategy %s (%s)%s",
@@ -3639,6 +3764,14 @@ class StrategyServiceResources:
                 symbol or "unknown",
                 f" due to {reason}" if reason else "",
             )
+            if coordinator_outcome is None or coordinator_outcome.success:
+                _emit_telemetry(
+                    "DOM stream refresh incomplete",
+                    level="WARN",
+                    tone="warning",
+                    cause_code="dom/refresh_incomplete",
+                    cause_category="strategy",
+                )
         return success
 
     def attach_market_data_handlers(self, runner: StrategyRunner) -> None:

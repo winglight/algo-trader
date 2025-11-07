@@ -1,3 +1,6 @@
+from datetime import datetime, timezone
+from types import MethodType
+
 import pytest
 
 from src.common.market_data.bootstrap import (
@@ -15,9 +18,11 @@ from src.redis_client.settings import RedisSettings
 from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import (
+    StrategyMarketDataCoordinator,
     StrategyServiceResources,
     StrategySubscriptionDemand,
 )
+from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
 
@@ -237,7 +242,7 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
         ),
         metadata=metadata,
     )
-    assert ensured is True
+    assert ensured.success is True
     assert helper.ensured, "expected futures subscription to be requested"
 
     _, symbol, timeframe, _, streams, payload, channels = helper.ensured[-1]
@@ -549,7 +554,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
         "alpha",
         StrategySubscriptionDemand(symbol="ES", timeframe="1m", streams=frozenset({"bar"})),
     )
-    assert ensured is True
+    assert ensured.success is True
 
     assert bootstrapper.ensure_calls, "expected ensure_subscription to be invoked"
     (
@@ -568,3 +573,147 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
     assert "dom" in throttles and "bar" in throttles
     assert metadata.get("source") == "strategy-service"
     assert channels == {}
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_refresh_dom_stream_logs_coordinator_failure() -> None:
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    resources = StrategyServiceResources()
+    resources.runtime_telemetry = telemetry
+
+    class _Coordinator:
+        async def ensure(self, *args, **kwargs):
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/unavailable",
+                message="service down",
+            )
+
+    class _DomService:
+        async def refresh_symbol(self, symbol: str) -> bool:
+            return True
+
+    resources.subscription_coordinator = _Coordinator()
+    resources.dom_service = _DomService()
+
+    strategy = DOMSubscriptionStrategy(name="LogFailure", symbol="ES")
+    strategy.identifier = 801
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    original_log = strategy._telemetry_log
+
+    def _capture(self, message: str, **kwargs):
+        return original_log(message, **kwargs)
+
+    strategy._telemetry_log = MethodType(_capture, strategy)
+
+    result = await resources.refresh_dom_stream(strategy, reason="manual testing")
+    assert result is False
+
+    session = telemetry._sessions[strategy.identifier]
+    failure_entries = [
+        entry
+        for entry in session.iter_logs()
+        if entry.message == "Market data coordinator failed to ensure DOM stream"
+    ]
+    assert failure_entries, "expected coordinator failure log entry"
+    details = failure_entries[-1].details or {}
+    assert details["cause_code"] == "market_data/unavailable"
+    assert details["cause_category"] == "market_data"
+    assert details["failure_reason"] == "service down"
+    assert details["refresh_reason"] == "manual testing"
+    assert session.status_cause_code == "warning"
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_refresh_dom_stream_logs_dom_service_failure() -> None:
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    resources = StrategyServiceResources()
+    resources.runtime_telemetry = telemetry
+
+    class _Coordinator:
+        async def ensure(self, *args, **kwargs):
+            return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+
+    class _DomService:
+        async def refresh_symbol(self, symbol: str) -> bool:
+            raise RuntimeError("dom refresh failed")
+
+    resources.subscription_coordinator = _Coordinator()
+    resources.dom_service = _DomService()
+
+    strategy = DOMSubscriptionStrategy(name="LogDomFailure", symbol="ES")
+    strategy.identifier = 802
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    result = await resources.refresh_dom_stream(strategy, reason="scheduled check")
+    assert result is False
+
+    session = telemetry._sessions[strategy.identifier]
+    service_entries = [
+        entry
+        for entry in session.iter_logs()
+        if entry.message == "DOM service refresh failed"
+    ]
+    assert service_entries, "expected DOM service failure log entry"
+    failure_details = service_entries[-1].details or {}
+    assert failure_details["cause_code"] == "strategy/dom_refresh_error"
+    assert failure_details["cause_category"] == "strategy"
+    assert failure_details["failure_reason"] == "dom refresh failed"
+    assert failure_details["refresh_reason"] == "scheduled check"
+    incomplete_entries = [
+        entry
+        for entry in session.iter_logs()
+        if entry.message == "DOM stream refresh incomplete"
+    ]
+    assert incomplete_entries, "expected refresh incomplete log entry"
+    incomplete_details = incomplete_entries[-1].details or {}
+    assert incomplete_details["cause_code"] == "dom/refresh_incomplete"
+    assert incomplete_details["cause_category"] == "strategy"
+    assert incomplete_details["refresh_reason"] == "scheduled check"
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_refresh_dom_stream_logs_success() -> None:
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    resources = StrategyServiceResources()
+    resources.runtime_telemetry = telemetry
+
+    class _Coordinator:
+        async def ensure(self, *args, **kwargs):
+            return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+
+    class _DomService:
+        async def refresh_symbol(self, symbol: str) -> bool:
+            return True
+
+    resources.subscription_coordinator = _Coordinator()
+    resources.dom_service = _DomService()
+
+    strategy = DOMSubscriptionStrategy(name="LogSuccess", symbol="ES")
+    strategy.identifier = 803
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    result = await resources.refresh_dom_stream(strategy, reason="manual testing")
+    assert result is True
+
+    session = telemetry._sessions[strategy.identifier]
+    success_entries = [
+        entry
+        for entry in session.iter_logs()
+        if entry.message == "DOM stream refresh completed"
+    ]
+    assert success_entries, "expected DOM refresh success log"
+    success_details = success_entries[-1].details or {}
+    assert success_details["cause_code"] == "dom/refresh_success"
+    assert success_details["cause_category"] == "dom_service"
+    assert success_details["refresh_reason"] == "manual testing"
