@@ -236,21 +236,30 @@ async def list_active_market_subscriptions(
                 if unique_owners:
                     owner_count = len(unique_owners)
                     owners = sorted(unique_owners)
-        if timeframe is None and isinstance(config.metadata, dict):
-            metadata = config.metadata
-            tf = metadata.get("timeframe")
-            if not tf:
-                subscribers = metadata.get("subscribers")
-                if isinstance(subscribers, list):
-                    for entry in subscribers:
-                        if not isinstance(entry, Mapping):
-                            continue
-                        tf_candidate = entry.get("timeframe")
+        timeframe_hint: str | None = None
+        if isinstance(config.metadata, Mapping):
+            tf_candidate = config.metadata.get("timeframe")
+            if isinstance(tf_candidate, str) and tf_candidate.strip():
+                timeframe_hint = tf_candidate.strip()
+        if timeframe_hint is None and streams:
+            for stream in streams:
+                metadata = stream.metadata or {}
+                if isinstance(metadata, Mapping):
+                    tf_candidate = metadata.get("timeframe")
+                    if isinstance(tf_candidate, str) and tf_candidate.strip():
+                        timeframe_hint = tf_candidate.strip()
+                        break
+                for subscriber in stream.subscribers:
+                    subscriber_metadata = subscriber.metadata or {}
+                    if isinstance(subscriber_metadata, Mapping):
+                        tf_candidate = subscriber_metadata.get("timeframe")
                         if isinstance(tf_candidate, str) and tf_candidate.strip():
-                            tf = tf_candidate
+                            timeframe_hint = tf_candidate.strip()
                             break
-            if isinstance(tf, str) and tf.strip():
-                timeframe = tf
+                if timeframe_hint:
+                    break
+        if timeframe is None and timeframe_hint:
+            timeframe = timeframe_hint
 
         summary = ActiveMarketSubscriptionSummary(
             subscription_id=config.subscription_id,
