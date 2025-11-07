@@ -123,9 +123,11 @@ async def test_market_data_client_refreshes_when_discovery_updates() -> None:
 
     await client.list_subscriptions()
     assert requests[0].host == "market-initial"
+    assert client.base_url == "http://market-initial:8102"
 
     discovery.url = "http://market-updated:8102"
     await client.list_subscriptions()
     assert requests[1].host == "market-updated"
+    assert client.base_url == "http://market-updated:8102"
 
     await client.aclose()
