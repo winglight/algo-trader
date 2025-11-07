@@ -2669,6 +2669,67 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
 
   const dynamicOrbBatchPhase = {
     status: 'running',
+    summary: {
+      stage_cache: {
+        ORB5: {
+          minutes: 5,
+          enabled: true,
+          complete: true,
+          atr_ratio: 1.2,
+          volume_ratio: 1.05,
+          breakouts_up: 2,
+          breakouts_down: 0,
+          retests: 1,
+          failures: 0
+        },
+        ORB15: {
+          minutes: 15,
+          enabled: true,
+          complete: false,
+          atr_ratio: 0.85,
+          volume_ratio: 1.3,
+          breakouts_up: 1,
+          breakouts_down: 1,
+          retests: 0,
+          failures: 1
+        },
+        ORB30: {
+          minutes: 30,
+          enabled: false,
+          complete: false,
+          atr_ratio: null,
+          volume_ratio: null,
+          breakouts_up: 0,
+          breakouts_down: 0,
+          retests: 0,
+          failures: 0
+        },
+        ORB60: {
+          minutes: 60,
+          enabled: true,
+          complete: true,
+          atr_ratio: 1.1,
+          volume_ratio: 1.4,
+          breakouts_up: 3,
+          breakouts_down: 0,
+          retests: 1,
+          failures: 0
+        }
+      },
+      trade_outcomes: {
+        today: {
+          breakouts_up: { wins: 1, losses: 0 },
+          breakouts_down: { wins: 0, losses: 1 },
+          retests: { wins: 1, losses: 1 },
+          totals: { wins: 2, losses: 2 }
+        }
+      },
+      win_rate: {
+        breakout: 0.6,
+        retest: 0.5,
+        overall: 0.55
+      }
+    },
     logs: [
       {
         id: 'orb-log-1',
@@ -2681,7 +2742,9 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
           breakouts_up: 1,
           breakouts_down: 0,
           retests: 1,
-          failures: 0
+          failures: 0,
+          atr_ratio: 1.05,
+          volume_ratio: 1.4
         }
       }
     ]
@@ -2730,6 +2793,31 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   assert(
     normalizedDynamicOrbMarkup.includes('原始消息'),
     '动态 ORB 日志详情应保留原始消息'
+  );
+  assert(
+    normalizedDynamicOrbMarkup.includes('阶段进度') &&
+      normalizedDynamicOrbMarkup.includes('突破向上') &&
+      normalizedDynamicOrbMarkup.includes('回测次数'),
+    '动态 ORB 渲染应包含阶段进度表头'
+  );
+  assert(
+    normalizedDynamicOrbMarkup.includes('ORB15') &&
+      normalizedDynamicOrbMarkup.includes('构建中') &&
+      normalizedDynamicOrbMarkup.includes('ORB30') &&
+      normalizedDynamicOrbMarkup.includes('已禁用'),
+    '动态 ORB 阶段徽章应展示构建与禁用状态'
+  );
+  assert(
+    normalizedDynamicOrbMarkup.includes('今日交易') &&
+      normalizedDynamicOrbMarkup.includes('胜 1') &&
+      normalizedDynamicOrbMarkup.includes('负 1'),
+    '动态 ORB 今日交易摘要应展示胜负统计'
+  );
+  assert(
+    normalizedDynamicOrbMarkup.includes('胜率概览') &&
+      normalizedDynamicOrbMarkup.includes('60.0%') &&
+      normalizedDynamicOrbMarkup.includes('55.0%'),
+    '动态 ORB 胜率卡片应展示突破与综合胜率'
   );
 
   const meanReversionStore = configureStore({
