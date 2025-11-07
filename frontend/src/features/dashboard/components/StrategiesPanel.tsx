@@ -250,9 +250,16 @@ function StrategiesPanel({
                 : styles.valueNegative;
 
             const runtime: StrategyRuntimeDetail | null = (runtimeById?.[strategy.id] ?? null) as StrategyRuntimeDetail | null;
+            const normalizedTemplateId =
+              typeof strategy.templateId === 'string'
+                ? strategy.templateId.trim().toLowerCase()
+                : null;
             const strategyKind = resolveStrategyKind(strategy);
             const domMetrics = strategyKind === 'DOM' ? buildDomRuntimeMetrics(runtime) : null;
-            const klineMetrics = strategyKind === 'Bar' ? buildKlineRuntimeMetrics(runtime) : null;
+            const klineMetrics =
+              strategyKind === 'Bar'
+                ? buildKlineRuntimeMetrics(runtime, normalizedTemplateId)
+                : null;
             const hasSubscriptionData = !!(domMetrics || klineMetrics);
             const receivingInfo = (() => {
               // Desired format: "Dom/Bar: On/Off/Linking"

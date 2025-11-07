@@ -2646,6 +2646,92 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     '信号事件项应仅包含买入 / 卖出标签'
   );
 
+  const dynamicOrbStore = configureStore({
+    reducer: {
+      strategies: strategiesReducer
+    }
+  });
+
+  const dynamicOrbId = 'dynamic-orb-alpha';
+  const dynamicOrbStrategy: StrategyItem = {
+    ...klineStrategy,
+    id: dynamicOrbId,
+    name: 'Dynamic ORB Alpha',
+    templateId: 'Dynamic_ORB_Breakout'
+  };
+
+  const dynamicOrbDetail: StrategyDetailSummary = {
+    ...klineDetail,
+    id: dynamicOrbId,
+    name: 'Dynamic ORB Alpha',
+    strategyType: 'dynamic_orb_breakout'
+  };
+
+  const dynamicOrbBatchPhase = {
+    status: 'running',
+    logs: [
+      {
+        id: 'orb-log-1',
+        level: 'info',
+        timestamp: '2024-05-02T00:00:45Z',
+        message: 'ORB60 stage updated',
+        details: {
+          stage: 'ORB60',
+          complete: true,
+          breakouts_up: 1,
+          breakouts_down: 0,
+          retests: 1,
+          failures: 0
+        }
+      }
+    ]
+  };
+
+  const dynamicOrbRuntime: StrategyRuntimeDetail = {
+    ...klineRuntime,
+    strategyId: dynamicOrbId,
+    snapshot: {
+      ...klineRuntime.snapshot,
+      phases: {
+        ...(klineRuntime.snapshot?.phases ?? {}),
+        batch_aggregation: dynamicOrbBatchPhase
+      }
+    }
+  };
+
+  dynamicOrbStore.dispatch(setStrategies([dynamicOrbStrategy]));
+  dynamicOrbStore.dispatch(selectStrategy(dynamicOrbId));
+  dynamicOrbStore.dispatch({
+    type: loadStrategyDetail.fulfilled.type,
+    payload: { id: dynamicOrbId, detail: dynamicOrbDetail, runtime: dynamicOrbRuntime, risk: klineRisk }
+  });
+
+  const dynamicOrbState = dynamicOrbStore.getState();
+  const dynamicOrbMarkup = renderToString(
+    <Provider store={dynamicOrbStore as unknown as AppStore}>
+      <StrategyDetailPanel
+        strategy={dynamicOrbState.strategies.items[0] ?? null}
+        metrics={null}
+        performance={null}
+        fallbackMode={dynamicOrbState.strategies.fallbackMode}
+      />
+    </Provider>
+  );
+
+  const normalizedDynamicOrbMarkup = dynamicOrbMarkup.replace(/\s+/g, ' ');
+  assert(
+    normalizedDynamicOrbMarkup.includes('ORB60 ✅ 完成 · ↑1 ↓0 · Retest 1'),
+    '动态 ORB 阶段日志应渲染汇总描述'
+  );
+  assert(
+    !normalizedDynamicOrbMarkup.includes('stage updated'),
+    '动态 ORB 阶段日志不应展示原始通用消息'
+  );
+  assert(
+    normalizedDynamicOrbMarkup.includes('原始消息'),
+    '动态 ORB 日志详情应保留原始消息'
+  );
+
   const meanReversionStore = configureStore({
     reducer: {
       strategies: strategiesReducer
