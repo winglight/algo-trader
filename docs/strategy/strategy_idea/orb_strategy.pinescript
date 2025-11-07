@@ -163,7 +163,31 @@ var string retestDownAlertText = "Retest Down"
 var string failedUpAlertText = "Failed Break Up"
 var string failedDownAlertText = "Failed Break Down"
 
-resetOrbState() =>
+bool shouldResetState = false
+
+// === Initialise ORB containers once ===
+if barstate.isfirst
+    array.clear(allORBs)
+    array.push(allORBs, ORBData.new(name="ORB 5", minutes=5, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB5, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
+    array.push(allORBs, ORBData.new(name="ORB 15", minutes=15, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB15, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
+    array.push(allORBs, ORBData.new(name="ORB 30", minutes=30, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB30, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
+    array.push(allORBs, ORBData.new(name="ORB 60", minutes=60, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB60, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
+    shouldResetState := true
+
+// === Keep stage enable flags in sync with inputs ===
+for i = 0 to array.size(allORBs) - 1
+    ORBData orbObj = array.get(allORBs, i)
+    orbObj.isEnabled := orbObj.minutes == 5 ? enableORB5 : orbObj.minutes == 15 ? enableORB15 : orbObj.minutes == 30 ? enableORB30 : enableORB60
+    array.set(allORBs, i, orbObj)
+
+// === Detect new trading session and reset state ===
+bool inSession = not na(time(timeframe.period, sessionInput))
+bool sessionStart = inSession and not inSession[1]
+bool newDay = dayofmonth(time) != dayofmonth(time[1])
+if sessionStart or newDay
+    shouldResetState := true
+
+if shouldResetState
     for i = 0 to array.size(allORBs) - 1
         ORBData orbObj = array.get(allORBs, i)
         orbObj.high := na
@@ -205,6 +229,14 @@ resetOrbState() =>
     pendingShortEntry := false
     pendingLongBar := na
     pendingShortBar := na
+    pendingLongEntryPrice := na
+    pendingShortEntryPrice := na
+    pendingLongSL := na
+    pendingShortSL := na
+    pendingLongTP1 := na
+    pendingLongTP2 := na
+    pendingShortTP1 := na
+    pendingShortTP2 := na
     longOrdersActive := false
     shortOrdersActive := false
 
@@ -218,26 +250,7 @@ resetOrbState() =>
     sessionStartBar := na
     sessionStartTime := na
 
-// === Initialise ORB containers once ===
-if barstate.isfirst
-    array.clear(allORBs)
-    array.push(allORBs, ORBData.new(name="ORB 5", minutes=5, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB5, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
-    array.push(allORBs, ORBData.new(name="ORB 15", minutes=15, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB15, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
-    array.push(allORBs, ORBData.new(name="ORB 30", minutes=30, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB30, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
-    array.push(allORBs, ORBData.new(name="ORB 60", minutes=60, high=na, low=na, mid=na, orbRange=na, isEnabled=enableORB60, isBuilding=false, isComplete=false, completionBar=na, breakoutUp=false, breakoutDown=false, breakoutBar=na, breakoutLevel=na, cyclesUp=0, cyclesDown=0))
-    resetOrbState()
-// === Keep stage enable flags in sync with inputs ===
-for i = 0 to array.size(allORBs) - 1
-    ORBData orbObj = array.get(allORBs, i)
-    orbObj.isEnabled := orbObj.minutes == 5 ? enableORB5 : orbObj.minutes == 15 ? enableORB15 : orbObj.minutes == 30 ? enableORB30 : enableORB60
-    array.set(allORBs, i, orbObj)
-
-// === Detect new trading session and reset state ===
-bool inSession = not na(time(timeframe.period, sessionInput))
-bool sessionStart = inSession and not inSession[1]
-bool newDay = dayofmonth(time) != dayofmonth(time[1])
-if sessionStart or newDay
-    resetOrbState()
+    shouldResetState := false
 
 // === Track session start time for ORB timers ===
 if inSession and na(sessionStartTime)
