@@ -137,14 +137,58 @@ class StubMarketDataService:
         for config in self.configs.values():
             owner_counts = self.owners.get(config.subscription_id, {})
             owner_payloads: dict[str, dict[str, Any]] = {}
+            streams_summary: dict[str, dict[str, Any]] = {
+                "dom": {"request_id": None, "subscribers": []},
+                "ticker": {"request_id": None, "subscribers": []},
+                "bars": {"request_id": None, "subscribers": []},
+            }
             for owner_id, count in owner_counts.items():
+                attachments = [
+                    {
+                        "owner_id": owner_id,
+                        "name": owner_id,
+                        "subscribed_at": None,
+                        "features": {
+                            "dom": True,
+                            "ticker": False,
+                            "bars": False,
+                        },
+                        "metadata": {},
+                    }
+                    for _ in range(count)
+                ]
                 owner_payloads[owner_id] = {
                     "dom": int(count),
                     "ticker": 0,
                     "bars": 0,
+                    "reference_count": count,
+                    "features": {
+                        "dom": count > 0,
+                        "ticker": False,
+                        "bars": False,
+                    },
+                    "attachments": attachments,
                 }
+                streams_summary["dom"].setdefault("total_references", 0)
+                streams_summary["dom"]["total_references"] += count
+                streams_summary["dom"]["subscribers"].append(
+                    {
+                        "owner_id": owner_id,
+                        "name": owner_id,
+                        "reference_count": count,
+                        "subscribed_at": None,
+                        "features": {
+                            "dom": count > 0,
+                            "ticker": False,
+                            "bars": False,
+                        },
+                        "attachments": attachments,
+                    }
+                )
             snapshots.append(
-                ActiveSubscriptionSnapshot(config=config, owners=owner_payloads)
+                ActiveSubscriptionSnapshot(
+                    config=config, owners=owner_payloads, streams=streams_summary
+                )
             )
         return snapshots
 
