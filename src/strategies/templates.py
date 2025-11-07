@@ -24,7 +24,7 @@ from src.strategies.adaptive_threshold import AdaptiveThresholdState, ThresholdM
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
 from .candle import CandleSubscriptionStrategy
-from .dom import DOMSubscriptionStrategy, DomServiceSubscriptionMixin
+from .dom import DOMSubscriptionStrategy, DomServiceSubscriptionMixin, DomStreamHealthMixin
 
 try:  # pragma: no cover - optional dependency wiring
     from src.dom.service import DomSnapshot
@@ -235,7 +235,7 @@ class StrategyTemplate(BaseStrategy):
 
 
 @dataclass
-class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
+class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, StrategyTemplate):
     """Structure-aware DOM strategy orchestrated via the DOM service."""
 
     name: str = "DOM Structure Strategy"
@@ -904,6 +904,9 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
         self.stop_dom_subscription()
         self._telemetry_stop_session("DOM structure strategy stopped")
         return True
+
+    async def _verify_dom_stream_health(self) -> None:
+        await super()._verify_dom_stream_health()
 
     # ------------------------------------------------------------------
     def record_trade_result(self, pnl: float) -> None:
