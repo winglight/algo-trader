@@ -8,7 +8,7 @@ import {
   formatStopPrice
 } from './runtimeMetrics';
 import { __timezoneTestUtils } from '@utils/timezone';
-import i18n from '@i18n';
+import i18n from '../../../i18n';
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) {
@@ -245,7 +245,10 @@ const originalDateTimeFormat = Intl.DateTimeFormat;
 try {
   __timezoneTestUtils.resetRuntimeTimeZoneCache();
 
-  const mockedDateTimeFormat = ((localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) => {
+  function mockedDateTimeFormat(
+    localeArg?: string | string[],
+    options?: Intl.DateTimeFormatOptions
+  ): Intl.DateTimeFormat {
     const baseOptions = options ?? {};
     const appliedOptions =
       baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
@@ -253,12 +256,20 @@ try {
         : { ...baseOptions, timeZone: targetTimeZone };
 
     return new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
-  }) as unknown as typeof Intl.DateTimeFormat;
+  }
+
+  Object.defineProperty(mockedDateTimeFormat, 'prototype', {
+    configurable: true,
+    value: originalDateTimeFormat.prototype
+  });
+  Object.setPrototypeOf(mockedDateTimeFormat, originalDateTimeFormat);
+
+  const mockedConstructor = mockedDateTimeFormat as unknown as typeof Intl.DateTimeFormat;
 
   Object.defineProperty(Intl, 'DateTimeFormat', {
     configurable: true,
     writable: true,
-    value: mockedDateTimeFormat
+    value: mockedConstructor
   });
 
   __timezoneTestUtils.resetRuntimeTimeZoneCache();
