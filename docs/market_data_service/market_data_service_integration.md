@@ -21,7 +21,7 @@
   - `GET /api/market/availability` → `MarketDataAvailability`
   - `POST /api/market/subscription/start` → `MarketDataSubscriptionResponse`
   - `POST /api/market/subscription/stop` → `MarketDataSubscriptionStopResponse`
-  - `GET /api/market/subscription` → `list[MarketDataSubscriptionConfig]`
+  - `GET /api/market/subscription` → `list[MarketDataSubscriptionConfig]`（每个配置包含 `streams` 列表，列出 DOM/Ticker/Bars 流及其订阅者的 `owner_id`、`reference_count` 与 `metadata`）
   - `GET /api/market/bar/latest` → `MarketLatestBarResponse`
   - `GET /api/market/ticker/latest` → `MarketLatestTickerResponse`
   - `GET /api/market/dom/latest` → `MarketLatestDOMResponse`
