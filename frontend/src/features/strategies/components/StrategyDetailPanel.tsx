@@ -1676,8 +1676,10 @@ const useDomRuntimeMetrics = (runtime: StrategyRuntimeDetail | null): DomRuntime
   useMemo(() => buildDomRuntimeMetrics(runtime), [runtime]);
 
 const useKlineRuntimeMetrics = (
-  runtime: StrategyRuntimeDetail | null
-): KlineRuntimeMetricsViewModel => useMemo(() => buildKlineRuntimeMetrics(runtime), [runtime]);
+  runtime: StrategyRuntimeDetail | null,
+  normalizedTemplate: string
+): KlineRuntimeMetricsViewModel =>
+  useMemo(() => buildKlineRuntimeMetrics(runtime, normalizedTemplate), [runtime, normalizedTemplate]);
 
 function StrategyDetailPanel({
   strategy,
@@ -2686,7 +2688,7 @@ function StrategyDetailPanel({
   }, [scannerRuntimeState, strategy?.id, detail?.name, strategy?.name, scannerRefreshedAt]);
 
   const domRuntimeMetrics = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
-  const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail);
+  const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail, normalizedRuntimeTemplate);
   const runtimeLogHintText = useMemo(
     () => (isKlineStrategy ? null : formatDataFeedHint(domRuntimeMetrics)),
     [isKlineStrategy, domRuntimeMetrics]
