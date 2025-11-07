@@ -274,6 +274,7 @@ export interface StrategyPerformanceResponse {
   updated_at?: string | null;
   charts?: Record<string, unknown> | null;
   calendar?: Record<string, unknown> | null;
+  market_timezone?: string | null;
 }
 
 export interface StrategyMetricsResponse {
@@ -2833,6 +2834,14 @@ export const mapStrategyPerformance = (
 
   if (Object.prototype.hasOwnProperty.call(payload, 'calendar')) {
     result.calendar = mapPnLCalendar(payload.calendar ?? null);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'market_timezone')) {
+    const marketTimezone = payload.market_timezone;
+    result.marketTimezone =
+      typeof marketTimezone === 'string' && marketTimezone.trim().length > 0
+        ? marketTimezone
+        : null;
   }
 
   return result;

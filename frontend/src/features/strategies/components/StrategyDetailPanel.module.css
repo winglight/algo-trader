@@ -1553,6 +1553,21 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 0.85rem;
+  color: var(--color-text-tertiary);
+}
+
+.ordersMetaGroup {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.ordersTimezone {
+  margin-left: auto;
   font-size: 0.85rem;
   color: var(--color-text-tertiary);
 }
