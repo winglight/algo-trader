@@ -100,6 +100,102 @@ class SubscriptionKey:
 
 
 @dataclass(slots=True)
+class OwnerStreamAttachment:
+    enable_dom: bool
+    enable_ticker: bool
+    enable_bars: bool
+    metadata: dict[str, Any]
+
+    def copy(self) -> "OwnerStreamAttachment":
+        return OwnerStreamAttachment(
+            enable_dom=self.enable_dom,
+            enable_ticker=self.enable_ticker,
+            enable_bars=self.enable_bars,
+            metadata=dict(self.metadata),
+        )
+
+
+@dataclass(slots=True)
+class OwnerStreamState:
+    """Per-owner feature reference counts for a subscription."""
+
+    dom: int = 0
+    ticker: int = 0
+    bars: int = 0
+    _references: list[OwnerStreamAttachment] = field(default_factory=list)
+
+    def add_reference(
+        self,
+        *,
+        enable_dom: bool,
+        enable_ticker: bool,
+        enable_bars: bool,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        attachment = OwnerStreamAttachment(
+            enable_dom=enable_dom,
+            enable_ticker=enable_ticker,
+            enable_bars=enable_bars,
+            metadata=dict(metadata) if isinstance(metadata, Mapping) else {},
+        )
+        self._references.append(attachment)
+        if attachment.enable_dom:
+            self.dom += 1
+        if attachment.enable_ticker:
+            self.ticker += 1
+        if attachment.enable_bars:
+            self.bars += 1
+
+    def remove_reference(self) -> OwnerStreamAttachment | None:
+        if not self._references:
+            return None
+        attachment = self._references.pop()
+        if attachment.enable_dom and self.dom > 0:
+            self.dom -= 1
+        if attachment.enable_ticker and self.ticker > 0:
+            self.ticker -= 1
+        if attachment.enable_bars and self.bars > 0:
+            self.bars -= 1
+        return attachment
+
+    @property
+    def reference_count(self) -> int:
+        return len(self._references)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self._references
+
+    def metadata_items(self) -> Iterable[Mapping[str, Any]]:
+        for attachment in self._references:
+            if attachment.metadata:
+                yield attachment.metadata
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "dom": self.dom,
+            "ticker": self.ticker,
+            "bars": self.bars,
+        }
+        metadata_sources = list(self.metadata_items())
+        if metadata_sources:
+            combined: dict[str, Any] = {}
+            for metadata in metadata_sources:
+                combined.update(metadata)
+            payload["metadata"] = combined
+        return payload
+
+
+def _aggregate_owner_states(
+    owners: Mapping[str, OwnerStreamState]
+) -> tuple[bool, bool, bool]:
+    dom_required = any(state.dom > 0 for state in owners.values())
+    ticker_required = any(state.ticker > 0 for state in owners.values())
+    bars_required = any(state.bars > 0 for state in owners.values())
+    return dom_required, ticker_required, bars_required
+
+
+@dataclass(slots=True)
 class SubscriptionRecord:
     """State associated with an active downstream subscription."""
 
@@ -116,7 +212,7 @@ class SubscriptionRecord:
     started_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
-    owners: dict[str, int] = field(default_factory=dict)
+    owners: dict[str, OwnerStreamState] = field(default_factory=dict)
     latest_dom: Mapping[str, Any] | None = None
     latest_ticker: Mapping[str, Any] | None = None
     latest_bar: Mapping[str, Any] | None = None
@@ -133,6 +229,10 @@ class SubscriptionRecord:
             "enable_bars": self.enable_bars,
             "metadata": dict(self.metadata),
         }
+        if self.owners:
+            payload["owners"] = {
+                owner: state.to_payload() for owner, state in self.owners.items()
+            }
         if self.timeframe is not None:
             payload["timeframe"] = self.timeframe
         if self.started_at is not None:
@@ -282,6 +382,13 @@ class MarketSubscriptionCoordinator:
                     metadata=metadata or None,
                 )
                 update_response = await self._client.start_subscription(request)
+                owner_state = OwnerStreamState()
+                owner_state.add_reference(
+                    enable_dom=request.enable_dom,
+                    enable_ticker=request.enable_ticker,
+                    enable_bars=request.enable_bars,
+                    metadata=metadata,
+                )
                 record = SubscriptionRecord(
                     subscription_id=update_response.subscription_id,
                     symbol=symbol,
@@ -296,7 +403,7 @@ class MarketSubscriptionCoordinator:
                     started_at=datetime.now(timezone.utc),
                     metadata=dict(metadata),
                     ref_count=0,
-                    owners={owner_id: 1},
+                    owners={owner_id: owner_state},
                 )
                 self._records[key] = record
                 self._subscription_index[record.subscription_id] = key
@@ -307,12 +414,15 @@ class MarketSubscriptionCoordinator:
                 metadata = dict(record.metadata)
                 if timeframe and metadata.get("timeframe") != timeframe:
                     metadata["timeframe"] = timeframe
-                new_dom = record.enable_dom or ("dom" in requested_features)
-                new_ticker = record.enable_ticker or ("ticker" in requested_features)
-                new_bars = record.enable_bars or ("bars" in requested_features)
+                requested_dom = "dom" in requested_features
+                requested_ticker = "ticker" in requested_features
+                requested_bars = "bars" in requested_features
+                new_dom = record.enable_dom or requested_dom
+                new_ticker = record.enable_ticker or requested_ticker
+                new_bars = record.enable_bars or requested_bars
 
-                owner_count = record.owners.get(owner_id, 0)
-                needs_registration = owner_count == 0
+                owner_state = record.owners.get(owner_id)
+                needs_registration = owner_state is None or owner_state.reference_count == 0
                 requires_update = (
                     new_dom != record.enable_dom
                     or new_ticker != record.enable_ticker
@@ -345,7 +455,18 @@ class MarketSubscriptionCoordinator:
                     if timeframe and record.timeframe != timeframe:
                         record.timeframe = timeframe
                     self._store_template(record.symbol, record)
-                record.owners[owner_id] = owner_count + 1
+                owner_state = record.owners.setdefault(owner_id, OwnerStreamState())
+                owner_state.add_reference(
+                    enable_dom=requested_dom,
+                    enable_ticker=requested_ticker,
+                    enable_bars=requested_bars,
+                    metadata=metadata,
+                )
+                (
+                    record.enable_dom,
+                    record.enable_ticker,
+                    record.enable_bars,
+                ) = _aggregate_owner_states(record.owners)
 
             self._register_client_topics(client_id, key, canonical_topics)
             record.ref_count += self._register_client_key(client_id, key)
@@ -463,14 +584,27 @@ class MarketSubscriptionCoordinator:
                 if record is None:
                     continue
                 owner_removed = False
-                owner_count = record.owners.get(owner_id, 0)
-                if owner_count > 1:
-                    record.owners[owner_id] = owner_count - 1
-                elif owner_count == 1:
-                    record.owners.pop(owner_id, None)
-                    owner_removed = True
+                owner_state = record.owners.get(owner_id)
+                if owner_state is not None:
+                    removed = owner_state.remove_reference()
+                    if removed is not None:
+                        if owner_state.is_empty:
+                            record.owners.pop(owner_id, None)
+                            owner_removed = True
+                        else:
+                            record.owners[owner_id] = owner_state
                 if record.ref_count > 0:
                     record.ref_count -= 1
+                if record.owners:
+                    (
+                        record.enable_dom,
+                        record.enable_ticker,
+                        record.enable_bars,
+                    ) = _aggregate_owner_states(record.owners)
+                else:
+                    record.enable_dom = False
+                    record.enable_ticker = False
+                    record.enable_bars = False
                 release_subscription = owner_removed
                 if record.ref_count <= 0 and not record.owners:
                     self._records.pop(key, None)
@@ -498,14 +632,27 @@ class MarketSubscriptionCoordinator:
                 if record is None:
                     continue
                 owner_removed = False
-                owner_count = record.owners.get(owner_id, 0)
-                if owner_count > 1:
-                    record.owners[owner_id] = owner_count - 1
-                elif owner_count == 1:
-                    record.owners.pop(owner_id, None)
-                    owner_removed = True
+                owner_state = record.owners.get(owner_id)
+                if owner_state is not None:
+                    removed = owner_state.remove_reference()
+                    if removed is not None:
+                        if owner_state.is_empty:
+                            record.owners.pop(owner_id, None)
+                            owner_removed = True
+                        else:
+                            record.owners[owner_id] = owner_state
                 if record.ref_count > 0:
                     record.ref_count -= 1
+                if record.owners:
+                    (
+                        record.enable_dom,
+                        record.enable_ticker,
+                        record.enable_bars,
+                    ) = _aggregate_owner_states(record.owners)
+                else:
+                    record.enable_dom = False
+                    record.enable_ticker = False
+                    record.enable_bars = False
                 release_subscription = owner_removed
                 if record.ref_count <= 0 and not record.owners:
                     self._records.pop(key, None)
