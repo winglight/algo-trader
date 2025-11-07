@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Collection, FrozenSet, Mapping, TypeVar
+from typing import Any, Awaitable, Callable, Collection, FrozenSet, Mapping, TypeVar
 
 import httpx
 
@@ -60,6 +60,155 @@ def _normalise_streams(streams: Collection[str] | None) -> FrozenSet[str]:
         if stream
     }
     return frozenset(normalised)
+
+
+def _build_subscriber_entry(
+    owner_id: str,
+    timeframe: str | None,
+    streams: FrozenSet[str],
+    metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "owner_id": owner_id,
+        "streams": sorted(streams),
+    }
+    if timeframe:
+        entry["timeframe"] = timeframe
+    if metadata:
+        normalised_metadata = {
+            str(key): str(value)
+            for key, value in metadata.items()
+            if value is not None
+        }
+        if normalised_metadata:
+            entry["metadata"] = normalised_metadata
+    return entry
+
+
+def _normalise_subscriber_entries(
+    value: object,
+    owner_id: str,
+    timeframe: str | None,
+    default_streams: FrozenSet[str],
+) -> list[dict[str, Any]]:
+    if isinstance(value, (str, bytes)):
+        return []
+    if not isinstance(value, Collection):
+        return []
+    entries: list[dict[str, Any]] = []
+    for raw in value:
+        if not isinstance(raw, Mapping):
+            continue
+        entry: dict[str, Any] = {}
+        raw_owner = raw.get("owner_id") or raw.get("ownerId")
+        owner_text = str(raw_owner).strip() if raw_owner is not None else ""
+        if owner_text:
+            entry["owner_id"] = owner_text
+        raw_timeframe = raw.get("timeframe")
+        timeframe_text = str(raw_timeframe).strip() if raw_timeframe else ""
+        if timeframe_text:
+            entry["timeframe"] = timeframe_text
+        raw_streams = raw.get("streams")
+        if raw_streams is not None:
+            normalised_streams = _normalise_streams(
+                raw_streams if isinstance(raw_streams, Collection) else [raw_streams]
+            )
+            if normalised_streams:
+                entry["streams"] = sorted(normalised_streams)
+        raw_metadata = raw.get("metadata")
+        if isinstance(raw_metadata, Mapping):
+            metadata_payload = {
+                str(key): str(value)
+                for key, value in raw_metadata.items()
+                if value is not None
+            }
+            if metadata_payload:
+                entry["metadata"] = metadata_payload
+        for key, value in raw.items():
+            if key in {"owner_id", "ownerId", "timeframe", "streams", "metadata"}:
+                continue
+            if value is None:
+                continue
+            entry[str(key)] = str(value)
+        if "owner_id" not in entry and owner_id:
+            entry["owner_id"] = owner_id
+        if timeframe and "timeframe" not in entry:
+            entry["timeframe"] = timeframe
+        if "streams" not in entry:
+            entry["streams"] = sorted(default_streams)
+        entries.append(entry)
+    return entries
+
+
+def _append_unique_entry(
+    entries: list[dict[str, Any]], candidate: dict[str, Any]
+) -> None:
+    for existing in entries:
+        if existing == candidate:
+            return
+    entries.append(candidate)
+
+
+def _compose_metadata_payload(
+    owner_id: str,
+    timeframe: str | None,
+    streams: FrozenSet[str],
+    metadata: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"owner_id": owner_id}
+    if timeframe:
+        payload["timeframe"] = timeframe
+
+    subscribers: list[dict[str, Any]] = []
+    extra_metadata: dict[str, Any] = {}
+    if metadata:
+        for meta_key, value in metadata.items():
+            if value is None:
+                continue
+            if meta_key == "subscribers":
+                subscribers.extend(
+                    _normalise_subscriber_entries(value, owner_id, timeframe, streams)
+                )
+                continue
+            extra_metadata[str(meta_key)] = value
+
+    if extra_metadata:
+        for key, value in extra_metadata.items():
+            key_text = str(key)
+            if isinstance(value, dict):
+                payload[key_text] = {
+                    str(sub_key): (
+                        list(sub_value)
+                        if isinstance(sub_value, (list, tuple, set))
+                        else sub_value
+                        if isinstance(sub_value, dict)
+                        else str(sub_value)
+                    )
+                    for sub_key, sub_value in value.items()
+                    if sub_value is not None
+                }
+            elif isinstance(value, (list, tuple, set)):
+                payload[key_text] = [item for item in value]
+            else:
+                payload[key_text] = str(value)
+
+    default_metadata = {
+        str(key): str(value)
+        for key, value in extra_metadata.items()
+        if value is not None
+    }
+    default_entry = _build_subscriber_entry(
+        owner_id,
+        timeframe,
+        streams,
+        default_metadata if default_metadata else None,
+    )
+    _append_unique_entry(subscribers, default_entry)
+
+    if subscribers:
+        payload["subscribers"] = subscribers
+
+    return payload
 
 
 def _select_throttles(
@@ -291,14 +440,9 @@ class MarketDataSubscriptionBootstrapper:
             _select_channels(requested_streams, provided_channels)
         )
 
-        metadata_payload: dict[str, str] = {"owner_id": owner_id}
-        if timeframe:
-            metadata_payload["timeframe"] = timeframe
-        if metadata:
-            for meta_key, value in metadata.items():
-                if value is None:
-                    continue
-                metadata_payload[str(meta_key)] = str(value)
+        metadata_payload = _compose_metadata_payload(
+            owner_id, timeframe, requested_streams, metadata
+        )
 
         async with self._lock:
             record = self._subscriptions.get(subscription_key)
@@ -426,6 +570,7 @@ class MarketDataSubscriptionBootstrapper:
         streams: Collection[str] | None = None,
         throttles: Mapping[str, float | None] | None = None,
         channels: Mapping[str, str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> SubscriptionReleaseResult:
         """Release or downgrade a previously ensured subscription."""
 
@@ -483,6 +628,10 @@ class MarketDataSubscriptionBootstrapper:
                         enabled_streams=record.streams,
                     )
 
+                metadata_payload = _compose_metadata_payload(
+                    owner_id, timeframe, remaining_streams, metadata
+                )
+
                 async def _restart() -> _T:
                     request = MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
@@ -497,9 +646,7 @@ class MarketDataSubscriptionBootstrapper:
                         dom_channel=selected_channels.get("dom"),
                         ticker_channel=selected_channels.get("ticker"),
                         bar_channel=selected_channels.get("bar"),
-                        metadata={"owner_id": owner_id, "timeframe": timeframe}
-                        if timeframe
-                        else {"owner_id": owner_id},
+                        metadata=metadata_payload,
                     )
                     return await self._client.start_subscription(request)
 

@@ -67,6 +67,7 @@ from ..redis_client.pubsub import PubSubChannel
 
 from src.ai_model_ops import schemas
 from ..common.market_data.bootstrap import (
+    _compose_metadata_payload,
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
     SubscriptionReleaseResult,
@@ -643,12 +644,20 @@ class StrategyMarketDataCoordinator:
         subscription_id: str | None = None
 
     @dataclass(slots=True)
+    class _SubscriberInfo:
+        streams: FrozenSet[str] = field(default_factory=frozenset)
+        metadata: dict[str, Any] = field(default_factory=dict)
+
+    @dataclass(slots=True)
     class _SubscriptionState:
         total: int = 0
         stream_counts: Counter[str] = field(default_factory=Counter)
         active_streams: FrozenSet[str] = field(default_factory=frozenset)
         channels: dict[str, str] = field(default_factory=dict)
-        metadata: dict[str, str] = field(default_factory=dict)
+        metadata: dict[str, Any] = field(default_factory=dict)
+        subscribers: dict[str, "StrategyMarketDataCoordinator._SubscriberInfo"] = field(
+            default_factory=dict
+        )
         subscription_id: str | None = None
         started_at: datetime | None = None
 
@@ -716,6 +725,49 @@ class StrategyMarketDataCoordinator:
             "last_failure_at": health.last_failure_at,
             "last_success_at": health.last_success_at,
         }
+
+    def _build_consumer_metadata(
+        self,
+        timeframe: str | None,
+        desired_streams: FrozenSet[str],
+        subscribers: Mapping[str, "StrategyMarketDataCoordinator._SubscriberInfo"],
+        *,
+        primary_strategy: str | None = None,
+        base_metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if base_metadata:
+            for key, value in base_metadata.items():
+                if key == "subscribers":
+                    continue
+                payload[key] = value
+        payload.setdefault("source", "strategy-service")
+        if primary_strategy:
+            payload["strategy_id"] = primary_strategy
+
+        subscriber_entries: list[dict[str, Any]] = []
+        strategy_ids: list[str] = []
+        for strategy_id in sorted(subscribers.keys()):
+            info = subscribers[strategy_id]
+            entry_streams = info.streams or desired_streams
+            entry_metadata = dict(info.metadata)
+            entry_metadata.setdefault("strategy_id", strategy_id)
+            entry_metadata.setdefault("source", "strategy-service")
+            subscriber_entry: dict[str, Any] = {
+                "strategy_id": strategy_id,
+                "streams": sorted(entry_streams),
+                "metadata": entry_metadata,
+            }
+            if timeframe is not None:
+                subscriber_entry["timeframe"] = timeframe
+            subscriber_entries.append(subscriber_entry)
+            strategy_ids.append(strategy_id)
+
+        if subscriber_entries:
+            payload["subscribers"] = subscriber_entries
+            payload["strategies"] = strategy_ids
+
+        return payload
 
     def set_state_change_callback(
         self, callback: Callable[[], Awaitable[None] | None] | None
@@ -926,6 +978,7 @@ class StrategyMarketDataCoordinator:
             desired_streams,
             channels,
             metadata_payload,
+            state.subscribers,
         )
         async with self._lock:
             timestamp = datetime.now(timezone.utc)
@@ -983,7 +1036,8 @@ class StrategyMarketDataCoordinator:
         subscription_id: str,
         desired_streams: FrozenSet[str],
         channels: Mapping[str, str],
-        metadata: Mapping[str, str],
+        metadata: Mapping[str, Any],
+        subscribers: Mapping[str, "StrategyMarketDataCoordinator._SubscriberInfo"],
     ) -> bool:
         client = self._reconciliation_client
         if client is None:
@@ -991,13 +1045,18 @@ class StrategyMarketDataCoordinator:
         if not isinstance(client, MarketDataServiceClient):
             return False
         symbol, timeframe = key
-        metadata_payload = {"owner_id": self._owner_id}
-        if timeframe:
-            metadata_payload["timeframe"] = timeframe
-        for meta_key, value in metadata.items():
-            if value is None:
-                continue
-            metadata_payload[str(meta_key)] = str(value)
+        consumer_metadata = self._build_consumer_metadata(
+            timeframe,
+            desired_streams,
+            subscribers,
+            base_metadata=metadata,
+        )
+        metadata_payload = _compose_metadata_payload(
+            self._owner_id,
+            timeframe,
+            desired_streams,
+            consumer_metadata,
+        )
         dom_throttle = self._throttles.get("dom")
         ticker_throttle = self._throttles.get("ticker")
         bar_throttle = self._throttles.get("bar")
@@ -1084,13 +1143,31 @@ class StrategyMarketDataCoordinator:
         actual: dict[tuple[str, str | None], FrozenSet[str]] = {}
         for config in configs:
             metadata = config.metadata or {}
-            owner = metadata.get("owner_id") or metadata.get("ownerId")
-            if owner is None or str(owner) != self._owner_id:
+            raw_subscribers = metadata.get("subscribers")
+            matching_entries: list[Mapping[str, Any]] = []
+            if isinstance(raw_subscribers, list):
+                for entry in raw_subscribers:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    owner_value = (
+                        entry.get("owner_id")
+                        or entry.get("ownerId")
+                        or metadata.get("owner_id")
+                        or metadata.get("ownerId")
+                    )
+                    if owner_value is None or str(owner_value) != self._owner_id:
+                        continue
+                    matching_entries.append(entry)
+            else:
+                owner_value = metadata.get("owner_id") or metadata.get("ownerId")
+                if owner_value is None or str(owner_value) != self._owner_id:
+                    continue
+                matching_entries.append(metadata)
+
+            if not matching_entries:
                 continue
-            timeframe_value = metadata.get("timeframe")
-            timeframe = str(timeframe_value).strip() if timeframe_value else None
+
             symbol = str(config.symbol).strip().upper()
-            key = (symbol, timeframe)
             streams: set[str] = set()
             if bool(getattr(config, "enable_dom", False)):
                 streams.add("dom")
@@ -1098,7 +1175,16 @@ class StrategyMarketDataCoordinator:
                 streams.add("bar")
             if bool(getattr(config, "enable_ticker", False)):
                 streams.add("ticker")
-            actual[key] = frozenset(streams)
+
+            for entry in matching_entries:
+                timeframe_value = (
+                    entry.get("timeframe")
+                    or metadata.get("timeframe")
+                    or metadata.get("bar_timeframe")
+                )
+                timeframe = str(timeframe_value).strip() if timeframe_value else None
+                key = (symbol, timeframe)
+                actual[key] = frozenset(streams)
 
         async with self._lock:
             strategy_targets = {
@@ -1125,6 +1211,7 @@ class StrategyMarketDataCoordinator:
                         ),
                         "channels": dict(state.channels),
                         "metadata": dict(state.metadata),
+                        "subscribers": dict(state.subscribers),
                         "subscription_id": state.subscription_id,
                         "strategies": [],
                     },
@@ -1159,6 +1246,7 @@ class StrategyMarketDataCoordinator:
                             expected_streams,
                             entry["channels"],
                             entry["metadata"],
+                            entry["subscribers"],
                             [sid for sid, _ in entry["strategies"]],
                         )
                     )
@@ -1169,10 +1257,16 @@ class StrategyMarketDataCoordinator:
             expected_streams,
             channels,
             metadata,
+            subscribers,
             strategies,
         ) in refresh_requests:
             refreshed = await self._refresh_subscription(
-                key, subscription_id, expected_streams, channels, metadata
+                key,
+                subscription_id,
+                expected_streams,
+                channels,
+                metadata,
+                subscribers,
             )
             if not refreshed:
                 continue
@@ -1180,8 +1274,8 @@ class StrategyMarketDataCoordinator:
                 state = self._subscription_counts.get(key)
                 if state is not None:
                     state.active_streams = expected_streams
-                    state.metadata.clear()
-                    state.metadata.update(metadata)
+                    state.metadata = dict(metadata)
+                    state.subscribers = dict(subscribers)
                 timestamp = datetime.now(timezone.utc)
                 for sid in strategies:
                     self._record_refresh_locked(sid, timestamp)
@@ -1196,7 +1290,7 @@ class StrategyMarketDataCoordinator:
         strategy_id: str,
         demand: StrategySubscriptionDemand | None,
         *,
-        metadata: Mapping[str, str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         normalised = _normalise_subscription_demand(demand)
 
@@ -1328,7 +1422,7 @@ class StrategyMarketDataCoordinator:
         self,
         strategy_id: str,
         demand: StrategySubscriptionDemand,
-        metadata: Mapping[str, str] | None,
+        metadata: Mapping[str, Any] | None,
     ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         if not self._throttles:
             self._strategy_targets[strategy_id] = demand
@@ -1347,6 +1441,7 @@ class StrategyMarketDataCoordinator:
         previous_active = state.active_streams
         previous_channels = dict(state.channels)
         previous_subscription_id = state.subscription_id
+        previous_subscribers = dict(state.subscribers)
 
         state.total += 1
         for stream in demand.streams:
@@ -1363,7 +1458,7 @@ class StrategyMarketDataCoordinator:
             if (channel := state.channels.get(stream))
         }
 
-        metadata_payload: dict[str, str] = {
+        strategy_metadata: dict[str, str] = {
             "source": "strategy-service",
             "strategy_id": strategy_id,
         }
@@ -1371,13 +1466,25 @@ class StrategyMarketDataCoordinator:
             for mk, mv in metadata.items():
                 if mv is None:
                     continue
-                metadata_payload[str(mk)] = str(mv)
-        future_metadata = _resolve_future_contract_metadata(symbol, metadata_payload)
+                strategy_metadata[str(mk)] = str(mv)
+        future_metadata = _resolve_future_contract_metadata(symbol, strategy_metadata)
         if future_metadata:
             for fk, fv in future_metadata.items():
                 if fv is None:
                     continue
-                metadata_payload[str(fk)] = str(fv)
+                strategy_metadata[str(fk)] = str(fv)
+
+        subscribers_snapshot = dict(state.subscribers)
+        subscribers_snapshot[strategy_id] = StrategyMarketDataCoordinator._SubscriberInfo(
+            streams=frozenset(demand.streams), metadata=dict(strategy_metadata)
+        )
+
+        composite_metadata = self._build_consumer_metadata(
+            timeframe,
+            desired_streams,
+            subscribers_snapshot,
+            primary_strategy=strategy_id,
+        )
 
         try:
             result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
@@ -1386,7 +1493,7 @@ class StrategyMarketDataCoordinator:
                 timeframe,
                 self._throttles,
                 streams=desired_streams,
-                metadata=metadata_payload,
+                metadata=composite_metadata,
                 channels=desired_channels,
             )
         except MarketDataServiceUnavailable as exc:
@@ -1398,6 +1505,7 @@ class StrategyMarketDataCoordinator:
             state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
+            state.subscribers = previous_subscribers
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
@@ -1430,6 +1538,7 @@ class StrategyMarketDataCoordinator:
             state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
+            state.subscribers = previous_subscribers
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
@@ -1462,6 +1571,7 @@ class StrategyMarketDataCoordinator:
             state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
+            state.subscribers = previous_subscribers
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
@@ -1488,8 +1598,8 @@ class StrategyMarketDataCoordinator:
 
         state.active_streams = frozenset(result.enabled_streams or desired_streams)
         state.subscription_id = result.subscription_id
-        state.metadata.clear()
-        state.metadata.update(metadata_payload)
+        state.metadata = dict(composite_metadata)
+        state.subscribers = dict(subscribers_snapshot)
         if state.subscription_id and (
             previous_total == 0
             or not previous_subscription_id
@@ -1519,6 +1629,8 @@ class StrategyMarketDataCoordinator:
         previous_counts = dict(state.stream_counts)
         previous_active = state.active_streams
         previous_channels = dict(state.channels)
+        previous_subscribers = dict(state.subscribers)
+        previous_metadata = dict(state.metadata)
 
         state.total = max(state.total - 1, 0)
         for stream in demand.streams:
@@ -1538,6 +1650,9 @@ class StrategyMarketDataCoordinator:
             if (channel := state.channels.get(stream))
         }
 
+        remaining_subscribers = dict(state.subscribers)
+        remaining_subscribers.pop(strategy_id, None)
+
         def _restore_state() -> None:
             state.total = previous_total
             state.stream_counts.clear()
@@ -1547,6 +1662,9 @@ class StrategyMarketDataCoordinator:
             state.channels.update(previous_channels)
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
+            state.subscribers.clear()
+            state.subscribers.update(previous_subscribers)
+            state.metadata = dict(previous_metadata)
 
         if state.total == 0 or not desired_streams:
             try:
@@ -1557,6 +1675,7 @@ class StrategyMarketDataCoordinator:
                     streams=frozenset(),
                     throttles=self._throttles,
                     channels={},
+                    metadata=None,
                 )
             except Exception:
                 _restore_state()
@@ -1589,6 +1708,13 @@ class StrategyMarketDataCoordinator:
             )
             return
 
+        composite_metadata = self._build_consumer_metadata(
+            timeframe,
+            desired_streams,
+            remaining_subscribers,
+            primary_strategy=next(iter(sorted(remaining_subscribers.keys())), None),
+        )
+
         try:
             result = await self._bootstrapper.release_subscription(
                 self._owner_id,
@@ -1597,6 +1723,7 @@ class StrategyMarketDataCoordinator:
                 streams=desired_streams,
                 throttles=self._throttles,
                 channels=desired_channels,
+                metadata=composite_metadata,
             )
         except Exception:
             _restore_state()
@@ -1607,6 +1734,8 @@ class StrategyMarketDataCoordinator:
             if state.total == 0:
                 state.started_at = None
             self._strategy_targets.pop(strategy_id, None)
+            state.metadata = dict(composite_metadata)
+            state.subscribers = dict(remaining_subscribers)
             return
 
         _restore_state()
