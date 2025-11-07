@@ -283,17 +283,36 @@ class RedisDomService:
         if isinstance(metadata_raw, Mapping):
             metadata_owner_id = _normalise_owner(metadata_raw.get("owner_id"))
             if not metadata_owner_id:
-                subscribers = metadata_raw.get("subscribers")
-                if isinstance(subscribers, list):
-                    for entry in subscribers:
-                        if not isinstance(entry, Mapping):
-                            continue
-                        candidate = _normalise_owner(
-                            entry.get("owner_id") or entry.get("ownerId")
-                        )
-                        if candidate:
-                            metadata_owner_id = candidate
-                            break
+                dom_block: Mapping[str, Any] | None = None
+                for dom_key in ("dom", "DOM"):
+                    block = metadata_raw.get(dom_key)
+                    if isinstance(block, Mapping):
+                        dom_block = block
+                        break
+                if dom_block is not None:
+                    raw_dom_subscribers = dom_block.get("subscribers")
+                    if isinstance(raw_dom_subscribers, list):
+                        for entry in raw_dom_subscribers:
+                            if not isinstance(entry, Mapping):
+                                continue
+                            candidate = _normalise_owner(
+                                entry.get("owner_id") or entry.get("ownerId")
+                            )
+                            if candidate:
+                                metadata_owner_id = candidate
+                                break
+                if not metadata_owner_id:
+                    subscribers = metadata_raw.get("subscribers")
+                    if isinstance(subscribers, list):
+                        for entry in subscribers:
+                            if not isinstance(entry, Mapping):
+                                continue
+                            candidate = _normalise_owner(
+                                entry.get("owner_id") or entry.get("ownerId")
+                            )
+                            if candidate:
+                                metadata_owner_id = candidate
+                                break
             if metadata_owner_id and metadata_owner_id != self._owner_id:
                 # 仅当 metadata.owner_id 与服务方 owner_id 不一致时丢弃
                 return
