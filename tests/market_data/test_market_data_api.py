@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import asyncio
-from typing import Any
+from typing import Any, Callable, Mapping, MutableMapping, Sequence
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
 import src.market_data.service as service_module
 
+from src.common.market_data import aggregate_records
 from src.market_data import (
     HistoricalBar,
     HistoricalDataProvider,
@@ -534,7 +535,7 @@ def test_fetch_kline_aggregation(
 
 
 def test_fetch_kline_uses_ib_fallback_when_cache_empty(
-    tmp_path, market_data_api_settings_factory
+    tmp_path, market_data_api_settings_factory, monkeypatch
 ) -> None:
     stub_service = StubMarketDataService()
     settings = market_data_api_settings_factory(
@@ -559,6 +560,33 @@ def test_fetch_kline_uses_ib_fallback_when_cache_empty(
 
     end_time = base + timedelta(minutes=10)
 
+    helper_calls: list[list[dict[str, Any]]] = []
+    original_helper = aggregate_records
+
+    def _record_helper(
+        records: Sequence[Mapping[str, Any]],
+        *,
+        symbol: str | None,
+        interval: timedelta,
+        timestamp_getter: Callable[[Mapping[str, Any]], datetime | None],
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[MutableMapping[str, Any]]:
+        helper_calls.append([dict(record) for record in records])
+        return original_helper(
+            records,
+            symbol=symbol,
+            interval=interval,
+            timestamp_getter=timestamp_getter,
+            start=start,
+            end=end,
+        )
+
+    monkeypatch.setattr(
+        "src.market_data.routes.market.aggregate_records",
+        _record_helper,
+    )
+
     with client:
         response = client.get(
             "/market/kline",
@@ -576,6 +604,9 @@ def test_fetch_kline_uses_ib_fallback_when_cache_empty(
         assert payload["count"] == 3
         assert payload["items"][0]["timestamp"] == base.isoformat()
         assert payload["items"][0]["open"] == pytest.approx(15000.0)
+
+        assert len(helper_calls) == 1
+        assert helper_calls[0] == stub_service.direct_bars_payload
 def test_get_availability(
     tmp_path, market_data_api_settings_factory
 ) -> None:
