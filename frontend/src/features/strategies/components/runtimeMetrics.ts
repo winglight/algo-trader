@@ -1,5 +1,6 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
 import i18n from '@i18n';
+import { formatWithTimezone, getBrowserResolvedTimeZone } from '@utils/timezone';
 
 export type RuntimeLogTone = 'info' | 'warning' | 'error' | 'success' | 'debug' | 'neutral';
 
@@ -167,6 +168,44 @@ const toStringOrNull = (value: unknown): string | null => {
   return null;
 };
 
+const LOG_TIMESTAMP_FORMAT: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+};
+
+const resolveRuntimeLocale = (): string => {
+  const { language } = i18n;
+  if (typeof language === 'string') {
+    const normalized = language.trim();
+    if (normalized) {
+      if (normalized === 'zh') {
+        return 'zh-CN';
+      }
+      if (normalized === 'en') {
+        return 'en-US';
+      }
+      return normalized;
+    }
+  }
+  return 'zh-CN';
+};
+
+const formatRuntimeTimestamp = (value: Date, fallback: string): string => {
+  const preferredTimeZone = getBrowserResolvedTimeZone();
+  const formatted = formatWithTimezone(
+    value,
+    LOG_TIMESTAMP_FORMAT,
+    resolveRuntimeLocale(),
+    preferredTimeZone ?? null
+  );
+  return formatted ?? fallback;
+};
+
 const pickNumber = (...values: unknown[]): number | null => {
   for (const value of values) {
     const parsed = toNumberOrNull(value);
@@ -285,7 +324,7 @@ const parseLogTimestamp = (value: unknown): string | null => {
       if (Number.isNaN(date.getTime())) {
         return trimmed;
       }
-      return date.toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' });
+      return formatRuntimeTimestamp(date, trimmed);
     } catch (error) {
       return trimmed;
     }
@@ -293,8 +332,8 @@ const parseLogTimestamp = (value: unknown): string | null => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     const milliseconds = value > 1e12 ? value : value > 1e9 ? value * 1000 : null;
     if (milliseconds !== null) {
-      const formatted = new Date(milliseconds).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' });
-      return formatted;
+      const date = new Date(milliseconds);
+      return formatRuntimeTimestamp(date, date.toISOString());
     }
     return value.toString();
   }
@@ -307,7 +346,8 @@ const parseDomTimestamp = (value: unknown): string | null => {
     return parsed;
   }
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' });
+    const date = new Date(value * 1000);
+    return formatRuntimeTimestamp(date, date.toISOString());
   }
   return null;
 };
