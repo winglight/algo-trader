@@ -330,6 +330,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         default=None, init=False, repr=False
     )
     _subscription_id_auto_derived: bool = field(default=False, init=False, repr=False)
+    _service_subscription_id: str | None = field(default=None, init=False, repr=False)
     _market_data_subscription_health: Any | None = field(
         default=None, init=False, repr=False
     )
@@ -519,6 +520,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         symbol_updated = "symbol" in applied and applied["symbol"] != previous_symbol
 
         if subscription_updated:
+            self._service_subscription_id = None
             if self.subscription_id:
                 self._subscription_id_auto_derived = False
             else:
@@ -530,6 +532,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 applied["subscription_id"] = self.subscription_id
 
         if symbol_updated:
+            self._service_subscription_id = None
             if self._subscription_id_auto_derived:
                 derived = (self.symbol or "").strip()
                 self.subscription_id = derived or None
@@ -557,14 +560,44 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
 
     # ------------------------------------------------------------------
     def _accept_snapshot(self, snapshot: Mapping[str, Any]) -> bool:
-        target_id = (self.subscription_id or "").strip()
-        if not target_id:
-            return True
+        def _adopt(candidate_id: str) -> None:
+            if not candidate_id or not self._subscription_id_auto_derived:
+                return
+            if self._service_subscription_id:
+                return
+            text = candidate_id.strip()
+            if not text:
+                return
+            self._service_subscription_id = text
+            self._subscription_id_auto_derived = False
+
+        configured_id = (self.subscription_id or "").strip()
+        override_id = (self._service_subscription_id or "").strip()
+        target_id = override_id or configured_id
         candidate = str(snapshot.get("subscription_id", "")).strip()
+        snapshot_symbol = str(snapshot.get("symbol", "")).strip()
+        configured_symbol = (self.symbol or "").strip()
+
+        if not target_id:
+            if candidate:
+                _adopt(candidate)
+            return True
+
         if candidate:
-            return candidate == target_id
-        symbol = str(snapshot.get("symbol", "")).strip().upper()
-        return bool(symbol) and symbol == (self.symbol or "").upper()
+            if candidate == target_id:
+                return True
+            if candidate.upper() == target_id.upper():
+                if candidate != target_id:
+                    _adopt(candidate)
+                return True
+
+        if snapshot_symbol and configured_symbol:
+            if snapshot_symbol.upper() == configured_symbol.upper():
+                if candidate and candidate.upper() != target_id.upper():
+                    _adopt(candidate)
+                return True
+
+        return False
 
     # ------------------------------------------------------------------
     def _build_dom_event(self, snapshot: Mapping[str, Any]) -> Mapping[str, Any]:

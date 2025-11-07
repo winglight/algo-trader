@@ -78,6 +78,49 @@ def test_dom_subscription_strategy_records_dom_snapshots():
     asyncio.run(scenario())
 
 
+def test_dom_subscription_strategy_accepts_service_assigned_identifier() -> None:
+    telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
+    message_time = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+    messages = [
+        {
+            "symbol": "ES",
+            "subscription_id": "srv-es-001",
+            "timestamp": message_time,
+            "bids": [{"size": 3}],
+            "asks": [{"size": 4}],
+        }
+    ]
+    pubsub = _FakePubSub(messages)
+    captured_events: list[tuple[str, dict[str, object]]] = []
+
+    def event_dispatcher(name, payload):
+        captured_events.append((name, payload))
+
+    async def scenario() -> None:
+        strategy = DOMSubscriptionStrategy(name="TestDOM", symbol="ES")
+        strategy.identifier = 303
+        strategy.set_dependencies(
+            pubsub=pubsub,
+            event_dispatcher=event_dispatcher,
+            runtime_telemetry=telemetry,
+        )
+
+        assert strategy.start() is True
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        snapshot = telemetry.snapshot(303)
+        assert snapshot["summary"]["processed_count"] == 1
+        assert snapshot["summary"]["is_receiving_data"] is True
+        assert captured_events
+        assert pubsub.listened_channels == ["market.dom-ES"]
+        assert strategy._service_subscription_id == "srv-es-001"
+
+        assert strategy.stop() is True
+
+    asyncio.run(scenario())
+
+
 def test_dom_subscription_strategy_refreshes_subscription_id_on_symbol_change() -> None:
     strategy = DOMSubscriptionStrategy(name="TestDOM", symbol="ES")
 
