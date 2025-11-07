@@ -595,11 +595,14 @@ await (async () => {
           ownerCount: 1,
           totalReferences: 2,
           metadata: { channel: 'depth' },
+          requestId: 'req-dom-1',
           subscribers: [
             {
               ownerId: 'ws:client-1',
               referenceCount: 2,
-              metadata: { origin: 'alpha' }
+              metadata: { origin: 'alpha' },
+              name: 'Strategy Alpha',
+              subscribedAt: '2023-01-02T08:00:00Z'
             }
           ]
         }
@@ -618,6 +621,7 @@ await (async () => {
           enabled: true,
           ownerCount: 0,
           totalReferences: null,
+          requestId: 'req-bars-1',
           subscribers: []
         }
       ],
@@ -636,7 +640,12 @@ await (async () => {
           ownerCount: 2,
           totalReferences: 2,
           subscribers: [
-            { ownerId: 'ws:client-2', referenceCount: 1 },
+            {
+              ownerId: 'ws:client-2',
+              referenceCount: 1,
+              name: 'Scanner',
+              subscribedAt: '1672646400000'
+            },
             { ownerId: 'ws:client-3', referenceCount: 1 }
           ]
         }
@@ -679,6 +688,16 @@ await (async () => {
     const rows = document.querySelectorAll('[data-testid="market-data-subs-row"]');
     if (rows.length !== 4) {
       throw new Error('Expected subscription rows for each stream subscriber');
+    }
+    const firstRow = rows[0];
+    if (!firstRow || !firstRow.textContent?.includes('Strategy Alpha')) {
+      throw new Error('Subscriber display should include the provided name');
+    }
+    if (!firstRow.textContent.includes('req-dom-1')) {
+      throw new Error('Stream request identifier should be visible in the listing');
+    }
+    if (!firstRow.textContent.includes('2023')) {
+      throw new Error('Subscriber subscription time should be formatted in the listing');
     }
     const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
     if (empty) {
