@@ -258,6 +258,8 @@ class ORBStageState:
     atr_ratio: float | None = None
     volume_ratio: float | None = None
     last_metrics: Dict[str, Any] = field(default_factory=dict)
+    last_log_snapshot: Dict[str, Any] = field(default_factory=dict, repr=False)
+    last_position_open: bool | None = field(default=None, repr=False)
 
     def reset(self, enabled: bool, candles_required: int) -> None:
         self.enabled = enabled
@@ -277,6 +279,8 @@ class ORBStageState:
         self.atr_ratio = None
         self.volume_ratio = None
         self.last_metrics.clear()
+        self.last_log_snapshot.clear()
+        self.last_position_open = None
 
     @property
     def complete(self) -> bool:
@@ -659,14 +663,37 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _publish_stage_update(
         self, stage: ORBStageState, close_time: datetime, position_open: bool
     ) -> None:
-        details = dict(stage.log_payload())
-        details["timestamp"] = close_time.isoformat()
-        self._telemetry_log(
-            f"{stage.name} stage updated",
-            phase=self._PHASE_AGGREGATION,
-            deduplicate=False,
-            details=details,
+        payload = stage.log_payload()
+        snapshot_for_log = dict(payload)
+        previous_snapshot = stage.last_log_snapshot
+        changed_keys = {
+            key
+            for key, value in snapshot_for_log.items()
+            if previous_snapshot.get(key) != value
+        }
+        changed_keys.update(key for key in previous_snapshot.keys() if key not in snapshot_for_log)
+        indicator_only_keys = {"atr_ratio", "volume_ratio"}
+        position_changed = (
+            stage.last_position_open is not None
+            and stage.last_position_open != position_open
         )
+        should_log = not previous_snapshot
+        if not should_log:
+            if changed_keys - indicator_only_keys:
+                should_log = True
+            elif position_changed:
+                should_log = True
+        if should_log:
+            details = dict(snapshot_for_log)
+            details["timestamp"] = close_time.isoformat()
+            self._telemetry_log(
+                f"{stage.name} stage updated",
+                phase=self._PHASE_AGGREGATION,
+                deduplicate=False,
+                details=details,
+            )
+            stage.last_log_snapshot = snapshot_for_log
+            stage.last_position_open = position_open
         snapshot = stage.metrics_snapshot()
         if snapshot != stage.last_metrics:
             if position_open or not stage.last_metrics:
