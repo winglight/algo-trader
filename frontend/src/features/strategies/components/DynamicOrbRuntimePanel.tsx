@@ -690,12 +690,12 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: formatCount(derived.today.breakoutUp.wins)
+                        count: derived.today.breakoutUp.wins ?? 0
                       })}
                     </span>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: formatCount(derived.today.breakoutUp.losses)
+                        count: derived.today.breakoutUp.losses ?? 0
                       })}
                     </span>
                   </span>
@@ -707,12 +707,12 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: formatCount(derived.today.breakoutDown.wins)
+                        count: derived.today.breakoutDown.wins ?? 0
                       })}
                     </span>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: formatCount(derived.today.breakoutDown.losses)
+                        count: derived.today.breakoutDown.losses ?? 0
                       })}
                     </span>
                   </span>
@@ -724,12 +724,12 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: formatCount(derived.today.retests.wins)
+                        count: derived.today.retests.wins ?? 0
                       })}
                     </span>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: formatCount(derived.today.retests.losses)
+                        count: derived.today.retests.losses ?? 0
                       })}
                     </span>
                   </span>
@@ -741,12 +741,12 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: formatCount(derived.today.totals.wins)
+                        count: derived.today.totals.wins ?? 0
                       })}
                     </span>
                     <span>
                       {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: formatCount(derived.today.totals.losses)
+                        count: derived.today.totals.losses ?? 0
                       })}
                     </span>
                   </span>
