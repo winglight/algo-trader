@@ -172,6 +172,8 @@ class StrategyTemplate(BaseStrategy):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if not hasattr(self, "_position_provider"):
+            self._position_provider: Callable[[str], float] | None = None
         self.set_parameter_definitions(self.parameter_definitions)
         for name, default in self.default_parameters.items():
             if not hasattr(self, name):
@@ -193,6 +195,29 @@ class StrategyTemplate(BaseStrategy):
         base["strategy_type"] = self.strategy_type or self.__class__.__name__
         base["parameters"] = self.describe_parameters()
         return base
+
+    def set_dependencies(
+        self,
+        *,
+        position_provider: Callable[[str], float] | None = None,
+        **dependencies: Any,
+    ) -> None:
+        super().set_dependencies(**dependencies)
+        if position_provider is not None:
+            try:
+                self._dependencies["position_provider"] = position_provider
+            except Exception:  # pragma: no cover - defensive
+                pass
+            self._position_provider = position_provider
+
+    def _current_position(self) -> float:
+        provider = getattr(self, "_position_provider", None)
+        if provider is None:
+            return 0.0
+        try:
+            return float(provider(self.symbol))
+        except Exception:
+            return 0.0
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -647,9 +672,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
 
     _dom_service: Any = field(default=None, init=False, repr=False)
     _risk_engine: Any = field(default=None, init=False, repr=False)
-    _position_provider: Callable[[str], float] | None = field(
-        default=None, init=False, repr=False
-    )
     _listener_remove: Callable[[], None] | None = field(
         default=None, init=False, repr=False
     )
@@ -850,13 +872,11 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
         threshold_model_client: ThresholdModelClient | None = None,
         **dependencies: Any,
     ) -> None:
-        super().set_dependencies(**dependencies)
+        super().set_dependencies(position_provider=position_provider, **dependencies)
         if dom_service is not None:
             self._dom_service = dom_service
         if risk_engine is not None:
             self._risk_engine = risk_engine
-        if position_provider is not None:
-            self._position_provider = position_provider
         if runtime_telemetry is not None:
             self.runtime_telemetry = runtime_telemetry
         if event_dispatcher is not None:
@@ -2421,16 +2441,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
             self.logger.info("Risk engine blocked DOM order: %s", reason)
             return False, reason
         return True, decision.reason
-
-    # ------------------------------------------------------------------
-    def _current_position(self) -> float:
-        provider = self._position_provider
-        if provider is None:
-            return 0.0
-        try:
-            return float(provider(self.symbol))
-        except Exception:
-            return 0.0
 
     # ------------------------------------------------------------------
     def _tick_size(self) -> float:
