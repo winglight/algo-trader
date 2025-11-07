@@ -662,6 +662,11 @@
   gap: 14px;
 }
 
+.dynamicOrbStageScroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .dynamicOrbStageTable {
   display: flex;
   flex-direction: column;
@@ -669,6 +674,7 @@
   border-radius: var(--radius-sm);
   overflow: hidden;
   background: rgba(248, 250, 255, 0.86);
+  min-width: 720px;
 }
 
 .dynamicOrbStageHeaderRow {

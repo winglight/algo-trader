@@ -616,23 +616,24 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
   return (
     <div className={styles.dynamicOrbPanel}>
       {hasStageRows ? (
-        <div className={styles.dynamicOrbStageTable}>
-          <div className={styles.dynamicOrbStageHeaderRow}>
-            <span>{t('strategies.runtime.dynamic_orb.stage_cache_title')}</span>
-            <span className={styles.dynamicOrbStageHeaderMetrics}>
-              <span>{t('strategies.runtime.dynamic_orb.metrics.atr_ratio')}</span>
-              <span>{t('strategies.runtime.dynamic_orb.metrics.volume_ratio')}</span>
+        <div className={styles.dynamicOrbStageScroll}>
+          <div className={styles.dynamicOrbStageTable}>
+            <div className={styles.dynamicOrbStageHeaderRow}>
+              <span>{t('strategies.runtime.dynamic_orb.stage_cache_title')}</span>
+              <span className={styles.dynamicOrbStageHeaderMetrics}>
+                <span>{t('strategies.runtime.dynamic_orb.metrics.atr_ratio')}</span>
+                <span>{t('strategies.runtime.dynamic_orb.metrics.volume_ratio')}</span>
               <span>{t('strategies.runtime.dynamic_orb.metrics.breakout_up')}</span>
               <span>{t('strategies.runtime.dynamic_orb.metrics.breakout_down')}</span>
               <span>{t('strategies.runtime.dynamic_orb.metrics.retest')}</span>
               <span>{t('strategies.runtime.dynamic_orb.metrics.failures')}</span>
             </span>
           </div>
-          {derived.stages.map((stage) => {
-            let statusKey: 'complete' | 'pending' | 'disabled' | 'unknown' = 'unknown';
-            if (stage.enabled === false) {
-              statusKey = 'disabled';
-            } else if (stage.complete === true) {
+            {derived.stages.map((stage) => {
+              let statusKey: 'complete' | 'pending' | 'disabled' | 'unknown' = 'unknown';
+              if (stage.enabled === false) {
+                statusKey = 'disabled';
+              } else if (stage.complete === true) {
               statusKey = 'complete';
             } else if (stage.complete === false || stage.enabled === true || stage.candlesProcessed !== null) {
               statusKey = 'pending';
@@ -669,9 +670,10 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                   <span>{formatCount(stage.retests)}</span>
                   <span>{formatCount(stage.failures)}</span>
                 </div>
-              </div>
-            );
-          })}
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
