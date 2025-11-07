@@ -16,7 +16,17 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, Awaitable, Callable, FrozenSet, Iterable, Mapping, Sequence, TYPE_CHECKING
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    FrozenSet,
+    Iterable,
+    Mapping,
+    Sequence,
+    TYPE_CHECKING,
+)
+from concurrent.futures import Future as _ThreadFuture
 
 from .discovery import discover_strategy_templates
 from .metrics import (
@@ -115,6 +125,14 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
     "RTY": {"exchange": "CME", "multiplier": "50", "tradingClass": "RTY"},
     "M2K": {"exchange": "CME", "multiplier": "5", "tradingClass": "M2K"},
 }
+
+
+def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> None:
+    try:
+        future.result()
+    except Exception:
+        LOGGER.exception(context)
+
 
 if TYPE_CHECKING:  # pragma: no cover - import only for typing
     from src.strategy_service.config import StrategyServiceSettings
@@ -674,6 +692,7 @@ class StrategyMarketDataCoordinator:
             ensure_stream_active=self.ensure_stream_active,
         )
         self._on_state_change = on_state_change
+        self._event_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def health_facade(self) -> SimpleNamespace:
@@ -703,6 +722,9 @@ class StrategyMarketDataCoordinator:
     ) -> None:
         self._on_state_change = callback
 
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        self._event_loop = loop
+
     async def _invoke_state_change_callback(self) -> None:
         callback = self._on_state_change
         if callback is None:
@@ -727,17 +749,21 @@ class StrategyMarketDataCoordinator:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            callback = self._on_state_change
-            if callback is None:
-                return
-            try:
-                result = callback()
-                if inspect.isawaitable(result):
-                    asyncio.run(result)
-            except Exception:
-                LOGGER.exception(
-                    "Failed to execute strategy market data state-change callback"
+            loop = self._event_loop
+            if loop is None or not loop.is_running() or loop.is_closed():
+                LOGGER.warning(
+                    "Strategy market data state-change callback skipped; event loop unavailable"
                 )
+                return
+            future = asyncio.run_coroutine_threadsafe(
+                self._invoke_state_change_callback(), loop
+            )
+            future.add_done_callback(
+                lambda fut: _handle_threadsafe_result(
+                    fut,
+                    context="Failed to execute strategy market data state-change callback",
+                )
+            )
             return
         loop.create_task(self._invoke_state_change_callback())
 
@@ -1830,9 +1856,29 @@ class StrategyServiceResources:
         default=None, init=False, repr=False
     )
     _market_data_snapshot_seeded: bool = field(default=False, init=False, repr=False)
+    _market_data_event_loop: asyncio.AbstractEventLoop | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         self._market_data_snapshot_lock = asyncio.Lock()
+
+    def _capture_market_data_event_loop(
+        self, loop: asyncio.AbstractEventLoop | None = None
+    ) -> None:
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+        if loop is None or loop.is_closed():
+            return
+        if self._market_data_event_loop is loop:
+            return
+        self._market_data_event_loop = loop
+        coordinator = self.subscription_coordinator
+        if coordinator is not None:
+            coordinator.set_event_loop(loop)
 
     def _attach_market_data_snapshot_handlers(self) -> None:
         callback = self._publish_market_data_snapshot
@@ -1840,11 +1886,15 @@ class StrategyServiceResources:
         coordinator = self.subscription_coordinator
         if coordinator is not None:
             coordinator.set_state_change_callback(callback)
+            if self._market_data_event_loop is not None:
+                coordinator.set_event_loop(self._market_data_event_loop)
             has_source = True
+            self._capture_market_data_event_loop()
         telemetry = self.runtime_telemetry
         if telemetry is not None:
             telemetry.set_update_callback(callback)
             has_source = True
+            self._capture_market_data_event_loop()
         if has_source and not self._market_data_snapshot_seeded:
             self._schedule_market_data_snapshot_publish()
             self._market_data_snapshot_seeded = True
@@ -1853,16 +1903,29 @@ class StrategyServiceResources:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            try:
-                asyncio.run(self._publish_market_data_snapshot())
-            except Exception:
-                LOGGER.exception(
-                    "Failed to publish strategy market data snapshot"
-                )
+            loop = None
+        else:
+            self._capture_market_data_event_loop(loop)
+            loop.create_task(self._publish_market_data_snapshot())
             return
-        loop.create_task(self._publish_market_data_snapshot())
+
+        target_loop = self._market_data_event_loop
+        if target_loop is None or target_loop.is_closed() or not target_loop.is_running():
+            LOGGER.warning(
+                "Unable to schedule market data snapshot publish; event loop not available"
+            )
+            return
+        future = asyncio.run_coroutine_threadsafe(
+            self._publish_market_data_snapshot(), target_loop
+        )
+        future.add_done_callback(
+            lambda fut: _handle_threadsafe_result(
+                fut, context="Failed to publish strategy market data snapshot"
+            )
+        )
 
     async def _publish_market_data_snapshot(self) -> None:
+        self._capture_market_data_event_loop()
         coordinator_snapshot: Mapping[str, Any] | None = None
         coordinator = self.subscription_coordinator
         if coordinator is not None:
