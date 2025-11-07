@@ -1176,24 +1176,138 @@ const collectOrderExecutions = (record: Record<string, unknown> | null): OrderEx
   }
   return items;
 };
-const collectPhaseLogs = (record: Record<string, unknown> | null): RuntimeLogEntry[] => {
+interface CollectPhaseLogsOptions {
+  normalizedTemplate?: string | null;
+  phaseKey?: string | null;
+}
+
+const DYNAMIC_ORB_TEMPLATE_KEY = 'dynamic_orb_breakout';
+
+const formatOrbCount = (value: number | null): string | null => {
+  if (value === null || Number.isNaN(value)) {
+    return null;
+  }
+  const normalized = Math.max(0, Math.round(value));
+  return normalized.toString();
+};
+
+const deriveDynamicOrbStageSummary = (rawDetails: unknown): string | null => {
+  if (!rawDetails || typeof rawDetails !== 'object' || Array.isArray(rawDetails)) {
+    return null;
+  }
+  const details = rawDetails as Record<string, unknown>;
+  const stageName = toStringOrNull(details.stage) ?? toStringOrNull(details.name);
+  if (!stageName) {
+    return null;
+  }
+
+  const complete = toBooleanOrNull(details.complete);
+  const breakoutUp = toNumberOrNull(details.breakouts_up);
+  const breakoutDown = toNumberOrNull(details.breakouts_down);
+  const retests = toNumberOrNull(details.retests);
+  const failures = toNumberOrNull(details.failures);
+
+  const segments: string[] = [];
+  const statusSegment =
+    complete === true ? '✅ 完成' : complete === false ? '⏳ 构建中' : 'ℹ️ 更新';
+  segments.push(`${stageName} ${statusSegment}`.trim());
+
+  const breakoutParts: string[] = [];
+  const breakoutUpText = formatOrbCount(breakoutUp);
+  if (breakoutUpText !== null) {
+    breakoutParts.push(`↑${breakoutUpText}`);
+  }
+  const breakoutDownText = formatOrbCount(breakoutDown);
+  if (breakoutDownText !== null) {
+    breakoutParts.push(`↓${breakoutDownText}`);
+  }
+  if (breakoutParts.length) {
+    segments.push(breakoutParts.join(' '));
+  }
+
+  const retestText = formatOrbCount(retests);
+  if (retestText !== null) {
+    segments.push(`Retest ${retestText}`);
+  }
+
+  if (failures !== null && failures > 0) {
+    const failureText = formatOrbCount(failures);
+    if (failureText !== null) {
+      segments.push(`失败 ${failureText}`);
+    }
+  }
+
+  if (segments.length === 1) {
+    segments.push('阶段更新');
+  }
+
+  return segments.join(' · ');
+};
+
+const collectPhaseLogs = (
+  record: Record<string, unknown> | null,
+  options: CollectPhaseLogsOptions = {}
+): RuntimeLogEntry[] => {
   if (!record) {
     return [];
   }
-  const logs = parseDataFeedLogs(
-    record.logs,
-    record.log_entries,
-    record.logHistory,
-    record.history,
-    record.events,
-    record.entries
+
+  const normalizedTemplate =
+    typeof options.normalizedTemplate === 'string'
+      ? options.normalizedTemplate.trim().toLowerCase()
+      : '';
+  const phaseKey = options.phaseKey ?? null;
+  const enhanceDynamicOrbLogs =
+    normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY && phaseKey === 'batch_aggregation';
+
+  const logRecords = sortLogRecords(
+    gatherLogRecords(
+      record.logs,
+      record.log_entries,
+      record.logHistory,
+      record.history,
+      record.events,
+      record.entries
+    )
   );
-  return logs.slice(0, 20);
+
+  const entries: RuntimeLogEntry[] = [];
+  for (const item of logRecords) {
+    let message = item.message;
+    let details = item.details;
+
+    if (enhanceDynamicOrbLogs) {
+      const summary = deriveDynamicOrbStageSummary(item.raw?.['details']);
+      if (summary) {
+        const originalMessage = message;
+        message = summary;
+        if (originalMessage && originalMessage !== summary) {
+          details = [{ key: '原始消息', value: originalMessage }, ...details];
+        }
+      }
+    }
+
+    entries.push({
+      id: item.id,
+      level: item.level,
+      tone: item.tone,
+      timestamp: item.timestamp,
+      message,
+      details
+    });
+
+    if (entries.length >= 20) {
+      break;
+    }
+  }
+
+  return entries;
 };
 
 const buildKlinePhase = (
   key: string,
-  record: Record<string, unknown> | null
+  record: Record<string, unknown> | null,
+  normalizedTemplate?: string | null
 ): KlineRuntimePhaseViewModel => {
   const normalizedKey = key as keyof typeof DEFAULT_KLINE_PHASE_LABELS;
   const title = getPhaseTitle(normalizedKey);
@@ -1236,7 +1350,10 @@ const buildKlinePhase = (
   const toneContext = statusDescriptor ?? statusCause ?? null;
   const statusTone = determinePhaseTone(status, toneContext);
   const metrics = collectPhaseMetrics(phaseRecord);
-  const logs = collectPhaseLogs(record);
+  const logs = collectPhaseLogs(record, {
+    normalizedTemplate,
+    phaseKey: normalizedKey
+  });
   const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
   const orderExecutions = key === 'order_execution' ? collectOrderExecutions(record) : [];
 
@@ -1256,7 +1373,8 @@ const buildKlinePhase = (
 };
 
 export const buildKlineRuntimeMetrics = (
-  runtime: StrategyRuntimeDetail | null
+  runtime: StrategyRuntimeDetail | null,
+  normalizedTemplate?: string | null
 ): KlineRuntimeMetricsViewModel => {
   const snapshot = runtime?.snapshot ?? null;
   const summaryRecord = snapshot?.summary as Record<string, unknown> | null | undefined;
@@ -1299,11 +1417,18 @@ export const buildKlineRuntimeMetrics = (
       subscriptionCounts?.['interval_label']
     ) ?? intervalValue;
 
+  const normalizedTemplateKey =
+    typeof normalizedTemplate === 'string' ? normalizedTemplate.trim().toLowerCase() : '';
+
   return {
     interval: intervalValue,
     intervalLabel,
     phases: PHASE_KEYS.map((phaseKey) =>
-      buildKlinePhase(phaseKey, findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS[phaseKey]))
+      buildKlinePhase(
+        phaseKey,
+        findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS[phaseKey]),
+        normalizedTemplateKey
+      )
     )
   };
 };
