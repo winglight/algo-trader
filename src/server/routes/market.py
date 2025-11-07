@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -359,11 +359,26 @@ async def list_active_market_subscriptions(
         if record.owner_id:
             subscriber_metadata = dict(sanitized_metadata)
             subscriber_metadata.pop("source", None)
+            subscriber_name: str | None = None
+            for key in ("name", "display_name", "alias"):
+                value = subscriber_metadata.get(key)
+                if isinstance(value, str) and value.strip():
+                    subscriber_name = value.strip()
+                    subscriber_metadata.pop(key, None)
+                    break
+            subscribed_at_ms: int | None = None
+            if record.requested_at:
+                timestamp = record.requested_at
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=timezone.utc)
+                subscribed_at_ms = int(timestamp.timestamp() * 1000)
             subscriber = MarketDataSubscriptionStreamSubscriber(
                 owner_id=record.owner_id,
                 reference_count=1,
                 metadata=subscriber_metadata or None,
                 source="account-service",
+                name=subscriber_name,
+                subscribed_at=subscribed_at_ms,
             )
 
         for stream_name in streams:
