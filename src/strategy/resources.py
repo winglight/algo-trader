@@ -725,6 +725,35 @@ class StrategyMarketDataCoordinator:
     def set_event_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
         self._event_loop = loop
 
+    def get_event_loop(self) -> asyncio.AbstractEventLoop | None:
+        loop = self._event_loop
+        if loop is None or loop.is_closed():
+            return None
+        if not loop.is_running():
+            return None
+        return loop
+
+    def _capture_event_loop(
+        self, loop: asyncio.AbstractEventLoop | None = None
+    ) -> None:
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+        if loop is None or loop.is_closed():
+            return
+        if not loop.is_running():
+            return
+        existing_loop = self._event_loop
+        if (
+            existing_loop is not None
+            and existing_loop.is_running()
+            and not existing_loop.is_closed()
+        ):
+            return
+        self._event_loop = loop
+
     async def _invoke_state_change_callback(self) -> None:
         callback = self._on_state_change
         if callback is None:
@@ -1630,6 +1659,7 @@ class StrategyMarketDataCoordinator:
         return dict(self._metrics.snapshot())
 
     async def snapshot_state(self) -> Mapping[str, Any]:
+        self._capture_event_loop()
         async with self._lock:
             subscriptions: list[dict[str, Any]] = []
             for (symbol_key, timeframe), state in self._subscription_counts.items():
@@ -1873,7 +1903,13 @@ class StrategyServiceResources:
                 loop = None
         if loop is None or loop.is_closed():
             return
-        if self._market_data_event_loop is loop:
+        existing_loop = self._market_data_event_loop
+        if existing_loop is not None:
+            if existing_loop is loop:
+                return
+            if existing_loop.is_running() and not existing_loop.is_closed():
+                return
+        if not loop.is_running():
             return
         self._market_data_event_loop = loop
         coordinator = self.subscription_coordinator
@@ -1905,8 +1941,21 @@ class StrategyServiceResources:
         except RuntimeError:
             loop = None
         else:
-            self._capture_market_data_event_loop(loop)
-            loop.create_task(self._publish_market_data_snapshot())
+            target_loop = self._market_data_event_loop
+            if target_loop is None or target_loop.is_closed():
+                self._capture_market_data_event_loop(loop)
+                target_loop = self._market_data_event_loop
+            if target_loop is loop or target_loop is None or not target_loop.is_running():
+                loop.create_task(self._publish_market_data_snapshot())
+                return
+            future = asyncio.run_coroutine_threadsafe(
+                self._publish_market_data_snapshot(), target_loop
+            )
+            future.add_done_callback(
+                lambda fut: _handle_threadsafe_result(
+                    fut, context="Failed to publish strategy market data snapshot"
+                )
+            )
             return
 
         target_loop = self._market_data_event_loop
@@ -1930,7 +1979,21 @@ class StrategyServiceResources:
         coordinator = self.subscription_coordinator
         if coordinator is not None:
             try:
-                coordinator_snapshot = await coordinator.snapshot_state()
+                try:
+                    current_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    current_loop = None
+                coordinator_loop = coordinator.get_event_loop()
+                if (
+                    coordinator_loop is not None
+                    and coordinator_loop is not current_loop
+                ):
+                    future = asyncio.run_coroutine_threadsafe(
+                        coordinator.snapshot_state(), coordinator_loop
+                    )
+                    coordinator_snapshot = await asyncio.wrap_future(future)
+                else:
+                    coordinator_snapshot = await coordinator.snapshot_state()
             except Exception:
                 LOGGER.exception(
                     "Failed to build strategy market data snapshot from coordinator"
