@@ -301,6 +301,22 @@ class StrategyPerformanceService:
 
         return self._clock()
 
+    def market_timezone(self) -> tzinfo:
+        """Return the timezone used to bucket market activity."""
+
+        return self._market_timezone
+
+    def market_timezone_name(self) -> str:
+        """Return a human-readable identifier for the market timezone."""
+
+        timezone_key = getattr(self._market_timezone, "key", None)
+        if isinstance(timezone_key, str) and timezone_key.strip():
+            return timezone_key
+        timezone_name = self._market_timezone.tzname(None)
+        if isinstance(timezone_name, str) and timezone_name.strip():
+            return timezone_name
+        return "UTC"
+
     async def update_on_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
         await self.refresh_from_database(strategy_id)
 
