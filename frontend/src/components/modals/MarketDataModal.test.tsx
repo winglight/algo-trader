@@ -691,6 +691,64 @@ await (async () => {
       <MarketDataModal open onClose={() => undefined} />
     </Provider>
   );
+
+  const verboseStatus =
+    'Stream update: the upstream provider reported a transient spike in load that should recover shortly after automated retries are processed.';
+  const normalizedVerboseStatus = verboseStatus.replace(/\s+/g, ' ').trim();
+  store.dispatch(
+    setMarketDataSubscriptions({
+      items: [],
+      updatedAt: '2023-01-02T09:00:00Z',
+      telemetry: { status: verboseStatus },
+      error: null
+    })
+  );
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+
+  await waitFor(() => {
+    const source = document.querySelector('[data-testid="market-data-subs-source"]');
+    if (!source || !source.textContent) {
+      throw new Error('Telemetry label should render a fallback summary');
+    }
+    const content = source.textContent.trim();
+    if (!content) {
+      throw new Error('Telemetry label should not be empty when summary is available');
+    }
+    if (content.includes('{') || content.includes('}')) {
+      throw new Error('Telemetry label should not render a JSON blob');
+    }
+    if (!content.endsWith('…')) {
+      throw new Error('Telemetry label should truncate lengthy summaries with an ellipsis');
+    }
+    if (content.length > 80) {
+      throw new Error('Telemetry label should be trimmed to a reasonable length');
+    }
+    const expectedPrefix = normalizedVerboseStatus.slice(0, 10);
+    if (!content.startsWith(expectedPrefix)) {
+      throw new Error('Telemetry label should begin with the normalized status message');
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal telemetry summary fallback test passed');
+
+await (async () => {
+  fetchCalls.length = 0;
+  directoryResponseItems = mockDirectoryItems;
+  directoryPreferredSymbol = null;
+  shouldFailRefreshRequest = false;
+  symbolRangeResponse = clone(initialSymbolRangeResponse);
+  progressHandlers = {};
+  subscriptionDisposed = false;
+  const store = createStore();
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
   const user = userEvent.setup({ document: window.document });
 
   await waitFor(() => {
