@@ -1188,12 +1188,19 @@ const formatDuration = (value: MetricValue): string => {
   return parts.join(' ');
 };
 
-const formatTimestamp = (value: string | null | undefined): string => {
+const formatTimestamp = (
+  value: string | null | undefined,
+  options?: { timezone?: string | null }
+): string => {
   if (!value) {
     return '—';
   }
 
   const normalized = normalizeTimestampToUtc(value) ?? value;
+  const preferredTimezone =
+    typeof options?.timezone === 'string' && options.timezone.trim().length > 0
+      ? options.timezone.trim()
+      : null;
   const formatted = formatWithTimezone(
     normalized,
     {
@@ -1206,7 +1213,7 @@ const formatTimestamp = (value: string | null | undefined): string => {
       hour12: false
     },
     'zh-CN',
-    getBrowserResolvedTimeZone()
+    preferredTimezone ?? getBrowserResolvedTimeZone()
   );
 
   if (formatted) {
@@ -2980,6 +2987,7 @@ function StrategyDetailPanel({
     ? ordersPage < ordersTotalPages
     : performance?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
   const hasPreviousOrdersPage = ordersSectionLoading ? ordersPage > 1 : resolvedOrdersPage > 1;
+  const performanceMarketTimezone = performance?.marketTimezone ?? null;
   const goToPreviousOrdersPage = useCallback(() => {
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
       return;
@@ -5532,10 +5540,15 @@ function StrategyDetailPanel({
         {activeTab === 'orders' ? (
           <div className={styles.ordersSection}>
             <div className={styles.ordersMeta}>
-              <span>
-                共 {resolvedOrdersTotal} 条 · 当前页 {resolvedOrdersPage}
-              </span>
-              <span>每页 {resolvedOrdersPageSize} 条</span>
+              <div className={styles.ordersMetaGroup}>
+                <span>
+                  共 {resolvedOrdersTotal} 条 · 当前页 {resolvedOrdersPage}
+                </span>
+                <span>每页 {resolvedOrdersPageSize} 条</span>
+              </div>
+              {performanceMarketTimezone ? (
+                <div className={styles.ordersTimezone}>市场时区：{performanceMarketTimezone}</div>
+              ) : null}
             </div>
             {ordersSectionLoading && performance?.orders?.length ? (
               <div className={styles.statusMessage}>成交记录加载中...</div>
@@ -5616,7 +5629,11 @@ function StrategyDetailPanel({
                           <td>{formatNumber(resolvedQuantity, 4)}</td>
                           <td>{formatNumber(resolvedPrice, 4)}</td>
                           <td>{resolvedStatus}</td>
-                          <td>{formatTimestamp(resolvedTimestamp)}</td>
+                          <td>
+                            {formatTimestamp(resolvedTimestamp, {
+                              timezone: performanceMarketTimezone
+                            })}
+                          </td>
                           <td className={clsx(pnlClass)}>
                             {resolvedPnl === null || resolvedPnl === undefined
                               ? '—'
