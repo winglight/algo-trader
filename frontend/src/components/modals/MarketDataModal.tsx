@@ -142,26 +142,49 @@ const describeSubscriptionTelemetry = (telemetry?: Record<string, unknown>): str
   if (!telemetry) {
     return '—';
   }
-  const resolveKey = (key: string): string | null => {
-    const raw = telemetry[key];
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
-      if (trimmed) {
-        return trimmed;
-      }
+
+  const normalizeValue = (value: unknown): string | null => {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed ? trimmed : null;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
     }
     return null;
   };
-  const resolved = resolveKey('source') ?? resolveKey('origin') ?? resolveKey('channel');
-  if (resolved) {
-    return resolved;
+
+  const resolvePreferredKey = (key: string): string | null => normalizeValue(telemetry[key]);
+
+  const preferred =
+    resolvePreferredKey('source') ??
+    resolvePreferredKey('origin') ??
+    resolvePreferredKey('channel');
+  if (preferred) {
+    return preferred;
   }
-  try {
-    const serialized = JSON.stringify(telemetry);
-    return serialized.length > 2 ? serialized : '—';
-  } catch {
-    return '—';
+
+  const MAX_LABEL_LENGTH = 80;
+  const truncateSummary = (value: string): string => {
+    const normalized = value.replace(/\s+/g, ' ').trim();
+    if (!normalized) {
+      return '—';
+    }
+    if (normalized.length <= MAX_LABEL_LENGTH) {
+      return normalized;
+    }
+    return `${normalized.slice(0, MAX_LABEL_LENGTH - 1)}…`;
+  };
+
+  const fallbackKeys = ['stream', 'status', 'message'];
+  for (const key of fallbackKeys) {
+    const candidate = resolvePreferredKey(key);
+    if (candidate) {
+      return truncateSummary(candidate);
+    }
   }
+
+  return '—';
 };
 
 function MarketDataModal({ open, onClose }: MarketDataModalProps) {
