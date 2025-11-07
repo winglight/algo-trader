@@ -21,6 +21,12 @@ from typing import (
     Sequence,
 )
 
+from src.common.market_data import (
+    finalise_bucket as _finalise_shared_bucket,
+    floor_timestamp as _floor_timestamp,
+    merge_partial_bucket as _merge_bucket,
+    start_bucket as _start_bucket,
+)
 from src.data_layer import (
     BusSubscriptionToken,
     DataSourceError,
@@ -97,13 +103,6 @@ def _interval_to_delta(interval: str) -> timedelta:
     if delta is None:
         raise ValueError(f"Unsupported candle interval '{interval}'")
     return delta
-
-
-def _floor_to_interval(moment: datetime, delta: timedelta) -> datetime:
-    epoch = int(moment.timestamp())
-    seconds = int(delta.total_seconds())
-    bucket = (epoch // seconds) * seconds
-    return datetime.fromtimestamp(bucket, tz=timezone.utc)
 
 
 @dataclass
@@ -830,7 +829,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return None
         size = _coerce_float(tick.get("last_size"), default=0.0)
         timestamp = _parse_timestamp(tick.get("timestamp"))
-        bucket = _floor_to_interval(timestamp, self._interval_delta)
+        bucket = _floor_timestamp(timestamp, self._interval_delta)
         if (
             self._current_candle is not None
             and bucket > self._current_candle["start"]
@@ -892,34 +891,34 @@ class CandleSubscriptionStrategy(BaseStrategy):
         low_price: float,
         close_price: float,
         volume: float,
+        *,
+        last_timestamp: datetime | None = None,
     ) -> None:
         self._unified_bucket_start = bucket_start
-        self._unified_bucket = {
-            "symbol": self.symbol,
-            "interval": self.interval,
-            "start": bucket_start,
-            "end": bucket_start + self._interval_delta,
-            "open": open_price,
-            "high": high_price,
-            "low": low_price,
-            "close": close_price,
-            "volume": volume,
-            "is_closed": False,
-            "last_timestamp": bucket_start,
-        }
+        self._unified_bucket = _start_bucket(
+            start=bucket_start,
+            interval=self._interval_delta,
+            open_price=open_price,
+            high_price=high_price,
+            low_price=low_price,
+            close_price=close_price,
+            volume=volume,
+            symbol=self.symbol,
+            interval_label=self.interval,
+            last_timestamp=last_timestamp or bucket_start,
+        )
 
     # ------------------------------------------------------------------
     def _finalise_unified_bucket(self) -> Mapping[str, Any] | None:
-        if self._unified_bucket is None:
+        if self._unified_bucket is None or self._unified_bucket_start is None:
             return None
-        bucket_start = self._unified_bucket_start
-        candle = dict(self._unified_bucket)
-        if bucket_start is not None:
-            candle["start"] = bucket_start
-            candle["end"] = bucket_start + self._interval_delta
-        candle["symbol"] = self.symbol
-        candle["interval"] = self.interval
-        candle["is_closed"] = True
+        candle = _finalise_shared_bucket(
+            self._unified_bucket,
+            interval=self._interval_delta,
+            symbol=self.symbol,
+            interval_label=self.interval,
+            start=self._unified_bucket_start,
+        )
         self._reset_unified_bucket()
         return candle
 
@@ -937,7 +936,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if timestamp_value is None:
             return None
         start_dt = _parse_timestamp(timestamp_value)
-        bucket_start = _floor_to_interval(start_dt, self._interval_delta)
+        bucket_start = _floor_timestamp(start_dt, self._interval_delta)
 
         def _coerce_price(*keys: str) -> float | None:
             for key in keys:
@@ -994,14 +993,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 low_price,
                 close_price,
                 volume,
+                last_timestamp=start_dt,
             )
         else:
-            bucket = self._unified_bucket
-            bucket["high"] = max(float(bucket.get("high", high_price)), high_price)
-            bucket["low"] = min(float(bucket.get("low", low_price)), low_price)
-            bucket["close"] = close_price
-            bucket["volume"] = float(bucket.get("volume", 0.0)) + volume
-            bucket["last_timestamp"] = start_dt
+            _merge_bucket(
+                self._unified_bucket,
+                high_price=high_price,
+                low_price=low_price,
+                close_price=close_price,
+                volume=volume,
+                timestamp=start_dt,
+            )
 
         matches_interval = bool(interval_hint) and interval_hint == (self.interval or "").strip().lower()
         should_close_now = is_closed_bool and (
@@ -1492,7 +1494,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             limit = max(1, int(self.history_limit))
         except Exception:
             limit = 1
-        start = _floor_to_interval(now - (delta * limit), delta)
+        start = _floor_timestamp(now - (delta * limit), delta)
         request = DataSubscriptionRequest(
             channel=channel,
             symbol=self.symbol,
