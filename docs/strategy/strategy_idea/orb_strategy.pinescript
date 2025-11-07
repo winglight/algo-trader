@@ -387,6 +387,12 @@ if hadBreakUp and not na(tradeOrbHigh)
         wentFarEnoughUp := false
         barsOutsideAfterBreakUp := 0
         highestSinceBreakout := na
+        pendingLongEntry := false
+        pendingLongBar := na
+        pendingLongEntryPrice := na
+        pendingLongSL := na
+        pendingLongTP1 := na
+        pendingLongTP2 := na
         if not na(activeOrbIndex)
             ORBData orbReset = array.get(allORBs, activeOrbIndex)
             orbReset.breakoutUp := false
@@ -399,6 +405,12 @@ if hadBreakUp and not na(tradeOrbHigh)
         wentFarEnoughUp := false
         barsOutsideAfterBreakUp := 0
         highestSinceBreakout := na
+        pendingLongEntry := false
+        pendingLongBar := na
+        pendingLongEntryPrice := na
+        pendingLongSL := na
+        pendingLongTP1 := na
+        pendingLongTP2 := na
         if not na(activeOrbIndex)
             ORBData orbReset = array.get(allORBs, activeOrbIndex)
             orbReset.breakoutUp := false
@@ -421,6 +433,12 @@ if hadBreakDown and not na(tradeOrbLow)
         wentFarEnoughDown := false
         barsOutsideAfterBreakDown := 0
         lowestSinceBreakout := na
+        pendingShortEntry := false
+        pendingShortBar := na
+        pendingShortEntryPrice := na
+        pendingShortSL := na
+        pendingShortTP1 := na
+        pendingShortTP2 := na
         if not na(activeOrbIndex)
             ORBData orbReset = array.get(allORBs, activeOrbIndex)
             orbReset.breakoutDown := false
@@ -433,6 +451,12 @@ if hadBreakDown and not na(tradeOrbLow)
         wentFarEnoughDown := false
         barsOutsideAfterBreakDown := 0
         lowestSinceBreakout := na
+        pendingShortEntry := false
+        pendingShortBar := na
+        pendingShortEntryPrice := na
+        pendingShortSL := na
+        pendingShortTP1 := na
+        pendingShortTP2 := na
         if not na(activeOrbIndex)
             ORBData orbReset = array.get(allORBs, activeOrbIndex)
             orbReset.breakoutDown := false
