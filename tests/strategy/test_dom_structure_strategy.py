@@ -218,6 +218,40 @@ async def _run_dom_subscription_strategy_service() -> None:
     assert metadata.get("strategy") == "dom-sub"
     assert strategy._dom_subscription_active is True
 
+
+def test_dom_structure_strategy_verifies_dom_subscription_health() -> None:
+    asyncio.run(_run_dom_structure_subscription_health())
+
+
+async def _run_dom_structure_subscription_health() -> None:
+    service = DummyDomService()
+
+    class StubCoordinator:
+        def __init__(self) -> None:
+            self.ensure_calls: list[tuple[str, str]] = []
+
+        async def ensure_stream_active(self, name: str, stream: str) -> bool:
+            self.ensure_calls.append((name, stream))
+            return True
+
+        async def refresh_subscription(self, name: str) -> bool:  # pragma: no cover - fallback
+            return False
+
+    coordinator = StubCoordinator()
+    strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
+    strategy.active = True
+    strategy.set_dependencies(
+        dom_service=service,
+        event_dispatcher=_noop_dispatcher,
+        market_data_subscription_health=coordinator,
+    )
+
+    strategy.start_dom_subscription(symbol="ES", depth_levels=10)
+    await strategy._dom_ensure_subscription()
+
+    assert coordinator.ensure_calls == [("dom-structure", "dom")]
+    assert strategy._dom_subscription_active is True
+
     assert strategy.stop() is True
     await asyncio.sleep(0)
     assert service.stopped_symbols == ["ES"]
