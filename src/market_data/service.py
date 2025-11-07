@@ -631,12 +631,19 @@ class SubscriptionFeatureState:
     bars: int = 0
     _references: list[_OwnerAttachment] = field(default_factory=list)
 
-    def add_reference(self, owner_id: str, config: MarketDataSubscription) -> None:
-        metadata_mapping = (
-            dict(config.metadata)
-            if isinstance(config.metadata, Mapping)
-            else {}
-        )
+    def __eq__(self, other: object) -> bool:  # type: ignore[override]
+        if isinstance(other, SubscriptionFeatureState):
+            return (
+                self.dom == other.dom
+                and self.ticker == other.ticker
+                and self.bars == other.bars
+                and self._references == other._references
+            )
+        if isinstance(other, int):
+            return self.reference_count == other
+        return NotImplemented
+
+    def add_reference(self, config: MarketDataSubscription) -> None:
         attachment = _OwnerAttachment(
             enable_dom=bool(config.enable_dom),
             enable_ticker=bool(config.enable_ticker),
