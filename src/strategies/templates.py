@@ -1167,6 +1167,29 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
             deduplicate=True,
         )
 
+    def _telemetry_clear_status(self) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        candidates = self._telemetry_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.clear_status_cause(candidate)
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to clear telemetry status")
+                return
+            else:
+                return
+        if last_error is not None:
+            self.logger.warning(
+                "Telemetry session not found for identifiers %s while clearing telemetry status",
+                candidates,
+            )
+
     # ------------------------------------------------------------------
     async def _on_dom_snapshot(self, snapshot: DomSnapshot) -> None:
         if not self.active:
