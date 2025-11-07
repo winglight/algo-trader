@@ -43,7 +43,7 @@ server_market_data.MarketDataServiceUnavailable = type(
 server_module.market_data = server_market_data
 sys.modules["src.server.market_data"] = server_market_data
 
-from src.strategies.orb_dynamic import DynamicORBStrategy
+from src.strategies.orb_dynamic import DynamicORBStrategy, ORBStageState
 
 
 def test_dynamic_orb_on_candle_uses_position_provider() -> None:
@@ -80,3 +80,48 @@ def test_dynamic_orb_on_candle_uses_position_provider() -> None:
     stage = strategy._stage_cache["ORB5"]
     assert stage.candles_processed == 1
     assert stage.last_metrics
+
+
+def test_stage_volume_ratio_zero_volume() -> None:
+    stage = ORBStageState(name="ORB5", minutes=5, candles_required=1)
+    stage.total_volume = 0.0
+    stage.candles_processed = 2
+
+    changed = stage.update_indicators(atr=None, avg_volume=125.0)
+
+    assert changed
+    assert stage.volume_ratio == 0.0
+
+
+def test_publish_stage_update_reports_zero_volume_ratio() -> None:
+    strategy = DynamicORBStrategy()
+
+    telemetry_calls: list[tuple[str, dict[str, object]]] = []
+
+    strategy._telemetry_log = lambda *args, **kwargs: None  # type: ignore[assignment]
+
+    def fake_update_phase_metrics(phase: str, metrics: dict[str, object]) -> None:
+        telemetry_calls.append((phase, dict(metrics)))
+
+    strategy._telemetry_update_phase_metrics = fake_update_phase_metrics  # type: ignore[assignment]
+
+    stage = strategy._stage_cache["ORB5"]
+    stage.total_volume = 0.0
+    stage.candles_processed = stage.candles_required
+    stage.completed_at = datetime(2024, 1, 2, 9, 35, tzinfo=timezone.utc)
+
+    stage_changed = stage.update_indicators(atr=None, avg_volume=150.0)
+
+    assert stage_changed
+    assert stage.volume_ratio == 0.0
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 40, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert telemetry_calls
+    phase, snapshot = telemetry_calls[-1]
+    assert phase == "signals"
+    assert snapshot[f"{stage.name}.volume_ratio"] == 0.0
