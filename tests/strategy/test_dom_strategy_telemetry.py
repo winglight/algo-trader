@@ -328,6 +328,38 @@ async def test_dom_subscription_success_clears_status(monkeypatch):
     assert success_log.details["attempt"] == 1
     assert session.status_cause_code is None
     assert strategy._dom_subscription_retry_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_dom_structure_stream_health_warning_excludes_regime():
+    telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
+    strategy = DomStructureStrategy(name="Struct", symbol="ES")
+    strategy.identifier = 606
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+
+    class _Facade:
+        async def ensure_stream_active(self, name: str, kind: str) -> bool:
+            return False
+
+        async def refresh_subscription(self, name: str) -> bool:
+            return False
+
+    facade = _Facade()
+    strategy._market_data_subscription_health = facade
+    strategy.active = True
+    strategy._telemetry_start_session()
+
+    await strategy._verify_dom_stream_health()
+
+    snapshot = telemetry.snapshot(strategy.identifier)
+    warning_entry = next(
+        entry
+        for entry in snapshot["logs"]
+        if entry["message"] == "DOM subscription inactive; awaiting coordinator refresh"
+    )
+    details = warning_entry.get("details", {}) or {}
+    assert "regime" not in details
+    assert "regime_settings" not in details
 def test_dom_structure_strategy_logs_risk_reason(monkeypatch):
     telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
 

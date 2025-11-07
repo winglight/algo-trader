@@ -7,6 +7,8 @@ import {
   formatRuntimeSeconds,
   formatStopPrice
 } from './runtimeMetrics';
+import { __timezoneTestUtils } from '@utils/timezone';
+import i18n from '@i18n';
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) {
@@ -198,6 +200,91 @@ const warningMetrics = buildDomRuntimeMetrics(warningDetail);
 assertEqual(warningMetrics.isReceivingData, false, 'Warning tone should disable receiving state');
 assertEqual(warningMetrics.awaitingData, true, 'Warning tone should mark awaiting state from log context');
 assertEqual(warningMetrics.receivingCauseCode, 'subscription_failed', 'Warning state should preserve the failure cause code');
+
+const resolveTestLocale = (): string => {
+  const { language } = i18n;
+  if (typeof language === 'string') {
+    const normalized = language.trim();
+    if (normalized) {
+      if (normalized === 'zh') {
+        return 'zh-CN';
+      }
+      if (normalized === 'en') {
+        return 'en-US';
+      }
+      return normalized;
+    }
+  }
+  return 'zh-CN';
+};
+
+const timestampOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+};
+
+const targetTimeZone = 'America/New_York';
+const locale = resolveTestLocale();
+const latestLogTimestamp = new Date(runtimeLogs[runtimeLogs.length - 1]?.timestamp ?? '');
+const expectedLatestLog = new Intl.DateTimeFormat(locale, {
+  ...timestampOptions,
+  timeZone: targetTimeZone
+}).format(latestLogTimestamp);
+const expectedDomTimestamp = new Intl.DateTimeFormat(locale, {
+  ...timestampOptions,
+  timeZone: targetTimeZone
+}).format(new Date('2024-05-01T00:02:03Z'));
+
+const originalDateTimeFormat = Intl.DateTimeFormat;
+
+try {
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
+
+  const mockedDateTimeFormat = ((localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) => {
+    const baseOptions = options ?? {};
+    const appliedOptions =
+      baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
+        ? baseOptions
+        : { ...baseOptions, timeZone: targetTimeZone };
+
+    return new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
+  }) as unknown as typeof Intl.DateTimeFormat;
+
+  Object.defineProperty(Intl, 'DateTimeFormat', {
+    configurable: true,
+    writable: true,
+    value: mockedDateTimeFormat
+  });
+
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
+
+  const timezoneAwareMetrics = buildDomRuntimeMetrics(runtimeDetail);
+  const timezoneAwareLatestLog = timezoneAwareMetrics.dataFeedLogs[0];
+
+  assertEqual(
+    timezoneAwareLatestLog?.timestamp,
+    expectedLatestLog,
+    'Log timestamps should resolve to the browser timezone offset'
+  );
+
+  assertEqual(
+    timezoneAwareMetrics.dataPushLastTimestamp,
+    expectedDomTimestamp,
+    'DOM timestamps should resolve to the browser timezone offset'
+  );
+} finally {
+  Object.defineProperty(Intl, 'DateTimeFormat', {
+    configurable: true,
+    writable: true,
+    value: originalDateTimeFormat
+  });
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
+}
 assertEqual(
   warningMetrics.receivingCause,
   '订阅掉线，等待刷新',
