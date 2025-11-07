@@ -110,11 +110,20 @@ async def test_rule_update_does_not_wait_for_slow_subscription():
     await asyncio.wait_for(helper.ensure_called.wait(), timeout=0.1)
     assert helper.metadata_calls
     metadata = helper.metadata_calls[0]
-    subscribers = metadata.get("subscribers")
+    stream_block = None
+    for key in ("bar", "bars", "ticker", "dom"):
+        candidate = metadata.get(key)
+        if isinstance(candidate, dict):
+            stream_block = candidate
+            break
+    assert isinstance(stream_block, dict)
+    subscribers = stream_block.get("subscribers")
     assert isinstance(subscribers, list) and subscribers
     first_subscriber = subscribers[0]
     assert first_subscriber.get("rules") == ["slow"]
     assert first_subscriber.get("metadata", {}).get("rules") == "slow"
+    assert stream_block.get("name") == "Risk Service Rules"
+    assert stream_block.get("timestamp")
 
     await service.shutdown()
 
@@ -139,7 +148,14 @@ async def test_rule_update_suppresses_service_unavailable_error_and_retries():
     assert helper.ensure_calls >= 1
     assert helper.metadata_calls
     first_call = helper.metadata_calls[0]
-    subscribers = first_call.get("subscribers")
+    stream_block = None
+    for key in ("bar", "bars", "ticker", "dom"):
+        candidate = first_call.get(key)
+        if isinstance(candidate, dict):
+            stream_block = candidate
+            break
+    assert isinstance(stream_block, dict)
+    subscribers = stream_block.get("subscribers")
     assert isinstance(subscribers, list) and subscribers
     assert subscribers[0].get("metadata", {}).get("rules") == "fail"
     refresh_task = service._subscription_refresh_task
