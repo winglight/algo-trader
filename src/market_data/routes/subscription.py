@@ -422,6 +422,7 @@ async def list_subscriptions(
                     subscribers=subscribers,
                 )
             )
+        streams.sort(key=lambda item: (0 if item.enabled else 1, item.stream_type))
         timeframe = _resolve_timeframe_hint(config, metadata_mapping)
         symbol_metadata = (
             dict(metadata_mapping) if isinstance(metadata_mapping, Mapping) else None
