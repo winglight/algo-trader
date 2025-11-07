@@ -663,6 +663,7 @@ export interface MarketSubscriptionStreamSubscriberPayload {
   ownerId: string;
   referenceCount: number | null;
   metadata?: Record<string, unknown> | null;
+  source?: string;
 }
 
 export interface MarketSubscriptionStreamPayload {
@@ -690,6 +691,7 @@ export interface ActiveSubscriptionSummaryPayload {
   ownerCount?: number | null;
   owners?: string[] | null;
   metadata?: Record<string, unknown> | null;
+  sources?: string[] | null;
   streams: MarketSubscriptionStreamPayload[];
 }
 
@@ -708,6 +710,7 @@ interface ActiveSubscriptionResponseSubscriberItem {
   owner_id?: string | null;
   reference_count?: number | null;
   metadata?: Record<string, unknown> | null;
+  source?: string | null;
 }
 
 interface ActiveSubscriptionResponseStreamItem {
@@ -779,10 +782,15 @@ export const listActiveSubscriptions = async (
         ? subscriber.reference_count
         : null;
     const metadata = isRecord(subscriber.metadata) ? subscriber.metadata : null;
+    const source =
+      typeof subscriber.source === 'string' && subscriber.source.trim()
+        ? subscriber.source.trim()
+        : undefined;
     return {
       ownerId,
       referenceCount,
-      metadata: metadata ?? undefined
+      metadata: metadata ?? undefined,
+      source
     };
   };
 
@@ -831,6 +839,10 @@ export const listActiveSubscriptions = async (
         uniqueOwners.add(subscriber.ownerId);
       }
     }
+    const sourcesRaw = Array.isArray(item.sources) ? item.sources : [];
+    const sources = sourcesRaw
+      .map((value) => (typeof value === 'string' ? value.trim() : ''))
+      .filter((value) => Boolean(value));
     const ownerList = Array.isArray(item.owners)
       ? item.owners
           .map((value) => String(value))
@@ -871,6 +883,7 @@ export const listActiveSubscriptions = async (
       ownerCount,
       owners: ownerList.length > 0 ? ownerList : null,
       metadata: metadata ?? null,
+      sources: sources.length > 0 ? sources : null,
       streams
     };
   });

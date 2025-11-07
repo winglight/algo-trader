@@ -123,3 +123,12 @@ async def subscribe(request: Request, response: Response) -> dict[str, object]:
 async def unsubscribe(request: Request) -> dict[str, object]:
     service = _get_service(request)
     return await service.unsubscribe()
+
+
+@router.get(
+    "/market/subscriptions",
+    summary="List active market data subscriptions ensured by the account service",
+)
+async def list_market_data_subscriptions(request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    return service.get_market_data_subscriptions()

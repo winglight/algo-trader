@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any, Callable, Iterable, Iterator, Mapping, Tuple
 from urllib.error import URLError
 from urllib.request import Request
@@ -36,8 +36,11 @@ from server import (
     create_app,
 )
 import server.routes.account as account_routes
+import server.routes.market as market_routes
 from server.discovery import ServiceDiscoveryError, ServiceInstance
 from server.account import (
+    AccountMarketSubscriptionRecord,
+    AccountMarketSubscriptionsResponse,
     AccountPosition,
     AccountPositionsResponse,
     AccountServiceClient,
@@ -52,8 +55,11 @@ from server.market_data import (
     MarketDataPriceResponse,
     MarketDataRangeResponse,
     MarketDataServiceClient,
+    MarketDataSubscriptionConfig,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
+    MarketDataSubscriptionStream,
+    MarketDataSubscriptionStreamSubscriber,
 )
 from server.orders import OrderRecordPayload, OrderServiceClient
 from server.optimizer import OptimizerServiceClient, OptimizerServiceResponseError
@@ -1832,6 +1838,99 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         )
         assert stop.status_code == 202
         assert stop.json()["subscription_id"] == subscription_id
+
+
+def test_active_market_subscriptions_merge_account_service(
+    monkeypatch: pytest.MonkeyPatch, market_app: TestClient
+) -> None:
+    token = _login_token(market_app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    market_client: MarketDataServiceClient = market_app.app.state.market_data_client
+
+    async def fake_list_subscriptions(self: MarketDataServiceClient) -> list[MarketDataSubscriptionConfig]:
+        stream = MarketDataSubscriptionStream(
+            subscription_id="md-1",
+            stream_type="ticker",
+            enabled=True,
+            owner_count=1,
+            total_references=1,
+            metadata={"channel": "md"},
+            subscribers=[
+                MarketDataSubscriptionStreamSubscriber(
+                    owner_id="strategy-service",
+                    reference_count=1,
+                    metadata={"timeframe": "1m"},
+                    source="market-data-service",
+                )
+            ],
+        )
+        return [
+            MarketDataSubscriptionConfig(
+                subscription_id="md-1",
+                symbol="ES",
+                sec_type="FUT",
+                exchange="CME",
+                enable_dom=False,
+                enable_ticker=True,
+                enable_bars=False,
+                metadata={"timeframe": "1m"},
+                streams=[stream],
+            )
+        ]
+
+    market_client.list_subscriptions = MethodType(fake_list_subscriptions, market_client)
+
+    class StubAccountClient(AccountServiceClient):
+        def __init__(self) -> None:
+            super().__init__("http://account-service")
+
+        async def fetch_market_subscriptions(self) -> AccountMarketSubscriptionsResponse:
+            return AccountMarketSubscriptionsResponse(
+                owner_id="account-service",
+                count=1,
+                updated_at=datetime.now(timezone.utc),
+                items=[
+                    AccountMarketSubscriptionRecord(
+                        subscription_id="md-1",
+                        symbol="ES",
+                        owner_id="account-service",
+                        streams=["ticker"],
+                        metadata={
+                            "symbol": "ES",
+                            "timeframe": "1m",
+                            "source": "account-service",
+                        },
+                        requested_at=datetime.now(timezone.utc),
+                        source="account-service",
+                    )
+                ],
+            )
+
+    stub_client = StubAccountClient()
+
+    async def fake_get_account_client(request: Request):
+        return stub_client, None
+
+    monkeypatch.setattr(market_routes, "_get_account_client", fake_get_account_client)
+
+    response = market_app.get("/market/subscription/active", headers=headers)
+    assert response.status_code == 200
+    payload = response.json()
+    assert isinstance(payload, list)
+    assert len(payload) == 1
+    entry = payload[0]
+    assert entry["subscription_id"] == "md-1"
+    assert sorted(entry.get("sources") or []) == ["account-service", "market-data-service"]
+    assert entry["metadata"]["symbol"] == "ES"
+    stream_entries = entry["streams"]
+    assert isinstance(stream_entries, list) and stream_entries
+    ticker_stream = next(stream for stream in stream_entries if stream["stream_type"] == "ticker")
+    subscribers = {subscriber["owner_id"]: subscriber for subscriber in ticker_stream["subscribers"]}
+    assert "account-service" in subscribers
+    assert subscribers["account-service"]["source"] == "account-service"
+    assert "strategy-service" in subscribers
+    assert sorted(entry.get("owners") or []) == ["account-service", "strategy-service"]
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:
