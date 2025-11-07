@@ -704,7 +704,7 @@ export interface StrategyMarketDataEventPayload {
   telemetry?: Record<string, unknown> | null;
   updated_at?: string | null;
   updatedAt?: string | null;
-  status?: 'idle' | 'updating' | (string & {});
+  status?: 'idle' | 'updating' | string;
   error?: string | null;
   message?: string | null;
 }
@@ -778,6 +778,8 @@ interface ActiveSubscriptionResponseItem {
   owners?: string[] | null;
   metadata?: Record<string, unknown> | null;
   streams?: ActiveSubscriptionResponseStreamItem[] | null;
+  // Optional sources from backend; normalize below if present
+  sources?: unknown[] | null;
 }
 
 export const listActiveSubscriptions = async (
@@ -901,10 +903,10 @@ export const listActiveSubscriptions = async (
         uniqueOwners.add(subscriber.ownerId);
       }
     }
-    const sourcesRaw = Array.isArray(item.sources) ? item.sources : [];
+    const sourcesRaw: unknown[] = Array.isArray(item.sources) ? item.sources : [];
     const sources = sourcesRaw
-      .map((value) => (typeof value === 'string' ? value.trim() : ''))
-      .filter((value) => Boolean(value));
+      .map((value: unknown) => (typeof value === 'string' ? value.trim() : ''))
+      .filter((value: string) => Boolean(value));
     const ownerList = Array.isArray(item.owners)
       ? item.owners
           .map((value) => String(value))
