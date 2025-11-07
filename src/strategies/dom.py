@@ -158,8 +158,93 @@ def _coerce_float(value: Any) -> float:
         return 0.0
 
 
+class DomStreamHealthMixin:
+    """Shared helpers for verifying DOM stream health via coordinator facades."""
+
+    _market_data_subscription_health: Any | None
+    _dom_stream_refresh_inflight: bool
+    _dom_stream_missing_logged: bool
+    _dom_subscription_active: bool
+    _dom_subscription_retry_attempts: int
+
+    def _coordinator_facade(self) -> Any | None:
+        facade = getattr(self, "market_data_subscription_health", None)
+        if facade is not None:
+            return facade
+        return getattr(self, "_market_data_subscription_health", None)
+
+    async def _verify_dom_stream_health(self) -> None:
+        facade = self._coordinator_facade()
+        if facade is None:
+            return
+        checker = getattr(facade, "ensure_stream_active", None)
+        refresher = getattr(facade, "refresh_subscription", None)
+        if checker is None or not callable(checker):
+            return
+        try:
+            is_active = await checker(self.name, "dom")
+        except Exception:
+            self.logger.exception(
+                "Failed to verify DOM subscription health via market data coordinator"
+            )
+            return
+        if is_active:
+            self._dom_subscription_active = True
+            if getattr(self, "_dom_stream_missing_logged", False):
+                self._telemetry_log(
+                    "DOM subscription restored via coordinator",
+                    level="INFO",
+                    tone="positive",
+                    deduplicate=False,
+                )
+            self._dom_stream_missing_logged = False
+            self._dom_stream_refresh_inflight = False
+            self._dom_subscription_retry_attempts = 0
+            return
+        self._dom_subscription_active = False
+        if not getattr(self, "_dom_stream_missing_logged", False):
+            self._telemetry_log(
+                "DOM subscription inactive; awaiting coordinator refresh",
+                level="WARN",
+                tone="warning",
+                deduplicate=False,
+            )
+            self._dom_stream_missing_logged = True
+        if callable(refresher) and not getattr(self, "_dom_stream_refresh_inflight", False):
+            self._dom_stream_refresh_inflight = True
+            try:
+                refreshed = await refresher(self.name)
+            except Exception:
+                self.logger.exception(
+                    "Failed to request DOM subscription refresh via coordinator"
+                )
+                self._telemetry_log(
+                    "DOM subscription refresh request failed",
+                    level="ERROR",
+                    tone="negative",
+                    deduplicate=False,
+                )
+                self._dom_stream_refresh_inflight = False
+            else:
+                if refreshed:
+                    self._telemetry_log(
+                        "Requested DOM subscription refresh via coordinator",
+                        level="INFO",
+                        tone="neutral",
+                        deduplicate=False,
+                    )
+                else:
+                    self._telemetry_log(
+                        "DOM subscription refresh request rejected",
+                        level="ERROR",
+                        tone="negative",
+                        deduplicate=False,
+                    )
+                self._dom_stream_refresh_inflight = False
+
+
 @dataclass
-class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
+class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, BaseStrategy):
     """Base strategy that subscribes to Redis DOM snapshots and emits events."""
 
     symbol: str = ""
@@ -661,81 +746,6 @@ class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
             self._telemetry_warn_missing_session(
                 candidates, "logging telemetry event"
             )
-
-    def _coordinator_facade(self) -> Any | None:
-        facade = getattr(self, "market_data_subscription_health", None)
-        if facade is not None:
-            return facade
-        return self._market_data_subscription_health
-
-    async def _verify_dom_stream_health(self) -> None:
-        facade = self._coordinator_facade()
-        if facade is None:
-            return
-        checker = getattr(facade, "ensure_stream_active", None)
-        refresher = getattr(facade, "refresh_subscription", None)
-        if checker is None or not callable(checker):
-            return
-        try:
-            is_active = await checker(self.name, "dom")
-        except Exception:
-            self.logger.exception(
-                "Failed to verify DOM subscription health via market data coordinator"
-            )
-            return
-        if is_active:
-            self._dom_subscription_active = True
-            if self._dom_stream_missing_logged:
-                self._telemetry_log(
-                    "DOM subscription restored via coordinator",
-                    level="INFO",
-                    tone="positive",
-                    deduplicate=False,
-                )
-            self._dom_stream_missing_logged = False
-            self._dom_stream_refresh_inflight = False
-            self._dom_subscription_retry_attempts = 0
-            return
-        self._dom_subscription_active = False
-        if not self._dom_stream_missing_logged:
-            self._telemetry_log(
-                "DOM subscription inactive; awaiting coordinator refresh",
-                level="WARN",
-                tone="warning",
-                deduplicate=False,
-            )
-            self._dom_stream_missing_logged = True
-        if callable(refresher) and not self._dom_stream_refresh_inflight:
-            self._dom_stream_refresh_inflight = True
-            try:
-                refreshed = await refresher(self.name)
-            except Exception:
-                self.logger.exception(
-                    "Failed to request DOM subscription refresh via coordinator"
-                )
-                self._telemetry_log(
-                    "DOM subscription refresh request failed",
-                    level="ERROR",
-                    tone="negative",
-                    deduplicate=False,
-                )
-                self._dom_stream_refresh_inflight = False
-            else:
-                if refreshed:
-                    self._telemetry_log(
-                        "Requested DOM subscription refresh via coordinator",
-                        level="INFO",
-                        tone="neutral",
-                        deduplicate=False,
-                    )
-                else:
-                    self._telemetry_log(
-                        "DOM subscription refresh request rejected",
-                        level="ERROR",
-                        tone="negative",
-                        deduplicate=False,
-                    )
-                self._dom_stream_refresh_inflight = False
 
     @staticmethod
     def _parse_timestamp(value: Any) -> datetime | None:
