@@ -664,6 +664,9 @@ export interface MarketSubscriptionStreamSubscriberPayload {
   referenceCount: number | null;
   metadata?: Record<string, unknown> | null;
   source?: string;
+  name?: string | null;
+  subscribedAt?: string | null;
+  features?: Record<string, boolean> | null;
 }
 
 export interface MarketSubscriptionStreamPayload {
@@ -674,6 +677,7 @@ export interface MarketSubscriptionStreamPayload {
   totalReferences?: number | null;
   metadata?: Record<string, unknown> | null;
   subscribers: MarketSubscriptionStreamSubscriberPayload[];
+  requestId?: string | null;
 }
 
 export interface ActiveSubscriptionSummaryPayload {
@@ -711,6 +715,9 @@ interface ActiveSubscriptionResponseSubscriberItem {
   reference_count?: number | null;
   metadata?: Record<string, unknown> | null;
   source?: string | null;
+  name?: string | null;
+  subscribed_at?: string | number | null;
+  features?: Record<string, unknown> | null;
 }
 
 interface ActiveSubscriptionResponseStreamItem {
@@ -721,7 +728,39 @@ interface ActiveSubscriptionResponseStreamItem {
   total_references?: number | null;
   metadata?: Record<string, unknown> | null;
   subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
+  request_id?: string | number | null;
 }
+
+const normalizeRequestId = (value: unknown): string | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  return null;
+};
+
+const normalizeSubscribedAt = (value: unknown): string | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const millis = value > 1e12 ? value : value * 1000;
+    return new Date(millis).toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      const millis = numeric > 1e12 ? numeric : numeric * 1000;
+      return new Date(millis).toISOString();
+    }
+    return normalizeTimestampToUtc(trimmed);
+  }
+  return null;
+};
 
 interface ActiveSubscriptionResponseItem {
   subscription_id: string;
@@ -786,11 +825,32 @@ export const listActiveSubscriptions = async (
       typeof subscriber.source === 'string' && subscriber.source.trim()
         ? subscriber.source.trim()
         : undefined;
+    const nameCandidate =
+      typeof subscriber.name === 'string' && subscriber.name.trim()
+        ? subscriber.name.trim()
+        : null;
+    const subscribedAt = normalizeSubscribedAt(subscriber.subscribed_at);
+    const features = isRecord(subscriber.features)
+      ? Object.entries(subscriber.features).reduce<Record<string, boolean>>(
+          (accumulator, [key, value]) => {
+            if (typeof key === 'string') {
+              accumulator[key] = Boolean(value);
+            }
+            return accumulator;
+          },
+          {}
+        )
+      : null;
+    const normalizedFeatures =
+      features && Object.keys(features).length > 0 ? features : null;
     return {
       ownerId,
       referenceCount,
       metadata: metadata ?? undefined,
-      source
+      source,
+      name: nameCandidate,
+      subscribedAt,
+      features: normalizedFeatures ?? undefined
     };
   };
 
@@ -819,6 +879,7 @@ export const listActiveSubscriptions = async (
         ? stream.total_references
         : null;
     const metadata = isRecord(stream.metadata) ? stream.metadata : null;
+    const requestId = normalizeRequestId(stream.request_id);
     return {
       subscriptionId,
       streamType,
@@ -826,7 +887,8 @@ export const listActiveSubscriptions = async (
       ownerCount,
       totalReferences,
       metadata: metadata ?? undefined,
-      subscribers
+      subscribers,
+      requestId
     };
   };
 

@@ -1929,6 +1929,7 @@ def test_active_market_subscriptions_merge_account_service(
     subscribers = {subscriber["owner_id"]: subscriber for subscriber in ticker_stream["subscribers"]}
     assert "account-service" in subscribers
     assert subscribers["account-service"]["source"] == "account-service"
+    assert subscribers["account-service"].get("subscribed_at") is not None
     assert "strategy-service" in subscribers
     assert sorted(entry.get("owners") or []) == ["account-service", "strategy-service"]
 

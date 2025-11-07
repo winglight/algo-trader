@@ -43,6 +43,7 @@ import {
   subscribeWebSocket,
   type WebSocketSubscription
 } from './websocketHub';
+import { normalizeTimestampToUtc } from '../utils/timezone.js';
 
 interface StrategyRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -777,6 +778,26 @@ export class StrategyRealtimeClient {
     return 'dom';
   }
 
+  private normalizeSubscriberTimestamp(value: unknown): string | null {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const millis = value > 1e12 ? value : value * 1000;
+      return new Date(millis).toISOString();
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const numeric = Number(trimmed);
+      if (Number.isFinite(numeric)) {
+        const millis = numeric > 1e12 ? numeric : numeric * 1000;
+        return new Date(millis).toISOString();
+      }
+      return normalizeTimestampToUtc(trimmed);
+    }
+    return null;
+  }
+
   private normalizeStreamSubscriber(
     value: unknown
   ): MarketSubscriptionStreamSubscriberPayload | null {
@@ -807,10 +828,27 @@ export class StrategyRealtimeClient {
       !Array.isArray(metadataRaw)
         ? (metadataRaw as Record<string, unknown>)
         : undefined;
+    const nameCandidate = this.pickText(record, 'name');
+    const subscribedAtRaw = record['subscribedAt'] ?? record['subscribed_at'];
+    const subscribedAt = this.normalizeSubscriberTimestamp(subscribedAtRaw);
+    const featuresRaw = record['features'];
+    let features: Record<string, boolean> | null | undefined;
+    if (featuresRaw && typeof featuresRaw === 'object' && !Array.isArray(featuresRaw)) {
+      const normalized: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(featuresRaw)) {
+        if (typeof key === 'string') {
+          normalized[key] = Boolean(value);
+        }
+      }
+      features = Object.keys(normalized).length > 0 ? normalized : null;
+    }
     return {
       ownerId,
       referenceCount,
-      metadata
+      metadata,
+      name: nameCandidate === undefined ? undefined : nameCandidate,
+      subscribedAt: subscribedAt ?? undefined,
+      features: features ?? undefined
     };
   }
 
@@ -875,6 +913,7 @@ export class StrategyRealtimeClient {
         !Array.isArray(metadataRaw)
           ? (metadataRaw as Record<string, unknown>)
           : undefined;
+      const requestId = this.pickIdentifier(record, 'requestId', 'request_id');
       streams.push({
         subscriptionId,
         streamType,
@@ -882,7 +921,8 @@ export class StrategyRealtimeClient {
         ownerCount,
         totalReferences,
         metadata,
-        subscribers
+        subscribers,
+        requestId: requestId ?? null
       });
     }
     return streams;
