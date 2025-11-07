@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from src.common.market_data import aggregate_records, ensure_utc_datetime
 from ..query import MarketDataQueryError, MarketDataQueryService
 from ..service import (
     MarketDataService,
@@ -162,7 +163,7 @@ async def _kline_ib_fallback(
     duration_seconds: int,
     end: datetime | None,
 ) -> dict[str, object]:
-    end_point = _ensure_utc_datetime(end) or datetime.now(UTC)
+    end_point = ensure_utc_datetime(end) or datetime.now(UTC)
     start_point = end_point - timedelta(seconds=duration_seconds)
     fallback_items = await _fetch_ib_bars(
         request,
@@ -201,21 +202,6 @@ def _parse_record_timestamp(record: Mapping[str, Any]) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _ensure_utc_datetime(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
-def _floor_to_interval(value: datetime, interval_seconds: int) -> datetime:
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    total_seconds = int((value - epoch).total_seconds())
-    floored = total_seconds - (total_seconds % max(1, interval_seconds))
-    return epoch + timedelta(seconds=floored)
-
-
 def _aggregate_fallback_records(
     records: list[Mapping[str, Any]],
     *,
@@ -224,42 +210,36 @@ def _aggregate_fallback_records(
     end: datetime,
     symbol: str,
 ) -> list[dict[str, Any]]:
-    bucket_seconds = max(interval_seconds, 1)
-    buckets: dict[datetime, list[tuple[datetime, Mapping[str, Any]]]] = {}
-    for record in records:
-        timestamp = _parse_record_timestamp(record)
-        if timestamp is None:
-            continue
-        if timestamp < start or timestamp > end:
-            continue
-        bucket_start = _floor_to_interval(timestamp, bucket_seconds)
-        buckets.setdefault(bucket_start, []).append((timestamp, record))
-
-    aggregated: list[dict[str, Any]] = []
-    for bucket_start in sorted(buckets):
-        entries = sorted(buckets[bucket_start], key=lambda item: item[0])
-        if not entries:
-            continue
-        bar_records = [entry[1] for entry in entries]
-        open_price = float(bar_records[0].get("open", 0.0))
-        close_price = float(bar_records[-1].get("close", open_price))
-        highs = [float(record.get("high", open_price)) for record in bar_records]
-        lows = [float(record.get("low", open_price)) for record in bar_records]
-        volume = sum(float(record.get("volume", 0.0)) for record in bar_records)
-        aggregated.append(
+    interval = timedelta(seconds=max(interval_seconds, 1))
+    aggregated = aggregate_records(
+        records,
+        symbol=symbol,
+        interval=interval,
+        timestamp_getter=_parse_record_timestamp,
+        start=start,
+        end=end,
+    )
+    duration = float(interval.total_seconds())
+    result: list[dict[str, Any]] = []
+    for bucket in aggregated:
+        start_value = bucket.get("start")
+        if isinstance(start_value, datetime):
+            timestamp_value = start_value.isoformat()
+        else:
+            timestamp_value = str(start_value)
+        result.append(
             {
                 "symbol": symbol,
-                "timestamp": bucket_start.isoformat(),
-                "open": open_price,
-                "high": max(highs) if highs else open_price,
-                "low": min(lows) if lows else open_price,
-                "close": close_price,
-                "volume": volume,
-                "duration_seconds": float(bucket_seconds),
+                "timestamp": timestamp_value,
+                "open": float(bucket.get("open", 0.0)),
+                "high": float(bucket.get("high", 0.0)),
+                "low": float(bucket.get("low", 0.0)),
+                "close": float(bucket.get("close", 0.0)),
+                "volume": float(bucket.get("volume", 0.0)),
+                "duration_seconds": duration,
             }
         )
-
-    return aggregated
+    return result
 
 
 @router.get("/historical", summary="Fetch cached historical bars")

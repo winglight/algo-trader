@@ -26,6 +26,8 @@ try:  # pragma: no cover - optional queue manager dependency
 except ModuleNotFoundError:  # pragma: no cover - fallback when running inside repo
     from ..queue_manager.queue import TaskQueue  # type: ignore[no-redef]
 
+from src.common.market_data import aggregate_records
+
 __all__ = [
     "HistoricalBar",
     "HistoricalDataProvider",
@@ -256,26 +258,35 @@ class HistoricalDataProvider:
         if not source:
             return []
 
-        bucket_seconds = int(interval.total_seconds())
-        aggregated: list[dict[str, object]] = []
-        current_bucket: list[dict[str, object]] = []
-        current_start: datetime | None = None
+        aggregated_buckets = aggregate_records(
+            source,
+            symbol=symbol,
+            interval=interval,
+            timestamp_getter=lambda record: _ensure_utc(record["timestamp"]),
+            start=start_utc,
+            end=end_utc,
+        )
+        duration_seconds = interval.total_seconds()
+        result: list[dict[str, object]] = []
+        for bucket in aggregated_buckets:
+            start_value = bucket.get("start")
+            if not isinstance(start_value, datetime):
+                continue
+            timestamp_value = _ensure_utc(start_value)
+            result.append(
+                {
+                    "symbol": symbol,
+                    "timestamp": timestamp_value,
+                    "open": float(bucket.get("open", 0.0)),
+                    "high": float(bucket.get("high", 0.0)),
+                    "low": float(bucket.get("low", 0.0)),
+                    "close": float(bucket.get("close", 0.0)),
+                    "volume": float(bucket.get("volume", 0.0)),
+                    "duration_seconds": duration_seconds,
+                }
+            )
 
-        for record in source:
-            timestamp = _ensure_utc(record["timestamp"])
-            bucket_start = _floor_timestamp(timestamp, bucket_seconds)
-            if current_start is None:
-                current_start = bucket_start
-            if bucket_start != current_start:
-                aggregated.append(_aggregate_bucket(symbol, current_start, interval, current_bucket))
-                current_bucket = []
-                current_start = bucket_start
-            current_bucket.append(record)
-
-        if current_bucket and current_start is not None:
-            aggregated.append(_aggregate_bucket(symbol, current_start, interval, current_bucket))
-
-        return aggregated
+        return result
 
     def _resolve_dataset_dir(self, data_type: str, symbol: str) -> Path:
         normalised_symbol = _normalise_symbol_component(symbol)
@@ -758,35 +769,3 @@ def _suggest_backfill_window(data_type: str) -> timedelta:
         "w": timedelta(days=180),
     }
     return unit_windows.get(unit, timedelta(days=7))
-
-
-def _floor_timestamp(value: datetime, bucket_seconds: int) -> datetime:
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    total_seconds = int((value - epoch).total_seconds())
-    floored = total_seconds - (total_seconds % bucket_seconds)
-    return epoch + timedelta(seconds=floored)
-
-
-def _aggregate_bucket(
-    symbol: str,
-    bucket_start: datetime,
-    interval: timedelta,
-    records: Sequence[Mapping[str, object]],
-) -> dict[str, object]:
-    ordered = sorted(records, key=lambda item: item["timestamp"])
-    opens = ordered[0]["open"]
-    closes = ordered[-1]["close"]
-    highs = max(item["high"] for item in ordered)
-    lows = min(item["low"] for item in ordered)
-    volume = sum(float(item.get("volume", 0.0)) for item in ordered)
-    return {
-        "symbol": symbol,
-        "timestamp": bucket_start,
-        "open": opens,
-        "high": highs,
-        "low": lows,
-        "close": closes,
-        "volume": volume,
-        "duration_seconds": interval.total_seconds(),
-    }
-

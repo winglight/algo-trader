@@ -379,9 +379,9 @@ async def list_subscriptions(
         owners = snapshot.owners or {}
         owner_items = list(owners.items())
         for stream_type, enabled in (
-            ("dom", config.enable_dom),
-            ("ticker", config.enable_ticker),
             ("bars", config.enable_bars),
+            ("ticker", config.enable_ticker),
+            ("dom", config.enable_dom),
         ):
             stream_key = cast(Literal["dom", "ticker", "bars"], stream_type)
             subscribers: list[SubscriptionStreamSubscriberResponse] = []
