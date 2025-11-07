@@ -735,6 +735,75 @@ async def test_upsert_subscription_preserves_future_sec_type_on_reupsert(
 
 
 @pytest.mark.anyio
+async def test_upsert_subscription_preserves_dom_for_multi_owner_downgrade(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    es_contract = make_future_contract("ES", "CME")
+    dom_subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract=es_contract,
+        enable_dom=True,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+
+    first_result = await service.upsert_subscription(
+        dom_subscription, owner_id="alpha"
+    )
+    assert first_result.subscription_id == dom_subscription.subscription_id
+
+    handle = service._subscriptions[first_result.subscription_id]
+    assert handle.config.enable_dom is True
+    dom_task = handle.dom_task
+    assert dom_task is not None
+
+    bars_only = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract=es_contract,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+    )
+
+    second_result = await service.upsert_subscription(
+        bars_only, owner_id="beta"
+    )
+    assert second_result.subscription_id == dom_subscription.subscription_id
+
+    current_handle = service._subscriptions[dom_subscription.subscription_id]
+    assert current_handle is handle
+    assert current_handle.dom_task is dom_task
+
+    await asyncio.wait_for(fake_ib.wait_for_bars(es_contract), timeout=1)
+    await asyncio.sleep(0.05)
+
+    assert not dom_task.cancelled()
+    assert handle.config.enable_dom is True
+    assert handle.config.enable_bars is True
+    assert bars_only.enable_dom is True
+    assert bars_only.enable_bars is True
+    assert handle.bar_task is not None
+    assert len(fake_ib.stream_market_depth_calls) == 1
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_market_data_service_publishes_depth_and_price(
     market_data_service_settings_factory,
 ) -> None:
