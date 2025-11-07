@@ -239,6 +239,7 @@ export interface StrategyPerformanceSnapshot {
   period: string;
   charts?: StrategyPerformanceCharts | null;
   calendar?: StrategyPnLCalendar | null;
+  marketTimezone?: string | null;
 }
 
 export interface StrategyPerformancePoint {
