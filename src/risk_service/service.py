@@ -7,10 +7,11 @@ import contextlib
 import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import (
     Any,
     Callable,
+    Collection,
     Iterable,
     Mapping,
     MutableMapping,
@@ -355,7 +356,11 @@ class RiskService:
         return throttles
 
     def _build_subscription_metadata(
-        self, symbol: str, timeframe: str | None, rule_ids: set[str]
+        self,
+        symbol: str,
+        timeframe: str | None,
+        rule_ids: set[str],
+        streams: Collection[str],
     ) -> Mapping[str, Any]:
         metadata: dict[str, Any] = {"source": "risk-service", "symbol": symbol}
         subscriber_metadata: dict[str, str] = {"source": "risk-service", "symbol": symbol}
@@ -380,12 +385,33 @@ class RiskService:
                     text_value = str(value)
                     metadata[str(key)] = text_value
                     subscriber_metadata[str(key)] = text_value
-        metadata["subscribers"] = [
-            {
-                "metadata": subscriber_metadata,
-                "rules": sorted(rule_ids),
-            }
-        ]
+
+        timestamp = datetime.now(timezone.utc)
+        timestamp_iso = timestamp.isoformat()
+        subscribed_at = int(timestamp.timestamp() * 1000)
+        subscriber_entry = {
+            "owner_id": "risk-service",
+            "metadata": dict(subscriber_metadata),
+            "rules": sorted(rule_ids),
+            "subscribed_at": subscribed_at,
+        }
+        if timeframe:
+            subscriber_entry["timeframe"] = timeframe
+
+        stream_block = {
+            "name": "Risk Service Rules",
+            "timestamp": timestamp_iso,
+            "metadata": dict(subscriber_metadata),
+            "subscribers": [subscriber_entry],
+        }
+
+        for stream in streams:
+            stream_key = "bars" if stream == "bar" else stream
+            metadata[stream_key] = dict(stream_block)
+            if stream == "bar":
+                metadata.setdefault("bar", metadata[stream_key])
+
+        metadata["subscribers"] = [dict(subscriber_entry)]
         return metadata
 
     async def _sync_market_data_subscriptions_locked(self) -> bool:
@@ -455,7 +481,9 @@ class RiskService:
             if not stream_keys:
                 stream_keys = {"bar"}
             rule_ids = desired[(symbol, timeframe)]
-            metadata = self._build_subscription_metadata(symbol, timeframe, rule_ids)
+            metadata = self._build_subscription_metadata(
+                symbol, timeframe, rule_ids, stream_keys
+            )
             try:
                 result = await helper.ensure_subscription(
                     owner_id,

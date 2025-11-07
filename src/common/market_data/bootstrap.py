@@ -36,6 +36,13 @@ class _SubscriptionKey:
 _T = TypeVar("_T")
 
 
+_STREAM_FRIENDLY_NAMES: Mapping[str, str] = {
+    "dom": "Depth of Market",
+    "ticker": "Ticker Quotes",
+    "bar": "Bar Data",
+}
+
+
 def _normalise_stream_name(value: object) -> str | None:
     if value is None:
         return None
@@ -65,13 +72,20 @@ def _normalise_streams(streams: Collection[str] | None) -> FrozenSet[str]:
 def _build_subscriber_entry(
     owner_id: str,
     timeframe: str | None,
-    streams: FrozenSet[str],
+    streams: Collection[str] | None = None,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "owner_id": owner_id,
-        "streams": sorted(streams),
     }
+    if streams:
+        normalised_streams = {
+            stream
+            for stream in (_normalise_stream_name(value) for value in streams)
+            if stream
+        }
+        if normalised_streams:
+            entry["streams"] = sorted(normalised_streams)
     if timeframe:
         entry["timeframe"] = timeframe
     if metadata:
@@ -90,6 +104,8 @@ def _normalise_subscriber_entries(
     owner_id: str,
     timeframe: str | None,
     default_streams: FrozenSet[str],
+    *,
+    assign_default_streams: bool = True,
 ) -> list[dict[str, Any]]:
     if isinstance(value, (str, bytes)):
         return []
@@ -134,7 +150,7 @@ def _normalise_subscriber_entries(
             entry["owner_id"] = owner_id
         if timeframe and "timeframe" not in entry:
             entry["timeframe"] = timeframe
-        if "streams" not in entry:
+        if assign_default_streams and "streams" not in entry:
             entry["streams"] = sorted(default_streams)
         entries.append(entry)
     return entries
@@ -159,30 +175,55 @@ def _compose_metadata_payload(
     if timeframe:
         payload["timeframe"] = timeframe
 
+    canonical_streams = {stream for stream in streams}
+    stream_overrides: dict[str, dict[str, Any]] = {}
     subscribers: list[dict[str, Any]] = []
+    per_stream_subscribers: dict[str, list[dict[str, Any]]] = {
+        stream: [] for stream in canonical_streams
+    }
     extra_metadata: dict[str, Any] = {}
+
     if metadata:
-        for meta_key, value in metadata.items():
+        for raw_key, value in metadata.items():
             if value is None:
                 continue
-            if meta_key == "subscribers":
+            if raw_key == "subscribers":
                 subscribers.extend(
-                    _normalise_subscriber_entries(value, owner_id, timeframe, streams)
+                    _normalise_subscriber_entries(
+                        value, owner_id, timeframe, streams
+                    )
                 )
                 continue
-            extra_metadata[str(meta_key)] = value
+            stream_key = _normalise_stream_name(raw_key)
+            if stream_key in canonical_streams and isinstance(value, Mapping):
+                stream_overrides[stream_key] = dict(value)
+                raw_subscribers = value.get("subscribers")
+                if raw_subscribers is not None:
+                    per_stream_subscribers.setdefault(stream_key, []).extend(
+                        _normalise_subscriber_entries(
+                            raw_subscribers,
+                            owner_id,
+                            timeframe,
+                            frozenset({stream_key}),
+                            assign_default_streams=False,
+                        )
+                    )
+                continue
+            extra_metadata[str(raw_key)] = value
 
     if extra_metadata:
         for key, value in extra_metadata.items():
             key_text = str(key)
-            if isinstance(value, dict):
+            if isinstance(value, Mapping):
                 payload[key_text] = {
                     str(sub_key): (
                         list(sub_value)
                         if isinstance(sub_value, (list, tuple, set))
-                        else sub_value
-                        if isinstance(sub_value, dict)
-                        else str(sub_value)
+                        else (
+                            dict(sub_value)
+                            if isinstance(sub_value, Mapping)
+                            else str(sub_value)
+                        )
                     )
                     for sub_key, sub_value in value.items()
                     if sub_value is not None
@@ -195,7 +236,7 @@ def _compose_metadata_payload(
     default_metadata = {
         str(key): str(value)
         for key, value in extra_metadata.items()
-        if value is not None
+        if value is not None and not isinstance(value, (Mapping, list, tuple, set))
     }
     default_entry = _build_subscriber_entry(
         owner_id,
@@ -205,8 +246,49 @@ def _compose_metadata_payload(
     )
     _append_unique_entry(subscribers, default_entry)
 
+    for entry in list(subscribers):
+        stream_list = entry.get("streams")
+        if stream_list:
+            target_streams = {
+                stream
+                for stream in (
+                    _normalise_stream_name(value) for value in stream_list
+                )
+                if stream in canonical_streams
+            }
+        else:
+            target_streams = canonical_streams
+        for stream in target_streams:
+            stream_entry = dict(entry)
+            stream_entry.pop("streams", None)
+            _append_unique_entry(per_stream_subscribers.setdefault(stream, []), stream_entry)
+
+    for stream, overrides in stream_overrides.items():
+        raw_stream_subscribers = overrides.get("subscribers")
+        if raw_stream_subscribers is not None:
+            overrides = dict(overrides)
+            overrides.pop("subscribers", None)
+        stream_overrides[stream] = overrides
+
+    stream_payloads: dict[str, dict[str, Any]] = {}
+    for stream in canonical_streams:
+        block = dict(stream_overrides.get(stream, {}))
+        friendly_name = _STREAM_FRIENDLY_NAMES.get(stream)
+        if friendly_name and not block.get("friendly_name"):
+            block["friendly_name"] = friendly_name
+        entries = per_stream_subscribers.get(stream, [])
+        if entries:
+            block["subscribers"] = entries
+        stream_payloads[stream] = block
+
     if subscribers:
         payload["subscribers"] = subscribers
+
+    for stream, block in stream_payloads.items():
+        metadata_key = "bars" if stream == "bar" else stream
+        payload[metadata_key] = block
+        if stream == "bar":
+            payload.setdefault("bar", block)
 
     return payload
 
