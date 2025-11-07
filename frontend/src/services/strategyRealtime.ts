@@ -34,6 +34,8 @@ import {
 } from './strategyApi';
 import type {
   ActiveSubscriptionSummaryPayload,
+  MarketSubscriptionStreamPayload,
+  MarketSubscriptionStreamSubscriberPayload,
   StrategyMarketDataEventPayload
 } from './marketApi';
 import {
@@ -573,11 +575,24 @@ export class StrategyRealtimeClient {
         : subscriptionId;
     const result: ActiveSubscriptionSummaryPayload = {
       subscriptionId,
-      symbol
+      symbol,
+      streams: []
     };
     const secType = this.pickText(record, 'secType', 'sec_type');
     if (secType !== undefined) {
       result.secType = secType;
+    }
+    const exchange = this.pickText(record, 'exchange');
+    if (exchange !== undefined) {
+      result.exchange = exchange;
+    }
+    const currency = this.pickText(record, 'currency');
+    if (currency !== undefined) {
+      result.currency = currency;
+    }
+    const localSymbol = this.pickText(record, 'localSymbol', 'local_symbol');
+    if (localSymbol !== undefined) {
+      result.localSymbol = localSymbol;
     }
     const timeframe = this.pickText(record, 'timeframe');
     if (timeframe !== undefined) {
@@ -641,6 +656,41 @@ export class StrategyRealtimeClient {
       result.metadata = metadataRaw as Record<string, unknown>;
     } else if (metadataRaw === null) {
       result.metadata = null;
+    }
+    const streams = this.normalizeSubscriptionStreams(
+      record['streams'],
+      subscriptionId
+    );
+    result.streams = streams;
+    const streamOwners = new Set<string>();
+    for (const stream of streams) {
+      for (const subscriber of stream.subscribers) {
+        streamOwners.add(subscriber.ownerId);
+      }
+    }
+    if (result.owners === undefined) {
+      result.owners = streamOwners.size > 0 ? Array.from(streamOwners) : [];
+    }
+    if (result.ownerCount === undefined) {
+      result.ownerCount = streamOwners.size;
+    }
+    if (result.enableDom === undefined) {
+      result.enableDom = streams.some(
+        (stream) =>
+          stream.streamType === 'dom' && (stream.enabled || stream.ownerCount > 0)
+      );
+    }
+    if (result.enableTicker === undefined) {
+      result.enableTicker = streams.some(
+        (stream) =>
+          stream.streamType === 'ticker' && (stream.enabled || stream.ownerCount > 0)
+      );
+    }
+    if (result.enableBars === undefined) {
+      result.enableBars = streams.some(
+        (stream) =>
+          stream.streamType === 'bars' && (stream.enabled || stream.ownerCount > 0)
+      );
     }
     return result;
   }
@@ -714,6 +764,128 @@ export class StrategyRealtimeClient {
       }
     }
     return undefined;
+  }
+
+  private normalizeStreamType(value: unknown): 'dom' | 'ticker' | 'bars' {
+    if (typeof value !== 'string') {
+      return 'dom';
+    }
+    const token = value.trim().toLowerCase();
+    if (token === 'ticker' || token === 'bars') {
+      return token;
+    }
+    return 'dom';
+  }
+
+  private normalizeStreamSubscriber(
+    value: unknown
+  ): MarketSubscriptionStreamSubscriberPayload | null {
+    if (!value || typeof value !== 'object') {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const ownerId = this.pickIdentifier(record, 'ownerId', 'owner_id', 'owner');
+    if (!ownerId) {
+      return null;
+    }
+    const referenceRaw = record['referenceCount'] ?? record['reference_count'];
+    let referenceCount: number | null = null;
+    if (typeof referenceRaw === 'number' && Number.isFinite(referenceRaw)) {
+      referenceCount = referenceRaw;
+    } else if (typeof referenceRaw === 'string') {
+      const parsed = Number(referenceRaw);
+      if (!Number.isNaN(parsed)) {
+        referenceCount = parsed;
+      }
+    } else if (referenceRaw === null) {
+      referenceCount = null;
+    }
+    const metadataRaw = record['metadata'];
+    const metadata =
+      metadataRaw &&
+      typeof metadataRaw === 'object' &&
+      !Array.isArray(metadataRaw)
+        ? (metadataRaw as Record<string, unknown>)
+        : undefined;
+    return {
+      ownerId,
+      referenceCount,
+      metadata
+    };
+  }
+
+  private normalizeSubscriptionStreams(
+    value: unknown,
+    fallbackSubscriptionId: string
+  ): MarketSubscriptionStreamPayload[] {
+    if (!Array.isArray(value)) {
+      return [];
+    }
+    const streams: MarketSubscriptionStreamPayload[] = [];
+    for (const entry of value) {
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+      const record = entry as Record<string, unknown>;
+      const subscriptionId =
+        this.pickIdentifier(record, 'subscriptionId', 'subscription_id') ??
+        fallbackSubscriptionId;
+      const streamTypeRaw = this.pickText(record, 'streamType', 'stream_type');
+      const streamType = this.normalizeStreamType(streamTypeRaw ?? undefined);
+      const enabled = this.pickBoolean(record, 'enabled');
+      const ownerCountRaw = record['ownerCount'] ?? record['owner_count'];
+      let ownerCount = 0;
+      if (typeof ownerCountRaw === 'number' && Number.isFinite(ownerCountRaw)) {
+        ownerCount = ownerCountRaw;
+      } else if (typeof ownerCountRaw === 'string') {
+        const parsed = Number(ownerCountRaw);
+        if (!Number.isNaN(parsed)) {
+          ownerCount = parsed;
+        }
+      }
+      const totalReferencesRaw =
+        record['totalReferences'] ?? record['total_references'];
+      let totalReferences: number | null = null;
+      if (
+        typeof totalReferencesRaw === 'number' &&
+        Number.isFinite(totalReferencesRaw)
+      ) {
+        totalReferences = totalReferencesRaw;
+      } else if (typeof totalReferencesRaw === 'string') {
+        const parsed = Number(totalReferencesRaw);
+        if (!Number.isNaN(parsed)) {
+          totalReferences = parsed;
+        }
+      } else if (totalReferencesRaw === null) {
+        totalReferences = null;
+      }
+      const subscribersRaw = record['subscribers'];
+      const subscribers = Array.isArray(subscribersRaw)
+        ? subscribersRaw
+            .map((item) => this.normalizeStreamSubscriber(item))
+            .filter(
+              (item): item is MarketSubscriptionStreamSubscriberPayload =>
+                item !== null
+            )
+        : [];
+      const metadataRaw = record['metadata'];
+      const metadata =
+        metadataRaw &&
+        typeof metadataRaw === 'object' &&
+        !Array.isArray(metadataRaw)
+          ? (metadataRaw as Record<string, unknown>)
+          : undefined;
+      streams.push({
+        subscriptionId,
+        streamType,
+        enabled,
+        ownerCount,
+        totalReferences,
+        metadata,
+        subscribers
+      });
+    }
+    return streams;
   }
 
   private handleScannerChildren(payload: unknown) {

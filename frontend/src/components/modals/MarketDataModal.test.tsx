@@ -586,37 +586,63 @@ await (async () => {
       subscriptionId: 'sub-dom',
       symbol: 'ES',
       secType: 'FUT',
-      timeframe: 'order_book',
-      enableDom: true,
-      enableBars: false,
-      enableTicker: false,
-      owners: ['ws:client-1'],
+      metadata: { source: 'order_book' },
+      streams: [
+        {
+          subscriptionId: 'sub-dom',
+          streamType: 'dom',
+          enabled: true,
+          ownerCount: 1,
+          totalReferences: 2,
+          metadata: { channel: 'depth' },
+          subscribers: [
+            {
+              ownerId: 'ws:client-1',
+              referenceCount: 2,
+              metadata: { origin: 'alpha' }
+            }
+          ]
+        }
+      ],
       ownerCount: 1,
-      startedAt: '2023-01-01T00:00:00Z'
+      owners: ['ws:client-1']
     },
     {
       subscriptionId: 'sub-bars',
       symbol: 'ES',
       secType: 'FUT',
-      timeframe: 'bar_1m',
-      enableDom: false,
-      enableBars: true,
-      enableTicker: false,
-      owners: [],
+      streams: [
+        {
+          subscriptionId: 'sub-bars',
+          streamType: 'bars',
+          enabled: true,
+          ownerCount: 0,
+          totalReferences: null,
+          subscribers: []
+        }
+      ],
       ownerCount: 0,
-      startedAt: '2023-01-01T00:30:00Z'
+      owners: []
     },
     {
       subscriptionId: 'sub-ticker',
       symbol: 'AAPL',
       secType: 'STK',
-      timeframe: 'ticker',
-      enableDom: false,
-      enableBars: false,
-      enableTicker: true,
-      owners: null,
-      ownerCount: 3,
-      startedAt: '2023-01-01T01:00:00Z'
+      streams: [
+        {
+          subscriptionId: 'sub-ticker',
+          streamType: 'ticker',
+          enabled: true,
+          ownerCount: 2,
+          totalReferences: 2,
+          subscribers: [
+            { ownerId: 'ws:client-2', referenceCount: 1 },
+            { ownerId: 'ws:client-3', referenceCount: 1 }
+          ]
+        }
+      ],
+      ownerCount: 2,
+      owners: ['ws:client-2', 'ws:client-3']
     }
   ];
 
@@ -650,21 +676,16 @@ await (async () => {
   });
 
   await waitFor(() => {
-    const domGroup = Array.from(document.querySelectorAll('.subsGroupTitle')).find((element) =>
-      element.textContent?.includes('DOM 订阅')
-    );
-    const tickerGroup = Array.from(document.querySelectorAll('.subsGroupTitle')).find((element) =>
-      element.textContent?.includes('Ticker 订阅')
-    );
-    if (!domGroup || !tickerGroup) {
-      throw new Error('Grouped subscription headings should render for each data type');
+    const rows = document.querySelectorAll('[data-testid="market-data-subs-row"]');
+    if (rows.length !== 4) {
+      throw new Error('Expected subscription rows for each stream subscriber');
     }
     const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
     if (empty) {
       throw new Error('Empty state should be hidden once subscriptions are available');
     }
     const stopButton = Array.from(document.querySelectorAll('button')).find((element) =>
-      element.textContent === '停止'
+      element.textContent === '取消订阅'
     );
     if (!stopButton) {
       throw new Error('Stop button should be available for active subscriptions');

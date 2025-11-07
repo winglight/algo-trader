@@ -1157,6 +1157,39 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     subscription_id: str = Field(..., description="Cancelled subscription identifier")
 
 
+class MarketDataSubscriptionStreamSubscriber(BaseModel):
+    """Per-owner attachment details for an individual stream."""
+
+    owner_id: str = Field(..., description="Subscriber owner identifier")
+    reference_count: int | None = Field(
+        None, description="Number of references held by the owner"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Merged metadata provided by the owner"
+    )
+
+
+class MarketDataSubscriptionStream(BaseModel):
+    """Stream feature details grouped under a subscription."""
+
+    subscription_id: str = Field(..., description="Owning subscription identifier")
+    stream_type: str = Field(..., description="Feature type (dom/ticker/bars)")
+    enabled: bool | None = Field(
+        None, description="Whether the downstream service reports the stream active"
+    )
+    owner_count: int = Field(..., description="Unique owners consuming the stream")
+    total_references: int | None = Field(
+        None, description="Total attachment references for the stream"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Stream-level metadata from the service"
+    )
+    subscribers: list[MarketDataSubscriptionStreamSubscriber] = Field(
+        default_factory=list,
+        description="Breakdown of owners attached to the stream",
+    )
+
+
 class MarketDataSubscriptionConfig(BaseModel):
     """Configuration metadata returned when listing subscriptions."""
 
@@ -1167,10 +1200,15 @@ class MarketDataSubscriptionConfig(BaseModel):
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = Field(None, description="Exchange code")
     currency: str | None = Field(None, description="Currency code")
+    local_symbol: str | None = Field(None, description="Local symbol override")
+    timeframe: str | None = Field(None, description="Preferred timeframe hint")
     enable_dom: bool | None = Field(None, description="Whether DOM is enabled")
     enable_ticker: bool | None = Field(None, description="Whether tickers are enabled")
     enable_bars: bool | None = Field(None, description="Whether bars are enabled")
     metadata: dict[str, Any] | None = Field(None, description="Custom metadata")
+    streams: list[MarketDataSubscriptionStream] | None = Field(
+        None, description="Per-feature stream details including subscribers"
+    )
 
 
 class MarketDataPriceResponse(BaseModel):
