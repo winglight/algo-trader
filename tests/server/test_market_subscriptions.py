@@ -111,7 +111,11 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second is not None
     assert second.record.enable_bars is True
     assert second.record.ref_count >= 2
-    assert second.record.owners == {"ws:client-a": 1, "ws:client-b": 1}
+    assert set(second.record.owners) == {"ws:client-a", "ws:client-b"}
+    assert second.record.owners["ws:client-a"].ticker == 1
+    assert second.record.owners["ws:client-a"].bars == 0
+    assert second.record.owners["ws:client-b"].bars == 1
+    assert second.record.owners["ws:client-b"].dom == 0
     assert second.topic_map == {"market.bar-ES": "market.bar"}
     ack_second = _build_subscription_ack(second)
     assert ack_second["topics"] == ["market.bar-ES"]
@@ -119,7 +123,9 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
 
     await coordinator.unsubscribe("client-a", ["market.ticker-ES"])
     assert calls["stop"] == 1
-    assert second.record.owners == {"ws:client-b": 1}
+    assert set(second.record.owners) == {"ws:client-b"}
+    assert second.record.owners["ws:client-b"].bars == 1
+    assert second.record.owners["ws:client-b"].ticker == 0
 
     await coordinator.release_client("client-b")
     assert calls["stop"] == 2

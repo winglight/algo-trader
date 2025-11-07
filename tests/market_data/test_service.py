@@ -804,6 +804,130 @@ async def test_upsert_subscription_preserves_dom_for_multi_owner_downgrade(
 
 
 @pytest.mark.anyio
+async def test_remove_subscription_downgrades_streams_per_owner(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    es_contract = make_future_contract("ES", "CME")
+    dom_subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract=es_contract,
+        enable_dom=True,
+        enable_ticker=False,
+        enable_bars=False,
+        metadata={"owner": "alpha"},
+    )
+
+    await service.upsert_subscription(dom_subscription, owner_id="alpha")
+
+    bars_subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract=es_contract,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        metadata={"owner": "beta"},
+    )
+
+    await service.upsert_subscription(bars_subscription, owner_id="beta")
+
+    handle = service._subscriptions[dom_subscription.subscription_id]
+    await fake_ib.wait_for_depth(es_contract)
+    await fake_ib.wait_for_bars(es_contract)
+
+    assert handle.dom_task is not None
+    assert handle.bar_task is not None
+
+    await service.remove_subscription(dom_subscription.subscription_id, owner_id="beta")
+
+    assert handle.dom_task is not None and not handle.dom_task.cancelled()
+    assert handle.bar_task is None
+    assert handle.config.enable_dom is True
+    assert handle.config.enable_bars is False
+
+    owner_states = service._subscription_owners[dom_subscription.subscription_id]
+    assert set(owner_states) == {"alpha"}
+    alpha_state = owner_states["alpha"]
+    assert alpha_state.dom == 1
+    assert alpha_state.bars == 0
+    assert alpha_state.ticker == 0
+
+    await service.remove_subscription(dom_subscription.subscription_id, owner_id="alpha")
+
+    assert dom_subscription.subscription_id not in service._subscriptions
+    assert dom_subscription.subscription_id in service._passive_configs
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_subscription_metadata_tracks_distinct_owners(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    aapl_contract = make_stock_contract("AAPL", "NASDAQ")
+
+    alpha_subscription = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        contract=aapl_contract,
+        enable_dom=False,
+        enable_ticker=True,
+        metadata={"alpha": True},
+    )
+
+    await service.upsert_subscription(alpha_subscription, owner_id="alpha")
+
+    beta_subscription = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        contract=aapl_contract,
+        enable_dom=False,
+        enable_ticker=True,
+        metadata={"beta": True},
+    )
+
+    await service.upsert_subscription(beta_subscription, owner_id="beta")
+
+    handle = service._subscriptions[alpha_subscription.subscription_id]
+    metadata = handle.config.metadata or {}
+    assert metadata.get("alpha") is True
+    assert metadata.get("beta") is True
+
+    await service.remove_subscription(alpha_subscription.subscription_id, owner_id="beta")
+
+    remaining_metadata = handle.config.metadata or {}
+    assert "beta" not in remaining_metadata
+    assert remaining_metadata.get("alpha") is True
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_market_data_service_publishes_depth_and_price(
     market_data_service_settings_factory,
 ) -> None:
