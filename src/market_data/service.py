@@ -131,13 +131,104 @@ def _aggregate_feature_flags(
 
 
 def _aggregate_owner_metadata(
+    handle: "_SubscriptionHandle | None",
     owners: Mapping[str, SubscriptionFeatureState],
 ) -> dict[str, Any]:
-    aggregated: dict[str, Any] = {}
-    for state in owners.values():
-        for metadata in state.metadata_items():
-            aggregated.update(metadata)
-    return aggregated
+    streams: dict[str, Any] = {}
+    stream_specs = (
+        ("bars", "bar_request_id", "enable_bars"),
+        ("dom", "dom_request_id", "enable_dom"),
+        ("ticker", "ticker_request_id", "enable_ticker"),
+    )
+    for stream_key, request_attr, feature_attr in stream_specs:
+        request_id = getattr(handle, request_attr, None) if handle else None
+        subscribers: list[dict[str, Any]] = []
+        total_references = 0
+        for owner_id, state in owners.items():
+            stream_attachments: list[dict[str, Any]] = []
+            for attachment in state._references:
+                if not getattr(attachment, feature_attr):
+                    continue
+                stream_attachments.append(
+                    {
+                        "owner_id": attachment.owner_id,
+                        "name": attachment.name,
+                        "subscribed_at": attachment.subscribed_at,
+                        "features": {
+                            "dom": bool(attachment.enable_dom),
+                            "ticker": bool(attachment.enable_ticker),
+                            "bars": bool(attachment.enable_bars),
+                        },
+                        "metadata": dict(attachment.metadata),
+                    }
+                )
+            if not stream_attachments:
+                continue
+            reference_count = len(stream_attachments)
+            total_references += reference_count
+            latest_attachment = stream_attachments[-1]
+            metadata_union: dict[str, Any] = {}
+            for metadata in state.metadata_items():
+                metadata_union.update(metadata)
+            subscriber_entry: dict[str, Any] = {
+                "owner_id": owner_id,
+                "name": latest_attachment.get("name"),
+                "reference_count": reference_count,
+                "subscribed_at": latest_attachment.get("subscribed_at"),
+                "features": {
+                    "dom": bool(state.dom),
+                    "ticker": bool(state.ticker),
+                    "bars": bool(state.bars),
+                },
+                "attachments": stream_attachments,
+            }
+            if metadata_union:
+                subscriber_entry["metadata"] = metadata_union
+            subscribers.append(subscriber_entry)
+        stream_payload: dict[str, Any] = {
+            "request_id": request_id,
+            "subscribers": subscribers,
+        }
+        if total_references:
+            stream_payload["total_references"] = total_references
+        streams[stream_key] = stream_payload
+    return streams
+
+
+def _flatten_subscription_metadata(
+    metadata: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if not metadata:
+        return {}
+    flattened: dict[str, Any] = {}
+    for key, value in metadata.items():
+        if (
+            key in {"dom", "ticker", "bars"}
+            and isinstance(value, Mapping)
+            and "subscribers" in value
+        ):
+            subscribers = value.get("subscribers", [])
+            if isinstance(subscribers, Iterable):
+                for entry in subscribers:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_metadata = entry.get("metadata")
+                    if isinstance(entry_metadata, Mapping):
+                        flattened.update(entry_metadata)
+                    attachments = entry.get("attachments")
+                    if isinstance(attachments, Iterable):
+                        for attachment in attachments:
+                            if not isinstance(attachment, Mapping):
+                                continue
+                            attachment_metadata = attachment.get("metadata")
+                            if isinstance(attachment_metadata, Mapping):
+                                flattened.update(attachment_metadata)
+            continue
+        if isinstance(value, Mapping):
+            flattened[key] = dict(value)
+        else:
+            flattened[key] = value
+    return flattened
 
 
 def _epoch_milliseconds() -> int:
@@ -604,6 +695,7 @@ class RealTimeDataUnavailableError(MarketDataServiceError):
 
 @dataclass(slots=True)
 class _OwnerAttachment:
+    owner_id: str
     enable_dom: bool
     enable_ticker: bool
     enable_bars: bool
@@ -613,6 +705,7 @@ class _OwnerAttachment:
 
     def copy(self) -> "_OwnerAttachment":
         return _OwnerAttachment(
+            owner_id=self.owner_id,
             enable_dom=self.enable_dom,
             enable_ticker=self.enable_ticker,
             enable_bars=self.enable_bars,
@@ -643,8 +736,15 @@ class SubscriptionFeatureState:
             return self.reference_count == other
         return NotImplemented
 
-    def add_reference(self, config: MarketDataSubscription) -> None:
+    def add_reference(self, owner_id: str, config: MarketDataSubscription) -> None:
+        metadata_input = config.metadata
+        metadata_mapping = (
+            dict(metadata_input)
+            if isinstance(metadata_input, Mapping)
+            else {}
+        )
         attachment = _OwnerAttachment(
+            owner_id=owner_id,
             enable_dom=bool(config.enable_dom),
             enable_ticker=bool(config.enable_ticker),
             enable_bars=bool(config.enable_bars),
@@ -732,6 +832,7 @@ class ActiveSubscriptionSnapshot:
 
     config: MarketDataSubscription
     owners: dict[str, dict[str, Any]] = field(default_factory=dict)
+    streams: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -1206,11 +1307,11 @@ class MarketDataService:
             dom_required, ticker_required, bars_required = _aggregate_feature_flags(
                 baseline_owners
             )
-            metadata_union = _aggregate_owner_metadata(baseline_owners)
+            metadata_summary = _aggregate_owner_metadata(existing_handle, baseline_owners)
             config.enable_dom = dom_required
             config.enable_ticker = ticker_required
             config.enable_bars = bars_required
-            config.metadata = metadata_union or None
+            config.metadata = metadata_summary or None
 
             if existing_handle is not None:
                 existing_config = existing_handle.config
@@ -1219,15 +1320,15 @@ class MarketDataService:
                 current_sec_type = (config.sec_type or "STK").upper()
                 if current_sec_type == "STK":
                     metadata_sources: list[Mapping[str, Any]] = []
-                    existing_metadata = existing_config.metadata
-                    if isinstance(existing_metadata, Mapping):
-                        metadata_sources.append(existing_metadata)
-                    new_metadata = config.metadata
-                    if isinstance(new_metadata, Mapping):
-                        metadata_sources.append(new_metadata)
                     merged_metadata: dict[str, Any] = {}
-                    for metadata in metadata_sources:
-                        merged_metadata.update(metadata)
+                    if isinstance(existing_config.metadata, Mapping):
+                        merged_metadata.update(
+                            _flatten_subscription_metadata(existing_config.metadata)
+                        )
+                    if isinstance(config.metadata, Mapping):
+                        merged_metadata.update(
+                            _flatten_subscription_metadata(config.metadata)
+                        )
                     contract = existing_handle.contract or existing_config.contract
                     contract_sec_type = _string_upper(getattr(contract, "secType", None))
                     sec_type_hint = contract_sec_type or (
@@ -1414,7 +1515,7 @@ class MarketDataService:
                     dom_required, ticker_required, bars_required = (
                         _aggregate_feature_flags(owners)
                     )
-                    metadata_union = _aggregate_owner_metadata(owners)
+                    metadata_summary = _aggregate_owner_metadata(handle, owners)
                     if not bars_required and handle.config.enable_bars:
                         features_to_disable.append("bars")
                     if not dom_required and handle.config.enable_dom:
@@ -1424,7 +1525,7 @@ class MarketDataService:
                     handle.config.enable_dom = dom_required
                     handle.config.enable_ticker = ticker_required
                     handle.config.enable_bars = bars_required
-                    handle.config.metadata = metadata_union or None
+                    handle.config.metadata = metadata_summary or None
                     self._subscription_owners[subscription_id] = owners
                     handle_for_disable = handle
             else:
@@ -1729,18 +1830,38 @@ class MarketDataService:
             snapshots: list[ActiveSubscriptionSnapshot] = []
             for handle in self._subscriptions.values():
                 config_copy = replace(handle.config)
-                metadata = config_copy.metadata
-                if isinstance(metadata, Mapping):
-                    config_copy.metadata = dict(metadata)
                 owners: dict[str, dict[str, Any]] = {}
                 raw_owners = self._subscription_owners.get(
                     config_copy.subscription_id, {}
                 )
+                streams = _aggregate_owner_metadata(handle, raw_owners)
                 for owner_id, state in raw_owners.items():
+                    attachments: list[dict[str, Any]] = []
+                    for attachment in state._references:
+                        attachments.append(
+                            {
+                                "owner_id": attachment.owner_id,
+                                "name": attachment.name,
+                                "subscribed_at": attachment.subscribed_at,
+                                "features": {
+                                    "dom": bool(attachment.enable_dom),
+                                    "ticker": bool(attachment.enable_ticker),
+                                    "bars": bool(attachment.enable_bars),
+                                },
+                                "metadata": dict(attachment.metadata),
+                            }
+                        )
                     payload: dict[str, Any] = {
                         "dom": int(state.dom),
                         "ticker": int(state.ticker),
                         "bars": int(state.bars),
+                        "reference_count": state.reference_count,
+                        "features": {
+                            "dom": bool(state.dom),
+                            "ticker": bool(state.ticker),
+                            "bars": bool(state.bars),
+                        },
+                        "attachments": attachments,
                     }
                     metadata_union: dict[str, Any] = {}
                     for metadata_entry in state.metadata_items():
@@ -1754,8 +1875,11 @@ class MarketDataService:
                         if latest_attachment.subscribed_at:
                             payload["subscribed_at"] = latest_attachment.subscribed_at
                     owners[owner_id] = payload
+                config_copy.metadata = streams or None
                 snapshots.append(
-                    ActiveSubscriptionSnapshot(config=config_copy, owners=owners)
+                    ActiveSubscriptionSnapshot(
+                        config=config_copy, owners=owners, streams=streams
+                    )
                 )
             return snapshots
 
@@ -2535,8 +2659,9 @@ class MarketDataService:
         if config.contract is not None:
             return config.contract
 
-        metadata_input = config.metadata or {}
-        metadata = metadata_input if isinstance(metadata_input, Mapping) else {}
+        metadata = _flatten_subscription_metadata(
+            config.metadata if isinstance(config.metadata, Mapping) else None
+        )
 
         params = ContractParams(
             symbol=config.symbol,
@@ -2745,7 +2870,7 @@ class MarketDataService:
     ) -> Mapping[str, Any]:
         bids = [_dom_level_to_dict(level) for level in snapshot.bids]
         asks = [_dom_level_to_dict(level) for level in snapshot.asks]
-        metadata = dict(handle.config.metadata or {})
+        metadata = _flatten_subscription_metadata(handle.config.metadata)
         self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
         self._attach_price_annotations(metadata, context)
@@ -2788,7 +2913,7 @@ class MarketDataService:
     def _serialize_price_tick(
         self, handle: _SubscriptionHandle, tick: RealTimePrice
     ) -> Mapping[str, Any]:
-        metadata = dict(handle.config.metadata or {})
+        metadata = _flatten_subscription_metadata(handle.config.metadata)
         self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
         self._attach_price_annotations(metadata, context)
@@ -2834,7 +2959,7 @@ class MarketDataService:
     def _serialize_bar_snapshot(
         self, handle: _SubscriptionHandle, bars: list[Mapping[str, Any]]
     ) -> Mapping[str, Any]:
-        metadata = dict(handle.config.metadata or {})
+        metadata = _flatten_subscription_metadata(handle.config.metadata)
         self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
         bar_payload = [self._export_bar(record) for record in bars]
@@ -2860,7 +2985,7 @@ class MarketDataService:
         *,
         context: PriceNormalizationContext | None = None,
     ) -> Mapping[str, Any]:
-        metadata = dict(handle.config.metadata or {})
+        metadata = _flatten_subscription_metadata(handle.config.metadata)
         self._strip_price_annotations(metadata)
         ctx = context or self._normalization_context(handle.config, metadata)
         bar_payload = self._export_bar(bar)
