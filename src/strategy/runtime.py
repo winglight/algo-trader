@@ -640,6 +640,15 @@ class DomRuntimeTelemetryService:
         session.status_cause_code = None
         session.status_cause_at = None
 
+    def clear_status_cause(self, strategy_id: StrategyIdentifier) -> None:
+        """Explicitly clear the current status cause for the given strategy."""
+
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        self._clear_status_cause(session)
+        session.status_reason = None
+        self._notify_update()
+
     def set_update_callback(
         self, callback: Callable[[], Awaitable[None] | None] | None
     ) -> None:

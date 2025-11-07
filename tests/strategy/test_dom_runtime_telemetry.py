@@ -120,6 +120,16 @@ def test_stale_detection_logs_only_once(
     assert repeat_count == 1
 
 
+def test_clear_status_cause(service: DomRuntimeTelemetryService) -> None:
+    service.log_event(101, "Test warning", level="WARN")
+    key = next(iter(service._sessions))
+    assert service._sessions[key].status_cause_code == "warning"
+    service.clear_status_cause(101)
+    cleared_snapshot = service.snapshot(101)
+    assert cleared_snapshot["data_push"]["status_cause"] == "Awaiting first DOM snapshot"
+    assert cleared_snapshot["data_push"]["status_cause_code"] == "awaiting_data"
+
+
 def test_warning_resets_after_new_data(
     service: DomRuntimeTelemetryService, clock: ManualClock
 ) -> None:
