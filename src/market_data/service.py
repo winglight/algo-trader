@@ -130,6 +130,56 @@ def _aggregate_feature_flags(
     return dom_required, ticker_required, bars_required
 
 
+def _collect_stream_subscribers(
+    owners: Mapping[str, SubscriptionFeatureState],
+    feature_attr: str,
+) -> tuple[list[dict[str, Any]], int]:
+    subscribers: list[dict[str, Any]] = []
+    total_references = 0
+    for owner_id, state in owners.items():
+        stream_attachments: list[dict[str, Any]] = []
+        for attachment in state._references:
+            if not getattr(attachment, feature_attr):
+                continue
+            stream_attachments.append(
+                {
+                    "owner_id": attachment.owner_id,
+                    "name": attachment.name,
+                    "subscribed_at": attachment.subscribed_at,
+                    "features": {
+                        "dom": bool(attachment.enable_dom),
+                        "ticker": bool(attachment.enable_ticker),
+                        "bars": bool(attachment.enable_bars),
+                    },
+                    "metadata": dict(attachment.metadata),
+                }
+            )
+        if not stream_attachments:
+            continue
+        reference_count = len(stream_attachments)
+        total_references += reference_count
+        latest_attachment = stream_attachments[-1]
+        metadata_union: dict[str, Any] = {}
+        for metadata in state.metadata_items():
+            metadata_union.update(metadata)
+        subscriber_entry: dict[str, Any] = {
+            "owner_id": owner_id,
+            "name": latest_attachment.get("name"),
+            "reference_count": reference_count,
+            "subscribed_at": latest_attachment.get("subscribed_at"),
+            "features": {
+                "dom": bool(state.dom),
+                "ticker": bool(state.ticker),
+                "bars": bool(state.bars),
+            },
+            "attachments": stream_attachments,
+        }
+        if metadata_union:
+            subscriber_entry["metadata"] = metadata_union
+        subscribers.append(subscriber_entry)
+    return subscribers, total_references
+
+
 def _aggregate_owner_metadata(
     handle: "_SubscriptionHandle | None",
     owners: Mapping[str, SubscriptionFeatureState],
@@ -140,58 +190,27 @@ def _aggregate_owner_metadata(
         ("dom", "dom_request_id", "enable_dom"),
         ("ticker", "ticker_request_id", "enable_ticker"),
     )
+    config = getattr(handle, "config", None) if handle else None
     for stream_key, request_attr, feature_attr in stream_specs:
+        subscribers, total_references = _collect_stream_subscribers(owners, feature_attr)
         request_id = getattr(handle, request_attr, None) if handle else None
-        subscribers: list[dict[str, Any]] = []
-        total_references = 0
-        for owner_id, state in owners.items():
-            stream_attachments: list[dict[str, Any]] = []
-            for attachment in state._references:
-                if not getattr(attachment, feature_attr):
-                    continue
-                stream_attachments.append(
-                    {
-                        "owner_id": attachment.owner_id,
-                        "name": attachment.name,
-                        "subscribed_at": attachment.subscribed_at,
-                        "features": {
-                            "dom": bool(attachment.enable_dom),
-                            "ticker": bool(attachment.enable_ticker),
-                            "bars": bool(attachment.enable_bars),
-                        },
-                        "metadata": dict(attachment.metadata),
-                    }
-                )
-            if not stream_attachments:
-                continue
-            reference_count = len(stream_attachments)
-            total_references += reference_count
-            latest_attachment = stream_attachments[-1]
-            metadata_union: dict[str, Any] = {}
-            for metadata in state.metadata_items():
-                metadata_union.update(metadata)
-            subscriber_entry: dict[str, Any] = {
-                "owner_id": owner_id,
-                "name": latest_attachment.get("name"),
-                "reference_count": reference_count,
-                "subscribed_at": latest_attachment.get("subscribed_at"),
-                "features": {
-                    "dom": bool(state.dom),
-                    "ticker": bool(state.ticker),
-                    "bars": bool(state.bars),
-                },
-                "attachments": stream_attachments,
-            }
-            if metadata_union:
-                subscriber_entry["metadata"] = metadata_union
-            subscribers.append(subscriber_entry)
-        stream_payload: dict[str, Any] = {
+        enabled: bool | None = None
+        if config is not None:
+            try:
+                value = getattr(config, feature_attr)
+            except AttributeError:
+                value = None
+            if value is not None:
+                enabled = bool(value)
+        block: dict[str, Any] = {
             "request_id": request_id,
+            "enabled": enabled,
+            "owner_count": len(subscribers),
             "subscribers": subscribers,
         }
         if total_references:
-            stream_payload["total_references"] = total_references
-        streams[stream_key] = stream_payload
+            block["total_references"] = total_references
+        streams[stream_key] = block
     return streams
 
 
