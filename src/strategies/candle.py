@@ -22,10 +22,9 @@ from typing import (
 )
 
 from src.common.market_data import (
-    finalise_bucket as _finalise_shared_bucket,
+    MinuteBarAggregator,
     floor_timestamp as _floor_timestamp,
-    merge_partial_bucket as _merge_bucket,
-    start_bucket as _start_bucket,
+    normalize_interval_token as _normalize_interval_token,
 )
 from src.data_layer import (
     BusSubscriptionToken,
@@ -185,10 +184,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _last_closed_volume: float = field(default=0.0, init=False, repr=False)
     _last_closed_price: float = field(default=0.0, init=False, repr=False)
     _unified_event_channel: str | None = field(default=None, init=False, repr=False)
-    _unified_bucket_start: datetime | None = field(
-        default=None, init=False, repr=False
-    )
-    _unified_bucket: MutableMapping[str, Any] | None = field(
+    _minute_bar_aggregator: MinuteBarAggregator | None = field(
         default=None, init=False, repr=False
     )
     breaker_tripped: bool = field(default=False, init=False)
@@ -879,142 +875,99 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _reset_unified_bucket(self) -> None:
-        self._unified_bucket_start = None
-        self._unified_bucket = None
+        if self._minute_bar_aggregator is not None:
+            self._minute_bar_aggregator.reset()
+        self._minute_bar_aggregator = None
 
     # ------------------------------------------------------------------
-    def _start_unified_bucket(
+    def _resolve_unified_aggregator(self) -> MinuteBarAggregator:
+        aggregator = self._minute_bar_aggregator
+        target_interval = self._interval_delta
+        if aggregator is None or aggregator.interval != target_interval:
+            aggregator = MinuteBarAggregator(
+                target_interval,
+                symbol=self.symbol or None,
+                interval_label=self.interval,
+            )
+            self._minute_bar_aggregator = aggregator
+        else:
+            aggregator.symbol = self.symbol or None
+            aggregator.interval_label = self.interval
+        return aggregator
+
+    # ------------------------------------------------------------------
+    def _flush_unified_bucket(
+        self, *, close_partial: bool = False
+    ) -> list[Mapping[str, Any]]:
+        aggregator = self._minute_bar_aggregator
+        if aggregator is None:
+            return []
+        return aggregator.flush(close_partial=close_partial)
+
+    # ------------------------------------------------------------------
+    def _build_unified_closed_bar(
         self,
-        bucket_start: datetime,
-        open_price: float,
-        high_price: float,
-        low_price: float,
-        close_price: float,
-        volume: float,
+        normalized: Mapping[str, Any],
         *,
-        last_timestamp: datetime | None = None,
-    ) -> None:
-        self._unified_bucket_start = bucket_start
-        self._unified_bucket = _start_bucket(
-            start=bucket_start,
-            interval=self._interval_delta,
-            open_price=open_price,
-            high_price=high_price,
-            low_price=low_price,
-            close_price=close_price,
-            volume=volume,
-            symbol=self.symbol,
-            interval_label=self.interval,
-            last_timestamp=last_timestamp or bucket_start,
-        )
-
-    # ------------------------------------------------------------------
-    def _finalise_unified_bucket(self) -> Mapping[str, Any] | None:
-        if self._unified_bucket is None or self._unified_bucket_start is None:
-            return None
-        candle = _finalise_shared_bucket(
-            self._unified_bucket,
-            interval=self._interval_delta,
-            symbol=self.symbol,
-            interval_label=self.interval,
-            start=self._unified_bucket_start,
-        )
-        self._reset_unified_bucket()
-        return candle
+        sample_count: int,
+        expected_samples: int,
+        is_partial: bool,
+    ) -> Mapping[str, Any]:
+        start = normalized["timestamp"]
+        end = start + self._interval_delta
+        payload: dict[str, Any] = {
+            "symbol": self.symbol,
+            "interval": self.interval,
+            "start": start,
+            "end": end,
+            "open": normalized["open"],
+            "high": normalized["high"],
+            "low": normalized["low"],
+            "close": normalized["close"],
+            "volume": normalized["volume"],
+            "is_closed": True,
+            "sample_count": sample_count,
+            "expected_samples": expected_samples,
+            "is_partial": is_partial,
+        }
+        return payload
 
     # ------------------------------------------------------------------
     def _ingest_bar_payload(
         self, payload: Mapping[str, Any], *, ts_ns: int | None = None
     ) -> Mapping[str, Any] | None:
-        timestamp_value = (
-            payload.get("start")
-            or payload.get("timestamp")
-            or payload.get("open_time")
-        )
-        if timestamp_value is None and ts_ns is not None:
-            timestamp_value = ts_ns / 1_000_000_000
-        if timestamp_value is None:
-            return None
-        start_dt = _parse_timestamp(timestamp_value)
-        bucket_start = _floor_timestamp(start_dt, self._interval_delta)
+        record = dict(payload)
+        if record.get("timestamp") is None and ts_ns is not None:
+            record["timestamp"] = ts_ns / 1_000_000_000
+        interval_hint = _normalize_interval_token(record.get("interval"))
+        if interval_hint is None:
+            interval_hint = _normalize_interval_token(record.get("timeframe"))
+        close_hint = record.get("is_closed")
+        if close_hint is None:
+            close_hint = not bool(record.get("is_snapshot"))
+        close_bool = bool(close_hint)
 
-        def _coerce_price(*keys: str) -> float | None:
-            for key in keys:
-                value = payload.get(key)
-                if value is None:
-                    continue
-                try:
-                    return float(value)
-                except (TypeError, ValueError):
-                    continue
-            return None
+        aggregator = self._resolve_unified_aggregator()
+        target_token = aggregator.interval_token
 
-        open_price = _coerce_price("open", "close", "last")
-        close_price = _coerce_price("close", "last", "open")
-        if open_price is None or close_price is None:
-            return None
-        high_price = _coerce_price("high", "open", "close", "last")
-        if high_price is None:
-            high_price = max(open_price, close_price)
-        low_price = _coerce_price("low", "open", "close", "last")
-        if low_price is None:
-            low_price = min(open_price, close_price)
-        volume = _coerce_float(payload.get("volume"), default=0.0)
-        interval_hint = str(payload.get("interval") or "").strip().lower()
-        if not interval_hint:
-            timeframe = str(payload.get("timeframe") or "").strip().lower()
-            if timeframe.startswith("bar_"):
-                interval_hint = timeframe.split("bar_", 1)[1]
-        is_closed_flag = payload.get("is_closed")
-        if is_closed_flag is None:
-            is_closed_flag = not bool(payload.get("is_snapshot"))
-        is_closed_bool = bool(is_closed_flag)
-
-        closed_candle: Mapping[str, Any] | None = None
-        current_start = self._unified_bucket_start
-        if (
-            self._unified_bucket is not None
-            and current_start is not None
-            and bucket_start < current_start
-        ):
-            return None
-        if (
-            self._unified_bucket is not None
-            and current_start is not None
-            and bucket_start > current_start
-        ):
-            closed_candle = self._finalise_unified_bucket()
-
-        if self._unified_bucket is None:
-            self._start_unified_bucket(
-                bucket_start,
-                open_price,
-                high_price,
-                low_price,
-                close_price,
-                volume,
-                last_timestamp=start_dt,
+        if interval_hint is not None and interval_hint == target_token and close_bool:
+            normalized = MinuteBarAggregator._normalise_record(record)
+            if normalized is None:
+                return None
+            expected = aggregator.expected_samples
+            closed = self._build_unified_closed_bar(
+                normalized,
+                sample_count=expected,
+                expected_samples=expected,
+                is_partial=False,
             )
-        else:
-            _merge_bucket(
-                self._unified_bucket,
-                high_price=high_price,
-                low_price=low_price,
-                close_price=close_price,
-                volume=volume,
-                timestamp=start_dt,
-            )
+            self._reset_unified_bucket()
+            return closed
 
-        matches_interval = bool(interval_hint) and interval_hint == (self.interval or "").strip().lower()
-        should_close_now = is_closed_bool and (
-            matches_interval or self._interval_delta == timedelta(minutes=1)
-        )
-        if should_close_now:
-            immediate_closed = self._finalise_unified_bucket()
-            if closed_candle is None and immediate_closed is not None:
-                closed_candle = immediate_closed
-
-        return closed_candle
+        closed_buckets = aggregator.push(record, close_hint=close_bool)
+        if not closed_buckets:
+            return None
+        return closed_buckets[0]
 
     # ------------------------------------------------------------------
     async def _dispatch_closed(self, candle: Mapping[str, Any]) -> None:
@@ -1555,9 +1508,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 closed = self._ingest_bar_payload(candle)
                 if closed is not None:
                     aggregated_history.append(closed)
-            leftover = self._finalise_unified_bucket()
-            if leftover is not None:
-                aggregated_history.append(leftover)
+            leftovers = self._flush_unified_bucket(close_partial=True)
+            if leftovers:
+                aggregated_history.extend(leftovers)
             self._reset_unified_bucket()
             if aggregated_history:
                 with self._candles_lock:
