@@ -47,6 +47,46 @@ __all__ = [
 ]
 
 
+def _serialise_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not metadata:
+        return None
+    payload: dict[str, Any] = {}
+    for key, value in metadata.items():
+        if not isinstance(key, str):
+            continue
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            payload[key] = value
+            continue
+        try:
+            payload[key] = str(value)
+        except Exception:
+            continue
+    return payload or None
+
+
+@dataclass(slots=True)
+class _MarketDataSubscriptionRecord:
+    """Lightweight snapshot of the account service market data request state."""
+
+    symbol: str
+    subscription_id: str | None
+    owner_id: str | None
+    streams: tuple[str, ...]
+    metadata: Mapping[str, Any] | None
+    requested_at: datetime
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "subscription_id": self.subscription_id,
+            "owner_id": self.owner_id,
+            "streams": list(self.streams),
+            "metadata": _serialise_metadata(self.metadata),
+            "requested_at": self.requested_at.isoformat(),
+            "source": "account-service",
+        }
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -375,7 +415,7 @@ class AccountDataService:
         self._market_data_owner_id: str | None = None
         self._market_data_throttles: dict[str, float] = {}
         self._market_data_channels: dict[str, str] = {}
-        self._market_data_subscriptions: dict[str, str | None] = {}
+        self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
@@ -819,6 +859,53 @@ class AccountDataService:
         account, positions = await self.refresh()
         await self._publish(account, positions)
 
+    def get_market_data_subscriptions(self) -> dict[str, Any]:
+        owner = self._market_data_owner_id
+        records: list[_MarketDataSubscriptionRecord] = []
+        for key in sorted(self._market_data_subscriptions.keys()):
+            record = self._market_data_subscriptions.get(key)
+            if record is None:
+                continue
+            records.append(record)
+        payload_items = [record.to_payload() for record in records]
+        return {
+            "owner_id": owner,
+            "count": len(payload_items),
+            "updated_at": _now().isoformat(),
+            "items": payload_items,
+        }
+
+    def _build_subscription_metadata(
+        self, symbol_key: str, positions: Sequence[PositionSnapshot]
+    ) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "source": "account-service",
+            "symbol": symbol_key,
+        }
+        primary: PositionSnapshot | None = positions[0] if positions else None
+        if primary is None:
+            return metadata
+        if primary.sec_type:
+            metadata.setdefault("sec_type", primary.sec_type)
+        if primary.exchange:
+            metadata.setdefault("exchange", primary.exchange)
+        elif primary.sec_type and primary.sec_type.upper() == "FUT":
+            metadata.setdefault("exchange", "CME")
+        if primary.currency:
+            metadata.setdefault("currency", primary.currency)
+        elif primary.sec_type and primary.sec_type.upper() in {"FUT", "IND"}:
+            metadata.setdefault("currency", "USD")
+        if primary.contract_id is not None:
+            metadata.setdefault("contract_id", primary.contract_id)
+            metadata.setdefault("con_id", primary.contract_id)
+        if primary.local_symbol:
+            metadata.setdefault("local_symbol", primary.local_symbol)
+        if primary.primary_exchange:
+            metadata.setdefault("primary_exchange", primary.primary_exchange)
+        if primary.trading_class:
+            metadata.setdefault("trading_class", primary.trading_class)
+        return metadata
+
     async def _publisher_loop(self) -> None:
         interval = max(0.1, float(self._settings.subscription_poll_interval))
         try:
@@ -891,11 +978,26 @@ class AccountDataService:
         self, snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]]
     ) -> None:
         if self._market_data_subscriptions:
-            self._market_data_subscriptions = {
-                key.upper(): value
-                for key, value in self._market_data_subscriptions.items()
-                if isinstance(key, str) and key.strip()
-            }
+            updated: dict[str, _MarketDataSubscriptionRecord] = {}
+            for key, value in self._market_data_subscriptions.items():
+                if not isinstance(key, str):
+                    continue
+                trimmed = key.strip()
+                if not trimmed:
+                    continue
+                normalized_key = trimmed.upper()
+                if isinstance(value, _MarketDataSubscriptionRecord):
+                    updated[normalized_key] = value
+                elif isinstance(value, str) or value is None:
+                    updated[normalized_key] = _MarketDataSubscriptionRecord(
+                        symbol=normalized_key,
+                        subscription_id=value,
+                        owner_id=self._market_data_owner_id,
+                        streams=("ticker",),
+                        metadata=None,
+                        requested_at=_now(),
+                    )
+            self._market_data_subscriptions = updated
 
         normalized_symbols: dict[str, str] = {}
         for symbol, snapshots in snapshot_map.items():
@@ -909,10 +1011,20 @@ class AccountDataService:
         helper = self._market_data_helper
         owner = self._market_data_owner_id
         if helper is None or not owner:
-            self._market_data_subscriptions = {
-                key: self._market_data_subscriptions.get(key)
-                for key in normalized_symbols.keys()
-            }
+            snapshot: dict[str, _MarketDataSubscriptionRecord] = {}
+            for key in normalized_symbols.keys():
+                record = self._market_data_subscriptions.get(key)
+                if record is not None:
+                    updated_record = _MarketDataSubscriptionRecord(
+                        symbol=record.symbol,
+                        subscription_id=record.subscription_id,
+                        owner_id=record.owner_id,
+                        streams=record.streams,
+                        metadata=record.metadata,
+                        requested_at=_now(),
+                    )
+                    snapshot[key] = updated_record
+            self._market_data_subscriptions = snapshot
             return
 
         current = set(self._market_data_subscriptions.keys())
@@ -924,34 +1036,34 @@ class AccountDataService:
         channels = self._market_data_channels or None
         stream_keys: tuple[str, ...] = ("ticker",)
 
+        metadata_by_symbol: dict[str, dict[str, Any]] = {}
+        for key in desired:
+            source_symbol = normalized_symbols.get(key, key)
+            positions = snapshot_map.get(source_symbol, tuple())
+            metadata_by_symbol[key] = self._build_subscription_metadata(
+                key, positions
+            )
+
+        for key in sorted(desired & current):
+            record = self._market_data_subscriptions.get(key)
+            metadata = metadata_by_symbol.get(key, {"source": "account-service"})
+            if record is not None:
+                self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                    symbol=record.symbol or normalized_symbols.get(key, key),
+                    subscription_id=record.subscription_id,
+                    owner_id=owner,
+                    streams=record.streams or tuple(stream_keys),
+                    metadata=dict(metadata),
+                    requested_at=_now(),
+                )
+
         for key in sorted(new_symbols):
             source_symbol = normalized_symbols.get(key, key)
             positions = snapshot_map.get(source_symbol, tuple())
-            metadata: dict[str, Any] = {
+            metadata = metadata_by_symbol.get(key, {
                 "source": "account-service",
                 "symbol": key,
-            }
-            primary: PositionSnapshot | None = positions[0] if positions else None
-            if primary is not None:
-                if primary.sec_type:
-                    metadata.setdefault("sec_type", primary.sec_type)
-                if primary.exchange:
-                    metadata.setdefault("exchange", primary.exchange)
-                elif primary.sec_type and primary.sec_type.upper() == "FUT":
-                    metadata.setdefault("exchange", "CME")
-                if primary.currency:
-                    metadata.setdefault("currency", primary.currency)
-                elif primary.sec_type and primary.sec_type.upper() in {"FUT", "IND"}:
-                    metadata.setdefault("currency", "USD")
-                if primary.contract_id is not None:
-                    metadata.setdefault("contract_id", primary.contract_id)
-                    metadata.setdefault("con_id", primary.contract_id)
-                if primary.local_symbol:
-                    metadata.setdefault("local_symbol", primary.local_symbol)
-                if primary.primary_exchange:
-                    metadata.setdefault("primary_exchange", primary.primary_exchange)
-                if primary.trading_class:
-                    metadata.setdefault("trading_class", primary.trading_class)
+            })
             try:
                 result = await helper.ensure_subscription(
                     owner,
@@ -983,8 +1095,16 @@ class AccountDataService:
                     sorted(result.enabled_streams),
                 )
             subscription_id = getattr(result, "subscription_id", None)
-            self._market_data_subscriptions[key] = (
+            subscription_token = (
                 subscription_id.strip() if isinstance(subscription_id, str) else None
+            )
+            self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                symbol=source_symbol,
+                subscription_id=subscription_token,
+                owner_id=owner,
+                streams=tuple(stream_keys),
+                metadata=dict(metadata),
+                requested_at=_now(),
             )
 
         for key in sorted(removed_symbols):

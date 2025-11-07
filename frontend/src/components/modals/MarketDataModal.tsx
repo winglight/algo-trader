@@ -440,6 +440,9 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       }
       const entries = Object.entries(metadata)
         .map(([key, value]) => {
+          if (key === 'source') {
+            return null;
+          }
           if (value === null || value === undefined) {
             return null;
           }
@@ -452,6 +455,39 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       return entries.join('；');
     },
     []
+  );
+
+  const extractStreamSource = useCallback((stream: MarketSubscriptionStreamPayload) => {
+    const metadata = stream.metadata;
+    if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+      const candidate = (metadata as Record<string, unknown>)['source'];
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+    return '';
+  }, []);
+
+  const formatSubscriberSource = useCallback(
+    (
+      subscriber: MarketSubscriptionStreamSubscriberPayload | null,
+      stream: MarketSubscriptionStreamPayload
+    ) => {
+      const streamSource = extractStreamSource(stream);
+      const sourceToken = subscriber?.source ? subscriber.source : streamSource;
+      const normalized = sourceToken.trim().toLowerCase();
+      if (!normalized) {
+        return '行情服务';
+      }
+      if (normalized === 'account-service') {
+        return '账户服务';
+      }
+      if (normalized === 'market-data-service') {
+        return '行情服务';
+      }
+      return sourceToken;
+    },
+    [extractStreamSource]
   );
 
   const formatReferenceCountDisplay = useCallback(
@@ -979,6 +1015,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                   <div>SecType</div>
                   <div>流类型</div>
                   <div>订阅者</div>
+                  <div>来源</div>
                   <div>备注</div>
                   <div>引用数</div>
                   <div className={styles.subsActions}>操作</div>
@@ -1000,6 +1037,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                       <div>
                         {row.subscriber ? formatOwnerId(row.subscriber.ownerId) : '—'}
                       </div>
+                      <div>{formatSubscriberSource(row.subscriber, row.stream)}</div>
                       <div>
                         {formatSubscriberMetadata(
                           row.subscriber?.metadata ?? row.stream.metadata ?? null
