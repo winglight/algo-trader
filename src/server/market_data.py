@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
@@ -1281,12 +1282,93 @@ class MarketDataServiceClient:
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
 
+    @property
+    def base_url(self) -> str:
+        """Return the normalized base URL currently configured for requests."""
+
+        return self._base_url
+
     def set_base_url_resolver(
         self, resolver: Callable[[], Awaitable[str | None]] | None
     ) -> None:
         """Assign a coroutine used to refresh the upstream base URL."""
 
         self._base_url_resolver = resolver
+
+    def set_base_url(self, base_url: str | None) -> bool:
+        """Update the client's base URL and recycle the underlying HTTP client.
+
+        The provided URL is normalized using :meth:`_normalize_base_url`. When
+        the value differs from the current configuration the cached
+        ``httpx.AsyncClient`` is closed on the loop it was created on and will
+        be recreated on demand during the next request.
+
+        Parameters
+        ----------
+        base_url:
+            The new base URL to use for downstream market data requests.
+
+        Returns
+        -------
+        bool
+            ``True`` when the base URL changed, ``False`` otherwise.
+        """
+
+        normalized = self._normalize_base_url(base_url) or ""
+        if normalized == self._base_url:
+            return False
+
+        self._base_url = normalized
+        client = self._client
+        client_loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+
+        if client is None:
+            return True
+
+        async def _close() -> None:
+            with suppress(Exception):
+                await client.aclose()
+
+        if client_loop is not None and not client_loop.is_closed():
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+
+            if running_loop is client_loop:
+                running_loop.create_task(_close())
+            elif client_loop.is_running():
+                try:
+                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
+                    future.result()
+                except Exception:  # pragma: no cover - defensive cleanup logging
+                    LOGGER.debug("Failed to close market data client on background loop", exc_info=True)
+            else:  # pragma: no cover - loop is not running, fallback to blocking close
+                try:
+                    asyncio.run(_close())
+                except RuntimeError:
+                    # As a last resort, schedule the close on any running loop in
+                    # this thread to avoid leaking connections.
+                    try:
+                        running_loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        running_loop = None
+                    if running_loop is not None:
+                        running_loop.create_task(_close())
+        else:
+            try:
+                asyncio.run(_close())
+            except RuntimeError:
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                if running_loop is not None:
+                    running_loop.create_task(_close())
+
+        return True
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -1582,9 +1664,9 @@ class MarketDataServiceClient:
                 return
             normalized = self._normalize_base_url(resolved)
             if normalized and normalized != self._base_url:
-                await self.aclose()
-                self._base_url = normalized
-                LOGGER.info("Market data client base URL updated to %s", normalized)
+                changed = self.set_base_url(normalized)
+                if changed:
+                    LOGGER.info("Market data client base URL updated to %s", normalized)
 
     def _normalize_snapshot_payload(
         self,

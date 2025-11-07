@@ -2,7 +2,9 @@ import asyncio
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
+
+import pytest
 
 from src.strategy.base import StrategyManager
 from src.strategy.runner import StrategyRunner
@@ -10,6 +12,7 @@ from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
 from src.dom.service import DomSnapshot, DomLevel, DomSymbolConfig
+from src.server.market_data import MarketDataServiceUnavailable
 
 
 class _FakeStream:
@@ -223,9 +226,108 @@ def test_dom_structure_strategy_emits_telemetry(monkeypatch):
 
         assert strategy.stop() is True
 
-    asyncio.run(scenario())
+        asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+async def test_dom_subscription_retry_logs_market_data_issue(monkeypatch):
+    telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
+
+    class _FailingDomService:
+        async def start(self) -> None:
+            return None
+
+        def is_running(self) -> bool:
+            return True
+
+        async def start_symbol(self, config: DomSymbolConfig) -> None:
+            raise MarketDataServiceUnavailable("market data unavailable")
+
+    strategy = DOMSubscriptionStrategy(name="Retry", symbol="ES")
+    strategy.identifier = 404
+    strategy.set_dependencies(runtime_telemetry=telemetry, dom_service=_FailingDomService())
+    strategy._telemetry_start_session()
+    strategy._dom_subscription_symbol = "ES"
+    strategy._dom_subscription_depth_levels = 10
+    strategy.active = True
+
+    submitted: list[bool] = []
+
+    def _capture_submit(coro: object) -> None:
+        submitted.append(True)
+        try:
+            coro.close()  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+
+    async def _immediate_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(strategy, "_dom_submit_async", _capture_submit)
+    monkeypatch.setattr("src.strategies.dom.asyncio.sleep", _immediate_sleep)
+
+    await strategy._dom_ensure_subscription()
+
+    session = telemetry._sessions[strategy.identifier]
+    last_log = session.iter_logs()[-1]
+    assert last_log.details["cause_code"] == "market_data/unavailable"
+    assert last_log.details["cause_category"] == "market_data"
+    assert session.status_cause_code == "warning"
+    assert strategy._dom_subscription_retry_attempts == 1
+    assert submitted == [True]
+
+
+@pytest.mark.asyncio
+async def test_dom_subscription_success_clears_status(monkeypatch):
+    telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
+
+    class _FlakyDomService:
+        def __init__(self) -> None:
+            self.fail = True
+
+        async def start(self) -> None:
+            return None
+
+        def is_running(self) -> bool:
+            return True
+
+        async def start_symbol(self, config: DomSymbolConfig) -> None:
+            if self.fail:
+                self.fail = False
+                raise MarketDataServiceUnavailable("market data unavailable")
+
+    service = _FlakyDomService()
+    strategy = DOMSubscriptionStrategy(name="Recover", symbol="ES")
+    strategy.identifier = 405
+    strategy.set_dependencies(runtime_telemetry=telemetry, dom_service=service)
+    strategy._telemetry_start_session()
+    strategy._dom_subscription_symbol = "ES"
+    strategy._dom_subscription_depth_levels = 10
+    strategy.active = True
+
+    def _discard(coro: object) -> None:
+        try:
+            coro.close()  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+
+    monkeypatch.setattr(strategy, "_dom_submit_async", _discard)
+
+    async def _immediate_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr("src.strategies.dom.asyncio.sleep", _immediate_sleep)
+
+    await strategy._dom_ensure_subscription()
+    session = telemetry._sessions[strategy.identifier]
+    assert session.status_cause_code == "warning"
+
+    await strategy._dom_ensure_subscription()
+    success_log = session.iter_logs()[-1]
+    assert success_log.details["cause_code"] == "dom/subscription_established"
+    assert success_log.details["attempt"] == 1
+    assert session.status_cause_code is None
+    assert strategy._dom_subscription_retry_attempts == 0
 def test_dom_structure_strategy_logs_risk_reason(monkeypatch):
     telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
 

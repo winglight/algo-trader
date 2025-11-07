@@ -127,7 +127,7 @@ class DomServiceSubscriptionMixin:
             return
         try:
             await self._dom_create_subscription()
-        except (MarketDataServiceUnavailable, MarketDataServiceError) as exc:
+        except MarketDataServiceUnavailable as exc:
             self._dom_subscription_active = False
             if not getattr(self, "active", False):
                 return
@@ -136,6 +136,50 @@ class DomServiceSubscriptionMixin:
             attempt = self._dom_subscription_retry_attempts + 1
             self._dom_subscription_retry_attempts = attempt
             delay = min(60.0, 2.0 ** (attempt - 1))
+            self._telemetry_log(
+                "DOM subscription unavailable via market data service; scheduling retry",
+                level="WARN",
+                tone="warning",
+                deduplicate=False,
+                details={
+                    "cause_category": "market_data",
+                    "cause_code": "market_data/unavailable",
+                    "retry_delay_seconds": delay,
+                    "attempt": attempt,
+                    "exception": str(exc),
+                },
+            )
+            self.logger.warning(
+                "Failed to initialise DOM subscription for %s: %s. Retrying in %.1fs",
+                symbol,
+                exc,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            if getattr(self, "active", False) and symbol == self._dom_subscription_symbol:
+                self._dom_submit_async(self._dom_ensure_subscription())
+        except MarketDataServiceError as exc:
+            self._dom_subscription_active = False
+            if not getattr(self, "active", False):
+                return
+            if symbol != self._dom_subscription_symbol:
+                return
+            attempt = self._dom_subscription_retry_attempts + 1
+            self._dom_subscription_retry_attempts = attempt
+            delay = min(60.0, 2.0 ** (attempt - 1))
+            self._telemetry_log(
+                "DOM subscription failed due to service error; scheduling retry",
+                level="ERROR",
+                tone="negative",
+                deduplicate=False,
+                details={
+                    "cause_category": "strategy",
+                    "cause_code": "strategy/dom_subscription_error",
+                    "retry_delay_seconds": delay,
+                    "attempt": attempt,
+                    "exception": str(exc),
+                },
+            )
             self.logger.warning(
                 "Failed to initialise DOM subscription for %s: %s. Retrying in %.1fs",
                 symbol,
@@ -147,7 +191,20 @@ class DomServiceSubscriptionMixin:
                 self._dom_submit_async(self._dom_ensure_subscription())
         else:
             self._dom_subscription_active = True
+            attempts = self._dom_subscription_retry_attempts
             self._dom_subscription_retry_attempts = 0
+            self._telemetry_clear_status()
+            self._telemetry_log(
+                "DOM subscription established",
+                level="INFO",
+                tone="positive",
+                deduplicate=False,
+                details={
+                    "cause_category": "dom_service",
+                    "cause_code": "dom/subscription_established",
+                    "attempt": attempts,
+                },
+            )
             await self._verify_dom_stream_health()
 
 
@@ -778,6 +835,28 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         if last_error is not None:
             self._telemetry_warn_missing_session(
                 candidates, "logging telemetry event"
+            )
+
+    def _telemetry_clear_status(self) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        candidates = self._telemetry_identifier_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.clear_status_cause(candidate)
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to clear telemetry status")
+                return
+            else:
+                return
+        if last_error is not None:
+            self._telemetry_warn_missing_session(
+                candidates, "clearing telemetry status"
             )
 
     @staticmethod
