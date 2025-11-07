@@ -15,6 +15,7 @@ export interface RuntimeLogEntry {
   timestamp: string | null;
   message: string;
   details: RuntimeLogDetailEntry[];
+  raw?: Record<string, unknown> | null;
 }
 
 export interface DomRuntimeMetricsViewModel {
@@ -62,6 +63,7 @@ export interface KlineRuntimePhaseViewModel {
   logs: RuntimeLogEntry[];
   signalEvents: SignalEventViewModel[];
   orderExecutions?: OrderExecutionViewModel[];
+  raw?: Record<string, unknown> | null;
 }
 
 export interface KlineRuntimeMetricsViewModel {
@@ -452,7 +454,8 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
     tone: item.tone,
     timestamp: item.timestamp,
     message: item.message,
-    details: item.details
+    details: item.details,
+    raw: item.raw
   }));
 };
 
@@ -1293,7 +1296,8 @@ const collectPhaseLogs = (
       tone: item.tone,
       timestamp: item.timestamp,
       message,
-      details
+      details,
+      raw: item.raw
     });
 
     if (entries.length >= 20) {
@@ -1368,7 +1372,8 @@ const buildKlinePhase = (
     metrics,
     logs,
     signalEvents,
-    orderExecutions
+    orderExecutions,
+    raw: record ?? null
   };
 };
 

@@ -55,6 +55,7 @@ import DisabledRegimesModal from './DisabledRegimesModal';
 import KlineSummarySection from './kline/KlineSummarySection';
 import ScannerSummarySection from './scanner/ScannerSummarySection';
 import ScannerChildrenTab from './scanner/ScannerChildrenTab';
+import DynamicOrbRuntimePanel from './DynamicOrbRuntimePanel';
 import { DEFAULT_TIMEZONE as DEFAULT_SCHEDULE_TIMEZONE } from './scanner/ScannerSummaryFormUtils';
 import { getTimezoneOptions } from '../utils/timezoneOptions';
 import { useScannerChildren } from '../hooks/useScannerChildren';
@@ -2201,6 +2202,10 @@ function StrategyDetailPanel({
     () => normalizedRuntimeTemplate.includes('scanner'),
     [normalizedRuntimeTemplate]
   );
+  const isDynamicOrbStrategy = useMemo(
+    () => normalizedRuntimeTemplate.includes('dynamic_orb_breakout'),
+    [normalizedRuntimeTemplate]
+  );
   useEffect(() => {
     if (activeTab === 'children' && !isScannerStrategy) {
       setActiveTab('summary');
@@ -2569,7 +2574,8 @@ function StrategyDetailPanel({
           tone,
           timestamp,
           message,
-          details
+          details,
+          raw: record
         });
       }
     };
@@ -2588,7 +2594,8 @@ function StrategyDetailPanel({
         tone: 'error',
         timestamp: scannerRuntimeState.last_run ?? null,
         message: scannerRuntimeState.last_error,
-        details: []
+        details: [],
+        raw: null
       });
     }
     return logs;
@@ -5248,7 +5255,9 @@ function StrategyDetailPanel({
                               <div className={styles.runtimePhaseCause}>{phase.statusCause}</div>
                             ) : null}
                           </div>
-                          {phase.metrics.length ? (
+                          {isDynamicOrbStrategy && phase.key === 'batch_aggregation' ? (
+                            <DynamicOrbRuntimePanel phase={phase} />
+                          ) : phase.metrics.length ? (
                             <dl className={styles.runtimePhaseMetrics}>
                               {phase.metrics.map((metric) => (
                                 <div key={metric.key} className={styles.runtimePhaseMetricRow}>
