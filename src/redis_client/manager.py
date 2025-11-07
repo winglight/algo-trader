@@ -41,44 +41,69 @@ class RedisClientManager:
     def __init__(self, settings: RedisSettings, *,
                  client_factory: Callable[[dict[str, Any]], Any] | None = None) -> None:
         self._settings = settings
-        self._client = None
-        self._lock = asyncio.Lock()
         self._client_factory = client_factory
+        self._client_states: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopClientState]" = weakref.WeakKeyDictionary()
+        self._client_states_lock = threading.Lock()
         self._pubsub_states: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopClientState]" = weakref.WeakKeyDictionary()
         self._pubsub_state_lock = threading.Lock()
 
     async def init_pool(self) -> Any:
         """Initialise the Redis client if it has not been created yet."""
 
-        if self._client is not None:
-            return self._client
-
-        async with self._lock:
-            if self._client is not None:
-                return self._client
-
-            client = self._create_client()
-            LOGGER.debug("Initialising Redis client with settings: %s", self._settings)
-            await client.ping()
-            self._client = client
-            return self._client
+        return await self.get_client()
 
     async def get_client(self) -> Any:
         """Return the cached Redis client, initialising it when required."""
 
-        if self._client is None:
-            await self.init_pool()
-        return self._client
+        loop = asyncio.get_running_loop()
+        with self._client_states_lock:
+            state = self._client_states.get(loop)
+            if state is None:
+                state = _LoopClientState(lock=asyncio.Lock())
+                self._client_states[loop] = state
+            lock = state.lock
 
-    async def close(self) -> None:
+        async with lock:
+            if state.client is None:
+                client = self._create_client()
+                LOGGER.debug(
+                    "Initialising Redis client for loop %s with settings: %s",
+                    id(loop),
+                    self._settings,
+                )
+                await client.ping()
+                state.client = client
+            client = state.client
+
+        if client is None:  # pragma: no cover - defensive guard
+            raise RuntimeError("Failed to initialise Redis client")
+
+        return client
+
+    async def close(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
         """Close the Redis client and reset the cache."""
 
-        if self._client is None:
+        current_loop = loop or asyncio.get_running_loop()
+        with self._client_states_lock:
+            state = self._client_states.get(current_loop)
+            if state is None:
+                return
+
+        async with state.lock:
+            client = state.client
+            state.client = None
+
+        with self._client_states_lock:
+            self._client_states.pop(current_loop, None)
+
+        if client is None:
             return
 
-        LOGGER.debug("Closing Redis client")
-        await self._client.close()
-        self._client = None
+        try:
+            LOGGER.debug("Closing Redis client for loop %s", id(current_loop))
+            await client.close()
+        except Exception:  # pragma: no cover - defensive cleanup
+            LOGGER.exception("Failed to close Redis client")
 
     async def get_pubsub_client(self) -> Any:
         """Return a Redis client instance scoped to the current event loop."""
