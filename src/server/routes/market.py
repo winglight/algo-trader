@@ -187,7 +187,9 @@ async def list_active_market_subscriptions(
         started_at: datetime | None = None
         owner_count: int | None = None
         owners: list[str] | None = None
-        timeframe: str | None = None
+        timeframe: str | None = (
+            config.timeframe.strip() if isinstance(config.timeframe, str) else None
+        )
         if isinstance(coordinator, MarketSubscriptionCoordinator):
             record = await coordinator.get_subscription_record(config.subscription_id)
             if record is not None:
@@ -199,6 +201,15 @@ async def list_active_market_subscriptions(
                     except Exception:
                         owners = list(record.owners.keys())
                 timeframe = record.timeframe
+        if owner_count is None and config.streams:
+            unique_owners: set[str] = set()
+            for stream in config.streams:
+                for subscriber in stream.subscribers:
+                    if subscriber.owner_id:
+                        unique_owners.add(subscriber.owner_id)
+            if unique_owners:
+                owner_count = len(unique_owners)
+                owners = sorted(unique_owners)
         if timeframe is None and isinstance(config.metadata, dict):
             metadata = config.metadata
             tf = metadata.get("timeframe")

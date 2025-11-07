@@ -8,7 +8,7 @@ import logging
 import inspect
 from collections.abc import Awaitable, Callable
 from contextlib import suppress, aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 import math
 from time import monotonic
@@ -675,6 +675,14 @@ class SubscriptionFeatureState:
 class _PassiveSubscriptionRecord:
     config: MarketDataSubscription
     owners: dict[str, SubscriptionFeatureState] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ActiveSubscriptionSnapshot:
+    """Representation of an active subscription and its owner attachments."""
+
+    config: MarketDataSubscription
+    owners: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -1648,9 +1656,34 @@ class MarketDataService:
             snapshot=snapshot,
         )
 
-    async def list_active(self) -> list[MarketDataSubscription]:
+    async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
         async with self._subscriptions_lock:
-            return [handle.config for handle in self._subscriptions.values()]
+            snapshots: list[ActiveSubscriptionSnapshot] = []
+            for handle in self._subscriptions.values():
+                config_copy = replace(handle.config)
+                metadata = config_copy.metadata
+                if isinstance(metadata, Mapping):
+                    config_copy.metadata = dict(metadata)
+                owners: dict[str, dict[str, Any]] = {}
+                raw_owners = self._subscription_owners.get(
+                    config_copy.subscription_id, {}
+                )
+                for owner_id, state in raw_owners.items():
+                    payload: dict[str, Any] = {
+                        "dom": int(state.dom),
+                        "ticker": int(state.ticker),
+                        "bars": int(state.bars),
+                    }
+                    metadata_union: dict[str, Any] = {}
+                    for metadata_entry in state.metadata_items():
+                        metadata_union.update(metadata_entry)
+                    if metadata_union:
+                        payload["metadata"] = metadata_union
+                    owners[owner_id] = payload
+                snapshots.append(
+                    ActiveSubscriptionSnapshot(config=config_copy, owners=owners)
+                )
+            return snapshots
 
     async def resolve_active_subscription(
         self,
