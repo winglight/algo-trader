@@ -11,7 +11,7 @@ from contextlib import suppress, aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 import math
-from time import monotonic
+from time import monotonic, time
 import re
 from typing import Any, Iterable, Mapping
 
@@ -138,6 +138,23 @@ def _aggregate_owner_metadata(
         for metadata in state.metadata_items():
             aggregated.update(metadata)
     return aggregated
+
+
+def _epoch_milliseconds() -> int:
+    return int(time() * 1000)
+
+
+def _derive_owner_name(
+    owner_id: str, metadata: Mapping[str, Any] | None
+) -> str | None:
+    if metadata:
+        for key in ("name", "display_name", "owner_name", "ownerId", "owner_id"):
+            candidate = metadata.get(key)
+            normalised = _normalise_string(candidate)
+            if normalised:
+                return normalised
+    owner_token = _normalise_string(owner_id)
+    return owner_token
 
 
 def _config_signature(config: MarketDataSubscription) -> tuple[Any, ...]:
@@ -591,6 +608,8 @@ class _OwnerAttachment:
     enable_ticker: bool
     enable_bars: bool
     metadata: dict[str, Any]
+    name: str
+    subscribed_at: int
 
     def copy(self) -> "_OwnerAttachment":
         return _OwnerAttachment(
@@ -598,6 +617,8 @@ class _OwnerAttachment:
             enable_ticker=self.enable_ticker,
             enable_bars=self.enable_bars,
             metadata=dict(self.metadata),
+            name=self.name,
+            subscribed_at=self.subscribed_at,
         )
 
 
@@ -627,11 +648,9 @@ class SubscriptionFeatureState:
             enable_dom=bool(config.enable_dom),
             enable_ticker=bool(config.enable_ticker),
             enable_bars=bool(config.enable_bars),
-            metadata=(
-                dict(config.metadata)
-                if isinstance(config.metadata, Mapping)
-                else {}
-            ),
+            metadata=metadata_mapping,
+            name=_derive_owner_name(owner_id, metadata_mapping) or owner_id,
+            subscribed_at=_epoch_milliseconds(),
         )
         self._references.append(attachment)
         if attachment.enable_dom:
@@ -682,6 +701,24 @@ class SubscriptionFeatureState:
             if reference.metadata:
                 yield reference.metadata
 
+    @property
+    def latest_attachment(self) -> _OwnerAttachment | None:
+        if not self._references:
+            return None
+        return self._references[-1]
+
+    def __eq__(self, other: object) -> bool:  # pragma: no cover - convenience for tests
+        if isinstance(other, SubscriptionFeatureState):
+            return (
+                self.dom == other.dom
+                and self.ticker == other.ticker
+                and self.bars == other.bars
+                and self._references == other._references
+            )
+        if isinstance(other, int):
+            return self.reference_count == other
+        return NotImplemented
+
 
 @dataclass(slots=True)
 class _PassiveSubscriptionRecord:
@@ -725,6 +762,9 @@ class _SubscriptionHandle:
     last_dom_monotonic: float = 0.0
     last_ticker_monotonic: float = 0.0
     started_at: float | None = field(default=None, init=False, repr=False)
+    bar_request_id: int | None = field(default=None, init=False, repr=False)
+    dom_request_id: int | None = field(default=None, init=False, repr=False)
+    ticker_request_id: int | None = field(default=None, init=False, repr=False)
 
     def _enabled_features(self) -> list[str]:
         features: list[str] = []
@@ -843,6 +883,7 @@ class _SubscriptionHandle:
 
     async def _run_bar_stream(self) -> None:
         while True:
+            self.bar_request_id = None
             client = await self.service._ensure_ib_client()
             try:
                 contract = await self.ensure_contract()
@@ -858,8 +899,12 @@ class _SubscriptionHandle:
                         emit_history=False,
                     )
                 ) as stream:
-                    async for bar in stream:
-                        await self.service._handle_bar_update(self, bar)
+                    self.bar_request_id = getattr(stream, "req_id", None)
+                    try:
+                        async for bar in stream:
+                            await self.service._handle_bar_update(self, bar)
+                    finally:
+                        self.bar_request_id = None
             except asyncio.CancelledError:
                 raise
             except MarketDataServiceError as exc:
@@ -902,15 +947,20 @@ class _SubscriptionHandle:
             # treat it as transient and auto-restart instead of disabling DOM.
             had_data = False
             while True:
+                self.dom_request_id = None
                 client = await self.service._ensure_ib_client()
                 try:
                     contract = await self.ensure_contract()
                     async with aclosing(
                         client.stream_market_depth(contract, depth=depth)
                     ) as stream:
-                        async for snapshot in stream:
-                            had_data = True
-                            await self.service._handle_dom_snapshot(self, snapshot)
+                        self.dom_request_id = getattr(stream, "req_id", None)
+                        try:
+                            async for snapshot in stream:
+                                had_data = True
+                                await self.service._handle_dom_snapshot(self, snapshot)
+                        finally:
+                            self.dom_request_id = None
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -975,19 +1025,25 @@ class _SubscriptionHandle:
         finally:
             with suppress(Exception):
                 gate.release()
+            self.dom_request_id = None
             self.dom_task = None
 
     async def _run_price_stream(self) -> None:
         snapshot_flag = False
         while True:
+            self.ticker_request_id = None
             client = await self.service._ensure_ib_client()
             try:
                 contract = await self.ensure_contract()
                 async with aclosing(
                     client.stream_real_time_price(contract, snapshot=snapshot_flag)
                 ) as stream:
-                    async for tick in stream:
-                        await self.service._handle_price_tick(self, tick)
+                    self.ticker_request_id = getattr(stream, "req_id", None)
+                    try:
+                        async for tick in stream:
+                            await self.service._handle_price_tick(self, tick)
+                    finally:
+                        self.ticker_request_id = None
             except asyncio.CancelledError:
                 raise
             except MarketDataServiceError as exc:
@@ -1145,7 +1201,7 @@ class MarketDataService:
             owner_state = baseline_owners.setdefault(
                 owner_key, SubscriptionFeatureState()
             )
-            owner_state.add_reference(config)
+            owner_state.add_reference(owner_key, config)
 
             dom_required, ticker_required, bars_required = _aggregate_feature_flags(
                 baseline_owners
@@ -1691,6 +1747,12 @@ class MarketDataService:
                         metadata_union.update(metadata_entry)
                     if metadata_union:
                         payload["metadata"] = metadata_union
+                    latest_attachment = state.latest_attachment
+                    if latest_attachment is not None:
+                        if latest_attachment.name:
+                            payload["name"] = latest_attachment.name
+                        if latest_attachment.subscribed_at:
+                            payload["subscribed_at"] = latest_attachment.subscribed_at
                     owners[owner_id] = payload
                 snapshots.append(
                     ActiveSubscriptionSnapshot(config=config_copy, owners=owners)
