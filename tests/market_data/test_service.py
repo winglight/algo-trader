@@ -729,7 +729,7 @@ async def test_upsert_subscription_preserves_future_sec_type_on_reupsert(
     assert updated.sec_type == "FUT"
 
     active_configs = await service.list_active()
-    assert [config.sec_type for config in active_configs] == ["FUT"]
+    assert [snapshot.config.sec_type for snapshot in active_configs] == ["FUT"]
 
     await service.shutdown()
 
@@ -1203,8 +1203,10 @@ async def test_dom_permission_failure_disables_dom_and_prevents_restart(
         assert len(fake_ib.stream_market_depth_calls) == 1
 
         active_configs = await service.list_active()
-        assert active_configs == [subscription]
-        assert not active_configs[0].enable_dom
+        assert len(active_configs) == 1
+        snapshot = active_configs[0]
+        assert snapshot.config.subscription_id == subscription.subscription_id
+        assert not snapshot.config.enable_dom
         assert subscription.enable_dom is False
 
         call_count = len(fake_ib.stream_market_depth_calls)
