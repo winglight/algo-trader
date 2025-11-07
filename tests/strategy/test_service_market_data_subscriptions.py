@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from datetime import datetime, timezone
 from types import MethodType
 
@@ -183,6 +185,61 @@ async def test_strategy_resources_coordinate_market_data(
         "bar_1m",
         frozenset(),
         {},
+    )
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_schedule_snapshot_from_secondary_event_loop(caplog) -> None:
+    resources = StrategyServiceResources()
+    coordinator = StrategyMarketDataCoordinator(
+        RecordingBootstrapper(), owner_id="strategy-service", throttles={}
+    )
+    resources.subscription_coordinator = coordinator
+
+    snapshot_called = asyncio.Event()
+    original_snapshot_state = coordinator.snapshot_state
+
+    async def _wrapped_snapshot_state(self: StrategyMarketDataCoordinator):
+        try:
+            return await original_snapshot_state()
+        finally:
+            snapshot_called.set()
+
+    coordinator.snapshot_state = MethodType(
+        _wrapped_snapshot_state, coordinator
+    )
+
+    resources._capture_market_data_event_loop()
+
+    async def _invoke_from_secondary_loop() -> None:
+        loop = asyncio.get_running_loop()
+
+        def _runner() -> None:
+            secondary_loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(secondary_loop)
+
+                def _call() -> None:
+                    try:
+                        resources._schedule_market_data_snapshot_publish()
+                    finally:
+                        secondary_loop.stop()
+
+                secondary_loop.call_soon(_call)
+                secondary_loop.run_forever()
+            finally:
+                asyncio.set_event_loop(None)
+                secondary_loop.close()
+
+        await loop.run_in_executor(None, _runner)
+
+    with caplog.at_level(logging.ERROR):
+        await _invoke_from_secondary_loop()
+        await asyncio.wait_for(snapshot_called.wait(), timeout=1.0)
+
+    assert all(
+        "is bound to a different event loop" not in message
+        for message in caplog.messages
     )
 
 
