@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal, Mapping, cast
+from typing import Any, Iterable, Literal, Mapping, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -17,6 +17,7 @@ from ..service import (
     SubscriptionNotFoundError,
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
+    _flatten_subscription_metadata,
 )
 
 __all__ = ["router"]
@@ -373,11 +374,15 @@ async def list_subscriptions(
     for snapshot in snapshots:
         config = snapshot.config
         metadata_mapping: Mapping[str, Any] | None = None
+        stream_summary: Mapping[str, Any] | None = None
+        if snapshot.streams:
+            stream_summary = snapshot.streams
+        elif isinstance(config.metadata, Mapping):
+            stream_summary = config.metadata
         if isinstance(config.metadata, Mapping):
             metadata_mapping = config.metadata
+        flat_metadata = _flatten_subscription_metadata(metadata_mapping)
         streams: list[SubscriptionStreamResponse] = []
-        owners = snapshot.owners or {}
-        owner_items = list(owners.items())
         for stream_type, enabled in (
             ("bars", config.enable_bars),
             ("ticker", config.enable_ticker),
@@ -386,11 +391,38 @@ async def list_subscriptions(
             stream_key = cast(Literal["dom", "ticker", "bars"], stream_type)
             subscribers: list[SubscriptionStreamSubscriberResponse] = []
             total_references = 0
-            for owner_id, owner_state in owner_items:
-                count = int(owner_state.get(stream_key, 0) or 0)
-                if count <= 0:
+            stream_payload = (
+                stream_summary.get(stream_key)
+                if isinstance(stream_summary, Mapping)
+                else None
+            )
+            subscriber_entries: list[Mapping[str, Any]] = []
+            if isinstance(stream_payload, Mapping):
+                raw_subscribers = stream_payload.get("subscribers", [])
+                if isinstance(raw_subscribers, Iterable):
+                    subscriber_entries = [
+                        entry
+                        for entry in raw_subscribers
+                        if isinstance(entry, Mapping)
+                    ]
+            for entry in subscriber_entries:
+                owner_id = entry.get("owner_id")
+                if not isinstance(owner_id, str) or not owner_id:
                     continue
-                metadata_obj = owner_state.get("metadata")
+                reference_count = entry.get("reference_count")
+                if not isinstance(reference_count, int):
+                    attachments = entry.get("attachments")
+                    if isinstance(attachments, Iterable):
+                        reference_count = sum(
+                            1
+                            for attachment in attachments
+                            if isinstance(attachment, Mapping)
+                        )
+                    else:
+                        reference_count = 0
+                if reference_count <= 0:
+                    continue
+                metadata_obj = entry.get("metadata")
                 metadata_payload = (
                     dict(metadata_obj)
                     if isinstance(metadata_obj, Mapping)
@@ -399,16 +431,18 @@ async def list_subscriptions(
                 subscribers.append(
                     SubscriptionStreamSubscriberResponse(
                         owner_id=owner_id,
-                        reference_count=count,
+                        reference_count=reference_count,
                         metadata=metadata_payload,
                     )
                 )
-                total_references += count
+                total_references += reference_count
             if not subscribers and not enabled:
                 continue
-            stream_metadata = (
-                dict(metadata_mapping) if isinstance(metadata_mapping, Mapping) else None
-            )
+            stream_metadata: dict[str, Any] | None = None
+            if isinstance(stream_payload, Mapping):
+                stream_metadata = _flatten_subscription_metadata(
+                    {stream_key: stream_payload}
+                )
             if stream_metadata == {}:
                 stream_metadata = None
             streams.append(
@@ -423,10 +457,8 @@ async def list_subscriptions(
                 )
             )
         streams.sort(key=lambda item: (0 if item.enabled else 1, item.stream_type))
-        timeframe = _resolve_timeframe_hint(config, metadata_mapping)
-        symbol_metadata = (
-            dict(metadata_mapping) if isinstance(metadata_mapping, Mapping) else None
-        )
+        timeframe = _resolve_timeframe_hint(config, flat_metadata)
+        symbol_metadata = dict(flat_metadata) if flat_metadata else None
         if symbol_metadata == {}:
             symbol_metadata = None
         response.append(
