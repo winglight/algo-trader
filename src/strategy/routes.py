@@ -3221,6 +3221,7 @@ async def get_performance(
         "period": period,
         "page": page,
         "page_size": page_size,
+        "market_timezone": performance.market_timezone_name(),
     }
 
 
