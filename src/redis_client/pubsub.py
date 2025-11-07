@@ -32,6 +32,15 @@ def _is_pattern_channel(channel: str) -> bool:
     return any(token in channel for token in ("*", "?"))
 
 
+def _is_transport_closed_error(exc: BaseException) -> bool:
+    """Return ``True`` when *exc* indicates the Redis connection was closed."""
+
+    if not isinstance(exc, RuntimeError):
+        return False
+    message = str(exc)
+    return "handler is closed" in message or "unable to perform operation" in message
+
+
 @dataclass
 class PubSubListener(AsyncIterator[Any]):
     """Wrapper around a Redis pub/sub listener.
@@ -114,7 +123,15 @@ class PubSubChannel:
             except timeout_errors:
                 raise
         except Exception as exc:
+            should_reconnect = False
             if reconnect_errors and isinstance(exc, reconnect_errors):
+                should_reconnect = True
+            elif isinstance(exc, (ConnectionError, BrokenPipeError, ConnectionResetError)):
+                should_reconnect = True
+            elif _is_transport_closed_error(exc):
+                should_reconnect = True
+
+            if should_reconnect:
                 LOGGER.warning(
                     "Redis publish connection error on channel %s: %s - reconnecting",
                     channel,
@@ -124,8 +141,14 @@ class PubSubChannel:
                 client = await self._manager.get_client()
                 try:
                     return await client.publish(channel, payload)
-                except reconnect_errors:
+                except Exception as retry_exc:
+                    if (
+                        reconnect_errors
+                        and isinstance(retry_exc, reconnect_errors)
+                    ) or _is_transport_closed_error(retry_exc):
+                        raise
                     raise
+
             raise
 
     async def subscribe(self, channel: str):
