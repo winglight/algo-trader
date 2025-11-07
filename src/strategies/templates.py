@@ -1099,10 +1099,13 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
             log_level = getattr(logging, str(level).upper())
         except AttributeError:
             log_level = logging.INFO
-        details_payload: Dict[str, Any] = {}
+        details_payload: Dict[str, Any] | None = None
         if details is not None:
-            details_payload.update(details)
-        details_payload = self._compose_detail_payload(details_payload)
+            try:
+                details_payload = dict(details)
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to normalise telemetry details")
+                details_payload = None
         extra: dict[str, Any] = {
             "event": "strategy.telemetry",
             "strategy": self.name,
@@ -1119,7 +1122,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
             else:
                 self._last_runtime_status = None
             return
-        details_payload = details_payload or None
         candidates = self._telemetry_candidates()
         last_error: KeyError | None = None
         for candidate in candidates:
@@ -1129,7 +1131,7 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
                     message,
                     level=level,
                     tone=tone,
-                    details=details_payload,
+                    details=dict(details_payload) if details_payload is not None else None,
                 )
             except KeyError as exc:
                 last_error = exc
