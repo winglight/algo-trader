@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal, Mapping, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -12,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..config import MarketDataSubscription
 from ..service import (
     ContractQualificationError,
+    ActiveSubscriptionSnapshot,
     MarketDataService,
     RealTimeDataUnavailableError,
     SubscriptionNotFoundError,
@@ -84,6 +84,24 @@ def _resolve_symbol_params(
     )
 
 
+def _resolve_timeframe_hint(
+    config: MarketDataSubscription, metadata: Mapping[str, Any] | None
+) -> str | None:
+    timeframe_candidate = getattr(config, "bar_timeframe", None)
+    if isinstance(timeframe_candidate, str):
+        normalized = timeframe_candidate.strip()
+        if normalized:
+            return normalized
+    if metadata:
+        for key in ("timeframe", "bar_timeframe"):
+            value = metadata.get(key)
+            if isinstance(value, str):
+                normalized = value.strip()
+                if normalized:
+                    return normalized
+    return None
+
+
 class SubscriptionRequest(BaseModel):
     subscription_id: str | None = Field(None, min_length=1)
     owner_id: str | None = Field(None, min_length=1)
@@ -121,6 +139,58 @@ class SubscriptionResponse(BaseModel):
     latest_dom: dict[str, Any] | None
     latest_ticker: dict[str, Any] | None
     status: str
+
+
+class SubscriptionStreamSubscriberResponse(BaseModel):
+    owner_id: str = Field(..., description="Subscriber owner identifier")
+    reference_count: int = Field(
+        ..., description="Number of active attachments referencing this stream"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Caller-provided metadata merged for the owner"
+    )
+
+
+class SubscriptionStreamResponse(BaseModel):
+    subscription_id: str = Field(..., description="Underlying subscription identifier")
+    stream_type: Literal["dom", "ticker", "bars"] = Field(
+        ..., description="Logical stream feature type"
+    )
+    enabled: bool | None = Field(
+        None, description="Whether the downstream stream is currently enabled"
+    )
+    owner_count: int = Field(
+        ..., description="Number of unique owners attached to the stream"
+    )
+    total_references: int | None = Field(
+        None, description="Aggregate reference count across all owners"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Subscription metadata relevant to the stream"
+    )
+    subscribers: list[SubscriptionStreamSubscriberResponse] = Field(
+        default_factory=list,
+        description="Per-owner breakdown for the stream",
+    )
+
+
+class SubscriptionSymbolResponse(BaseModel):
+    subscription_id: str = Field(
+        ..., description="Canonical subscription identifier"
+    )
+    symbol: str = Field(..., description="Instrument symbol")
+    sec_type: str | None = Field(None, description="Security type")
+    exchange: str | None = Field(None, description="Exchange code")
+    currency: str | None = Field(None, description="Currency code")
+    local_symbol: str | None = Field(None, description="Local symbol override")
+    timeframe: str | None = Field(None, description="Preferred bar timeframe hint")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Subscription metadata supplied during provisioning"
+    )
+    streams: list[SubscriptionStreamResponse] = Field(
+        default_factory=list,
+        description="Active streams grouped by feature type",
+    )
 
 
 class SubscriptionStopRequest(BaseModel):
@@ -294,18 +364,85 @@ async def stop_subscription(
     return {"subscription_id": subscription_id}
 
 
-@router.get("/subscription", response_model=list[dict[str, Any]])
+@router.get("/subscription", response_model=list[SubscriptionSymbolResponse])
 async def list_subscriptions(
     service: MarketDataService = Depends(_get_service),
-) -> list[dict[str, Any]]:
-    subscriptions = await service.list_active()
-    result: list[dict[str, Any]] = []
-    for subscription in subscriptions:
-        data = asdict(subscription)
-        data.pop("contract", None)
-        data.setdefault("subscription_id", subscription.subscription_id)
-        result.append(data)
-    return result
+) -> list[SubscriptionSymbolResponse]:
+    snapshots = await service.list_active()
+    response: list[SubscriptionSymbolResponse] = []
+    for snapshot in snapshots:
+        config = snapshot.config
+        metadata_mapping: Mapping[str, Any] | None = None
+        if isinstance(config.metadata, Mapping):
+            metadata_mapping = config.metadata
+        streams: list[SubscriptionStreamResponse] = []
+        owners = snapshot.owners or {}
+        owner_items = list(owners.items())
+        for stream_type, enabled in (
+            ("dom", config.enable_dom),
+            ("ticker", config.enable_ticker),
+            ("bars", config.enable_bars),
+        ):
+            stream_key = cast(Literal["dom", "ticker", "bars"], stream_type)
+            subscribers: list[SubscriptionStreamSubscriberResponse] = []
+            total_references = 0
+            for owner_id, owner_state in owner_items:
+                count = int(owner_state.get(stream_key, 0) or 0)
+                if count <= 0:
+                    continue
+                metadata_obj = owner_state.get("metadata")
+                metadata_payload = (
+                    dict(metadata_obj)
+                    if isinstance(metadata_obj, Mapping)
+                    else None
+                )
+                subscribers.append(
+                    SubscriptionStreamSubscriberResponse(
+                        owner_id=owner_id,
+                        reference_count=count,
+                        metadata=metadata_payload,
+                    )
+                )
+                total_references += count
+            if not subscribers and not enabled:
+                continue
+            stream_metadata = (
+                dict(metadata_mapping) if isinstance(metadata_mapping, Mapping) else None
+            )
+            if stream_metadata == {}:
+                stream_metadata = None
+            streams.append(
+                SubscriptionStreamResponse(
+                    subscription_id=config.subscription_id,
+                    stream_type=stream_key,
+                    enabled=bool(enabled),
+                    owner_count=len(subscribers),
+                    total_references=total_references or None,
+                    metadata=stream_metadata,
+                    subscribers=subscribers,
+                )
+            )
+        timeframe = _resolve_timeframe_hint(config, metadata_mapping)
+        symbol_metadata = (
+            dict(metadata_mapping) if isinstance(metadata_mapping, Mapping) else None
+        )
+        if symbol_metadata == {}:
+            symbol_metadata = None
+        response.append(
+            SubscriptionSymbolResponse(
+                subscription_id=config.subscription_id,
+                symbol=config.symbol,
+                sec_type=config.sec_type,
+                exchange=config.exchange,
+                currency=config.currency,
+                local_symbol=config.local_symbol,
+                timeframe=timeframe,
+                metadata=symbol_metadata,
+                streams=streams,
+            )
+        )
+    response.sort(key=lambda item: item.symbol)
+    return response
 
 
 @router.get("/bar/latest")
