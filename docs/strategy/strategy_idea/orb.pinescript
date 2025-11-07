@@ -431,6 +431,10 @@ bool alertRetestDownTriggered = false
 bool alertFailedUpTriggered = false
 bool alertFailedDownTriggered = false
 bool alertStageCompleteTriggered = false
+var bool alertEntryLongTriggered = false
+var bool alertEntryShortTriggered = false
+var int alertEntryLongBar = na
+var int alertEntryShortBar = na
 
 var int barsOutsideAfterBreakUp = 0
 var int barsOutsideAfterBreakDown = 0
@@ -1308,6 +1312,10 @@ if shouldReset
     pendingShortEntry := false
     pendingLongBar := na
     pendingShortBar := na
+    alertEntryLongTriggered := false
+    alertEntryShortTriggered := false
+    alertEntryLongBar := na
+    alertEntryShortBar := na
 
     if not na(orbEntryLine)
         line.delete(orbEntryLine)
@@ -1606,7 +1614,13 @@ if pendingLongEntry and bar_index > pendingLongBar
             cleanupLine(orbEntryLine)
             string entryText = labelFormat == "Simple" ? "ENTRY" : str.format("ENTRY: ${0}", str.tostring(orbEntryPrice, "#.##"))
             orbEntryLabel := label.new(orbEntryBar, orbEntryPrice, entryText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=orbLineColor, size=getLabelSize(labelSize))
- 
+
+            alertEntryLongTriggered := true
+            alertEntryLongBar := bar_index
+            if enableAlerts
+                string longEntryAlertMsg = "🟢 ORB ENTRY LONG - " + syminfo.ticker + " @ " + str.tostring(orbEntryPrice, "#.##")
+                alert(longEntryAlertMsg, alert.freq_once_per_bar_close)
+
             orbSLLine := line.new(orbEntryBar, orbSLPrice, bar_index, orbSLPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=1, style=line.style_solid)
             cleanupLine(orbSLLine)
             string slText = labelFormat == "Simple" ? "SL" : str.format("SL: ${0}", str.tostring(orbSLPrice, "#.##"))
@@ -1720,6 +1734,12 @@ if pendingShortEntry and bar_index > pendingShortBar
             string entryText = labelFormat == "Simple" ? "ENTRY" : str.format("ENTRY: ${0}", str.tostring(orbEntryPrice, "#.##"))
             orbEntryLabel := label.new(orbEntryBar, orbEntryPrice, entryText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=orbLineColor, size=getLabelSize(labelSize))
 
+            alertEntryShortTriggered := true
+            alertEntryShortBar := bar_index
+            if enableAlerts
+                string shortEntryAlertMsg = "🔻 ORB ENTRY SHORT - " + syminfo.ticker + " @ " + str.tostring(orbEntryPrice, "#.##")
+                alert(shortEntryAlertMsg, alert.freq_once_per_bar_close)
+
             orbSLLine := line.new(orbEntryBar, orbSLPrice, bar_index, orbSLPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=1, style=line.style_solid)
             cleanupLine(orbSLLine)
             string slText = labelFormat == "Simple" ? "SL" : str.format("SL: ${0}", str.tostring(orbSLPrice, "#.##"))
@@ -1758,6 +1778,14 @@ if pendingShortEntry and bar_index > pendingShortBar
 
 [bullFVG, bullTop, bullBottom] = detectBullishFVG()
 [bearFVG, bearTop, bearBottom] = detectBearishFVG()
+
+if alertEntryLongTriggered and not pendingLongEntry and not na(alertEntryLongBar) and bar_index > alertEntryLongBar
+    alertEntryLongTriggered := false
+    alertEntryLongBar := na
+
+if alertEntryShortTriggered and not pendingShortEntry and not na(alertEntryShortBar) and bar_index > alertEntryShortBar
+    alertEntryShortTriggered := false
+    alertEntryShortBar := na
 
 if bullFVG and showFVG and not na(activeORB)
     fvgBox = box.new(left=bar_index-2, top=bullTop, right=bar_index, bottom=bullBottom,
@@ -3218,8 +3246,16 @@ alertcondition(alertFailedDownTriggered and enableAlerts and alertFailedBreaks,
                title="⚠️ ORB Failed Break DOWN", 
                message="{{ticker}} - Failed breakout DOWN, back inside ORB @ ${{close}}")
 
-alertcondition(alertStageCompleteTriggered and enableAlerts and alertStageComplete, 
-               title="✅ ORB Stage Complete", 
-               message="{{ticker}} - ORB Stage completed") 
+alertcondition(alertStageCompleteTriggered and enableAlerts and alertStageComplete,
+               title="✅ ORB Stage Complete",
+               message="{{ticker}} - ORB Stage completed")
+
+alertcondition(alertEntryLongTriggered and enableAlerts,
+               title="🟢 ORB Entry Long",
+               message="{{ticker}} - Long entry order executed @ ${{open}}")
+
+alertcondition(alertEntryShortTriggered and enableAlerts,
+               title="🔻 ORB Entry Short",
+               message="{{ticker}} - Short entry order executed @ ${{open}}")
 
 //End of Code
