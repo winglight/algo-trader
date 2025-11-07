@@ -338,7 +338,7 @@ class ORBStageState:
             else None
         )
         volume_ratio = None
-        if stage_avg_volume and avg_volume and avg_volume > 0:
+        if stage_avg_volume is not None and avg_volume and avg_volume > 0:
             volume_ratio = stage_avg_volume / avg_volume
         if volume_ratio != self.volume_ratio:
             self.volume_ratio = volume_ratio
