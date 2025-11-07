@@ -125,3 +125,117 @@ def test_publish_stage_update_reports_zero_volume_ratio() -> None:
     phase, snapshot = telemetry_calls[-1]
     assert phase == "signals"
     assert snapshot[f"{stage.name}.volume_ratio"] == 0.0
+
+
+def test_publish_stage_update_skips_indicator_only_logs() -> None:
+    strategy = DynamicORBStrategy()
+
+    log_calls: list[dict[str, object]] = []
+    telemetry_calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_log(
+        message: str,
+        *,
+        phase: str,
+        deduplicate: bool,
+        details: dict[str, object],
+    ) -> None:
+        log_calls.append({"message": message, "details": dict(details)})
+
+    def fake_update_phase_metrics(phase: str, metrics: dict[str, object]) -> None:
+        telemetry_calls.append((phase, dict(metrics)))
+
+    strategy._telemetry_log = fake_log  # type: ignore[assignment]
+    strategy._telemetry_update_phase_metrics = fake_update_phase_metrics  # type: ignore[assignment]
+
+    stage = strategy._stage_cache["ORB5"]
+    stage.range_high = 410.0
+    stage.range_low = 405.0
+    stage.candles_processed = stage.candles_required
+    stage.completed_at = datetime(2024, 1, 2, 9, 35, tzinfo=timezone.utc)
+    stage.breakout_up = 1
+    stage.atr_ratio = 1.0
+    stage.volume_ratio = 1.0
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 40, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert len(log_calls) == 1
+    assert telemetry_calls
+
+    stage.atr_ratio = 1.2
+    stage.volume_ratio = 1.1
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 45, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert len(log_calls) == 1
+    assert len(telemetry_calls) == 2
+
+    stage.breakout_up += 1
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 50, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert len(log_calls) == 2
+    assert log_calls[-1]["details"]["breakouts_up"] == stage.breakout_up
+
+
+def test_publish_stage_update_logs_on_position_change() -> None:
+    strategy = DynamicORBStrategy()
+
+    log_calls: list[dict[str, object]] = []
+
+    def fake_log(
+        message: str,
+        *,
+        phase: str,
+        deduplicate: bool,
+        details: dict[str, object],
+    ) -> None:
+        log_calls.append({"message": message, "details": dict(details)})
+
+    strategy._telemetry_log = fake_log  # type: ignore[assignment]
+
+    stage = strategy._stage_cache["ORB5"]
+    stage.range_high = 410.0
+    stage.range_low = 405.0
+    stage.candles_processed = stage.candles_required
+    stage.completed_at = datetime(2024, 1, 2, 9, 35, tzinfo=timezone.utc)
+    stage.atr_ratio = 1.0
+    stage.volume_ratio = 1.0
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 40, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert len(log_calls) == 1
+    assert stage.last_position_open is False
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 45, tzinfo=timezone.utc),
+        position_open=True,
+    )
+
+    assert len(log_calls) == 2
+    assert stage.last_position_open is True
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 50, tzinfo=timezone.utc),
+        position_open=True,
+    )
+
+    assert len(log_calls) == 2
