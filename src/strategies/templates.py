@@ -665,6 +665,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     _dom_subscription_metadata: Mapping[str, Any] | None = field(
         default=None, init=False, repr=False
     )
+    _market_data_subscription_health: Any | None = field(
+        default=None, init=False, repr=False
+    )
+    _dom_stream_refresh_inflight: bool = field(default=False, init=False, repr=False)
+    _dom_stream_missing_logged: bool = field(default=False, init=False, repr=False)
     _structure_window: Deque[tuple[float, float]] = field(
         default_factory=deque, init=False, repr=False
     )
@@ -856,6 +861,11 @@ class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
             self.runtime_telemetry = runtime_telemetry
         if event_dispatcher is not None:
             self.event_dispatcher = event_dispatcher
+        # Wire market data coordinator facade for DOM stream health checks
+        facade = dependencies.get("market_data_subscription_health") or getattr(
+            self, "market_data_subscription_health", None
+        )
+        self._market_data_subscription_health = facade
         if threshold_model_client is not None:
             self._threshold_model_client = threshold_model_client
 
