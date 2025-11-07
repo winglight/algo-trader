@@ -6,8 +6,6 @@ inputGroupStages = "📊 ORB Stages"
 inputGroupSession = "⏰ Session"
 inputGroupBreakout = "⚡ Breakout Logic"
 inputGroupRisk = "🎯 Risk Management"
-inputGroupTrade = "💼 Trade Management"
-
 enableORB5 = input.bool(true, "Enable ORB 5", group=inputGroupStages)
 enableORB15 = input.bool(true, "Enable ORB 15", group=inputGroupStages)
 enableORB30 = input.bool(true, "Enable ORB 30", group=inputGroupStages)
@@ -25,8 +23,6 @@ atrLength = input.int(14, "ATR Length", minval=5, maxval=50, group=inputGroupRis
 atrMultiplier = input.float(1.5, "ATR Multiplier", minval=0.5, maxval=5.0, step=0.1, group=inputGroupRisk)
 stopOrbFraction = input.float(20.0, "ORB Stop %", minval=10.0, maxval=50.0, step=5.0, group=inputGroupRisk)
 percentBasedStop = input.float(1.0, "% Based Stop", minval=0.1, maxval=5.0, step=0.1, group=inputGroupRisk)
-
-positionPercent = input.float(100.0, "Total Position (%)", minval=10.0, maxval=100.0, step=5.0, group=inputGroupTrade)
 
 // === Type definitions ===
 type ORBData
@@ -444,12 +440,10 @@ if hadBreakDown and not na(tradeOrbLow)
         retestDownAlertText := str.format("🔁 Retest Down | Touching {0}", tradeOrbLow)
 
 // === Execute trades on the bar after breakout confirmation ===
-float halfPosition = positionPercent / 2.0
 if pendingLongEntry and bar_index > pendingLongBar and strategy.position_size == 0
     pendingLongEntry := false
     if not na(pendingLongEntryPrice) and not na(pendingLongSL) and not na(pendingLongTP1) and not na(pendingLongTP2)
-        strategy.entry("ORB Long A", strategy.long, qty_percent=halfPosition, comment="ORB Breakout Long")
-        strategy.entry("ORB Long B", strategy.long, qty_percent=halfPosition, comment="ORB Breakout Long")
+        strategy.entry("ORB Long", strategy.long, comment="ORB Breakout Long")
         longSL := pendingLongSL
         longTP1 := pendingLongTP1
         longTP2 := pendingLongTP2
@@ -458,8 +452,7 @@ if pendingLongEntry and bar_index > pendingLongBar and strategy.position_size ==
 if pendingShortEntry and bar_index > pendingShortBar and strategy.position_size == 0
     pendingShortEntry := false
     if not na(pendingShortEntryPrice) and not na(pendingShortSL) and not na(pendingShortTP1) and not na(pendingShortTP2)
-        strategy.entry("ORB Short A", strategy.short, qty_percent=halfPosition, comment="ORB Breakout Short")
-        strategy.entry("ORB Short B", strategy.short, qty_percent=halfPosition, comment="ORB Breakout Short")
+        strategy.entry("ORB Short", strategy.short, comment="ORB Breakout Short")
         shortSL := pendingShortSL
         shortTP1 := pendingShortTP1
         shortTP2 := pendingShortTP2
@@ -467,14 +460,14 @@ if pendingShortEntry and bar_index > pendingShortBar and strategy.position_size 
 
 // === Maintain exits so both legs share the same stop ===
 if longOrdersActive
-    strategy.exit("ORB Long TP1", from_entry="ORB Long A", limit=longTP1, stop=longSL)
-    strategy.exit("ORB Long TP2", from_entry="ORB Long B", limit=longTP2, stop=longSL)
+    strategy.exit("ORB Long TP1", from_entry="ORB Long", qty_percent=50, limit=longTP1, stop=longSL)
+    strategy.exit("ORB Long TP2", from_entry="ORB Long", qty_percent=50, limit=longTP2, stop=longSL)
     if strategy.position_size <= 0
         longOrdersActive := false
 
 if shortOrdersActive
-    strategy.exit("ORB Short TP1", from_entry="ORB Short A", limit=shortTP1, stop=shortSL)
-    strategy.exit("ORB Short TP2", from_entry="ORB Short B", limit=shortTP2, stop=shortSL)
+    strategy.exit("ORB Short TP1", from_entry="ORB Short", qty_percent=50, limit=shortTP1, stop=shortSL)
+    strategy.exit("ORB Short TP2", from_entry="ORB Short", qty_percent=50, limit=shortTP2, stop=shortSL)
     if strategy.position_size >= 0
         // Both short legs closed
         shortOrdersActive := false
@@ -491,6 +484,6 @@ alertcondition(failedDownSignal, "ORB Failed Break Down", failedDownAlertText)
 // 1) Build session-aware ORB ranges for 5/15/30/60 minute stages.
 // 2) Detect breakouts once a stage is complete and flag pending trades for the next bar.
 // 3) Advance the breakout/retest state machine to differentiate clean retests from failed breaks.
-// 4) Deploy two half-size entries so TP1 and TP2 can be managed independently with a shared stop.
+// 4) Enter once at the breakout, then manage TP1/TP2 with split exits that share a stop.
 // 5) Emit alertconditions so automation and monitoring match the documented ORB behaviour.
 
