@@ -1,3 +1,9 @@
+import asyncio
+import copy
+import threading
+from datetime import datetime, timezone
+from types import MethodType
+
 import pytest
 
 from src.common.market_data.bootstrap import (
@@ -15,6 +21,7 @@ from src.redis_client.settings import RedisSettings
 from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import (
+    StrategyMarketDataCoordinator,
     StrategyServiceResources,
     StrategySubscriptionDemand,
 )
@@ -97,6 +104,14 @@ class RecordingBootstrapper:
             attempts=1,
             enabled_streams=stream_set,
         )
+
+
+class RecordingChannel:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, payload: dict[str, object]) -> None:
+        self.messages.append((channel, payload))
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -568,3 +583,98 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
     assert "dom" in throttles and "bar" in throttles
     assert metadata.get("source") == "strategy-service"
     assert channels == {}
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_market_data_snapshot_publish_from_thread() -> None:
+    channel = RecordingChannel()
+    bootstrapper = RecordingBootstrapper()
+    coordinator = StrategyMarketDataCoordinator(
+        bootstrapper,
+        owner_id="strategy-service",
+        throttles={},
+    )
+
+    base_snapshot = {
+        "subscriptions": [
+            {
+                "subscription_id": "alpha-sub",
+                "symbol": "ES",
+                "timeframe": "bar_1m",
+                "streams": ["ticker"],
+                "channels": {"ticker": "feed"},
+                "metadata": {"source": "test"},
+                "owner_id": "strategy-service",
+                "started_at": datetime(2024, 1, 1, tzinfo=timezone.utc),
+                "strategy_ids": ["alpha"],
+                "ref_count": 1,
+            }
+        ],
+        "strategies": {
+            "alpha": {
+                "symbol": "ES",
+                "timeframe": "bar_1m",
+                "streams": ["ticker"],
+                "channels": {"ticker": "feed"},
+                "active": True,
+            }
+        },
+        "health": {},
+        "metrics": {"foo": 1},
+        "last_failure_at": None,
+        "last_retry_at": None,
+    }
+
+    async def fake_snapshot_state(self: StrategyMarketDataCoordinator) -> dict[str, object]:
+        return copy.deepcopy(base_snapshot)
+
+    coordinator.snapshot_state = MethodType(fake_snapshot_state, coordinator)
+
+    resources = StrategyServiceResources()
+    resources.subscription_coordinator = coordinator
+    resources.pubsub_channel = channel
+
+    resources._attach_market_data_snapshot_handlers()
+
+    # Allow any scheduled bootstrap publish to complete before assertions.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    channel.messages.clear()
+
+    await resources._publish_market_data_snapshot()
+    channel.messages.clear()
+
+    def trigger() -> None:
+        coordinator._notify_state_change_from_sync()
+
+    thread = threading.Thread(target=trigger)
+    thread.start()
+    thread.join()
+
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert channel.messages, "expected snapshot publish from background thread"
+    topic, payload = channel.messages[-1]
+    assert topic == "strategy.market_data"
+    assert isinstance(payload, dict)
+    assert payload["subscriptions"] == [
+        {
+            "subscription_id": "alpha-sub",
+            "symbol": "ES",
+            "timeframe": "bar_1m",
+            "streams": ["ticker"],
+            "channels": {"ticker": "feed"},
+            "metadata": {"source": "test"},
+            "owner_id": "strategy-service",
+            "started_at": base_snapshot["subscriptions"][0]["started_at"].isoformat(),
+            "strategy_ids": ["alpha"],
+            "ref_count": 1,
+        }
+    ]
+    assert all(isinstance(row, dict) for row in payload["subscriptions"])
+    assert payload.get("metrics") == {"foo": 1}
+    assert payload.get("strategies", {}).get("alpha", {}).get("streams") == ["ticker"]
+
+    latest_snapshot = resources.get_latest_market_data_snapshot()
+    assert latest_snapshot == payload
