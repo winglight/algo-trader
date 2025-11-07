@@ -656,6 +656,210 @@
   margin: 0;
 }
 
+.dynamicOrbPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dynamicOrbStageTable {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: rgba(248, 250, 255, 0.86);
+}
+
+.dynamicOrbStageHeaderRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--color-text-tertiary);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.dynamicOrbStageHeaderMetrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(64px, auto));
+  gap: 12px;
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+  text-align: right;
+}
+
+.dynamicOrbStageRow {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(320px, 2fr);
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  align-items: center;
+}
+
+.dynamicOrbStageInfo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dynamicOrbStageLabelGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dynamicOrbStageName {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.dynamicOrbStageMinutes {
+  font-size: 0.72rem;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.dynamicOrbStageBadge {
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.dynamicOrbStageBadgeComplete {
+  background: rgba(34, 197, 94, 0.18);
+  color: #15803d;
+}
+
+.dynamicOrbStageBadgePending {
+  background: rgba(59, 130, 246, 0.16);
+  color: #1d4ed8;
+}
+
+.dynamicOrbStageBadgeDisabled {
+  background: rgba(148, 163, 184, 0.18);
+  color: rgba(30, 41, 59, 0.65);
+}
+
+.dynamicOrbStageBadgeUnknown {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--color-text-tertiary);
+}
+
+.dynamicOrbStageMetrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(64px, auto));
+  gap: 12px;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+  text-align: right;
+}
+
+.dynamicOrbSummaryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.dynamicOrbSummaryCard {
+  background: rgba(248, 250, 255, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dynamicOrbSummaryTitle {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+
+.dynamicOrbSummaryList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dynamicOrbSummaryItem {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.dynamicOrbSummaryLabel {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.dynamicOrbSummaryValueGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+.dynamicOrbSummaryValue {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 720px) {
+  .dynamicOrbStageHeaderRow {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .dynamicOrbStageHeaderMetrics {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(64px, 1fr));
+    row-gap: 8px;
+    text-align: left;
+  }
+
+  .dynamicOrbStageRow {
+    grid-template-columns: 1fr;
+  }
+
+  .dynamicOrbStageMetrics {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(64px, 1fr));
+    row-gap: 8px;
+    text-align: left;
+  }
+
+  .dynamicOrbSummaryGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .dynamicOrbSummaryValueGroup {
+    align-items: flex-start;
+  }
+}
+
 .runtimePhaseMetricRow {
   display: contents;
 }

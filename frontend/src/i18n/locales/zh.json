@@ -539,6 +539,40 @@
           "signal_generation": "信号生成",
           "order_execution": "订单执行"
         }
+      },
+      "dynamic_orb": {
+        "stage_cache_title": "阶段进度",
+        "stage_status": {
+          "complete": "完成",
+          "pending": "构建中",
+          "disabled": "已禁用",
+          "unknown": "待更新"
+        },
+        "metrics": {
+          "atr_ratio": "ATR 比例",
+          "volume_ratio": "量能比例",
+          "breakout_up": "突破向上",
+          "breakout_down": "突破向下",
+          "retest": "回测次数",
+          "failures": "失败次数"
+        },
+        "stage_minutes_suffix": "{{minutes}}分钟",
+        "todays_trades_title": "今日交易",
+        "todays_trades": {
+          "wins_label": "胜 {{count}}",
+          "losses_label": "负 {{count}}",
+          "breakout_up": "突破向上",
+          "breakout_down": "突破向下",
+          "retest": "回测机会",
+          "total": "合计"
+        },
+        "win_rate_title": "胜率概览",
+        "win_rate": {
+          "breakout": "突破胜率",
+          "retest": "回测胜率",
+          "overall": "综合胜率"
+        },
+        "empty": "暂无 ORB 阶段统计。"
       }
     }
   },
