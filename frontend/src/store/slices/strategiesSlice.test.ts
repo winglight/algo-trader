@@ -41,12 +41,23 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
       subscriptionId: 'sub-1',
       symbol: 'AAPL',
       enableDom: true,
-      ownerCount: 1
+      ownerCount: 1,
+      streams: [
+        {
+          subscriptionId: 'sub-1',
+          streamType: 'dom',
+          enabled: true,
+          ownerCount: 1,
+          totalReferences: null,
+          subscribers: []
+        }
+      ]
     },
     {
       subscriptionId: 'sub-2',
       symbol: 'ES',
-      enableBars: false
+      enableBars: false,
+      streams: []
     }
   ];
   const telemetry = { source: 'ws', durationMs: 42 };

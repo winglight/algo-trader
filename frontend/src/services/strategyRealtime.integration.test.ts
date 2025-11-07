@@ -659,7 +659,20 @@ const runMarketDataSubscriptionScenario = async () => {
       started_at: '2024-05-01T00:10:00Z',
       owner_count: 2,
       owners: ['alpha', 'beta'],
-      metadata: { venue: 'cme' }
+      metadata: { venue: 'cme' },
+      streams: [
+        {
+          subscription_id: 'sub-1',
+          stream_type: 'dom',
+          enabled: true,
+          owner_count: 2,
+          total_references: null,
+          subscribers: [
+            { owner_id: 'alpha', reference_count: 1 },
+            { owner_id: 'beta', reference_count: 1 }
+          ]
+        }
+      ]
     }
   ];
 
@@ -692,7 +705,21 @@ const runMarketDataSubscriptionScenario = async () => {
         startedAt: '2024-05-01T00:10:00Z',
         ownerCount: 2,
         owners: ['alpha', 'beta'],
-        metadata: { venue: 'cme' }
+        metadata: { venue: 'cme' },
+        streams: [
+          {
+            subscriptionId: 'sub-1',
+            streamType: 'dom',
+            enabled: true,
+            ownerCount: 2,
+            totalReferences: null,
+            metadata: undefined,
+            subscribers: [
+              { ownerId: 'alpha', referenceCount: 1, metadata: undefined },
+              { ownerId: 'beta', referenceCount: 1, metadata: undefined }
+            ]
+          }
+        ]
       }
     ],
     'market data subscriptions should mirror websocket payload entries'

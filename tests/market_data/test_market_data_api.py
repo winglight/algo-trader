@@ -23,6 +23,7 @@ from src.market_data import (
     create_app,
 )
 from src.market_data.service import (
+    ActiveSubscriptionSnapshot,
     ContractQualificationError,
     MarketDataService,
     SubscriptionNotFoundError,
@@ -130,8 +131,21 @@ class StubMarketDataService:
         self.latest_ticker.pop(subscription_id, None)
         self.owners.pop(subscription_id, None)
 
-    async def list_active(self) -> list[MarketDataSubscription]:
-        return list(self.configs.values())
+    async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
+        snapshots: list[ActiveSubscriptionSnapshot] = []
+        for config in self.configs.values():
+            owner_counts = self.owners.get(config.subscription_id, {})
+            owner_payloads: dict[str, dict[str, Any]] = {}
+            for owner_id, count in owner_counts.items():
+                owner_payloads[owner_id] = {
+                    "dom": int(count),
+                    "ticker": 0,
+                    "bars": 0,
+                }
+            snapshots.append(
+                ActiveSubscriptionSnapshot(config=config, owners=owner_payloads)
+            )
+        return snapshots
 
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, Any]] | None:
         return self.historical.get(subscription_id)
@@ -632,6 +646,10 @@ def test_subscription_routes_use_stub_service(
         body = listing.json()
         assert len(body) == 1
         assert body[0]["symbol"] == "ES"
+        assert body[0]["subscription_id"] == subscription_id
+        assert isinstance(body[0]["streams"], list)
+        assert body[0]["streams"] and body[0]["streams"][0]["stream_type"] == "bars"
+        assert body[0]["streams"][0]["owner_count"] == 0
 
         latest_bar = client.get(
             "/market/bar/latest",
@@ -713,6 +731,7 @@ def test_subscription_start_allows_replacing_existing_subscription(
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
         assert payload[0]["exchange"] == "CME"
+        assert payload[0]["streams"] and payload[0]["streams"][0]["stream_type"] == "bars"
 
 
 def test_subscription_start_handles_contract_qualification_failure(
