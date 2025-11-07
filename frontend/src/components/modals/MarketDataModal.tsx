@@ -420,39 +420,92 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return rows;
   }, [subscriptionItems]);
 
-  const formatStreamTypeLabel = useCallback(
-    (streamType: MarketSubscriptionStreamPayload['streamType']) => {
-      if (streamType === 'bars') {
-        return 'Bars';
-      }
-      if (streamType === 'ticker') {
-        return 'Ticker';
-      }
-      return 'DOM';
-    },
-    []
-  );
+  const formatStreamLabel = useCallback((stream: MarketSubscriptionStreamPayload) => {
+    let baseLabel: string;
+    if (stream.streamType === 'bars') {
+      baseLabel = 'Bars';
+    } else if (stream.streamType === 'ticker') {
+      baseLabel = 'Ticker';
+    } else {
+      baseLabel = 'DOM';
+    }
+    const requestToken =
+      typeof stream.requestId === 'string'
+        ? stream.requestId.trim()
+        : stream.requestId != null
+          ? String(stream.requestId)
+          : '';
+    if (requestToken) {
+      return `${baseLabel} · ${requestToken}`;
+    }
+    return baseLabel;
+  }, []);
 
   const formatSubscriberMetadata = useCallback(
-    (metadata?: Record<string, unknown> | null) => {
-      if (!metadata) {
-        return '—';
-      }
-      const entries = Object.entries(metadata)
-        .map(([key, value]) => {
-          if (key === 'source') {
-            return null;
+    (
+      subscriber: MarketSubscriptionStreamSubscriberPayload | null,
+      stream: MarketSubscriptionStreamPayload
+    ) => {
+      const entries: string[] = [];
+      const seen = new Set<string>();
+      const appendMetadata = (metadata?: Record<string, unknown> | null) => {
+        if (!metadata) {
+          return;
+        }
+        for (const [key, value] of Object.entries(metadata)) {
+          if (!key || key === 'source' || seen.has(key)) {
+            continue;
           }
           if (value === null || value === undefined) {
-            return null;
+            continue;
           }
-          return `${key}: ${String(value)}`;
-        })
-        .filter((entry): entry is string => Boolean(entry));
+          entries.push(`${key}: ${String(value)}`);
+          seen.add(key);
+        }
+      };
+      appendMetadata(subscriber?.metadata ?? null);
+      appendMetadata(stream.metadata ?? null);
+      if (subscriber?.features) {
+        for (const [key, value] of Object.entries(subscriber.features)) {
+          const label = key ? `feature:${key}` : null;
+          if (!label || seen.has(label)) {
+            continue;
+          }
+          entries.push(`${label}: ${value ? '启用' : '关闭'}`);
+          seen.add(label);
+        }
+      }
       if (entries.length === 0) {
         return '—';
       }
       return entries.join('；');
+    },
+    []
+  );
+
+  const formatSubscriberSubscribedAt = useCallback(
+    (subscriber: MarketSubscriptionStreamSubscriberPayload | null) => {
+      if (!subscriber?.subscribedAt) {
+        return '—';
+      }
+      return formatTimestamp(subscriber.subscribedAt);
+    },
+    []
+  );
+
+  const renderSubscriberCell = useCallback(
+    (subscriber: MarketSubscriptionStreamSubscriberPayload | null) => {
+      if (!subscriber) {
+        return '—';
+      }
+      return (
+        <div className={styles.subscriberCell}>
+          <div className={styles.subscriberOwner}>{formatOwnerId(subscriber.ownerId)}</div>
+          {subscriber.name ? (
+            <div className={styles.subscriberName}>{subscriber.name}</div>
+          ) : null}
+        </div>
+      );
     },
     []
   );
@@ -1016,6 +1069,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                   <div>流类型</div>
                   <div>订阅者</div>
                   <div>来源</div>
+                  <div>订阅时间</div>
                   <div>备注</div>
                   <div>引用数</div>
                   <div className={styles.subsActions}>操作</div>
@@ -1033,16 +1087,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                     >
                       <div>{row.symbol}</div>
                       <div>{row.secType ?? '—'}</div>
-                      <div>{formatStreamTypeLabel(row.streamType)}</div>
-                      <div>
-                        {row.subscriber ? formatOwnerId(row.subscriber.ownerId) : '—'}
-                      </div>
+                      <div>{formatStreamLabel(row.stream)}</div>
+                      <div>{renderSubscriberCell(row.subscriber)}</div>
                       <div>{formatSubscriberSource(row.subscriber, row.stream)}</div>
-                      <div>
-                        {formatSubscriberMetadata(
-                          row.subscriber?.metadata ?? row.stream.metadata ?? null
-                        )}
-                      </div>
+                      <div>{formatSubscriberSubscribedAt(row.subscriber)}</div>
+                      <div>{formatSubscriberMetadata(row.subscriber, row.stream)}</div>
                       <div>{formatReferenceCountDisplay(row.subscriber, row.stream)}</div>
                       <div className={styles.subsActions}>
                         <button

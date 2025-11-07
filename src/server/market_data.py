@@ -1160,6 +1160,8 @@ class MarketDataSubscriptionStopResponse(BaseModel):
 class MarketDataSubscriptionStreamSubscriber(BaseModel):
     """Per-owner attachment details for an individual stream."""
 
+    model_config = ConfigDict(extra="allow")
+
     owner_id: str = Field(..., description="Subscriber owner identifier")
     reference_count: int | None = Field(
         None, description="Number of references held by the owner"
@@ -1176,14 +1178,23 @@ class MarketDataSubscriptionStreamSubscriber(BaseModel):
     subscribed_at: int | None = Field(
         None, description="Epoch timestamp (ms) capturing the latest attachment time"
     )
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags advertised for the subscriber"
+    )
+    attachments: list[dict[str, Any]] | None = Field(
+        None,
+        description="Detailed attachment breakdowns reported by the downstream service",
+    )
 
 
 class MarketDataSubscriptionStream(BaseModel):
     """Stream feature details grouped under a subscription."""
 
+    model_config = ConfigDict(extra="allow")
+
     subscription_id: str = Field(..., description="Owning subscription identifier")
     stream_type: str = Field(..., description="Feature type (dom/ticker/bars)")
-    request_id: int | None = Field(
+    request_id: int | str | None = Field(
         None, description="Downstream request identifier if available"
     )
     enabled: bool | None = Field(
