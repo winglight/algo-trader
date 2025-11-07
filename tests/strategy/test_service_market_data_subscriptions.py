@@ -104,6 +104,14 @@ class RecordingBootstrapper:
         )
 
 
+class RecordingChannel:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, payload: dict[str, object]) -> None:
+        self.messages.append((channel, payload))
+
+
 @pytest.mark.anyio(backend="asyncio")
 async def test_strategy_resources_coordinate_market_data(
     monkeypatch, strategy_settings_factory
