@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.common.market_data import MinuteBarAggregator
 from src.data_layer import (
     BusSubscriptionToken,
     DataSourceError,
@@ -370,6 +371,19 @@ def test_unified_subscription_aggregates_one_minute_bars(monkeypatch):
             stale_after=timedelta(seconds=10), max_logs=10
         )
 
+        helper_calls: List[Mapping[str, Any]] = []
+        original_helper = MinuteBarAggregator._normalise_record
+
+        def _record_helper(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
+            helper_calls.append(dict(record))
+            return original_helper(record)
+
+        monkeypatch.setattr(
+            MinuteBarAggregator,
+            "_normalise_record",
+            staticmethod(_record_helper),
+        )
+
         async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
             events.append(dict(payload))
 
@@ -421,6 +435,8 @@ def test_unified_subscription_aggregates_one_minute_bars(monkeypatch):
         assert dispatched["start"] == aggregated["start"]
         assert dispatched["end"] == aggregated["end"]
         assert dispatched["volume"] == pytest.approx(6.5)
+
+        assert len(helper_calls) == len(bars)
 
         assert strategy.stop() is True
 
