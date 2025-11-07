@@ -16,6 +16,8 @@ __all__ = [
     "AccountField",
     "AccountPosition",
     "AccountPositionsResponse",
+    "AccountMarketSubscriptionRecord",
+    "AccountMarketSubscriptionsResponse",
     "AccountServiceClient",
     "AccountServiceError",
     "AccountServiceResponseError",
@@ -102,6 +104,51 @@ class AccountPositionsResponse(BaseModel):
     count: int = Field(..., description="Number of positions in the snapshot")
 
 
+class AccountMarketSubscriptionRecord(BaseModel):
+    """Subscription snapshot returned by the account service."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    subscription_id: str | None = Field(
+        None, description="Downstream market data subscription identifier"
+    )
+    symbol: str = Field(..., description="Requested market data symbol")
+    owner_id: str | None = Field(
+        None, description="Owner identifier used when provisioning the stream"
+    )
+    streams: list[str] = Field(
+        default_factory=list,
+        description="Collection of requested downstream stream types",
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional metadata supplied by the account service"
+    )
+    requested_at: datetime | None = Field(
+        None, description="Timestamp when the account service last refreshed the entry"
+    )
+    source: str | None = Field(
+        None, description="Origin identifier recorded by the account service"
+    )
+
+
+class AccountMarketSubscriptionsResponse(BaseModel):
+    """Wrapper response for account service market data subscriptions."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    owner_id: str | None = Field(
+        None, description="Owner identifier configured for market data requests"
+    )
+    count: int = Field(0, description="Number of tracked subscription entries")
+    updated_at: datetime = Field(
+        ..., description="Timestamp when the snapshot was generated"
+    )
+    items: list[AccountMarketSubscriptionRecord] = Field(
+        default_factory=list,
+        description="Tracked market data subscription entries",
+    )
+
+
 class AccountSubscriptionStatus(BaseModel):
     """Payload returned by the subscription control endpoints."""
 
@@ -178,6 +225,12 @@ class AccountServiceClient:
         params = {"refresh": "true"} if refresh else None
         payload = await self._request("GET", "positions", params=params)
         return AccountPositionsResponse.model_validate(payload)
+
+    async def fetch_market_subscriptions(self) -> AccountMarketSubscriptionsResponse:
+        """Fetch market data subscriptions tracked by the account service."""
+
+        payload = await self._request("GET", "/market/subscriptions")
+        return AccountMarketSubscriptionsResponse.model_validate(payload)
 
     async def subscribe(self) -> AccountSubscriptionStatus:
         """Request the downstream service to start publishing account updates."""

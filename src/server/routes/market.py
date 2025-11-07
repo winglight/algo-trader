@@ -6,9 +6,14 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Any, Mapping
 
+from ..account import (
+    AccountServiceClient,
+    AccountServiceResponseError,
+    AccountServiceUnavailable,
+)
 from ..market_data import (
     BackfillManager,
     MarketDataAvailability,
@@ -19,6 +24,8 @@ from ..market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
     MarketDataSubscriptionConfig,
+    MarketDataSubscriptionStream,
+    MarketDataSubscriptionStreamSubscriber,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
@@ -29,6 +36,7 @@ from ..market_data import (
 )
 from ..market_subscriptions import MarketSubscriptionCoordinator
 from ..security import AuthenticatedUser, get_current_user
+from .account import _get_account_client
 
 __all__ = ["router", "compat_router"]
 
@@ -76,6 +84,14 @@ class ActiveMarketSubscriptionSummary(BaseModel):
     owner_count: int | None = None
     owners: list[str] | None = None
     metadata: dict[str, Any] | None = None
+    sources: list[str] = Field(
+        default_factory=list,
+        description="Services contributing to this subscription record",
+    )
+    streams: list[MarketDataSubscriptionStream] = Field(
+        default_factory=list,
+        description="Per-stream subscriber breakdown",
+    )
 
 
 @router.post(
@@ -182,7 +198,9 @@ async def list_active_market_subscriptions(
         raise _handle_response_error(exc) from exc
 
     coordinator = getattr(request.app.state, "market_subscription_coordinator", None)
-    summaries: list[ActiveMarketSubscriptionSummary] = []
+    summary_map: dict[str, ActiveMarketSubscriptionSummary] = {}
+    subscription_order: list[str] = []
+
     for config in configs:
         started_at: datetime | None = None
         owner_count: int | None = None
@@ -200,16 +218,24 @@ async def list_active_market_subscriptions(
                         owners = sorted(record.owners.keys())
                     except Exception:
                         owners = list(record.owners.keys())
-                timeframe = record.timeframe
-        if owner_count is None and config.streams:
-            unique_owners: set[str] = set()
+                timeframe = record.timeframe or timeframe
+        streams: list[MarketDataSubscriptionStream] = []
+        if config.streams:
             for stream in config.streams:
-                for subscriber in stream.subscribers:
-                    if subscriber.owner_id:
-                        unique_owners.add(subscriber.owner_id)
-            if unique_owners:
-                owner_count = len(unique_owners)
-                owners = sorted(unique_owners)
+                stream_copy = stream.model_copy(deep=True)
+                for subscriber in stream_copy.subscribers:
+                    if not getattr(subscriber, "source", None):
+                        subscriber.source = "market-data-service"
+                streams.append(stream_copy)
+            if owner_count is None:
+                unique_owners: set[str] = set()
+                for stream in streams:
+                    for subscriber in stream.subscribers:
+                        if subscriber.owner_id:
+                            unique_owners.add(subscriber.owner_id)
+                if unique_owners:
+                    owner_count = len(unique_owners)
+                    owners = sorted(unique_owners)
         if timeframe is None and isinstance(config.metadata, dict):
             metadata = config.metadata
             tf = metadata.get("timeframe")
@@ -225,22 +251,200 @@ async def list_active_market_subscriptions(
                             break
             if isinstance(tf, str) and tf.strip():
                 timeframe = tf
-        summaries.append(
-            ActiveMarketSubscriptionSummary(
-                subscription_id=config.subscription_id,
-                symbol=config.symbol,
-                sec_type=config.sec_type,
-                timeframe=timeframe,
-                enable_dom=config.enable_dom,
-                enable_ticker=config.enable_ticker,
-                enable_bars=config.enable_bars,
-                started_at=started_at,
-                owner_count=owner_count,
-                owners=owners,
-                metadata=config.metadata if isinstance(config.metadata, dict) else None,
-            )
+
+        summary = ActiveMarketSubscriptionSummary(
+            subscription_id=config.subscription_id,
+            symbol=config.symbol,
+            sec_type=config.sec_type,
+            timeframe=timeframe,
+            enable_dom=config.enable_dom,
+            enable_ticker=config.enable_ticker,
+            enable_bars=config.enable_bars,
+            started_at=started_at,
+            owner_count=owner_count,
+            owners=owners,
+            metadata=config.metadata if isinstance(config.metadata, dict) else None,
+            sources=["market-data-service"],
+            streams=streams,
         )
-    return summaries
+        summary_map[config.subscription_id] = summary
+        subscription_order.append(config.subscription_id)
+
+    account_client: AccountServiceClient | None = None
+    try:
+        account_client, _ = await _get_account_client(request)
+    except Exception:  # pragma: no cover - defensive fallback
+        account_client = None
+
+    account_items = []
+    if isinstance(account_client, AccountServiceClient):
+        try:
+            response = await account_client.fetch_market_subscriptions()
+            account_items = response.items
+        except AccountServiceUnavailable as exc:
+            LOGGER.warning("Account service unavailable when listing subscriptions", exc_info=exc)
+        except AccountServiceResponseError as exc:
+            LOGGER.warning(
+                "Account service responded with error when listing subscriptions",
+                extra={
+                    "account_service.status_code": exc.status_code,
+                    "account_service.detail": exc.detail,
+                },
+            )
+
+    for record in account_items:
+        streams = [
+            stream.strip().lower()
+            for stream in record.streams
+            if isinstance(stream, str) and stream.strip()
+        ]
+        if not streams:
+            streams = ["ticker"]
+        subscription_key = record.subscription_id or record.symbol or ""
+        if not subscription_key:
+            subscription_key = f"account::{record.symbol}" if record.symbol else "account::unknown"
+        summary = summary_map.get(subscription_key)
+        metadata = record.metadata or {}
+        sanitized_metadata = dict(metadata)
+        summary_symbol = record.symbol or (summary.symbol if summary else subscription_key)
+        timeframe_hint: str | None = None
+        tf_candidate = sanitized_metadata.get("timeframe")
+        if isinstance(tf_candidate, str) and tf_candidate.strip():
+            timeframe_hint = tf_candidate.strip()
+
+        if summary is None:
+            summary = ActiveMarketSubscriptionSummary(
+                subscription_id=subscription_key,
+                symbol=summary_symbol,
+                sec_type=sanitized_metadata.get("sec_type"),
+                timeframe=timeframe_hint,
+                enable_dom=True if "dom" in streams else None,
+                enable_ticker=True if "ticker" in streams else None,
+                enable_bars=True if any(entry in {"bar", "bars"} for entry in streams) else None,
+                started_at=None,
+                owner_count=None,
+                owners=None,
+                metadata=sanitized_metadata or None,
+                sources=["account-service"],
+                streams=[],
+            )
+            summary_map[subscription_key] = summary
+            subscription_order.append(subscription_key)
+        else:
+            summary.symbol = summary_symbol
+            if summary.metadata is None and sanitized_metadata:
+                summary.metadata = dict(sanitized_metadata)
+            elif sanitized_metadata:
+                merged = dict(summary.metadata or {})
+                for key, value in sanitized_metadata.items():
+                    merged.setdefault(key, value)
+                summary.metadata = merged or None
+            if summary.sec_type is None and sanitized_metadata.get("sec_type"):
+                summary.sec_type = sanitized_metadata.get("sec_type")
+            if summary.timeframe is None and timeframe_hint:
+                summary.timeframe = timeframe_hint
+            if "account-service" not in summary.sources:
+                summary.sources.append("account-service")
+
+        subscriber = None
+        if record.owner_id:
+            subscriber_metadata = dict(sanitized_metadata)
+            subscriber_metadata.pop("source", None)
+            subscriber = MarketDataSubscriptionStreamSubscriber(
+                owner_id=record.owner_id,
+                reference_count=1,
+                metadata=subscriber_metadata or None,
+                source="account-service",
+            )
+
+        for stream_name in streams:
+            stream_type = "bars" if stream_name == "bar" else stream_name
+            existing_stream = next(
+                (stream for stream in summary.streams if stream.stream_type == stream_type),
+                None,
+            )
+            if existing_stream is None:
+                subscribers = [subscriber] if subscriber else []
+                owner_count = len(subscribers)
+                total_references = None
+                if subscriber and subscriber.reference_count is not None:
+                    total_references = subscriber.reference_count
+                elif owner_count:
+                    total_references = owner_count
+                stream_metadata = dict(sanitized_metadata) if sanitized_metadata else None
+                summary.streams.append(
+                    MarketDataSubscriptionStream(
+                        subscription_id=summary.subscription_id,
+                        stream_type=stream_type,
+                        enabled=True if subscriber else None,
+                        owner_count=owner_count,
+                        total_references=total_references,
+                        metadata=stream_metadata,
+                        subscribers=subscribers,
+                    )
+                )
+            else:
+                if subscriber and not any(
+                    existing.owner_id == subscriber.owner_id
+                    for existing in existing_stream.subscribers
+                ):
+                    existing_stream.subscribers.append(subscriber)
+                    existing_stream.owner_count = len(existing_stream.subscribers)
+                    if subscriber.reference_count is not None:
+                        if existing_stream.total_references is None:
+                            existing_stream.total_references = 0
+                        existing_stream.total_references += subscriber.reference_count
+                    elif existing_stream.total_references is not None:
+                        existing_stream.total_references += 1
+                if existing_stream.metadata is None and sanitized_metadata:
+                    existing_stream.metadata = dict(sanitized_metadata)
+                if existing_stream.enabled is None and subscriber:
+                    existing_stream.enabled = True
+            if stream_type == "dom" and summary.enable_dom is None:
+                summary.enable_dom = True
+            if stream_type == "ticker" and summary.enable_ticker is None:
+                summary.enable_ticker = True
+            if stream_type == "bars" and summary.enable_bars is None:
+                summary.enable_bars = True
+
+    for summary in summary_map.values():
+        owner_ids: set[str] = set(summary.owners or [])
+        for stream in summary.streams:
+            for subscriber in stream.subscribers:
+                if subscriber.owner_id:
+                    owner_ids.add(subscriber.owner_id)
+                if subscriber.source and subscriber.source not in summary.sources:
+                    summary.sources.append(subscriber.source)
+        owner_ids.discard("")
+        if owner_ids:
+            summary.owners = sorted(owner_ids)
+            summary.owner_count = len(summary.owners)
+        if summary.enable_dom is None:
+            if any(
+                stream.stream_type == "dom"
+                and (stream.enabled or stream.owner_count > 0)
+                for stream in summary.streams
+            ):
+                summary.enable_dom = True
+        if summary.enable_ticker is None:
+            if any(
+                stream.stream_type == "ticker"
+                and (stream.enabled or stream.owner_count > 0)
+                for stream in summary.streams
+            ):
+                summary.enable_ticker = True
+        if summary.enable_bars is None:
+            if any(
+                stream.stream_type == "bars"
+                and (stream.enabled or stream.owner_count > 0)
+                for stream in summary.streams
+            ):
+                summary.enable_bars = True
+        if summary.sources:
+            # Preserve insertion order while removing duplicates
+            summary.sources = list(dict.fromkeys(summary.sources))
+
+    return [summary_map[key] for key in subscription_order if key in summary_map]
 
 
 @router.get(
