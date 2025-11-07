@@ -20,6 +20,7 @@ from server.discovery import ServiceDiscovery, ServiceInstance
 from server.security import AuthenticatedUser, get_current_user
 from server.services import ServiceRegistry, ServiceStatus
 from server.ai_model_ops import JobAcceptedResponse
+from server.market_data import MarketDataServiceClient
 from server.news import NewsQueryResponse
 
 
@@ -862,3 +863,54 @@ async def test_refresh_service_cache_rebuilds_news_client_after_discovery(
         assert new_client.calls == ["http://news.internal"]
 
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_updates_base_url_when_settings_change() -> None:
+    requests: list[httpx.URL] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url)
+        if request.url.path == "/market/subscription":
+            return httpx.Response(200, json=[])
+        return httpx.Response(
+            200,
+            json={
+                "subscription_id": "sub-1",
+                "symbol": "ES",
+                "sec_type": "FUT",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient(
+        "http://initial:8102",
+        transport=transport,
+    )
+    resources = AppResources(market_data_client=client)
+    settings = AppSettings(market_data_service_url="http://initial:8102")
+
+    app = create_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        runtime_client = app.state.market_data_client
+        assert runtime_client is client
+        assert runtime_client.base_url == "http://initial:8102"
+
+        await runtime_client.list_subscriptions()
+        assert requests[0].host == "initial"
+
+        updated_settings = replace(
+            app.state.settings,
+            market_data_service_url="http://updated:8102",
+        )
+        app.state.settings = updated_settings
+        app.state.ensure_runtime_dependencies()
+
+        assert app.state.market_data_client is runtime_client
+        assert runtime_client.base_url == "http://updated:8102"
+
+        await runtime_client.list_subscriptions()
+        assert requests[1].host == "updated"
+
+    await client.aclose()

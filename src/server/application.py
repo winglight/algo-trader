@@ -1241,12 +1241,22 @@ def create_app(
         app.state.orders_client = orders_client
 
         market_data_client = resources.market_data_client
-        if market_data_client is None and settings.market_data_service_url:
+        configured_market_url = settings.market_data_service_url
+        normalized_market_url = (
+            MarketDataServiceClient._normalize_base_url(configured_market_url)
+            if configured_market_url
+            else None
+        )
+        if market_data_client is None and normalized_market_url:
             market_data_client = MarketDataServiceClient(
-                settings.market_data_service_url,
+                normalized_market_url,
                 timeout=settings.market_data_request_timeout,
             )
             resources.market_data_client = market_data_client
+        elif market_data_client is not None:
+            target_url = normalized_market_url or ""
+            if market_data_client.base_url != target_url:
+                market_data_client.set_base_url(target_url or None)
         app.state.market_data_client = market_data_client
 
         subscription_coordinator = resources.market_subscription_coordinator
