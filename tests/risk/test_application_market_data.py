@@ -4,10 +4,10 @@ from fastapi.testclient import TestClient
 from src.risk_service.application import create_app
 from src.risk_service.resources import RiskServiceResources
 from src.server.market_data import (
-    MarketDataSubscriptionResponse,
     MarketDataSubscriptionStopRequest,
     MarketDataSubscriptionStopResponse,
 )
+from tests.common.market_data import build_subscription_response
 
 
 class _StubRepository:
@@ -52,13 +52,11 @@ async def test_risk_application_bootstraps_market_data(
                 f"{payload['symbol']}-{metadata.get('owner_id', '')}-{metadata.get('timeframe') or 'none'}"
             )
             subscription_ids.append(subscription_id)
-            return MarketDataSubscriptionResponse(
+            return build_subscription_response(
                 subscription_id=subscription_id,
+                symbol=payload.get("symbol", "UNKNOWN"),
                 status="created",
                 historical_bars=[],
-                latest_dom=None,
-                latest_ticker=None,
-                latest_bar=None,
             )
 
         async def stop_subscription(self, subscription, *, owner_id=None):
