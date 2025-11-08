@@ -107,13 +107,15 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             calls["stop"] += 1
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop") is True
             stop_payloads.append(body)
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": "ES",
-                    "stop": True,
+                    "status": "stopped",
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -203,9 +205,11 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second_features["bars"]["throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["owner_id"] == "ws:client-b"
     assert stop_payloads[0]["owner_id"] == "ws:client-a"
-    assert stop_payloads[0]["stop"] is True
+    assert stop_payloads[0]["subscription_id"] == "ES"
+    assert "enable_dom" not in stop_payloads[0]
     assert stop_payloads[1]["owner_id"] == "ws:client-b"
-    assert stop_payloads[1]["stop"] is True
+    assert stop_payloads[1]["subscription_id"] == "ES"
+    assert "enable_dom" not in stop_payloads[1]
 
     await client.aclose()
 
