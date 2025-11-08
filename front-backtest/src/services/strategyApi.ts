@@ -109,7 +109,26 @@ const mapStrategyRecord = (payload: StrategyRecordPayload): StrategySummary => {
 };
 
 export const listStrategies = async (token: string): Promise<StrategySummary[]> => {
-  const json = await requestJson<StrategyListResponsePayload>('/strategy', token);
+  // 优先尝试新的约定路径 `/strategy`，若后端未提供（404），回退到 `/strategies`
+  const headers = resolveHeaders(token);
+
+  const tryParse = async (resp: Response): Promise<StrategyListResponsePayload> => {
+    if (!resp.ok) {
+      throw new Error('STRATEGY_API_REQUEST_FAILED');
+    }
+    const text = await resp.text();
+    if (!text) {
+      throw new Error('STRATEGY_API_EMPTY_RESPONSE');
+    }
+    return JSON.parse(text) as StrategyListResponsePayload;
+  };
+
+  let response = await fetch(resolveRequestUrl('/strategy'), { headers });
+  if (response.status === 404) {
+    response = await fetch(resolveRequestUrl('/strategies'), { headers });
+  }
+
+  const json = await tryParse(response);
   const collection = json.strategies ?? json.items ?? json.data ?? [];
   return collection.map(mapStrategyRecord);
 };
