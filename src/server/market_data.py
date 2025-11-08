@@ -1468,10 +1468,59 @@ class MarketDataSubscriptionResponse(BaseModel):
 class MarketDataSubscriptionStopRequest(BaseModel):
     """Request payload for cancelling a streaming subscription."""
 
-    subscription_id: str = Field(..., min_length=1, description="Subscription id")
+    subscription_id: str | None = Field(
+        None, min_length=1, description="Subscription identifier"
+    )
+    symbol: str | None = Field(
+        None,
+        min_length=1,
+        description="Canonical symbol selector when stopping by instrument",
+    )
     owner_id: str | None = Field(
         None, min_length=1, description="Logical owner releasing the subscription"
     )
+    stop_dom: bool | None = Field(
+        None, description="Disable the depth-of-market stream for the target"
+    )
+    stop_ticker: bool | None = Field(
+        None, description="Disable the ticker stream for the target"
+    )
+    stop_bars: bool | None = Field(
+        None, description="Disable the bar stream for the target"
+    )
+
+    @model_validator(mode="after")
+    def _validate_payload(
+        self,
+    ) -> "MarketDataSubscriptionStopRequest":
+        subscription_id = self.subscription_id
+        symbol = self.symbol
+        if subscription_id and symbol:
+            raise ValueError(
+                "subscription_id and symbol are mutually exclusive in stop requests"
+            )
+        if not subscription_id and not symbol:
+            raise ValueError(
+                "Either subscription_id or symbol must be provided in stop requests"
+            )
+
+        toggles = {
+            "stop_dom": self.stop_dom,
+            "stop_ticker": self.stop_ticker,
+            "stop_bars": self.stop_bars,
+        }
+        if symbol:
+            missing = [name for name, value in toggles.items() if value is None]
+            if missing:
+                joined = ", ".join(sorted(missing))
+                raise ValueError(
+                    f"{joined} must be supplied when cancelling by symbol"
+                )
+            if not any(toggles.values()):
+                raise ValueError(
+                    "At least one stop toggle must be true when cancelling by symbol"
+                )
+        return self
 
     def to_payload(self) -> dict[str, Any]:
         return self.model_dump(exclude_none=True)
@@ -1480,7 +1529,31 @@ class MarketDataSubscriptionStopRequest(BaseModel):
 class MarketDataSubscriptionStopResponse(BaseModel):
     """Response returned when cancelling a subscription."""
 
-    subscription_id: str = Field(..., description="Cancelled subscription identifier")
+    subscription_id: str | None = Field(
+        None, description="Cancelled subscription identifier"
+    )
+    symbol: str | None = Field(
+        None, description="Canonical symbol selector acknowledged by the service"
+    )
+    stop_dom: bool | None = Field(
+        None, description="Whether the depth-of-market stream was disabled"
+    )
+    stop_ticker: bool | None = Field(
+        None, description="Whether the ticker stream was disabled"
+    )
+    stop_bars: bool | None = Field(
+        None, description="Whether the bar stream was disabled"
+    )
+
+    @model_validator(mode="after")
+    def _validate_response(
+        self,
+    ) -> "MarketDataSubscriptionStopResponse":
+        if not self.subscription_id and not self.symbol:
+            raise ValueError(
+                "Stop responses must include either a subscription_id or symbol"
+            )
+        return self
 
 
 class MarketDataSubscriptionSubscriber(BaseModel):
@@ -1910,18 +1983,41 @@ class MarketDataServiceClient:
         owner_id: str | None = None,
     ) -> MarketDataSubscriptionStopResponse:
         if isinstance(subscription, MarketDataSubscriptionStopRequest):
-            body = subscription.to_payload()
-        else:
-            body = {"subscription_id": subscription}
+            request_model = subscription
             if owner_id is not None:
-                body["owner_id"] = owner_id
+                if (
+                    subscription.owner_id is not None
+                    and subscription.owner_id != owner_id
+                ):
+                    raise ValueError(
+                        "Conflicting owner_id provided for stop subscription request"
+                    )
+                if subscription.owner_id is None:
+                    request_model = subscription.model_copy(
+                        update={"owner_id": owner_id}
+                    )
+        else:
+            request_model = MarketDataSubscriptionStopRequest(
+                subscription_id=subscription,
+                owner_id=owner_id,
+            )
+        body = request_model.to_payload()
         response = await self._request(
             "POST",
             "/market/subscription/stop",
             json=body,
         )
         result = MarketDataSubscriptionStopResponse.model_validate(response)
-        self._subscription_cache.pop(result.subscription_id, None)
+        subscription_id = result.subscription_id
+        if subscription_id:
+            self._subscription_cache.pop(subscription_id, None)
+        elif result.symbol:
+            for key in [
+                cache_key
+                for cache_key, entry in self._subscription_cache.items()
+                if entry.get("symbol") == result.symbol
+            ]:
+                self._subscription_cache.pop(key, None)
         return result
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:

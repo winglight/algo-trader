@@ -871,7 +871,11 @@ class MarketSubscriptionCoordinator:
         for subscription_id, owner_id in releases:
             try:
                 request = MarketDataSubscriptionStopRequest(
-                    subscription_id=subscription_id, owner_id=owner_id
+                    subscription_id=subscription_id,
+                    owner_id=owner_id,
+                    stop_dom=True,
+                    stop_ticker=True,
+                    stop_bars=True,
                 )
                 await self._client.stop_subscription(request)
                 LOGGER.info(
