@@ -270,6 +270,21 @@ async def list_active_market_subscriptions(
         owner_count: int | None = None
         owners: list[str] | None = None
         record_snapshots: Mapping[str, Any] | None = None
+        config_snapshots: Mapping[str, Any] | None = None
+
+        snapshots_obj = getattr(config, "snapshots", None)
+        if snapshots_obj is not None:
+            if isinstance(snapshots_obj, Mapping):
+                config_snapshots = snapshots_obj
+            elif hasattr(snapshots_obj, "model_dump") and callable(
+                getattr(snapshots_obj, "model_dump")
+            ):
+                try:
+                    config_snapshots = snapshots_obj.model_dump(
+                        mode="python", exclude_none=True
+                    )
+                except TypeError:
+                    config_snapshots = snapshots_obj.model_dump()
         if isinstance(coordinator, MarketSubscriptionCoordinator):
             record = await coordinator.get_subscription_record(config.subscription_id)
             if record is not None:
@@ -318,6 +333,8 @@ async def list_active_market_subscriptions(
                 owner_count = len(owner_ids)
                 owners = sorted(owner_ids)
         timeframe_hint: str | None = None
+        if timeframe_hint is None and config_snapshots:
+            timeframe_hint = _extract_timeframe_from_snapshots(config_snapshots)
         if timeframe_hint is None and record_snapshots:
             timeframe_hint = _extract_timeframe_from_snapshots(record_snapshots)
         if timeframe_hint is None and isinstance(config.metadata, Mapping):
