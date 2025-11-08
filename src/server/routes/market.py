@@ -157,13 +157,6 @@ async def stop_market_subscription(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataSubscriptionStopResponse:
     client = _get_market_client(request)
-    if (
-        payload.stop is None
-        and payload.stop_dom is None
-        and payload.stop_ticker is None
-        and payload.stop_bars is None
-    ):
-        payload = payload.model_copy(update={"stop": True})
     try:
         return await client.stop_subscription(payload)
     except MarketDataServiceUnavailable as exc:

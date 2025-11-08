@@ -69,13 +69,29 @@ export interface MarketSubscriptionStartPayload {
   ownerId?: string | null;
 }
 
+export interface MarketSubscriptionSnapshotsPayload {
+  historical?: Record<string, unknown> | null;
+  historical_bars?: Record<string, unknown>[] | null;
+  bars?: Record<string, unknown> | null;
+  ticker?: Record<string, unknown> | null;
+  dom?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
 export interface MarketSubscriptionResponsePayload {
   subscription_id: string;
   status: string;
+  stop_allowed?: boolean;
+  symbol_state?: Record<string, unknown> | null;
+  snapshot?: MarketSubscriptionSnapshotsPayload | null;
+  snapshots?: MarketSubscriptionSnapshotsPayload | null;
   latest_bar?: Record<string, unknown> | null;
   latest_dom?: Record<string, unknown> | null;
   latest_ticker?: Record<string, unknown> | null;
   historical_bars?: Record<string, unknown>[] | null;
+  subscribers?: Record<string, unknown>[] | null;
+  features?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
 }
 
@@ -127,6 +143,55 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
   } catch (error) {
     throw new MarketApiError('解析行情服务响应失败', response.status);
   }
+};
+
+const coerceRecordArray = (value: unknown): Record<string, unknown>[] | null => {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>[];
+};
+
+const extractHistoricalBarsFromSubscription = (
+  payload: MarketSubscriptionResponsePayload | null | undefined
+): Record<string, unknown>[] | null => {
+  if (!payload) {
+    return null;
+  }
+  const direct = coerceRecordArray(payload.historical_bars ?? null);
+  if (direct) {
+    return direct;
+  }
+  const snapshotCandidates: unknown[] = [];
+  if (payload.snapshot && typeof payload.snapshot === 'object') {
+    snapshotCandidates.push(payload.snapshot);
+  }
+  if (payload.snapshots && typeof payload.snapshots === 'object') {
+    snapshotCandidates.push(payload.snapshots);
+  }
+  for (const candidate of snapshotCandidates) {
+    if (!candidate || typeof candidate !== 'object') {
+      continue;
+    }
+    const container = candidate as Record<string, unknown>;
+    const historicalBars = coerceRecordArray(container['historical_bars'] ?? null);
+    if (historicalBars) {
+      return historicalBars;
+    }
+    const historical = container['historical'];
+    if (historical && typeof historical === 'object') {
+      const historicalContainer = historical as Record<string, unknown>;
+      const bars = coerceRecordArray(historicalContainer['bars'] ?? null);
+      if (bars) {
+        return bars;
+      }
+      const payloadBars = coerceRecordArray(historicalContainer['payload'] ?? null);
+      if (payloadBars) {
+        return payloadBars;
+      }
+    }
+  }
+  return null;
 };
 
 export const fetchMarketHistorical = async (
@@ -629,13 +694,17 @@ export const loadMarketSnapshot = async (
     }
   }
 
-  if (!kline && subscriptionPayload?.historical_bars) {
+  const subscriptionHistoricalBars = extractHistoricalBarsFromSubscription(
+    subscriptionPayload
+  );
+
+  if (!kline && subscriptionHistoricalBars) {
     kline = buildKlineFromHistoricalBars(
       params.symbol,
       timeframe,
       intervalSeconds,
       durationSeconds,
-      subscriptionPayload.historical_bars
+      subscriptionHistoricalBars
     );
   }
 
