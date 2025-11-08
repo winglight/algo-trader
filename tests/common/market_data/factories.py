@@ -8,7 +8,6 @@ from src.server.market_data import (
     MarketDataSnapshotEntry,
     MarketDataSnapshotHistoricalEntry,
     MarketDataSubscriptionResponse,
-    MarketDataSubscriptionSnapshots,
     MarketDataSubscriptionSubscriber,
     MarketDataSymbolState,
 )
@@ -26,7 +25,7 @@ def _default_symbol_state(symbol: str, *, simplified: str | None = None) -> dict
     }
 
 
-def build_subscription_snapshots_payload(
+def build_subscription_streams_payload(
     *,
     subscription_id: str,
     symbol: str,
@@ -35,7 +34,7 @@ def build_subscription_snapshots_payload(
     timestamp: datetime | None = None,
     historical_timestamp: datetime | None = None,
 ) -> dict[str, Any]:
-    """Return a dictionary mimicking the downstream snapshot payload."""
+    """Return a dictionary mimicking the downstream stream payload."""
 
     base_timestamp = timestamp or datetime(2024, 6, 1, tzinfo=timezone.utc)
     bar_payload = {
@@ -72,7 +71,7 @@ def build_subscription_snapshots_payload(
         "volume": 25.0,
     }
 
-    snapshots: dict[str, Any] = {
+    streams: dict[str, Any] = {
         "bars": {"payload": bar_payload, "metadata": {"price_multiplier": price_multiplier}},
         "dom": {"payload": dom_payload, "metadata": {"price_multiplier": price_multiplier}},
         "ticker": {
@@ -83,7 +82,7 @@ def build_subscription_snapshots_payload(
 
     if include_historical:
         history_timestamp = historical_timestamp or base_timestamp
-        snapshots["historical"] = {
+        streams["historical"] = {
             "bars": [
                 {
                     "timestamp": history_timestamp.isoformat(),
@@ -97,7 +96,7 @@ def build_subscription_snapshots_payload(
             "metadata": {"price_multiplier": price_multiplier},
         }
 
-    return snapshots
+    return streams
 
 
 def build_subscription_start_payload(
@@ -107,25 +106,27 @@ def build_subscription_start_payload(
     status: str = "created",
     stop_allowed: bool = True,
     subscribers: Sequence[Mapping[str, Any]] | None = None,
-    snapshots: Mapping[str, Any] | None = None,
+    streams: Mapping[str, Any] | None = None,
     symbol_state: Mapping[str, Any] | None = None,
     snapshot_kwargs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a mock response payload for subscription start requests."""
+
+    if streams is None:
+        stream_block = build_subscription_streams_payload(
+            subscription_id=subscription_id,
+            symbol=symbol,
+            **(dict(snapshot_kwargs or {})),
+        )
+    else:
+        stream_block = dict(streams)
 
     payload = {
         "subscription_id": subscription_id,
         "status": status,
         "symbol_state": dict(symbol_state or _default_symbol_state(symbol)),
         "stop_allowed": stop_allowed,
-        "snapshots": dict(
-            snapshots
-            or build_subscription_snapshots_payload(
-                subscription_id=subscription_id,
-                symbol=symbol,
-                **(dict(snapshot_kwargs or {})),
-            )
-        ),
+        "streams": stream_block,
         "subscribers": list(subscribers or []),
     }
     return payload
@@ -175,17 +176,17 @@ def build_subscription_response(
 ) -> MarketDataSubscriptionResponse:
     """Construct a ``MarketDataSubscriptionResponse`` for strategy/risk tests."""
 
-    snapshots = MarketDataSubscriptionSnapshots()
+    streams: dict[str, Any] = {}
     if ticker is not None:
-        snapshots.ticker = MarketDataSnapshotEntry(payload=dict(ticker))
+        streams["ticker"] = MarketDataSnapshotEntry(payload=dict(ticker)).model_dump()
     if dom is not None:
-        snapshots.dom = MarketDataSnapshotEntry(payload=dict(dom))
+        streams["dom"] = MarketDataSnapshotEntry(payload=dict(dom)).model_dump()
     if bars is not None:
-        snapshots.bars = MarketDataSnapshotEntry(payload=dict(bars))
+        streams["bars"] = MarketDataSnapshotEntry(payload=dict(bars)).model_dump()
     if historical_bars is not None:
-        snapshots.historical = MarketDataSnapshotHistoricalEntry(
+        streams["historical"] = MarketDataSnapshotHistoricalEntry(
             bars=[dict(item) for item in historical_bars]
-        )
+        ).model_dump()
 
     subscriber_entries = [
         MarketDataSubscriptionSubscriber.model_validate(entry)
@@ -200,8 +201,12 @@ def build_subscription_response(
         symbol_state=MarketDataSymbolState.model_validate(
             symbol_state or _default_symbol_state(symbol)
         ),
-        snapshots=snapshots,
+        streams=streams or None,
         subscribers=subscriber_entries,
         stop_allowed=stop_allowed,
     )
+
+
+# Backwards compatibility alias for legacy callers expecting the old helper name.
+build_subscription_snapshots_payload = build_subscription_streams_payload
 

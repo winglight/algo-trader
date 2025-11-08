@@ -1022,13 +1022,15 @@ class MarketSubscriptionCoordinator:
         response: MarketDataSubscriptionResponse,
     ) -> None:
         snapshot_payload: dict[str, Any] = {}
-        try:
-            raw_snapshots = response.snapshots.model_dump(
-                mode="python", exclude_none=True
-            )
-        except Exception:  # pragma: no cover - defensive against serialization bugs
-            raw_snapshots = {}
-        snapshot_payload.update(_normalize_snapshot_payload(raw_snapshots))
+        streams = response.streams or {}
+        if isinstance(streams, Mapping):
+            try:
+                normalized_streams = _normalize_snapshot_payload(streams)
+            except Exception:  # pragma: no cover - defensive against serialization bugs
+                normalized_streams = {}
+        else:
+            normalized_streams = {}
+        snapshot_payload.update(normalized_streams)
         if snapshot_payload:
             self._update_record_snapshots(record, snapshot_payload)
 
