@@ -78,6 +78,11 @@ from src.server.routes.websocket import _json_safe
 from src.strategy.scanner.models import ScannerScheduleConfig
 from src.strategy.repository import StrategyRecord
 from src.strategy.routes import router as strategy_router
+from tests.common.market_data import (
+    build_subscription_config_payload,
+    build_subscription_snapshots_payload,
+    build_subscription_start_payload,
+)
 
 
 HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -352,78 +357,18 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
 
 
 def _build_market_transport() -> httpx.MockTransport:
-    historical_bars_payload = [
-        {
-            "timestamp": HISTORICAL_START.isoformat(),
-            "open": 200.0,
-            "high": 202.0,
-            "low": 199.0,
-            "close": 201.0,
-            "volume": 10.0,
-        }
-    ]
-    latest_bar_payload = {
-        "subscription_id": "ES",
-        "symbol": "ES",
-        "timestamp": HISTORICAL_END.isoformat(),
-        "open": 101.0,
-        "high": 101.6,
-        "low": 100.8,
-        "close": 101.25,
-        "volume": 15.0,
-    }
-    latest_dom_payload = {
-        "subscription_id": "ES",
-        "symbol": "ES",
-        "timestamp": HISTORICAL_END.isoformat(),
-        "depth": 1,
-        "bids": [
-            {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
-        ],
-        "asks": [
-            {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
-        ],
-    }
-    latest_ticker_payload = {
-        "subscription_id": "ES",
-        "symbol": "ES",
-        "timestamp": HISTORICAL_END.isoformat(),
-        "last": 101.3,
-        "bid": 101.0,
-        "ask": 101.6,
-        "mid_price": 101.3,
-        "spread": 0.6,
-        "volume": 25.0,
-    }
-    snapshots_payload = {
-        "historical": {"bars": historical_bars_payload},
-        "bars": {
-            "payload": latest_bar_payload,
-            "metadata": {"price_multiplier": 0.5},
-        },
-        "dom": {
-            "payload": latest_dom_payload,
-            "metadata": {"price_multiplier": 0.5},
-        },
-        "ticker": {
-            "payload": latest_ticker_payload,
-            "metadata": {"price_multiplier": 0.5},
-        },
-    }
-    subscription_start_payload = {
-        "subscription_id": "ES",
-        "status": "created",
-        "symbol_state": {
-            "symbol": "ES",
-            "sec_type": "FUT",
-            "exchange": "CME",
-            "currency": "USD",
-            "local_symbol": "ESM4",
-            "simplified": "ESM4",
-        },
-        "stop_allowed": True,
-        "snapshots": snapshots_payload,
-        "subscribers": [
+    snapshots_payload = build_subscription_snapshots_payload(
+        subscription_id="ES",
+        symbol="ES",
+        timestamp=HISTORICAL_END,
+        historical_timestamp=HISTORICAL_START,
+    )
+    subscription_start_payload = build_subscription_start_payload(
+        subscription_id="ES",
+        symbol="ES",
+        status="created",
+        stop_allowed=True,
+        subscribers=[
             {
                 "stream": "market.ticker",
                 "owner_id": "ws:client-a",
@@ -446,19 +391,22 @@ def _build_market_transport() -> httpx.MockTransport:
                 "features": {"bars": True},
             },
         ],
-    }
+        snapshot_kwargs={
+            "timestamp": HISTORICAL_END,
+            "historical_timestamp": HISTORICAL_START,
+        },
+    )
 
     subscription_list_payload = [
-        {
-            "subscription_id": "ES",
-            "symbol": "ES",
-            "sec_type": "FUT",
-            "exchange": "CME",
-            "enable_dom": True,
-            "enable_ticker": True,
-            "enable_bars": True,
-            "subscribers": subscription_start_payload["subscribers"],
-        }
+        build_subscription_config_payload(
+            subscription_id="ES",
+            symbol="ES",
+            enable_dom=True,
+            enable_ticker=True,
+            enable_bars=True,
+            stop_allowed=True,
+            subscribers=subscription_start_payload["subscribers"],
+        )
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -607,10 +555,10 @@ async def test_market_data_client_subscription_methods() -> None:
             assert body["symbol"] == "ES"
             return httpx.Response(
                 200,
-                json={
-                    "subscription_id": "ES",
-                    "status": "created",
-                    "snapshots": {
+                json=build_subscription_start_payload(
+                    subscription_id="ES",
+                    symbol="ES",
+                    snapshots={
                         "ticker": {
                             "payload": {
                                 "subscription_id": "ES",
@@ -622,8 +570,7 @@ async def test_market_data_client_subscription_methods() -> None:
                             }
                         }
                     },
-                    "subscribers": [],
-                },
+                ),
             )
         if path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
