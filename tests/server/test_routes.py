@@ -368,6 +368,14 @@ def _build_market_transport() -> httpx.MockTransport:
         symbol="ES",
         status="created",
         stop_allowed=True,
+        symbol_state={
+            "symbol": "ES",
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "currency": "USD",
+            "local_symbol": "ESM4",
+            "simplified": "ESM4",
+        },
         subscribers=[
             {
                 "stream": "market.ticker",
@@ -558,7 +566,7 @@ async def test_market_data_client_subscription_methods() -> None:
                 json=build_subscription_start_payload(
                     subscription_id="ES",
                     symbol="ES",
-                    snapshots={
+                    streams={
                         "ticker": {
                             "payload": {
                                 "subscription_id": "ES",
@@ -765,7 +773,7 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
                 json={
                     "subscription_id": "MNQ",
                     "status": "created",
-                    "snapshots": {},
+                    "streams": {},
                     "subscribers": [],
                 },
             )
@@ -835,7 +843,7 @@ async def test_market_data_client_handles_no_data_snapshots() -> None:
                 json={
                     "subscription_id": "ES",
                     "status": "created",
-                    "snapshots": {},
+                    "streams": {},
                     "subscribers": [],
                 },
             )
@@ -1866,6 +1874,7 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         "sec_type": "FUT",
         "exchange": "CME",
         "currency": "USD",
+        "source": "api",
     }
 
     for prefix in ("", "/api"):
@@ -1877,12 +1886,12 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         start_payload = start.json()
         subscription_id = start_payload["subscription_id"]
         assert subscription_id == "ES"
-        snapshots = start_payload["snapshots"]
-        assert snapshots["historical"]["bars"]
+        streams = start_payload["streams"]
+        assert streams["historical"]["bars"]
         assert start_payload["stop_allowed"] is True
         assert start_payload["symbol_state"]["simplified"] == "ESM4"
-        assert snapshots["bars"]["payload"]["close"] == pytest.approx(101.25)
-        assert snapshots["ticker"]["payload"]["mid_price"] == pytest.approx(101.3)
+        assert streams["bars"]["payload"]["close"] == pytest.approx(101.25)
+        assert streams["ticker"]["payload"]["mid_price"] == pytest.approx(101.3)
         subscriber_streams = {
             (lambda stream: "bars" if stream == "bar" else stream)(
                 (entry.get("stream") or "").split(".")[-1]
@@ -1955,7 +1964,13 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
 
         stop = market_app.post(
             f"{base}/subscription/stop",
-            json={"subscription_id": subscription_id},
+            json={
+                "subscription_id": subscription_id,
+                "source": "api",
+                "enable_dom": False,
+                "enable_ticker": False,
+                "enable_bars": False,
+            },
             headers=headers,
         )
         assert stop.status_code == 202
