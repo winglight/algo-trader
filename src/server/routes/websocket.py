@@ -289,17 +289,39 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         payload["timeframe"] = record.timeframe
     if record.metadata:
         payload["metadata"] = dict(record.metadata)
+    if details.snapshots:
+        payload["snapshot"] = _json_safe(details.snapshots)
+    if record.subscribers:
+        payload["subscribers"] = [
+            _json_safe(entry) for entry in record.subscribers
+        ]
 
     snapshots: dict[str, Any] = {}
     snapshots_payload = details.snapshots or {}
 
     def _prepare_snapshot(snapshot_key: str) -> dict[str, Any] | None:
         snapshot = snapshots_payload.get(snapshot_key)
-        if not isinstance(snapshot, Mapping):
+        if snapshot is None:
             return None
-        prepared = {key: snapshot[key] for key in snapshot.keys()}
         metadata: dict[str, Any] = {}
-        raw_metadata = snapshot.get("metadata")
+        payload: Any = None
+        if isinstance(snapshot, Mapping):
+            entry_payload = snapshot.get("payload")
+            if isinstance(entry_payload, Mapping):
+                payload = dict(entry_payload)
+            elif entry_payload is not None:
+                payload = entry_payload
+            else:
+                payload = {key: snapshot[key] for key in snapshot.keys() if key != "metadata"}
+            entry_metadata = snapshot.get("metadata")
+            if isinstance(entry_metadata, Mapping):
+                metadata.update(entry_metadata)
+        else:
+            payload = snapshot
+        if not isinstance(payload, Mapping):
+            return None
+        prepared = dict(payload)
+        raw_metadata = prepared.get("metadata")
         if isinstance(raw_metadata, Mapping):
             metadata.update(raw_metadata)
         if isinstance(record.metadata, Mapping):
@@ -376,7 +398,7 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             normalized_entries.append(scaled)
         return normalized_entries
 
-    history = snapshots_payload.get("historical_bars")
+    history = snapshots_payload.get("historical") or snapshots_payload.get("historical_bars")
     history_snapshot: Any | None = None
     if history is not None:
         history_metadata: dict[str, Any] = {}
@@ -384,8 +406,15 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             history_metadata.update(record.metadata)
         if isinstance(bar_metadata, Mapping):
             history_metadata.update(bar_metadata)
+        if isinstance(history, Mapping):
+            entry_metadata = history.get("metadata")
+            if isinstance(entry_metadata, Mapping):
+                history_metadata.update(entry_metadata)
+            history_bars = history.get("bars")
+        else:
+            history_bars = history
         history_payload = {
-            "bars": history,
+            "bars": history_bars if history_bars is not None else history,
             "metadata": history_metadata,
             "subscription_id": record.subscription_id,
         }

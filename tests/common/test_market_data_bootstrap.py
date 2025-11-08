@@ -11,6 +11,7 @@ from src.server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
     MarketDataSubscriptionResponse,
+    MarketDataSubscriptionStopRequest,
     MarketDataSubscriptionStopResponse,
 )
 
@@ -50,13 +51,21 @@ class StubMarketDataClient:
             raise behaviour
         return behaviour
 
-    async def stop_subscription(self, subscription_id, *, owner_id=None):  # pragma: no cover - behaviour driven
+    async def stop_subscription(
+        self,
+        subscription,
+        *,
+        owner_id=None,
+    ):  # pragma: no cover - behaviour driven
         index = min(self.stop_calls, len(self._stop_behaviour) - 1)
         behaviour = self._stop_behaviour[index]
         self.stop_calls += 1
-        payload = {"subscription_id": subscription_id}
-        if owner_id is not None:
-            payload["owner_id"] = owner_id
+        if isinstance(subscription, MarketDataSubscriptionStopRequest):
+            payload = subscription.to_payload()
+        else:
+            payload = {"subscription_id": subscription}
+            if owner_id is not None:
+                payload["owner_id"] = owner_id
         self.last_stop_payloads.append(payload)
         if inspect.iscoroutinefunction(behaviour):  # pragma: no cover - defensive
             behaviour = await behaviour()
@@ -132,7 +141,7 @@ async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
     assert result.success
     payload = client.last_start_payloads[-1]
     assert payload["enable_bars"] is True
-    assert payload["bar_channel"] == "market.bar-ES"
+    assert payload["features"]["bars"]["channel"] == "market.bar-ES"
 
 
 @pytest.mark.anyio
@@ -231,7 +240,9 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     assert release_result.enabled_streams == frozenset()
     assert client.stop_calls == 2
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
-    assert client.last_stop_payloads[-1]["owner_id"] == "owner"
+    stop_payload = client.last_stop_payloads[-1]
+    assert stop_payload["owner_id"] == "owner"
+    assert stop_payload["stop"] is True
 
 
 @pytest.mark.anyio
@@ -296,4 +307,6 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     assert release_result.attempts == 1
     assert release_result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
-    assert client.last_stop_payloads[-1]["owner_id"] == "owner"
+    stop_payload = client.last_stop_payloads[-1]
+    assert stop_payload["owner_id"] == "owner"
+    assert stop_payload["stop"] is True
