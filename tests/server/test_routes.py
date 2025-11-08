@@ -2039,7 +2039,21 @@ def test_active_market_subscriptions_merge_account_service(
                         subscription_id="md-1",
                         symbol="ES",
                         owner_id="account-service",
-                        streams=["ticker"],
+                        streams=[
+                            {
+                                "stream_type": "ticker",
+                                "enabled": True,
+                                "owner_count": 1,
+                                "metadata": {"timeframe": "1m"},
+                                "subscribers": [
+                                    {
+                                        "owner_id": "account-service",
+                                        "source": "account-service",
+                                        "metadata": {"timeframe": "1m"},
+                                    }
+                                ],
+                            }
+                        ],
                         metadata={
                             "symbol": "ES",
                             "timeframe": "1m",
@@ -2090,6 +2104,11 @@ def test_active_market_subscriptions_merge_account_service(
         "account-service",
         "strategy-service",
     ]
+    assert any(sub.get("source") == "account-service" for sub in ticker_subscribers)
+    assert any(
+        isinstance((sub.get("metadata") or {}).get("timeframe"), str)
+        for sub in ticker_subscribers
+    )
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:
