@@ -69,12 +69,24 @@ export interface MarketSubscriptionStartPayload {
   ownerId?: string | null;
 }
 
+export interface MarketSubscriptionSnapshotEntryPayload {
+  stream?: string | null;
+  payload?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+export interface MarketSubscriptionHistoricalSnapshotPayload {
+  bars?: Record<string, unknown>[] | null;
+  metadata?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
 export interface MarketSubscriptionSnapshotsPayload {
-  historical?: Record<string, unknown> | null;
-  historical_bars?: Record<string, unknown>[] | null;
-  bars?: Record<string, unknown> | null;
-  ticker?: Record<string, unknown> | null;
-  dom?: Record<string, unknown> | null;
+  historical?: MarketSubscriptionHistoricalSnapshotPayload | null;
+  bars?: MarketSubscriptionSnapshotEntryPayload | null;
+  ticker?: MarketSubscriptionSnapshotEntryPayload | null;
+  dom?: MarketSubscriptionSnapshotEntryPayload | null;
   metadata?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
@@ -84,15 +96,11 @@ export interface MarketSubscriptionResponsePayload {
   status: string;
   stop_allowed?: boolean;
   symbol_state?: Record<string, unknown> | null;
-  snapshot?: MarketSubscriptionSnapshotsPayload | null;
   snapshots?: MarketSubscriptionSnapshotsPayload | null;
-  latest_bar?: Record<string, unknown> | null;
-  latest_dom?: Record<string, unknown> | null;
-  latest_ticker?: Record<string, unknown> | null;
-  historical_bars?: Record<string, unknown>[] | null;
   subscribers?: Record<string, unknown>[] | null;
   features?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
+  streams?: Record<string, unknown> | null;
 }
 
 export class MarketApiError extends Error {
@@ -158,40 +166,19 @@ const extractHistoricalBarsFromSubscription = (
   if (!payload) {
     return null;
   }
-  const direct = coerceRecordArray(payload.historical_bars ?? null);
-  if (direct) {
-    return direct;
+  const snapshots = payload.snapshots;
+  if (!snapshots || typeof snapshots !== 'object') {
+    return null;
   }
-  const snapshotCandidates: unknown[] = [];
-  if (payload.snapshot && typeof payload.snapshot === 'object') {
-    snapshotCandidates.push(payload.snapshot);
+  const historical = (snapshots as Record<string, unknown>)['historical'];
+  if (!historical || typeof historical !== 'object') {
+    return null;
   }
-  if (payload.snapshots && typeof payload.snapshots === 'object') {
-    snapshotCandidates.push(payload.snapshots);
-  }
-  for (const candidate of snapshotCandidates) {
-    if (!candidate || typeof candidate !== 'object') {
-      continue;
-    }
-    const container = candidate as Record<string, unknown>;
-    const historicalBars = coerceRecordArray(container['historical_bars'] ?? null);
-    if (historicalBars) {
-      return historicalBars;
-    }
-    const historical = container['historical'];
-    if (historical && typeof historical === 'object') {
-      const historicalContainer = historical as Record<string, unknown>;
-      const bars = coerceRecordArray(historicalContainer['bars'] ?? null);
-      if (bars) {
-        return bars;
-      }
-      const payloadBars = coerceRecordArray(historicalContainer['payload'] ?? null);
-      if (payloadBars) {
-        return payloadBars;
-      }
-    }
-  }
-  return null;
+  const historicalEntry = historical as Record<string, unknown>;
+  return (
+    coerceRecordArray(historicalEntry['bars'] ?? null) ??
+    coerceRecordArray(historicalEntry['payload'] ?? null)
+  );
 };
 
 export const fetchMarketHistorical = async (
