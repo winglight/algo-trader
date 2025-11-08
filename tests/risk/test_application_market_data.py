@@ -59,13 +59,28 @@ async def test_risk_application_bootstraps_market_data(
                 historical_bars=[],
             )
 
-        async def stop_subscription(self, subscription, *, owner_id=None):
+        async def stop_subscription(
+            self,
+            subscription,
+            *,
+            owner_id=None,
+            source=None,
+            disable_streams=True,
+        ):
             if isinstance(subscription, MarketDataSubscriptionStopRequest):
                 payload = subscription.to_payload()
             else:
                 payload = {"subscription_id": subscription}
                 if owner_id is not None:
                     payload["owner_id"] = owner_id
+                if source is not None:
+                    payload["source"] = source
+                if disable_streams:
+                    payload.update(
+                        enable_dom=False,
+                        enable_ticker=False,
+                        enable_bars=False,
+                    )
             stop_payloads.append(payload)
             return MarketDataSubscriptionStopResponse(
                 subscription_id=str(payload.get("subscription_id", "")) or None,
@@ -97,10 +112,10 @@ async def test_risk_application_bootstraps_market_data(
     assert payload["enable_dom"] is False
     assert payload["enable_ticker"] is True
     assert payload["enable_bars"] is False
-    ticker_feature = payload["features"]["ticker"]
-    assert ticker_feature["throttle_seconds"] == pytest.approx(
+    assert payload["ticker_throttle_seconds"] == pytest.approx(
         settings.market_data_ticker_throttle_seconds
     )
+    assert payload["source"] == "risk-service"
     assert payload["metadata"]["owner_id"] == "risk-service"
     assert payload["metadata"]["timeframe"] == "1s"
     assert payload["metadata"]["origin"] == "risk-settings"
