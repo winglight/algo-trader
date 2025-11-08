@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, computed_field
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from ..account import (
     AccountServiceClient,
@@ -282,9 +282,36 @@ async def list_active_market_subscriptions(
                         owners = list(record.owners.keys())
                 timeframe = record.timeframe or timeframe
                 record_snapshots = getattr(record, "snapshots", None)
-        subscribers = [
-            subscriber.model_copy(deep=True) for subscriber in config.subscribers
-        ]
+        subscribers: list[MarketDataSubscriptionSubscriber] = []
+        seen_subscribers: set[tuple[str | None, str | None, str | None]] = set()
+
+        def _append_subscriber(
+            candidate: MarketDataSubscriptionSubscriber | Mapping[str, Any]
+        ) -> None:
+            try:
+                if isinstance(candidate, MarketDataSubscriptionSubscriber):
+                    model = candidate.model_copy(deep=True)
+                else:
+                    model = MarketDataSubscriptionSubscriber.model_validate(candidate)
+            except Exception:
+                return
+            key = (model.stream, model.owner_id, model.source)
+            if key in seen_subscribers:
+                return
+            seen_subscribers.add(key)
+            subscribers.append(model)
+
+        for subscriber in config.subscribers:
+            _append_subscriber(subscriber)
+
+        if record is not None:
+            record_subscribers = getattr(record, "subscribers", None)
+            if isinstance(record_subscribers, Sequence) and not isinstance(
+                record_subscribers, (str, bytes, bytearray)
+            ):
+                for entry in record_subscribers:
+                    if isinstance(entry, Mapping):
+                        _append_subscriber(entry)
         if owner_count is None and subscribers:
             owner_ids = {subscriber.owner_id for subscriber in subscribers if subscriber.owner_id}
             if owner_ids:
