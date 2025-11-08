@@ -470,16 +470,12 @@ def _build_market_transport() -> httpx.MockTransport:
         if request.url.path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop_dom") is True
-            assert body.get("stop_ticker") is True
-            assert body.get("stop_bars") is True
+            assert body.get("stop") is True
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": body["subscription_id"],
-                    "stop_dom": body.get("stop_dom"),
-                    "stop_ticker": body.get("stop_ticker"),
-                    "stop_bars": body.get("stop_bars"),
+                    "stop": True,
                 },
             )
         if request.url.path == "/market/subscription":
@@ -630,16 +626,12 @@ async def test_market_data_client_subscription_methods() -> None:
         if path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop_dom") is True
-            assert body.get("stop_ticker") is True
-            assert body.get("stop_bars") is True
+            assert body.get("stop") is True
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": body["subscription_id"],
-                    "stop_dom": body.get("stop_dom"),
-                    "stop_ticker": body.get("stop_ticker"),
-                    "stop_bars": body.get("stop_bars"),
+                    "stop": True,
                 },
             )
         if path == "/market/subscription":
@@ -748,13 +740,11 @@ async def test_market_data_client_subscription_methods() -> None:
     assert "price_scale_source" not in dom_dump
 
     stop_request = MarketDataSubscriptionStopRequest(
-        subscription_id="ES", stop_dom=True, stop_ticker=True, stop_bars=True
+        subscription_id="ES", stop=True, stop_dom=True, stop_ticker=True, stop_bars=True
     )
     stop_response = await client.stop_subscription(stop_request)
     assert stop_response.subscription_id == "ES"
-    assert stop_response.stop_dom is True
-    assert stop_response.stop_ticker is True
-    assert stop_response.stop_bars is True
+    assert stop_response.stop is True
 
     await client.aclose()
 
@@ -766,6 +756,7 @@ async def test_market_data_client_subscription_methods() -> None:
             {
                 "subscription_id": "sub-id",
                 "symbol": "ES",
+                "stop": True,
                 "stop_dom": True,
                 "stop_ticker": True,
                 "stop_bars": True,
@@ -778,7 +769,7 @@ async def test_market_data_client_subscription_methods() -> None:
         ),
         (
             {"symbol": "ES"},
-            "must be supplied when cancelling by symbol",
+            "stop_bars, stop_dom, stop_ticker must be supplied when cancelling by symbol",
         ),
         (
             {
@@ -787,7 +778,7 @@ async def test_market_data_client_subscription_methods() -> None:
                 "stop_ticker": False,
                 "stop_bars": False,
             },
-            "At least one stop toggle must be true",
+            "At least one stop toggle must be true when cancelling by symbol",
         ),
     ],
 )
@@ -809,6 +800,7 @@ def test_market_data_stop_request_symbol_payload() -> None:
     assert payload == {
         "symbol": "ES",
         "owner_id": "owner",
+        "stop": False,
         "stop_dom": True,
         "stop_ticker": False,
         "stop_bars": True,
