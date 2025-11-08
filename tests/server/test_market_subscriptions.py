@@ -100,7 +100,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert first.record.subscription_id == "ES"
     assert first.record.enable_ticker is True
     assert first.record.enable_bars is False
-    assert first.snapshots["ticker"]["last"] == pytest.approx(100.5)
+    assert first.snapshots["ticker"]["payload"]["last"] == pytest.approx(100.5)
     assert first.topics == {"market.ticker-ES"}
     assert first.topic_map == {"market.ticker-ES": "market.ticker"}
     ack_first = _build_subscription_ack(first)
@@ -323,9 +323,9 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
         topics=["market.dom-MNQ", "market.ticker-MNQ", "market.bar-MNQ"],
     )
     assert details is not None
-    assert details.snapshots["dom"]["symbol"] == "MNQ"
-    assert details.snapshots["ticker"]["last"] == pytest.approx(20500.0)
-    assert details.snapshots["bars"]["close"] == pytest.approx(20505.0)
+    assert details.snapshots["dom"]["payload"]["symbol"] == "MNQ"
+    assert details.snapshots["ticker"]["payload"]["last"] == pytest.approx(20500.0)
+    assert details.snapshots["bars"]["payload"]["close"] == pytest.approx(20505.0)
     assert details.topics == {
         "market.dom-MNQ",
         "market.ticker-MNQ",
