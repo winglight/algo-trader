@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from importlib.util import find_spec
 import logging
 from pathlib import Path
+import re
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
 
@@ -1116,6 +1117,42 @@ class MarketDataSubscriptionStartRequest(BaseModel):
         return self.model_dump(exclude_none=True)
 
 
+class MarketDataSymbolState(BaseModel):
+    """Metadata describing the resolved instrument identifiers."""
+
+    model_config = ConfigDict(extra="allow")
+
+    symbol: str = Field(..., description="Canonical instrument symbol")
+    sec_type: str | None = Field(None, description="Resolved security type")
+    exchange: str | None = Field(None, description="Resolved exchange code")
+    currency: str | None = Field(None, description="Trading currency")
+    local_symbol: str | None = Field(None, description="Broker specific local symbol")
+    simplified: str | None = Field(
+        None,
+        description="Whitespace-free uppercase variant used for grouping and lookups",
+    )
+
+
+class MarketDataSubscriptionSnapshot(BaseModel):
+    """Unified snapshot block returned alongside subscription operations."""
+
+    model_config = ConfigDict(extra="allow")
+
+    latest_bar: dict[str, Any] | None = Field(
+        None, description="Most recent bar snapshot if available"
+    )
+    latest_dom: dict[str, Any] | None = Field(
+        None, description="Most recent DOM snapshot if available"
+    )
+    latest_ticker: dict[str, Any] | None = Field(
+        None, description="Most recent ticker snapshot if available"
+    )
+    historical_bars: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Historical bars returned during bootstrap",
+    )
+
+
 class MarketDataSubscriptionResponse(BaseModel):
     """Response payload returned by the subscription start endpoint."""
 
@@ -1124,6 +1161,9 @@ class MarketDataSubscriptionResponse(BaseModel):
     subscription_id: str = Field(..., description="Assigned subscription identifier")
     status: str = Field(
         ..., description="Indicates whether the stream was created or reused"
+    )
+    symbol_state: MarketDataSymbolState | None = Field(
+        None, description="Resolved symbol metadata including simplified variants"
     )
     historical_bars: list[dict[str, Any]] = Field(
         default_factory=list, description="Historical bars returned during bootstrap"
@@ -1137,6 +1177,53 @@ class MarketDataSubscriptionResponse(BaseModel):
     latest_ticker: dict[str, Any] | None = Field(
         None, description="Most recent ticker snapshot if available"
     )
+    snapshot: MarketDataSubscriptionSnapshot = Field(
+        default_factory=MarketDataSubscriptionSnapshot,
+        description="Unified snapshot block combining latest payloads",
+    )
+    stop_allowed: bool = Field(
+        True, description="Whether the downstream service will accept stop requests"
+    )
+
+    @classmethod
+    def _merge_snapshot(cls, payload: Any) -> dict[str, Any]:
+        if isinstance(payload, Mapping):
+            data = dict(payload)
+            historical = data.get("historical_bars")
+            if isinstance(historical, Sequence):
+                data["historical_bars"] = list(historical)
+            return data
+        return {}
+
+    @classmethod
+    def _sync_snapshot_field(
+        cls, data: dict[str, Any], snapshot: dict[str, Any], key: str
+    ) -> None:
+        if key in data and data[key] is not None:
+            snapshot.setdefault(key, data[key])
+        elif key in snapshot and key not in data:
+            data[key] = snapshot[key]
+
+    @classmethod
+    def model_validate(
+        cls, obj: Any, *args: Any, **kwargs: Any
+    ) -> "MarketDataSubscriptionResponse":
+        if isinstance(obj, Mapping):
+            data = dict(obj)
+            snapshot = cls._merge_snapshot(data.get("snapshot"))
+            for field_name in (
+                "latest_bar",
+                "latest_dom",
+                "latest_ticker",
+                "historical_bars",
+            ):
+                cls._sync_snapshot_field(data, snapshot, field_name)
+            data["snapshot"] = snapshot
+            stop_allowed = data.get("stop_allowed")
+            if not isinstance(stop_allowed, bool):
+                data["stop_allowed"] = True
+            obj = data
+        return super().model_validate(obj, *args, **kwargs)
 
 
 class MarketDataSubscriptionStopRequest(BaseModel):
@@ -1182,6 +1269,13 @@ class MarketDataSubscriptionConfig(BaseModel):
     enable_dom: bool = Field(False, description="Whether DOM is enabled")
     enable_ticker: bool = Field(False, description="Whether tickers are enabled")
     enable_bars: bool = Field(False, description="Whether bars are enabled")
+    symbol_state: MarketDataSymbolState | None = Field(
+        None,
+        description="Resolved symbol metadata including simplified variants",
+    )
+    stop_allowed: bool = Field(
+        True, description="Whether the downstream service will accept stop requests"
+    )
     dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the DOM stream",
@@ -1483,7 +1577,7 @@ class MarketDataServiceClient:
             raw_id = normalized.get("subscription_id")
             if isinstance(raw_id, str):
                 subscription_id = raw_id
-        if subscription_id:
+        if subscription_id and isinstance(normalized, Mapping):
             symbol_hint = body.get("symbol") if isinstance(body, Mapping) else None
             sec_type_hint = body.get("sec_type") if isinstance(body, Mapping) else None
             entry = self._subscription_cache.setdefault(subscription_id, {})
@@ -1491,6 +1585,14 @@ class MarketDataServiceClient:
                 entry["symbol"] = symbol_hint
             if sec_type_hint:
                 entry["sec_type"] = sec_type_hint
+            symbol_state = normalized.get("symbol_state")
+            if isinstance(symbol_state, Mapping):
+                cached_symbol = symbol_state.get("symbol")
+                cached_sec_type = symbol_state.get("sec_type")
+                if isinstance(cached_symbol, str) and cached_symbol:
+                    entry["symbol"] = cached_symbol
+                if isinstance(cached_sec_type, str) and cached_sec_type:
+                    entry["sec_type"] = cached_sec_type
         return MarketDataSubscriptionResponse.model_validate(normalized)
 
     async def stop_subscription(
@@ -1528,10 +1630,15 @@ class MarketDataServiceClient:
             if isinstance(item, Mapping)
         ]
         for config in configs:
-            self._subscription_cache[config.subscription_id] = {
+            cache_entry = {
                 "symbol": config.symbol,
                 "sec_type": config.sec_type,
             }
+            if config.symbol_state and config.symbol_state.symbol:
+                cache_entry["symbol"] = config.symbol_state.symbol
+            if config.symbol_state and config.symbol_state.sec_type:
+                cache_entry["sec_type"] = config.symbol_state.sec_type
+            self._subscription_cache[config.subscription_id] = cache_entry
         return configs
 
     async def fetch_latest_bar(
@@ -1764,6 +1871,206 @@ class MarketDataServiceClient:
         return data
 
     @staticmethod
+    def _build_snapshot_block(
+        snapshot: Any,
+        *,
+        latest_bar: Any,
+        latest_dom: Any,
+        latest_ticker: Any,
+        historical: Any,
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        if isinstance(snapshot, Mapping):
+            result.update(snapshot)
+        if isinstance(latest_bar, Mapping):
+            result["latest_bar"] = latest_bar
+        if isinstance(latest_dom, Mapping):
+            result["latest_dom"] = latest_dom
+        if isinstance(latest_ticker, Mapping):
+            result["latest_ticker"] = latest_ticker
+        if isinstance(historical, Sequence):
+            result["historical_bars"] = list(historical)
+        elif "historical_bars" in result and isinstance(
+            result["historical_bars"], Sequence
+        ):
+            result["historical_bars"] = list(result["historical_bars"])
+        return result
+
+    def _normalize_symbol_state(
+        self,
+        state: Any,
+        *,
+        subscription_id: str | None,
+        symbol_hint: Any,
+        sec_type_hint: Any,
+        request_mapping: Mapping[str, Any],
+        latest_payloads: Sequence[Any],
+    ) -> dict[str, Any] | None:
+        result: dict[str, Any] = {}
+        if isinstance(state, Mapping):
+            for key, value in state.items():
+                if value is None:
+                    result[key] = None
+                    continue
+                if isinstance(value, (str, int, float, bool)):
+                    if isinstance(value, str):
+                        stripped = value.strip()
+                        if not stripped:
+                            continue
+                        result[key] = stripped
+                    else:
+                        result[key] = value
+
+        def _collect_candidates(*values: Any) -> list[str]:
+            candidates: list[str] = []
+            for value in values:
+                if isinstance(value, str):
+                    stripped = value.strip()
+                    if stripped:
+                        candidates.append(stripped)
+            return candidates
+
+        request_symbol = request_mapping.get("symbol")
+        request_sec_type = request_mapping.get("sec_type")
+        request_exchange = request_mapping.get("exchange")
+        request_currency = request_mapping.get("currency")
+        request_local = request_mapping.get("local_symbol")
+
+        payload_candidates = []
+        for payload in latest_payloads:
+            if isinstance(payload, Mapping):
+                payload_candidates.append(payload)
+
+        symbol_candidates = _collect_candidates(
+            result.get("symbol"),
+            symbol_hint,
+            request_symbol,
+        )
+        sec_type_candidates = _collect_candidates(
+            result.get("sec_type"),
+            sec_type_hint,
+            request_sec_type,
+        )
+        exchange_candidates = _collect_candidates(
+            result.get("exchange"),
+            request_exchange,
+        )
+        currency_candidates = _collect_candidates(
+            result.get("currency"),
+            request_currency,
+        )
+        local_candidates = _collect_candidates(result.get("local_symbol"), request_local)
+
+        for payload in payload_candidates:
+            for key, target in (
+                ("symbol", symbol_candidates),
+                ("sec_type", sec_type_candidates),
+                ("exchange", exchange_candidates),
+                ("currency", currency_candidates),
+                ("local_symbol", local_candidates),
+            ):
+                value = payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    target.append(value.strip())
+            metadata_value = self._extract_metadata_value(
+                payload, "local_symbol", "localSymbol"
+            )
+            if metadata_value:
+                local_candidates.append(metadata_value)
+            metadata_exchange = self._extract_metadata_value(payload, "exchange")
+            if metadata_exchange:
+                exchange_candidates.append(metadata_exchange)
+            metadata_currency = self._extract_metadata_value(payload, "currency")
+            if metadata_currency:
+                currency_candidates.append(metadata_currency)
+            metadata_sec_type = self._extract_metadata_value(
+                payload, "sec_type", "secType"
+            )
+            if metadata_sec_type:
+                sec_type_candidates.append(metadata_sec_type)
+
+        if subscription_id and isinstance(subscription_id, str):
+            base_symbol = self._infer_symbol_from_subscription(subscription_id) or None
+        else:
+            base_symbol = None
+
+        def _resolve(candidates: list[str], *, uppercase: bool = False) -> str | None:
+            for candidate in candidates:
+                value = candidate
+                if uppercase:
+                    value = candidate.upper()
+                return value
+            return None
+
+        symbol = result.get("symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            if symbol_candidates:
+                symbol = _resolve(symbol_candidates)
+            elif base_symbol:
+                symbol = base_symbol
+            if symbol:
+                result["symbol"] = symbol
+
+        sec_type = result.get("sec_type")
+        if not isinstance(sec_type, str) or not sec_type.strip():
+            resolved_sec_type = _resolve(sec_type_candidates, uppercase=True)
+            if resolved_sec_type:
+                result["sec_type"] = resolved_sec_type
+
+        exchange = result.get("exchange")
+        if not isinstance(exchange, str) or not exchange.strip():
+            resolved_exchange = _resolve(exchange_candidates, uppercase=True)
+            if resolved_exchange:
+                result["exchange"] = resolved_exchange
+
+        currency = result.get("currency")
+        if not isinstance(currency, str) or not currency.strip():
+            resolved_currency = _resolve(currency_candidates, uppercase=True)
+            if resolved_currency:
+                result["currency"] = resolved_currency
+
+        local_symbol = result.get("local_symbol")
+        if not isinstance(local_symbol, str) or not local_symbol.strip():
+            resolved_local = _resolve(local_candidates)
+            if resolved_local:
+                result["local_symbol"] = resolved_local
+
+        simplified = result.get("simplified")
+        if not isinstance(simplified, str) or not simplified.strip():
+            simplified = self._simplify_identifier(result.get("local_symbol"))
+            if not simplified:
+                simplified = self._simplify_identifier(result.get("symbol"))
+            if not simplified and base_symbol:
+                simplified = self._simplify_identifier(base_symbol)
+            if not simplified and isinstance(subscription_id, str):
+                simplified = self._simplify_identifier(subscription_id)
+            if simplified:
+                result["simplified"] = simplified
+
+        cleaned_result = {key: value for key, value in result.items() if value is not None}
+        return cleaned_result or None
+
+    @staticmethod
+    def _extract_metadata_value(payload: Mapping[str, Any], *keys: str) -> str | None:
+        metadata = payload.get("metadata") if isinstance(payload, Mapping) else None
+        if not isinstance(metadata, Mapping):
+            return None
+        for key in keys:
+            value = metadata.get(key)
+            if isinstance(value, str):
+                stripped = value.strip()
+                if stripped:
+                    return stripped
+        return None
+
+    @staticmethod
+    def _simplify_identifier(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        simplified = re.sub(r"\s+", "", value).upper()
+        return simplified or None
+
+    @staticmethod
     def _infer_symbol_from_subscription(subscription_id: str) -> str | None:
         token = subscription_id.strip()
         if not token:
@@ -1974,5 +2281,33 @@ class MarketDataServiceClient:
                 else:
                     scaled_bars.append(item)
             data["historical_bars"] = scaled_bars
+
+        snapshot_payload = data.get("snapshot")
+        snapshot = self._build_snapshot_block(
+            snapshot_payload,
+            latest_bar=data.get("latest_bar"),
+            latest_dom=data.get("latest_dom"),
+            latest_ticker=data.get("latest_ticker"),
+            historical=data.get("historical_bars"),
+        )
+        data["snapshot"] = snapshot
+
+        symbol_state = self._normalize_symbol_state(
+            data.get("symbol_state"),
+            subscription_id=subscription_id,
+            symbol_hint=symbol_hint,
+            sec_type_hint=sec_type_hint,
+            request_mapping=request_mapping,
+            latest_payloads=[
+                data.get("latest_ticker"),
+                data.get("latest_bar"),
+                data.get("latest_dom"),
+            ],
+        )
+        if symbol_state:
+            data["symbol_state"] = symbol_state
+
+        if not isinstance(data.get("stop_allowed"), bool):
+            data["stop_allowed"] = True
 
         return data
