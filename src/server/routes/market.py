@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field
 from typing import Any, Mapping, Sequence
 
 from ..account import (
@@ -69,6 +69,34 @@ def _get_backfill_manager(request: Request) -> BackfillManager | None:
     return None
 
 
+class ActiveMarketSubscriptionStreamSummary(BaseModel):
+    """Per-stream summary enriched with coordinator state."""
+
+    stream_type: str = Field(..., description="Canonical stream identifier")
+    enabled: bool | None = Field(
+        None, description="Whether the stream is currently enabled downstream"
+    )
+    owner_count: int | None = Field(
+        None, description="Distinct owners attached to the stream"
+    )
+    total_references: int | None = Field(
+        None, description="Total reference count reported for the stream"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional metadata reported for the stream"
+    )
+    subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers attached to the specific stream",
+    )
+    request_id: str | None = Field(
+        None, description="Most recent downstream request identifier"
+    )
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags specific to the stream"
+    )
+
+
 class ActiveMarketSubscriptionSummary(BaseModel):
     """Aggregated subscription metadata including local coordinator details."""
 
@@ -91,30 +119,13 @@ class ActiveMarketSubscriptionSummary(BaseModel):
         default_factory=list,
         description="Flattened subscribers across all streams",
     )
-
-    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
-    def dom_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
-        return [
-            subscriber
-            for subscriber in self.subscribers
-            if subscriber.stream == "dom"
-        ]
-
-    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
-    def ticker_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
-        return [
-            subscriber
-            for subscriber in self.subscribers
-            if subscriber.stream == "ticker"
-        ]
-
-    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
-    def bar_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
-        return [
-            subscriber
-            for subscriber in self.subscribers
-            if subscriber.stream == "bars"
-        ]
+    streams: list[ActiveMarketSubscriptionStreamSummary] = Field(
+        default_factory=list,
+        description="Per-stream rollup including coordinator annotations",
+    )
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags advertised for the subscription"
+    )
 
 
 @router.post(
@@ -223,6 +234,8 @@ async def list_active_market_subscriptions(
     coordinator = getattr(request.app.state, "market_subscription_coordinator", None)
     summary_map: dict[str, ActiveMarketSubscriptionSummary] = {}
     subscription_order: list[str] = []
+    summary_stream_blocks: dict[str, dict[str, dict[str, Any]]] = {}
+    summary_features: dict[str, dict[str, Any]] = {}
 
     def _extract_timeframe_from_entry(entry: Mapping[str, Any] | None) -> str | None:
         if not isinstance(entry, Mapping):
@@ -254,6 +267,104 @@ async def list_active_market_subscriptions(
                 return hint
         return None
 
+    def _normalize_stream_name(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        token = value.strip().lower()
+        if not token:
+            return None
+        mapping = {
+            "bar": "bars",
+            "bars": "bars",
+            "candle": "bars",
+            "candles": "bars",
+            "depth": "dom",
+            "order_book": "dom",
+            "book": "dom",
+            "l2": "dom",
+            "dom": "dom",
+            "ticker": "ticker",
+            "tick": "ticker",
+            "price": "ticker",
+            "quotes": "ticker",
+        }
+        return mapping.get(token, token)
+
+    def _parse_stream_block(
+        value: Any,
+    ) -> tuple[dict[str, Any], dict[str, Any], list[Mapping[str, Any]]]:
+        block: dict[str, Any] = {}
+        feature_payload: dict[str, Any] = {}
+        subscriber_entries: list[Mapping[str, Any]] = []
+        if not isinstance(value, Mapping):
+            return block, feature_payload, subscriber_entries
+
+        enabled = value.get("enabled")
+        if isinstance(enabled, bool):
+            block["enabled"] = enabled
+        elif isinstance(enabled, (int, float)) and not isinstance(enabled, bool):
+            block["enabled"] = bool(enabled)
+
+        owner_count = value.get("owner_count")
+        if isinstance(owner_count, (int, float)) and not isinstance(owner_count, bool):
+            block["owner_count"] = int(owner_count)
+
+        total_references = value.get("total_references")
+        if isinstance(total_references, (int, float)) and not isinstance(
+            total_references, bool
+        ):
+            block["total_references"] = int(total_references)
+
+        metadata = value.get("metadata")
+        if isinstance(metadata, Mapping):
+            block["metadata"] = dict(metadata)
+
+        request_id = value.get("request_id")
+        if isinstance(request_id, str):
+            request_str = request_id.strip()
+            if request_str:
+                block["request_id"] = request_str
+        elif isinstance(request_id, (int, float)) and not isinstance(request_id, bool):
+            if isinstance(request_id, float) and not request_id.is_integer():
+                block["request_id"] = str(request_id)
+            else:
+                block["request_id"] = str(int(request_id))
+
+        features_value = value.get("features")
+        if isinstance(features_value, Mapping):
+            feature_payload = {key: features_value[key] for key in features_value}
+
+        subscribers_value = value.get("subscribers")
+        if isinstance(subscribers_value, Mapping):
+            subscriber_entries.append(subscribers_value)
+        elif isinstance(subscribers_value, Sequence) and not isinstance(
+            subscribers_value, (str, bytes, bytearray)
+        ):
+            for entry in subscribers_value:
+                if isinstance(entry, Mapping):
+                    subscriber_entries.append(entry)
+
+        return block, feature_payload, subscriber_entries
+
+    def _merge_feature_entry(target: dict[str, Any], key: Any, payload: Any) -> None:
+        if isinstance(key, str):
+            normalized = _normalize_stream_name(key) or key.strip() or None
+        else:
+            normalized = None
+        if not normalized:
+            return
+        if isinstance(payload, Mapping):
+            existing = target.get(normalized)
+            if isinstance(existing, Mapping):
+                merged = dict(existing)
+                for feature_key, feature_value in payload.items():
+                    merged[feature_key] = feature_value
+                target[normalized] = merged
+            else:
+                target[normalized] = {key: value for key, value in payload.items()}
+        elif payload is not None:
+            target[normalized] = payload
+
     for config in configs:
         timeframe: str | None = (
             config.timeframe.strip() if isinstance(config.timeframe, str) else None
@@ -263,6 +374,12 @@ async def list_active_market_subscriptions(
         owners: list[str] | None = None
         record_snapshots: Mapping[str, Any] | None = None
         config_snapshots: Mapping[str, Any] | None = None
+        features_map: dict[str, Any] = {}
+
+        raw_features = getattr(config, "features", None)
+        if isinstance(raw_features, Mapping):
+            for key, value in raw_features.items():
+                _merge_feature_entry(features_map, key, value)
 
         snapshots_obj = getattr(config, "snapshots", None)
         if snapshots_obj is not None:
@@ -277,6 +394,8 @@ async def list_active_market_subscriptions(
                     )
                 except TypeError:
                     config_snapshots = snapshots_obj.model_dump()
+
+        record: Any | None = None
         if isinstance(coordinator, MarketSubscriptionCoordinator):
             record = await coordinator.get_subscription_record(config.subscription_id)
             if record is not None:
@@ -289,6 +408,7 @@ async def list_active_market_subscriptions(
                         owners = list(record.owners.keys())
                 timeframe = record.timeframe or timeframe
                 record_snapshots = getattr(record, "snapshots", None)
+
         subscribers: list[MarketDataSubscriptionSubscriber] = []
         seen_subscribers: set[tuple[str | None, str | None, str | None]] = set()
 
@@ -308,6 +428,24 @@ async def list_active_market_subscriptions(
             seen_subscribers.add(key)
             subscribers.append(model)
 
+        stream_blocks: dict[str, dict[str, Any]] = {}
+        raw_streams = getattr(config, "streams", None)
+        if isinstance(raw_streams, Mapping):
+            for key, value in raw_streams.items():
+                normalized_stream = _normalize_stream_name(key)
+                if not normalized_stream:
+                    continue
+                block, block_features, block_subscribers = _parse_stream_block(value)
+                if block:
+                    stream_blocks[normalized_stream] = block
+                else:
+                    stream_blocks.setdefault(normalized_stream, {})
+                if block_features:
+                    _merge_feature_entry(features_map, normalized_stream, block_features)
+                for entry in block_subscribers:
+                    _append_subscriber(entry)
+        summary_stream_blocks[config.subscription_id] = stream_blocks
+
         for subscriber in config.subscribers:
             _append_subscriber(subscriber)
 
@@ -319,8 +457,17 @@ async def list_active_market_subscriptions(
                 for entry in record_subscribers:
                     if isinstance(entry, Mapping):
                         _append_subscriber(entry)
+            record_features = getattr(record, "features", None)
+            if isinstance(record_features, Mapping):
+                for key, value in record_features.items():
+                    _merge_feature_entry(features_map, key, value)
+
+        summary_features[config.subscription_id] = dict(features_map)
+
         if owner_count is None and subscribers:
-            owner_ids = {subscriber.owner_id for subscriber in subscribers if subscriber.owner_id}
+            owner_ids = {
+                subscriber.owner_id for subscriber in subscribers if subscriber.owner_id
+            }
             if owner_ids:
                 owner_count = len(owner_ids)
                 owners = sorted(owner_ids)
@@ -395,9 +542,10 @@ async def list_active_market_subscriptions(
 
     for record in account_items:
         streams = [
-            stream.strip().lower()
+            _normalize_stream_name(stream)
             for stream in record.streams
-            if isinstance(stream, str) and stream.strip()
+            if isinstance(stream, str)
+            and _normalize_stream_name(stream) is not None
         ]
         if not streams:
             streams = ["ticker"]
@@ -407,6 +555,8 @@ async def list_active_market_subscriptions(
                 f"account::{record.symbol}" if record.symbol else "account::unknown"
             )
         summary = summary_map.get(subscription_key)
+        stream_blocks = summary_stream_blocks.setdefault(subscription_key, {})
+        feature_snapshot = summary_features.setdefault(subscription_key, {})
         metadata = record.metadata or {}
         sanitized_metadata = dict(metadata)
         summary_symbol = record.symbol or (summary.symbol if summary else subscription_key)
@@ -431,6 +581,8 @@ async def list_active_market_subscriptions(
             )
             summary_map[subscription_key] = summary
             subscription_order.append(subscription_key)
+            summary_stream_blocks[subscription_key] = stream_blocks
+            summary_features[subscription_key] = feature_snapshot
         else:
             summary.symbol = summary_symbol
             if summary.metadata is None and sanitized_metadata:
@@ -448,9 +600,10 @@ async def list_active_market_subscriptions(
                 summary.sources.append("account-service")
 
         for stream_name in streams:
-            stream_type = "bars" if stream_name == "bar" else stream_name
+            stream_type = stream_name
             if stream_type not in {"dom", "ticker", "bars"}:
                 continue
+            stream_blocks.setdefault(stream_type, {})
             if summary.enable_dom is None and stream_type == "dom":
                 summary.enable_dom = True
             if summary.enable_ticker is None and stream_type == "ticker":
@@ -475,7 +628,22 @@ async def list_active_market_subscriptions(
                 ):
                     summary.subscribers.append(candidate)
 
-    for summary in summary_map.values():
+    stream_priority = ("dom", "ticker", "bars")
+
+    def _extract_feature_enabled(value: Any) -> bool | None:
+        if isinstance(value, Mapping):
+            candidate = value.get("enabled")
+            if isinstance(candidate, bool):
+                return candidate
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                return bool(candidate)
+        elif isinstance(value, bool):
+            return value
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            return bool(value)
+        return None
+
+    for subscription_id, summary in summary_map.items():
         owner_ids: set[str] = set(summary.owners or [])
         for subscriber in summary.subscribers:
             if subscriber.owner_id:
@@ -486,12 +654,131 @@ async def list_active_market_subscriptions(
         if owner_ids:
             summary.owners = sorted(owner_ids)
             summary.owner_count = len(summary.owners)
-        if summary.enable_dom is None:
-            summary.enable_dom = bool(summary.dom_subscribers)
-        if summary.enable_ticker is None:
-            summary.enable_ticker = bool(summary.ticker_subscribers)
-        if summary.enable_bars is None:
-            summary.enable_bars = bool(summary.bar_subscribers)
+        else:
+            summary.owners = None
+            if not summary.owner_count:
+                summary.owner_count = None
+
+        raw_stream_blocks = summary_stream_blocks.get(subscription_id, {})
+        raw_features = summary_features.get(subscription_id, {})
+
+        normalized_features: dict[str, Any] = {}
+        for key, value in raw_features.items():
+            normalized_key = _normalize_stream_name(key) if isinstance(key, str) else None
+            if normalized_key is None and isinstance(key, str):
+                normalized_key = key.strip() or None
+            if not normalized_key:
+                continue
+            if isinstance(value, Mapping):
+                normalized_features[normalized_key] = dict(value)
+            else:
+                normalized_features[normalized_key] = value
+        features_map = normalized_features
+
+        for stream_name, attr in (
+            ("dom", "enable_dom"),
+            ("ticker", "enable_ticker"),
+            ("bars", "enable_bars"),
+        ):
+            feature_enabled = _extract_feature_enabled(features_map.get(stream_name))
+            if feature_enabled is not None:
+                setattr(summary, attr, feature_enabled)
+            else:
+                current = getattr(summary, attr)
+                if current is not None:
+                    setattr(summary, attr, bool(current))
+
+        available_streams: list[str] = []
+        seen_streams: set[str] = set()
+
+        def _register_stream_name(name: Any) -> None:
+            normalized = _normalize_stream_name(name) if isinstance(name, str) else None
+            if not normalized and isinstance(name, str):
+                normalized = name.strip().lower() or None
+            if normalized and normalized not in seen_streams:
+                seen_streams.add(normalized)
+                available_streams.append(normalized)
+
+        for stream_key in raw_stream_blocks.keys():
+            _register_stream_name(stream_key)
+        for feature_key in features_map.keys():
+            _register_stream_name(feature_key)
+        for subscriber in summary.subscribers:
+            _register_stream_name(subscriber.stream)
+
+        ordered_streams: list[str] = []
+        for preferred in stream_priority:
+            if preferred in seen_streams:
+                ordered_streams.append(preferred)
+        for stream_name in available_streams:
+            if stream_name not in ordered_streams:
+                ordered_streams.append(stream_name)
+
+        stream_summaries: list[ActiveMarketSubscriptionStreamSummary] = []
+        for stream_name in ordered_streams:
+            block = raw_stream_blocks.get(stream_name, {})
+            block_owner_count = block.get("owner_count")
+            if not isinstance(block_owner_count, int):
+                block_owner_count = None
+            block_total_refs = block.get("total_references")
+            if not isinstance(block_total_refs, int):
+                block_total_refs = None
+            metadata_obj = block.get("metadata") if isinstance(block, Mapping) else None
+            metadata_payload = (
+                dict(metadata_obj)
+                if isinstance(metadata_obj, Mapping)
+                else None
+            )
+            request_id_value = block.get("request_id") if isinstance(block, Mapping) else None
+            request_id = request_id_value if isinstance(request_id_value, str) else None
+            stream_subscribers = [
+                subscriber.model_copy(deep=True)
+                for subscriber in summary.subscribers
+                if _normalize_stream_name(subscriber.stream) == stream_name
+            ]
+            stream_owner_ids = {
+                subscriber.owner_id
+                for subscriber in stream_subscribers
+                if subscriber.owner_id
+            }
+            if block_owner_count is None and stream_owner_ids:
+                block_owner_count = len(stream_owner_ids)
+            enabled_flag: bool | None
+            enabled_value = block.get("enabled") if isinstance(block, Mapping) else None
+            if isinstance(enabled_value, bool):
+                enabled_flag = enabled_value
+            elif isinstance(enabled_value, (int, float)) and not isinstance(enabled_value, bool):
+                enabled_flag = bool(enabled_value)
+            else:
+                enabled_flag = _extract_feature_enabled(features_map.get(stream_name))
+                if enabled_flag is None:
+                    attr = {
+                        "dom": "enable_dom",
+                        "ticker": "enable_ticker",
+                        "bars": "enable_bars",
+                    }.get(stream_name)
+                    if attr is not None:
+                        enabled_flag = getattr(summary, attr)
+            features_entry = features_map.get(stream_name)
+            features_payload = (
+                dict(features_entry) if isinstance(features_entry, Mapping) else None
+            )
+
+            stream_summaries.append(
+                ActiveMarketSubscriptionStreamSummary(
+                    stream_type=stream_name,
+                    enabled=enabled_flag if enabled_flag is not None else None,
+                    owner_count=block_owner_count,
+                    total_references=block_total_refs,
+                    metadata=metadata_payload,
+                    subscribers=stream_subscribers,
+                    request_id=request_id,
+                    features=features_payload,
+                )
+            )
+
+        summary.streams = stream_summaries
+        summary.features = features_map or None
         if summary.sources:
             summary.sources = list(dict.fromkeys(summary.sources))
 
