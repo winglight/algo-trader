@@ -152,14 +152,37 @@ class MarketSubscriptionStreamManager:
                 record.subscription_id
             )
 
-            if details.snapshots.get("dom"):
-                snapshot = dict(details.snapshots["dom"])
+            dom_entry = details.snapshots.get("dom")
+            if isinstance(dom_entry, Mapping):
+                dom_payload = dom_entry.get("payload")
+                if isinstance(dom_payload, Mapping):
+                    snapshot = dict(dom_payload)
+                else:
+                    snapshot = {
+                        key: value for key, value in dom_entry.items() if key != "metadata"
+                    }
                 handle.last_dom = snapshot
-                handle.last_depth = snapshot
-            if details.snapshots.get("ticker"):
-                handle.last_ticker = dict(details.snapshots["ticker"])
-            if details.snapshots.get("bars"):
-                handle.last_bar = dict(details.snapshots["bars"])
+                handle.last_depth = dict(snapshot)
+            ticker_entry = details.snapshots.get("ticker")
+            if isinstance(ticker_entry, Mapping):
+                ticker_payload = ticker_entry.get("payload")
+                if isinstance(ticker_payload, Mapping):
+                    handle.last_ticker = dict(ticker_payload)
+                else:
+                    handle.last_ticker = {
+                        key: value
+                        for key, value in ticker_entry.items()
+                        if key != "metadata"
+                    }
+            bar_entry = details.snapshots.get("bars")
+            if isinstance(bar_entry, Mapping):
+                bar_payload = bar_entry.get("payload")
+                if isinstance(bar_payload, Mapping):
+                    handle.last_bar = dict(bar_payload)
+                else:
+                    handle.last_bar = {
+                        key: value for key, value in bar_entry.items() if key != "metadata"
+                    }
 
             if handle.task is None or handle.task.done():
                 handle.stop_event.clear()
@@ -270,25 +293,43 @@ class MarketSubscriptionStreamManager:
                             handle.subscription_id
                         )
                         dom_payload = dom_snapshot.model_dump()
+                        dom_broadcast = dict(dom_payload)
                         if topic_groups.get("market.dom"):
-                            updates.append(("market.dom", dom_payload))
+                            updates.append(("market.dom", dom_broadcast))
                         if topic_groups.get("market.depth"):
-                            updates.append(("market.depth", dom_payload))
-                        snapshots["dom"] = dom_payload
+                            updates.append(("market.depth", dom_broadcast))
+                        dom_entry_payload = dict(dom_payload)
+                        dom_metadata = dom_entry_payload.pop("metadata", None)
+                        entry: dict[str, Any] = {"payload": dom_entry_payload}
+                        if isinstance(dom_metadata, Mapping):
+                            entry["metadata"] = dict(dom_metadata)
+                        snapshots["dom"] = entry
                     if fetch_ticker:
                         ticker_snapshot = await self._client.fetch_latest_ticker(
                             handle.subscription_id
                         )
                         ticker_payload = ticker_snapshot.model_dump()
-                        updates.append(("market.ticker", ticker_payload))
-                        snapshots["ticker"] = ticker_payload
+                        ticker_broadcast = dict(ticker_payload)
+                        updates.append(("market.ticker", ticker_broadcast))
+                        ticker_entry_payload = dict(ticker_payload)
+                        ticker_metadata = ticker_entry_payload.pop("metadata", None)
+                        entry = {"payload": ticker_entry_payload}
+                        if isinstance(ticker_metadata, Mapping):
+                            entry["metadata"] = dict(ticker_metadata)
+                        snapshots["ticker"] = entry
                     if fetch_bar:
                         bar_snapshot = await self._client.fetch_latest_bar(
                             handle.subscription_id
                         )
                         bar_payload = bar_snapshot.model_dump()
-                        updates.append(("market.bar", bar_payload))
-                        snapshots["bars"] = bar_payload
+                        bar_broadcast = dict(bar_payload)
+                        updates.append(("market.bar", bar_broadcast))
+                        bar_entry_payload = dict(bar_payload)
+                        bar_metadata = bar_entry_payload.pop("metadata", None)
+                        entry = {"payload": bar_entry_payload}
+                        if isinstance(bar_metadata, Mapping):
+                            entry["metadata"] = dict(bar_metadata)
+                        snapshots["bars"] = entry
                 except MarketDataServiceError as exc:
                     error = exc
                     LOGGER.debug(

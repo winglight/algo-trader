@@ -26,6 +26,7 @@ from src.market_data.service import (
     _infer_future_expiry,
     _normalise_index_future_exchange,
     _format_ib_timestamp,
+    SubscriptionNotFoundError,
 )
 from src.ib.client import _build_realtime_price
 from src.ib.exceptions import IBMarketDataError
@@ -923,6 +924,84 @@ async def test_subscription_metadata_tracks_distinct_owners(
     remaining_metadata = handle.config.metadata or {}
     assert "beta" not in remaining_metadata
     assert remaining_metadata.get("alpha") is True
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_remove_subscription_respects_source_selector(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    contract = make_stock_contract("AAPL", "NASDAQ")
+
+    alpha_config = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        contract=contract,
+        enable_dom=False,
+        enable_ticker=True,
+        metadata={"source": "alpha"},
+    )
+
+    beta_config = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        contract=contract,
+        enable_dom=False,
+        enable_ticker=True,
+        metadata={"strategy_id": "beta"},
+    )
+
+    await service.upsert_subscription(alpha_config, owner_id="owner")
+    await service.upsert_subscription(beta_config, owner_id="owner")
+
+    owner_state = service._subscription_owners[alpha_config.subscription_id]["owner"]
+    assert owner_state.reference_count == 2
+    assert [attachment.source for attachment in owner_state._references] == [
+        "alpha",
+        "beta",
+    ]
+
+    await service.remove_subscription(
+        alpha_config.subscription_id,
+        owner_id="owner",
+        source="alpha",
+    )
+
+    owner_state_after = service._subscription_owners[alpha_config.subscription_id]["owner"]
+    assert owner_state_after.reference_count == 1
+    assert [attachment.source for attachment in owner_state_after._references] == [
+        "beta"
+    ]
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service.remove_subscription(
+            alpha_config.subscription_id,
+            owner_id="owner",
+            source="alpha",
+        )
+
+    await service.remove_subscription(
+        alpha_config.subscription_id,
+        owner_id="owner",
+        source="beta",
+    )
+
+    assert alpha_config.subscription_id not in service._subscriptions
+    passive_record = service._passive_configs.get(alpha_config.subscription_id)
+    assert passive_record is not None
+    assert passive_record.owners == {}
 
     await service.shutdown()
 

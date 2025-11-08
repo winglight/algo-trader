@@ -4,7 +4,7 @@ from http import HTTPStatus
 
 import httpx
 import pytest
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 from src.server.market_data import (
     MarketDataServiceClient,
@@ -38,6 +38,17 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "sec_type": "FUT",
                         "exchange": "CME",
                         "currency": "USD",
+                        "enable_dom": False,
+                        "enable_ticker": False,
+                        "enable_bars": False,
+                        "subscribers": [
+                            {
+                                "stream": "market.ticker",
+                                "owner_id": "ws:client-a",
+                                "source": "websocket",
+                                "reference_count": 1,
+                            }
+                        ],
                     }
                 ],
             )
@@ -45,39 +56,66 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             calls["start"] += 1
             payload = json.loads(request.content.decode())
             start_payloads.append(payload)
+            features = payload.get("features", {})
+            ticker_enabled = (
+                isinstance(features, Mapping)
+                and isinstance(features.get("ticker"), Mapping)
+                and bool(features["ticker"].get("enabled"))
+            )
+            bar_enabled = (
+                isinstance(features, Mapping)
+                and isinstance(features.get("bars"), Mapping)
+                and bool(features["bars"].get("enabled"))
+            )
             response: dict[str, object] = {
                 "subscription_id": "ES",
                 "status": "created" if calls["start"] == 1 else "attached",
-                "historical_bars": [],
-                "latest_dom": None,
-                "latest_ticker": None,
-                "latest_bar": None,
+                "snapshots": {},
+                "subscribers": [
+                    {
+                        "stream": "market.ticker",
+                        "owner_id": payload.get("owner_id", "unknown"),
+                        "source": "websocket",
+                        "reference_count": 1,
+                    }
+                ],
             }
-            if payload.get("enable_ticker"):
-                response["latest_ticker"] = {
-                    "subscription_id": "ES",
-                    "symbol": "ES",
-                    "timestamp": "2024-01-01T00:00:00+00:00",
-                    "last": 100.5,
+            if ticker_enabled:
+                response["snapshots"]["ticker"] = {
+                    "payload": {
+                        "subscription_id": "ES",
+                        "symbol": "ES",
+                        "timestamp": "2024-01-01T00:00:00+00:00",
+                        "last": 100.5,
+                    }
                 }
-            if payload.get("enable_bars"):
-                response["latest_bar"] = {
-                    "subscription_id": "ES",
-                    "symbol": "ES",
-                    "timestamp": "2024-01-01T00:00:00+00:00",
-                    "open": 100.0,
-                    "high": 101.0,
-                    "low": 99.5,
-                    "close": 100.5,
-                    "volume": 10.0,
+            if bar_enabled:
+                response["snapshots"]["bars"] = {
+                    "payload": {
+                        "subscription_id": "ES",
+                        "symbol": "ES",
+                        "timestamp": "2024-01-01T00:00:00+00:00",
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.5,
+                        "close": 100.5,
+                        "volume": 10.0,
+                    }
                 }
             return httpx.Response(200, json=response)
         if path == "/market/subscription/stop":
             calls["stop"] += 1
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
+            assert body.get("stop") is True
             stop_payloads.append(body)
-            return httpx.Response(202, json={"subscription_id": "ES"})
+            return httpx.Response(
+                202,
+                json={
+                    "subscription_id": "ES",
+                    "stop": True,
+                },
+            )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)
@@ -94,11 +132,19 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert first.record.subscription_id == "ES"
     assert first.record.enable_ticker is True
     assert first.record.enable_bars is False
-    assert first.snapshots["ticker"]["last"] == pytest.approx(100.5)
+    assert first.snapshots["ticker"]["payload"]["last"] == pytest.approx(100.5)
     assert first.topics == {"market.ticker-ES"}
     assert first.topic_map == {"market.ticker-ES": "market.ticker"}
+    assert first.record.subscribers
+    first_subscriber = first.record.subscribers[0]
+    if isinstance(first_subscriber, Mapping):
+        assert first_subscriber["source"] == "websocket"
+    else:
+        assert first_subscriber.source == "websocket"
     ack_first = _build_subscription_ack(first)
     assert ack_first["topics"] == ["market.ticker-ES"]
+    assert ack_first["subscribers"][0]["source"] == "websocket"
+    assert ack_first["snapshot"]["ticker"]["payload"]["last"] == pytest.approx(100.5)
     ticker_snapshot = ack_first["snapshots"]["market.ticker-ES"]
     assert ticker_snapshot["symbol"] == "ES"
 
@@ -117,8 +163,16 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second.record.owners["ws:client-b"].bars == 1
     assert second.record.owners["ws:client-b"].dom == 0
     assert second.topic_map == {"market.bar-ES": "market.bar"}
+    assert second.record.subscribers
+    second_subscriber = second.record.subscribers[0]
+    if isinstance(second_subscriber, Mapping):
+        assert second_subscriber["owner_id"] == "ws:client-b"
+    else:
+        assert second_subscriber.owner_id == "ws:client-b"
     ack_second = _build_subscription_ack(second)
     assert ack_second["topics"] == ["market.bar-ES"]
+    assert ack_second["subscribers"][0]["owner_id"] == "ws:client-b"
+    assert ack_second["snapshot"]["bars"]["payload"]["open"] == pytest.approx(100.0)
     assert ack_second["snapshots"]["market.bar-ES"]["symbol"] == "ES"
 
     await coordinator.unsubscribe("client-a", ["market.ticker-ES"])
@@ -134,20 +188,24 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert calls["start"] == 2
 
     # First start request should omit enable_bars while the second includes it.
-    assert start_payloads[0]["enable_ticker"] is True
-    assert start_payloads[0]["enable_bars"] is False
+    first_features = start_payloads[0].get("features", {})
+    assert first_features["ticker"]["enabled"] is True
+    assert first_features["bars"]["enabled"] is False
     assert start_payloads[0]["owner_id"] == "ws:client-a"
-    assert start_payloads[0]["dom_throttle_seconds"] == pytest.approx(0.1)
-    assert start_payloads[0]["ticker_throttle_seconds"] == pytest.approx(0.25)
-    assert start_payloads[0]["bar_throttle_seconds"] == pytest.approx(1.0)
+    assert first_features["dom"]["throttle_seconds"] == pytest.approx(0.1)
+    assert first_features["ticker"]["throttle_seconds"] == pytest.approx(0.25)
+    assert first_features["bars"]["throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["subscription_id"] == "ES"
-    assert start_payloads[1]["enable_bars"] is True
-    assert start_payloads[1]["dom_throttle_seconds"] == pytest.approx(0.1)
-    assert start_payloads[1]["ticker_throttle_seconds"] == pytest.approx(0.25)
-    assert start_payloads[1]["bar_throttle_seconds"] == pytest.approx(1.0)
+    second_features = start_payloads[1].get("features", {})
+    assert second_features["bars"]["enabled"] is True
+    assert second_features["dom"]["throttle_seconds"] == pytest.approx(0.1)
+    assert second_features["ticker"]["throttle_seconds"] == pytest.approx(0.25)
+    assert second_features["bars"]["throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["owner_id"] == "ws:client-b"
     assert stop_payloads[0]["owner_id"] == "ws:client-a"
+    assert stop_payloads[0]["stop"] is True
     assert stop_payloads[1]["owner_id"] == "ws:client-b"
+    assert stop_payloads[1]["stop"] is True
 
     await client.aclose()
 
@@ -170,15 +228,23 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
             response: dict[str, Any] = {
                 "subscription_id": subscription_id,
                 "status": "created",
-                "historical_bars": [],
-                "latest_dom": None,
-                "latest_ticker": {
-                    "subscription_id": subscription_id,
-                    "symbol": symbol,
-                    "timestamp": "2024-01-01T00:00:00+00:00",
-                    "last": 100.0,
+                "snapshots": {
+                    "ticker": {
+                        "payload": {
+                            "subscription_id": subscription_id,
+                            "symbol": symbol,
+                            "timestamp": "2024-01-01T00:00:00+00:00",
+                            "last": 100.0,
+                        }
+                    }
                 },
-                "latest_bar": None,
+                "subscribers": [
+                    {
+                        "stream": "market.ticker",
+                        "owner_id": payload.get("owner_id", "unknown"),
+                        "source": "websocket",
+                    }
+                ],
             }
             return httpx.Response(200, json=response)
         if path == "/market/subscription/stop":
@@ -240,6 +306,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                         "sec_type": "FUT",
                         "exchange": "CME",
                         "currency": "USD",
+                        "subscribers": [],
                     }
                 ],
             )
@@ -250,10 +317,8 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                 json={
                     "subscription_id": "MNQ",
                     "status": "created",
-                    "historical_bars": [],
-                    "latest_dom": None,
-                    "latest_ticker": None,
-                    "latest_bar": None,
+                    "snapshots": {},
+                    "subscribers": [],
                 },
             )
         if path == "/market/dom/latest":
@@ -317,9 +382,9 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
         topics=["market.dom-MNQ", "market.ticker-MNQ", "market.bar-MNQ"],
     )
     assert details is not None
-    assert details.snapshots["dom"]["symbol"] == "MNQ"
-    assert details.snapshots["ticker"]["last"] == pytest.approx(20500.0)
-    assert details.snapshots["bars"]["close"] == pytest.approx(20505.0)
+    assert details.snapshots["dom"]["payload"]["symbol"] == "MNQ"
+    assert details.snapshots["ticker"]["payload"]["last"] == pytest.approx(20500.0)
+    assert details.snapshots["bars"]["payload"]["close"] == pytest.approx(20505.0)
     assert details.topics == {
         "market.dom-MNQ",
         "market.ticker-MNQ",
@@ -363,9 +428,10 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
         if request.url.path == "/market/subscription/start":
             payload = json.loads(request.content.decode())
             assert payload["symbol"] == "INVALID"
-            assert payload["dom_throttle_seconds"] == pytest.approx(0.1)
-            assert payload["ticker_throttle_seconds"] == pytest.approx(0.25)
-            assert payload["bar_throttle_seconds"] == pytest.approx(1.0)
+            features = payload.get("features", {})
+            assert features["dom"]["throttle_seconds"] == pytest.approx(0.1)
+            assert features["ticker"]["throttle_seconds"] == pytest.approx(0.25)
+            assert features["bars"]["throttle_seconds"] == pytest.approx(1.0)
             return httpx.Response(404, json={"detail": "not found"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
@@ -406,10 +472,8 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
                 json={
                     "subscription_id": "ES",
                     "status": "created",
-                    "historical_bars": [],
-                    "latest_dom": None,
-                    "latest_ticker": None,
-                    "latest_bar": None,
+                    "snapshots": {},
+                    "subscribers": [],
                 },
             )
         if path == "/market/ticker/latest":
@@ -465,34 +529,43 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
                 json={
                     "subscription_id": "AAPL",
                     "status": "created",
-                    "latest_ticker": {
-                        "subscription_id": "AAPL",
-                        "symbol": "MNQ",
-                        "sec_type": "FUT",
-                        "last": 123.45,
+                    "snapshots": {
+                        "ticker": {
+                            "payload": {
+                                "subscription_id": "AAPL",
+                                "symbol": "MNQ",
+                                "sec_type": "FUT",
+                                "last": 123.45,
+                            }
+                        },
+                        "bars": {
+                            "payload": {
+                                "subscription_id": "AAPL",
+                                "symbol": "MNQ",
+                                "sec_type": "FUT",
+                                "open": 120.0,
+                                "high": 125.0,
+                                "low": 119.5,
+                                "close": 124.5,
+                                "volume": 1000.0,
+                            }
+                        },
+                        "historical": {
+                            "bars": [
+                                {
+                                    "subscription_id": "AAPL",
+                                    "symbol": "MNQ",
+                                    "sec_type": "FUT",
+                                    "open": 110.0,
+                                    "high": 115.0,
+                                    "low": 109.5,
+                                    "close": 114.5,
+                                    "volume": 900.0,
+                                }
+                            ]
+                        },
                     },
-                    "latest_bar": {
-                        "subscription_id": "AAPL",
-                        "symbol": "MNQ",
-                        "sec_type": "FUT",
-                        "open": 120.0,
-                        "high": 125.0,
-                        "low": 119.5,
-                        "close": 124.5,
-                        "volume": 1000.0,
-                    },
-                    "historical_bars": [
-                        {
-                            "subscription_id": "AAPL",
-                            "symbol": "MNQ",
-                            "sec_type": "FUT",
-                            "open": 110.0,
-                            "high": 115.0,
-                            "low": 109.5,
-                            "close": 114.5,
-                            "volume": 900.0,
-                        }
-                    ],
+                    "subscribers": [],
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -510,18 +583,28 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
         )
     )
 
-    assert response.latest_ticker is not None
-    assert response.latest_ticker["symbol"] == "AAPL"
-    assert response.latest_ticker["sec_type"] == "STK"
+    ticker_entry = response.snapshots.ticker
+    assert ticker_entry is not None
+    ticker_payload = ticker_entry.payload
+    assert ticker_payload["symbol"] == "AAPL"
+    assert ticker_payload["sec_type"] == "STK"
 
-    assert response.latest_bar is not None
-    assert response.latest_bar["symbol"] == "AAPL"
-    assert response.latest_bar["sec_type"] == "STK"
+    bar_entry = response.snapshots.bars
+    assert bar_entry is not None
+    bar_payload = bar_entry.payload
+    assert bar_payload["symbol"] == "AAPL"
+    assert bar_payload["sec_type"] == "STK"
 
-    assert response.historical_bars
-    first_bar = response.historical_bars[0]
+    historical_entry = response.snapshots.historical
+    assert historical_entry is not None
+    assert historical_entry.bars
+    first_bar = historical_entry.bars[0]
     assert first_bar["symbol"] == "AAPL"
     assert first_bar["sec_type"] == "STK"
     assert "subscription_id" not in first_bar
+    assert response.symbol_state is not None
+    assert response.symbol_state.symbol == "AAPL"
+    assert response.symbol_state.simplified == "AAPL"
+    assert response.stop_allowed is True
 
     await client.aclose()

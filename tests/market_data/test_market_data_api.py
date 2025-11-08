@@ -112,7 +112,11 @@ class StubMarketDataService:
         )
 
     async def remove_subscription(
-        self, subscription_id: str, *, owner_id: str | None = None
+        self,
+        subscription_id: str,
+        *,
+        owner_id: str | None = None,
+        source: str | None = None,
     ) -> None:
         owner_key = owner_id or "__default__"
         owners = self.owners.setdefault(subscription_id, {})
@@ -143,48 +147,47 @@ class StubMarketDataService:
                 "bars": {"request_id": None, "subscribers": []},
             }
             for owner_id, count in owner_counts.items():
+                source_value = f"stub:{owner_id.split('::', 1)[0]}"
+                feature_flags = {
+                    "dom": bool(config.enable_dom),
+                    "ticker": bool(config.enable_ticker),
+                    "bars": bool(config.enable_bars),
+                }
                 attachments = [
                     {
                         "owner_id": owner_id,
                         "name": owner_id,
+                        "source": source_value,
                         "subscribed_at": None,
-                        "features": {
-                            "dom": True,
-                            "ticker": False,
-                            "bars": False,
-                        },
-                        "metadata": {},
+                        "features": feature_flags,
+                        "metadata": {"source": source_value},
                     }
                     for _ in range(count)
                 ]
                 owner_payloads[owner_id] = {
-                    "dom": int(count),
-                    "ticker": 0,
-                    "bars": 0,
+                    "dom": int(count) if feature_flags["dom"] else 0,
+                    "ticker": int(count) if feature_flags["ticker"] else 0,
+                    "bars": int(count) if feature_flags["bars"] else 0,
                     "reference_count": count,
-                    "features": {
-                        "dom": count > 0,
-                        "ticker": False,
-                        "bars": False,
-                    },
+                    "features": feature_flags,
                     "attachments": attachments,
                 }
-                streams_summary["dom"].setdefault("total_references", 0)
-                streams_summary["dom"]["total_references"] += count
-                streams_summary["dom"]["subscribers"].append(
-                    {
-                        "owner_id": owner_id,
-                        "name": owner_id,
-                        "reference_count": count,
-                        "subscribed_at": None,
-                        "features": {
-                            "dom": count > 0,
-                            "ticker": False,
-                            "bars": False,
-                        },
-                        "attachments": attachments,
-                    }
-                )
+                for stream_key, enabled in feature_flags.items():
+                    stream_block = streams_summary[stream_key]
+                    if enabled:
+                        stream_block.setdefault("total_references", 0)
+                        stream_block["total_references"] += count
+                        stream_block["subscribers"].append(
+                            {
+                                "owner_id": owner_id,
+                                "name": owner_id,
+                                "source": source_value,
+                                "reference_count": count,
+                                "subscribed_at": None,
+                                "features": feature_flags,
+                                "attachments": attachments,
+                            }
+                        )
             snapshots.append(
                 ActiveSubscriptionSnapshot(
                     config=config, owners=owner_payloads, streams=streams_summary
@@ -259,6 +262,7 @@ class StubMarketDataService:
         currency: str | None = None,
         local_symbol: str | None = None,
         ensure_snapshot: bool = True,
+        force_refresh: bool | None = None,
     ) -> dict[str, Any] | None:
         matches = self._match_configs(
             symbol,
@@ -720,11 +724,29 @@ def test_subscription_routes_use_stub_service(
         assert listing.status_code == 200
         body = listing.json()
         assert len(body) == 1
-        assert body[0]["symbol"] == "ES"
-        assert body[0]["subscription_id"] == subscription_id
-        assert isinstance(body[0]["streams"], list)
-        assert body[0]["streams"] and body[0]["streams"][0]["stream_type"] == "bars"
-        assert body[0]["streams"][0]["owner_count"] == 0
+        state = body[0]
+        assert state["symbol"] == "ES"
+        assert state["subscription_id"] == subscription_id
+        assert state["enable_bars"] is True
+        assert state["enable_dom"] is False
+        subscribers = state.get("subscribers")
+        if isinstance(subscribers, list):
+            dom_subscribers = [
+                subscriber
+                for subscriber in subscribers
+                if subscriber.get("stream") == "dom"
+            ]
+            bar_subscribers = [
+                subscriber
+                for subscriber in subscribers
+                if subscriber.get("stream") == "bars"
+            ]
+        else:
+            dom_subscribers = state.get("dom_subscribers", [])
+            bar_subscribers = state.get("bar_subscribers", [])
+        assert dom_subscribers == []
+        assert [item["owner_id"] for item in bar_subscribers] == ["__default__"]
+        assert bar_subscribers[0]["source"] == "stub:__default__"
 
         latest_bar = client.get(
             "/market/bar/latest",
@@ -806,7 +828,16 @@ def test_subscription_start_allows_replacing_existing_subscription(
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
         assert payload[0]["exchange"] == "CME"
-        assert payload[0]["streams"] and payload[0]["streams"][0]["stream_type"] == "bars"
+        subscribers = payload[0].get("subscribers")
+        if isinstance(subscribers, list):
+            bar_subscribers = [
+                subscriber
+                for subscriber in subscribers
+                if subscriber.get("stream") == "bars"
+            ]
+        else:
+            bar_subscribers = payload[0].get("bar_subscribers", [])
+        assert [item["owner_id"] for item in bar_subscribers] == ["__default__"]
 
 
 def test_subscription_start_handles_contract_qualification_failure(
