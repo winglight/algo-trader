@@ -2626,8 +2626,9 @@ class MarketDataServiceClient:
         latest_ticker: Any,
         historical: Any,
     ) -> dict[str, Any]:
+        """Normalize snapshot payloads returned by the market data service."""
+
         metadata: dict[str, Any] | None = None
-        extras: dict[str, Any] = {}
         streams: dict[str, Any | None] = {
             "ticker": None,
             "dom": None,
@@ -2635,22 +2636,42 @@ class MarketDataServiceClient:
             "historical": None,
         }
 
+        def _clone_metadata(value: Any) -> dict[str, Any] | None:
+            if not isinstance(value, Mapping):
+                return None
+            return {
+                key: self._clone_snapshot_structure(val)
+                for key, val in value.items()
+            }
+
         def _prepare_realtime(kind: str, value: Any) -> dict[str, Any] | None:
             if value is None:
                 return None
+
             payload: Any = value
             entry_metadata: dict[str, Any] | None = None
             additional: dict[str, Any] = {}
+
             if isinstance(value, Mapping):
                 candidate = dict(value)
-                metadata_obj = candidate.pop("metadata", None)
-                if isinstance(metadata_obj, Mapping):
-                    entry_metadata = dict(metadata_obj)
+                entry_metadata = _clone_metadata(candidate.pop("metadata", None))
+
+                # Harmonize stream naming for entries that already embed it.
+                stream_value = candidate.get("stream")
+                if isinstance(stream_value, str):
+                    candidate["stream"] = (
+                        self._normalize_stream_key(stream_value)
+                        or stream_value.strip()
+                        or None
+                    )
+
                 if "payload" in candidate:
                     payload = candidate.pop("payload")
                 else:
                     recognized = {
                         "stream",
+                        "stream_id",
+                        "stream_key",
                         "status",
                         "reason",
                         "subscription_id",
@@ -2663,7 +2684,6 @@ class MarketDataServiceClient:
                         "source",
                         "features",
                         "attachments",
-                        "metadata",
                         "capabilities",
                     }
                     payload_fields: dict[str, Any] = {}
@@ -2678,10 +2698,12 @@ class MarketDataServiceClient:
                         }
                     else:
                         payload = None
+
                 additional = {
                     key: self._clone_snapshot_structure(val)
                     for key, val in candidate.items()
                 }
+
             payload_kind = "bar" if kind == "bars" else kind
             if isinstance(payload, Mapping):
                 payload = self._normalize_snapshot_payload(
@@ -2697,27 +2719,36 @@ class MarketDataServiceClient:
                 payload, (str, bytes, bytearray)
             ):
                 payload = [self._clone_snapshot_structure(item) for item in payload]
+
             entry: dict[str, Any] = {}
             if payload is not None:
                 entry["payload"] = payload
             if entry_metadata:
                 entry["metadata"] = entry_metadata
             for key, val in additional.items():
+                if key == "stream_key" and "stream" not in entry:
+                    stream_value = val if isinstance(val, str) else None
+                    if stream_value:
+                        normalized = self._normalize_stream_key(stream_value)
+                        entry["stream"] = normalized or stream_value.strip() or stream_value
+                        continue
                 entry[key] = val
+
             entry.setdefault("stream", kind)
             return entry or None
 
         def _prepare_historical(value: Any) -> dict[str, Any] | None:
             if value is None:
                 return None
+
             bars_source: Any = value
             entry_metadata: dict[str, Any] | None = None
             additional: dict[str, Any] = {}
+
             if isinstance(value, Mapping):
                 candidate = dict(value)
-                metadata_obj = candidate.pop("metadata", None)
-                if isinstance(metadata_obj, Mapping):
-                    entry_metadata = dict(metadata_obj)
+                entry_metadata = _clone_metadata(candidate.pop("metadata", None))
+
                 if "bars" in candidate:
                     bars_source = candidate.pop("bars")
                 elif "payload" in candidate:
@@ -2725,6 +2756,8 @@ class MarketDataServiceClient:
                 else:
                     recognized = {
                         "stream",
+                        "stream_id",
+                        "stream_key",
                         "status",
                         "reason",
                         "subscription_id",
@@ -2736,7 +2769,6 @@ class MarketDataServiceClient:
                         "source",
                         "features",
                         "attachments",
-                        "metadata",
                         "capabilities",
                     }
                     payload_fields: dict[str, Any] = {}
@@ -2751,10 +2783,12 @@ class MarketDataServiceClient:
                         ]
                     else:
                         bars_source = None
+
                 additional = {
                     key: self._clone_snapshot_structure(val)
                     for key, val in candidate.items()
                 }
+
             bars: list[Any] = []
             if isinstance(bars_source, Sequence) and not isinstance(
                 bars_source, (str, bytes, bytearray)
@@ -2781,47 +2815,69 @@ class MarketDataServiceClient:
                     bars.append(cleaned)
             elif bars_source is not None:
                 bars.append(self._clone_snapshot_structure(bars_source))
+
             entry: dict[str, Any] = {}
             if bars:
                 entry["bars"] = bars
             if entry_metadata:
                 entry["metadata"] = entry_metadata
             for key, val in additional.items():
+                if key == "stream_key" and "stream" not in entry:
+                    stream_value = val if isinstance(val, str) else None
+                    if stream_value:
+                        normalized = self._normalize_stream_key(stream_value)
+                        entry["stream"] = normalized or stream_value.strip() or stream_value
+                        continue
                 entry[key] = val
+
             entry.setdefault("stream", "historical")
             return entry or None
 
+        def _assign_entry(kind: str, value: Any) -> None:
+            if kind == "historical":
+                entry = _prepare_historical(value)
+            else:
+                entry = _prepare_realtime(kind, value)
+            if entry is not None:
+                streams[kind] = entry
+
         if isinstance(snapshot, Mapping):
             for key, value in snapshot.items():
-                if key == "metadata" and isinstance(value, Mapping):
-                    metadata = dict(value)
+                if key == "metadata":
+                    metadata = _clone_metadata(value)
                     continue
                 normalized_key = self._normalize_stream_key(key)
                 if normalized_key in streams:
-                    if normalized_key == "historical":
-                        streams[normalized_key] = _prepare_historical(value)
-                    else:
-                        streams[normalized_key] = _prepare_realtime(normalized_key, value)
-                else:
-                    extras[key] = self._clone_snapshot_structure(value)
+                    _assign_entry(normalized_key, value)
+        elif isinstance(snapshot, Sequence) and not isinstance(
+            snapshot, (str, bytes, bytearray)
+        ):
+            for item in snapshot:
+                if not isinstance(item, Mapping):
+                    continue
+                stream_value = item.get("stream") or item.get("stream_key")
+                normalized_stream = self._normalize_stream_key(stream_value)
+                if not normalized_stream:
+                    continue
+                if normalized_stream in streams:
+                    _assign_entry(normalized_stream, item)
+                elif normalized_stream == "metadata" and metadata is None:
+                    metadata = _clone_metadata(item.get("metadata"))
 
         if streams["ticker"] is None:
-            streams["ticker"] = _prepare_realtime("ticker", latest_ticker)
+            _assign_entry("ticker", latest_ticker)
         if streams["dom"] is None:
-            streams["dom"] = _prepare_realtime("dom", latest_dom)
+            _assign_entry("dom", latest_dom)
         if streams["bars"] is None:
-            streams["bars"] = _prepare_realtime("bars", latest_bar)
+            _assign_entry("bars", latest_bar)
         if streams["historical"] is None:
-            streams["historical"] = _prepare_historical(historical)
+            _assign_entry("historical", historical)
 
         result: dict[str, Any] = {
             key: value for key, value in streams.items() if value is not None
         }
         if metadata:
             result["metadata"] = metadata
-        for key, value in extras.items():
-            if key not in result:
-                result[key] = value
         return result
 
     def _normalize_subscribers(self, subscribers: Any) -> list[dict[str, Any]]:
@@ -2841,6 +2897,13 @@ class MarketDataServiceClient:
             candidate = dict(entry)
             if stream_hint and "stream" not in candidate:
                 candidate["stream"] = stream_hint
+
+            if "stream" not in candidate:
+                for alias in ("stream_key", "stream_id", "topic", "channel"):
+                    alias_value = candidate.get(alias)
+                    if isinstance(alias_value, str) and alias_value.strip():
+                        candidate["stream"] = alias_value
+                        break
 
             stream_value = candidate.get("stream")
             resolved_stream: str | None = None
