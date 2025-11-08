@@ -1303,6 +1303,10 @@ class MarketDataSubscriptionResponse(BaseModel):
         default_factory=MarketDataSubscriptionSnapshots,
         description="Collection of latest snapshots grouped by stream",
     )
+    subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the subscription",
+    )
     stop_allowed: bool = Field(
         True, description="Whether the downstream service will accept stop requests"
     )
@@ -1408,6 +1412,11 @@ class MarketDataSubscriptionResponse(BaseModel):
                 data["snapshots"] = cls._coerce_snapshot_values(snapshots)
             else:
                 data["snapshots"] = {}
+            subscribers = data.get("subscribers")
+            if not isinstance(subscribers, Sequence) or isinstance(
+                subscribers, (str, bytes, bytearray)
+            ):
+                data["subscribers"] = [] if subscribers is None else [subscribers]
             stop_allowed = data.get("stop_allowed")
             if not isinstance(stop_allowed, bool):
                 data["stop_allowed"] = True
@@ -2101,7 +2110,7 @@ class MarketDataServiceClient:
     def _normalize_snapshot_payload(
         self,
         payload: Any,
-        subscription_id: str,
+        subscription_id: str | None,
         *,
         kind: str,
         symbol_hint: str | None = None,
@@ -2111,8 +2120,12 @@ class MarketDataServiceClient:
             return payload
 
         data = dict(payload)
-        if kind != "historical":
-            data.setdefault("subscription_id", subscription_id)
+        normalized_subscription_id: str | None = None
+        if isinstance(subscription_id, str):
+            normalized_subscription_id = subscription_id.strip() or None
+
+        if kind != "historical" and normalized_subscription_id:
+            data.setdefault("subscription_id", normalized_subscription_id)
 
         normalized_symbol_hint: str | None
         if isinstance(symbol_hint, str):
@@ -2128,10 +2141,12 @@ class MarketDataServiceClient:
 
         symbol = data.get("symbol")
         if not isinstance(symbol, str) or not symbol.strip():
-            symbol = (
-                normalized_symbol_hint
-                or self._infer_symbol_from_subscription(subscription_id)
+            fallback_symbol = (
+                self._infer_symbol_from_subscription(normalized_subscription_id)
+                if normalized_subscription_id
+                else None
             )
+            symbol = normalized_symbol_hint or fallback_symbol
             if symbol:
                 data["symbol"] = symbol
         else:
@@ -2170,81 +2185,338 @@ class MarketDataServiceClient:
         return data
 
     @staticmethod
+    def _normalize_stream_key(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        token = value.strip().lower()
+        if not token:
+            return None
+        mapping = {
+            "latest_ticker": "ticker",
+            "ticker": "ticker",
+            "tickers": "ticker",
+            "market.ticker": "ticker",
+            "market_ticker": "ticker",
+            "latest_dom": "dom",
+            "dom": "dom",
+            "orderbook": "dom",
+            "market.dom": "dom",
+            "market_dom": "dom",
+            "book": "dom",
+            "latest_bar": "bars",
+            "bar": "bars",
+            "bars": "bars",
+            "market.bar": "bars",
+            "market.bars": "bars",
+            "historical": "historical",
+            "historical_bars": "historical",
+            "history": "historical",
+        }
+        return mapping.get(token, token)
+
+    @staticmethod
+    def _clone_snapshot_structure(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                key: MarketDataServiceClient._clone_snapshot_structure(val)
+                for key, val in value.items()
+            }
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            return [
+                MarketDataServiceClient._clone_snapshot_structure(item) for item in value
+            ]
+        return value
+
     def _build_snapshots_block(
+        self,
         snapshot: Any,
         *,
+        subscription_id: str | None,
+        symbol_hint: str | None,
+        sec_type_hint: str | None,
         latest_bar: Any,
         latest_dom: Any,
         latest_ticker: Any,
         historical: Any,
     ) -> dict[str, Any]:
-        result: dict[str, Any] = {}
         metadata: dict[str, Any] | None = None
+        extras: dict[str, Any] = {}
+        streams: dict[str, Any | None] = {
+            "ticker": None,
+            "dom": None,
+            "bars": None,
+            "historical": None,
+        }
+
+        def _prepare_realtime(kind: str, value: Any) -> dict[str, Any] | None:
+            if value is None:
+                return None
+            payload: Any = value
+            entry_metadata: dict[str, Any] | None = None
+            additional: dict[str, Any] = {}
+            if isinstance(value, Mapping):
+                candidate = dict(value)
+                metadata_obj = candidate.pop("metadata", None)
+                if isinstance(metadata_obj, Mapping):
+                    entry_metadata = dict(metadata_obj)
+                if "payload" in candidate:
+                    payload = candidate.pop("payload")
+                    additional = {
+                        key: self._clone_snapshot_structure(val)
+                        for key, val in candidate.items()
+                    }
+                else:
+                    payload = dict(candidate)
+            payload_kind = "bar" if kind == "bars" else kind
+            if isinstance(payload, Mapping):
+                payload = self._normalize_snapshot_payload(
+                    payload,
+                    subscription_id,
+                    kind=payload_kind,
+                    symbol_hint=symbol_hint,
+                    sec_type_hint=sec_type_hint,
+                )
+                if isinstance(payload, Mapping):
+                    payload = dict(payload)
+            elif isinstance(payload, Sequence) and not isinstance(
+                payload, (str, bytes, bytearray)
+            ):
+                payload = [self._clone_snapshot_structure(item) for item in payload]
+            entry: dict[str, Any] = {}
+            if payload is not None:
+                entry["payload"] = payload
+            if entry_metadata:
+                entry["metadata"] = entry_metadata
+            for key, val in additional.items():
+                entry[key] = val
+            return entry or None
+
+        def _prepare_historical(value: Any) -> dict[str, Any] | None:
+            if value is None:
+                return None
+            bars_source: Any = value
+            entry_metadata: dict[str, Any] | None = None
+            additional: dict[str, Any] = {}
+            if isinstance(value, Mapping):
+                candidate = dict(value)
+                metadata_obj = candidate.pop("metadata", None)
+                if isinstance(metadata_obj, Mapping):
+                    entry_metadata = dict(metadata_obj)
+                if "bars" in candidate:
+                    bars_source = candidate.pop("bars")
+                elif "payload" in candidate:
+                    bars_source = candidate.pop("payload")
+                else:
+                    bars_source = dict(candidate)
+                    candidate.clear()
+                additional = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in candidate.items()
+                }
+            bars: list[Any] = []
+            if isinstance(bars_source, Sequence) and not isinstance(
+                bars_source, (str, bytes, bytearray)
+            ):
+                for item in bars_source:
+                    cleaned = item
+                    if isinstance(item, Mapping):
+                        cleaned = self._normalize_snapshot_payload(
+                            item,
+                            subscription_id,
+                            kind="historical",
+                            symbol_hint=symbol_hint,
+                            sec_type_hint=sec_type_hint,
+                        )
+                        if isinstance(cleaned, Mapping):
+                            cleaned = dict(cleaned)
+                            cleaned.pop("subscription_id", None)
+                    elif isinstance(item, Sequence) and not isinstance(
+                        item, (str, bytes, bytearray)
+                    ):
+                        cleaned = [
+                            self._clone_snapshot_structure(child) for child in item
+                        ]
+                    bars.append(cleaned)
+            elif bars_source is not None:
+                bars.append(self._clone_snapshot_structure(bars_source))
+            entry: dict[str, Any] = {}
+            if bars:
+                entry["bars"] = bars
+            if entry_metadata:
+                entry["metadata"] = entry_metadata
+            for key, val in additional.items():
+                entry[key] = val
+            return entry or None
 
         if isinstance(snapshot, Mapping):
             for key, value in snapshot.items():
                 if key == "metadata" and isinstance(value, Mapping):
                     metadata = dict(value)
                     continue
-                normalized_key = key
-                if key in {"latest_bar", "bar", "bars"}:
-                    normalized_key = "bars"
-                elif key in {"latest_dom", "dom"}:
-                    normalized_key = "dom"
-                elif key in {"latest_ticker", "ticker"}:
-                    normalized_key = "ticker"
-                elif key in {"historical_bars", "historical"}:
-                    normalized_key = "historical"
-                if (
-                    normalized_key == "historical"
-                    and isinstance(value, Sequence)
-                    and not isinstance(value, (str, bytes, bytearray))
-                ):
-                    result.setdefault(
-                        "historical",
-                        {
-                            "bars": [
-                                dict(item) if isinstance(item, Mapping) else item
-                                for item in value
-                            ]
-                        },
-                    )
-                    continue
-                result.setdefault(normalized_key, value)
+                normalized_key = self._normalize_stream_key(key)
+                if normalized_key in streams:
+                    if normalized_key == "historical":
+                        streams[normalized_key] = _prepare_historical(value)
+                    else:
+                        streams[normalized_key] = _prepare_realtime(normalized_key, value)
+                else:
+                    extras[key] = self._clone_snapshot_structure(value)
 
-        def _assign(key: str, value: Any) -> None:
-            if value is None or key in result:
-                return
-            if isinstance(value, Mapping):
-                result[key] = dict(value)
-            elif (
-                key == "historical"
-                and isinstance(value, Sequence)
-                and not isinstance(value, (str, bytes, bytearray))
-            ):
-                result[key] = [
-                    dict(item) if isinstance(item, Mapping) else item for item in value
-                ]
-            else:
-                result[key] = value
+        if streams["ticker"] is None:
+            streams["ticker"] = _prepare_realtime("ticker", latest_ticker)
+        if streams["dom"] is None:
+            streams["dom"] = _prepare_realtime("dom", latest_dom)
+        if streams["bars"] is None:
+            streams["bars"] = _prepare_realtime("bars", latest_bar)
+        if streams["historical"] is None:
+            streams["historical"] = _prepare_historical(historical)
 
-        _assign("bars", latest_bar)
-        _assign("dom", latest_dom)
-        _assign("ticker", latest_ticker)
-
-        if isinstance(historical, Sequence) and not isinstance(
-            historical, (str, bytes, bytearray)
-        ):
-            _assign(
-                "historical",
-                [dict(item) if isinstance(item, Mapping) else item for item in historical],
-            )
-        elif isinstance(historical, Mapping):
-            _assign("historical", dict(historical))
-
+        result: dict[str, Any] = {
+            key: value for key, value in streams.items() if value is not None
+        }
         if metadata:
             result["metadata"] = metadata
+        for key, value in extras.items():
+            if key not in result:
+                result[key] = value
         return result
+
+    def _normalize_subscribers(self, subscribers: Any) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+
+        if subscribers is None:
+            return normalized
+
+        def _coerce_datetime(value: Any) -> datetime | None:
+            if isinstance(value, datetime):
+                return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            if isinstance(value, str):
+                return _parse_timestamp(value)
+            return None
+
+        def _prepare(entry: Mapping[str, Any], stream_hint: str | None = None) -> None:
+            candidate = dict(entry)
+            if stream_hint and "stream" not in candidate:
+                candidate["stream"] = stream_hint
+
+            stream_value = candidate.get("stream")
+            resolved_stream: str | None = None
+            if isinstance(stream_value, str):
+                resolved_stream = self._normalize_stream_key(stream_value) or stream_value.strip() or None
+            elif stream_hint:
+                resolved_stream = self._normalize_stream_key(stream_hint) or stream_hint
+            if not resolved_stream:
+                return
+            candidate["stream"] = resolved_stream
+
+            owner_id = candidate.get("owner_id")
+            if isinstance(owner_id, str):
+                owner_id = owner_id.strip()
+            elif owner_id is not None:
+                owner_id = str(owner_id).strip()
+            if not owner_id:
+                return
+            candidate["owner_id"] = owner_id
+
+            source_value = candidate.get("source")
+            resolved_source: str | None = None
+            if isinstance(source_value, str):
+                resolved_source = source_value.strip() or None
+            elif isinstance(source_value, Mapping):
+                for key in ("id", "name", "value", "source"):
+                    raw = source_value.get(key)
+                    if isinstance(raw, str) and raw.strip():
+                        resolved_source = raw.strip()
+                        break
+                if resolved_source is None:
+                    resolved_source = str(source_value)
+            elif source_value is not None:
+                resolved_source = str(source_value).strip() or None
+            if not resolved_source:
+                for key in ("source_id", "source_name"):
+                    raw = candidate.get(key)
+                    if isinstance(raw, str) and raw.strip():
+                        resolved_source = raw.strip()
+                        break
+            candidate["source"] = resolved_source or "unknown"
+
+            name_value = candidate.get("name")
+            if isinstance(name_value, str):
+                stripped = name_value.strip()
+                candidate["name"] = stripped or None
+            elif name_value is not None:
+                candidate["name"] = str(name_value)
+
+            reference_count = candidate.get("reference_count")
+            if isinstance(reference_count, str):
+                try:
+                    reference_count = int(reference_count)
+                except ValueError:
+                    reference_count = None
+            elif isinstance(reference_count, float):
+                reference_count = int(reference_count)
+            elif not isinstance(reference_count, int):
+                reference_count = None
+            if reference_count is not None and reference_count >= 0:
+                candidate["reference_count"] = reference_count
+            elif "reference_count" in candidate:
+                candidate.pop("reference_count")
+
+            features_value = candidate.get("features")
+            if isinstance(features_value, Mapping):
+                candidate["features"] = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in features_value.items()
+                }
+            elif features_value is not None:
+                candidate.pop("features", None)
+
+            attachments_value = candidate.get("attachments")
+            attachments: list[Any] = []
+            if isinstance(attachments_value, Sequence) and not isinstance(
+                attachments_value, (str, bytes, bytearray)
+            ):
+                for item in attachments_value:
+                    attachments.append(self._clone_snapshot_structure(item))
+            elif attachments_value is not None:
+                attachments.append(self._clone_snapshot_structure(attachments_value))
+            candidate["attachments"] = attachments
+
+            subscribed_at_value = candidate.get("subscribed_at")
+            parsed_at = _coerce_datetime(subscribed_at_value)
+            if parsed_at is not None:
+                candidate["subscribed_at"] = parsed_at
+            elif "subscribed_at" in candidate:
+                candidate.pop("subscribed_at")
+
+            try:
+                model = MarketDataSubscriptionSubscriber.model_validate(candidate)
+            except Exception:
+                return
+            normalized.append(model.model_dump())
+
+        def _extend(items: Sequence[Any], stream_hint: str | None = None) -> None:
+            for item in items:
+                if isinstance(item, Mapping):
+                    _prepare(item, stream_hint)
+
+        if isinstance(subscribers, Mapping):
+            for key, value in subscribers.items():
+                stream_hint = None
+                if isinstance(key, str):
+                    stream_hint = self._normalize_stream_key(key) or key.strip() or None
+                if isinstance(value, Mapping):
+                    _prepare(value, stream_hint)
+                elif isinstance(value, Sequence) and not isinstance(
+                    value, (str, bytes, bytearray)
+                ):
+                    _extend(value, stream_hint)
+        elif isinstance(subscribers, Sequence) and not isinstance(
+            subscribers, (str, bytes, bytearray)
+        ):
+            _extend(subscribers)
+
+        return normalized
 
     def _normalize_symbol_state(
         self,
@@ -2580,85 +2852,55 @@ class MarketDataServiceClient:
         symbol_hint = request_mapping.get("symbol")
         sec_type_hint = request_mapping.get("sec_type")
 
-        latest_ticker = data.get("latest_ticker")
-        if isinstance(latest_ticker, Mapping) and subscription_id:
-            latest_ticker = self._normalize_snapshot_payload(
-                latest_ticker,
-                subscription_id,
-                kind="ticker",
-                symbol_hint=symbol_hint,
-                sec_type_hint=sec_type_hint,
-            )
+        normalized_subscription_id: str | None = None
+        if isinstance(subscription_id, str):
+            normalized_subscription_id = subscription_id.strip() or None
 
-        latest_dom = data.get("latest_dom")
-        if isinstance(latest_dom, Mapping) and subscription_id:
-            latest_dom = self._normalize_snapshot_payload(
-                latest_dom,
-                subscription_id,
-                kind="dom",
-                symbol_hint=symbol_hint,
-                sec_type_hint=sec_type_hint,
-            )
-
-        latest_bar = data.get("latest_bar")
-        if isinstance(latest_bar, Mapping) and subscription_id:
-            latest_bar = self._normalize_snapshot_payload(
-                latest_bar,
-                subscription_id,
-                kind="bar",
-                symbol_hint=symbol_hint,
-                sec_type_hint=sec_type_hint,
-            )
-
-        historical = data.get("historical_bars")
-        if isinstance(historical, Sequence) and subscription_id:
-            scaled_bars: list[Any] = []
-            for item in historical:
-                if isinstance(item, Mapping):
-                    scaled = self._normalize_snapshot_payload(
-                        item,
-                        subscription_id,
-                        kind="bar",
-                        symbol_hint=symbol_hint,
-                        sec_type_hint=sec_type_hint,
-                    )
-                    if isinstance(scaled, Mapping):
-                        scaled = dict(scaled)
-                        scaled.pop("subscription_id", None)
-                    scaled_bars.append(scaled)
-                else:
-                    scaled_bars.append(item)
-            historical = scaled_bars
+        raw_latest_ticker = data.pop("latest_ticker", None)
+        raw_latest_dom = data.pop("latest_dom", None)
+        raw_latest_bar = data.pop("latest_bar", None)
+        raw_historical = data.pop("historical_bars", None)
 
         snapshot_payload = data.get("snapshots") or data.get("snapshot")
         snapshots = self._build_snapshots_block(
             snapshot_payload,
-            latest_bar=latest_bar,
-            latest_dom=latest_dom,
-            latest_ticker=latest_ticker,
-            historical=historical,
+            subscription_id=normalized_subscription_id,
+            symbol_hint=symbol_hint,
+            sec_type_hint=sec_type_hint,
+            latest_bar=raw_latest_bar,
+            latest_dom=raw_latest_dom,
+            latest_ticker=raw_latest_ticker,
+            historical=raw_historical,
         )
         data["snapshots"] = snapshots
         data.pop("snapshot", None)
-        data.pop("latest_bar", None)
-        data.pop("latest_dom", None)
-        data.pop("latest_ticker", None)
-        data.pop("historical_bars", None)
+
+        latest_payloads: list[Any] = []
+        for key in ("ticker", "bars", "dom"):
+            entry = snapshots.get(key)
+            if not isinstance(entry, Mapping):
+                continue
+            payload_obj = entry.get("payload")
+            if isinstance(payload_obj, Mapping):
+                latest_payloads.append(payload_obj)
 
         symbol_state = self._normalize_symbol_state(
             data.get("symbol_state"),
-            subscription_id=subscription_id,
+            subscription_id=normalized_subscription_id,
             symbol_hint=symbol_hint,
             sec_type_hint=sec_type_hint,
             request_mapping=request_mapping,
-            latest_payloads=[
-                latest_ticker,
-                latest_bar,
-                latest_dom,
-            ],
+            latest_payloads=latest_payloads,
         )
         if symbol_state:
             data["symbol_state"] = symbol_state
+
+        raw_subscribers = data.pop("subscribers", None)
+        normalized_subscribers = self._normalize_subscribers(raw_subscribers)
+        if normalized_subscribers:
+            data["subscribers"] = normalized_subscribers
+        elif raw_subscribers is not None:
+            data["subscribers"] = []
 
         if not isinstance(data.get("stop_allowed"), bool):
             data["stop_allowed"] = True
