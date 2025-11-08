@@ -18,6 +18,7 @@ from .market_data import (
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
+    MarketDataSubscriptionSubscriber,
     MarketDataServiceResponseError,
 )
 
@@ -138,6 +139,9 @@ def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
                 "owner_id": owner_id,
                 "reference_count": reference_count,
             }
+            source_obj = entry.get("source")
+            if isinstance(source_obj, str) and source_obj.strip():
+                subscriber_payload["source"] = source_obj.strip()
             if metadata_payload:
                 subscriber_payload["metadata"] = metadata_payload
             name_obj = entry.get("name")
@@ -212,6 +216,36 @@ def _separate_stream_metadata(
         else:
             general[key] = value
     return general, streams
+
+
+def _normalize_subscriber_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        model = MarketDataSubscriptionSubscriber.model_validate(entry)
+    except Exception:
+        payload: dict[str, Any] = {}
+        for key, value in entry.items():
+            if isinstance(value, Mapping):
+                payload[key] = _clone_snapshot_value(value)
+            elif isinstance(value, Sequence) and not isinstance(
+                value, (str, bytes, bytearray)
+            ):
+                payload[key] = [_clone_snapshot_value(item) for item in value]
+            else:
+                payload[key] = value
+        return payload
+    return model.model_dump()
+
+
+def _normalize_subscribers(subscribers: Iterable[Any]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    if isinstance(subscribers, Mapping):
+        entries = list(subscribers.values())
+    else:
+        entries = list(subscribers or [])
+    for item in entries:
+        if isinstance(item, Mapping):
+            normalized.append(_normalize_subscriber_entry(item))
+    return normalized
 
 
 @dataclass(slots=True, frozen=True)
@@ -369,6 +403,7 @@ class SubscriptionRecord:
     ref_count: int = 0
     owners: dict[str, OwnerStreamState] = field(default_factory=dict)
     snapshots: dict[str, Any] = field(default_factory=dict)
+    subscribers: list[dict[str, Any]] = field(default_factory=list)
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the record for acknowledgements."""
@@ -384,6 +419,12 @@ class SubscriptionRecord:
         payload["metadata"] = dict(metadata_copy)
         if stream_blocks:
             payload["streams"] = stream_blocks
+        if self.snapshots:
+            payload["snapshot"] = _clone_snapshot_map(self.snapshots)
+        if self.subscribers:
+            payload["subscribers"] = [
+                _normalize_subscriber_entry(entry) for entry in self.subscribers
+            ]
         if self.owners:
             payload["owners"] = {
                 owner: state.to_payload() for owner, state in self.owners.items()
@@ -628,12 +669,11 @@ class MarketSubscriptionCoordinator:
 
             if update_response is not None:
                 self._apply_response_snapshots(record, update_response)
+                self._apply_response_subscribers(record, update_response)
 
-            snapshots = self._collect_snapshots(record, requested_features)
-
-        missing_features = {
-            feature for feature, value in snapshots.items() if value is None
-        }
+            snapshots, missing_features = self._collect_snapshots(
+                record, requested_features
+            )
 
         if missing_features:
             fetched = await self._fetch_missing_snapshots(record, missing_features)
@@ -846,6 +886,9 @@ class MarketSubscriptionCoordinator:
                 return None
             clone = replace(record)
             clone.snapshots = _clone_snapshot_map(record.snapshots)
+            clone.subscribers = [
+                _normalize_subscriber_entry(entry) for entry in record.subscribers
+            ]
             return clone
 
     def _register_client_topics(
@@ -894,18 +937,36 @@ class MarketSubscriptionCoordinator:
         self,
         record: SubscriptionRecord,
         requested_features: set[str],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], set[str]]:
         snapshots: dict[str, Any] = {}
+        missing: set[str] = set()
+
         for feature in requested_features:
             entry = record.snapshots.get(feature)
-            snapshots[feature] = (
-                _clone_snapshot_value(entry) if entry is not None else None
-            )
+            if entry is None:
+                missing.add(feature)
+                continue
+            snapshots[feature] = _clone_snapshot_value(entry)
+
+        metadata_entry = record.snapshots.get("metadata")
+        if metadata_entry is not None:
+            snapshots["metadata"] = _clone_snapshot_value(metadata_entry)
+
         if "bars" in requested_features:
             historical = record.snapshots.get("historical")
             if historical is not None:
                 snapshots["historical"] = _clone_snapshot_value(historical)
-        return snapshots
+
+        for key, value in record.snapshots.items():
+            if key in snapshots:
+                continue
+            if key in requested_features:
+                continue
+            if key == "historical" and "bars" not in requested_features:
+                continue
+            snapshots[key] = _clone_snapshot_value(value)
+
+        return snapshots, missing
 
     async def _fetch_missing_snapshots(
         self,
@@ -973,11 +1034,34 @@ class MarketSubscriptionCoordinator:
         if snapshot_payload:
             self._update_record_snapshots(record, snapshot_payload)
 
+    def _apply_response_subscribers(
+        self,
+        record: SubscriptionRecord,
+        response: MarketDataSubscriptionResponse,
+    ) -> None:
+        try:
+            subscriber_entries = [
+                entry.model_dump()
+                if isinstance(entry, MarketDataSubscriptionSubscriber)
+                else entry
+                for entry in response.subscribers
+            ]
+        except Exception:
+            subscriber_entries = list(response.subscribers or [])
+        record.subscribers = _normalize_subscribers(subscriber_entries)
+
     def _update_record_snapshots(
         self,
         record: SubscriptionRecord,
         snapshots: Mapping[str, Any],
     ) -> None:
+        if hasattr(snapshots, "model_dump") and callable(
+            getattr(snapshots, "model_dump")
+        ):
+            try:
+                snapshots = snapshots.model_dump(mode="python", exclude_none=True)
+            except TypeError:
+                snapshots = snapshots.model_dump()  # type: ignore[assignment]
         if not isinstance(snapshots, Mapping):
             return
         normalized = _normalize_snapshot_payload(snapshots)
@@ -1002,6 +1086,9 @@ class MarketSubscriptionCoordinator:
                 enable_ticker=record.enable_ticker,
                 enable_bars=record.enable_bars,
                 metadata=dict(record.metadata),
+                subscribers=[
+                    _normalize_subscriber_entry(entry) for entry in record.subscribers
+                ],
             )
         except Exception:  # pragma: no cover - defensive, pydantic may raise
             return
