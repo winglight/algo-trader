@@ -141,7 +141,7 @@ async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
     assert result.success
     payload = client.last_start_payloads[-1]
     assert payload["enable_bars"] is True
-    assert payload["bar_channel"] == "market.bar-ES"
+    assert payload["features"]["bars"]["channel"] == "market.bar-ES"
 
 
 @pytest.mark.anyio
@@ -242,9 +242,7 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["owner_id"] == "owner"
-    assert stop_payload["stop_dom"] is True
-    assert stop_payload["stop_ticker"] is True
-    assert stop_payload["stop_bars"] is True
+    assert stop_payload["stop"] is True
 
 
 @pytest.mark.anyio
@@ -311,6 +309,4 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["owner_id"] == "owner"
-    assert stop_payload["stop_dom"] is True
-    assert stop_payload["stop_ticker"] is True
-    assert stop_payload["stop_bars"] is True
+    assert stop_payload["stop"] is True
