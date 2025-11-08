@@ -62,7 +62,190 @@
   - `MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE`
   - `MARKET_DATA_PERSISTENCE_MAX_QUEUE_SIZE`
 
-## 4. 测试
+## 4. REST 接口请求与响应示例
+
+### `POST /market/subscription/start`
+
+**请求体示例**
+
+```json
+{
+  "symbol": "MNQ",
+  "sec_type": "FUT",
+  "exchange": "CME",
+  "enable_dom": true,
+  "enable_ticker": true,
+  "enable_bars": true,
+  "metadata": {
+    "owner": "dashboard",
+    "timeframe": "bar_1s"
+  }
+}
+```
+
+**响应体示例**
+
+```json
+{
+  "subscription_id": "MNQ",
+  "status": "created",
+  "stop_allowed": true,
+  "symbol_state": {
+    "symbol": "MNQ",
+    "sec_type": "FUT",
+    "exchange": "CME",
+    "currency": "USD",
+    "local_symbol": "MNQH4",
+    "simplified": "MNQH4"
+  },
+  "snapshot": {
+    "historical_bars": [
+      {
+        "timestamp": "2024-03-01T00:00:00Z",
+        "open": 17500.0,
+        "high": 17505.0,
+        "low": 17495.0,
+        "close": 17502.5,
+        "volume": 12.0
+      }
+    ],
+    "latest_bar": {
+      "subscription_id": "MNQ",
+      "symbol": "MNQ",
+      "timestamp": "2024-03-01T00:00:02Z",
+      "open": 17502.0,
+      "high": 17506.0,
+      "low": 17500.5,
+      "close": 17504.0,
+      "volume": 8.0
+    },
+    "latest_ticker": {
+      "subscription_id": "MNQ",
+      "symbol": "MNQ",
+      "timestamp": "2024-03-01T00:00:02Z",
+      "last": 17504.0,
+      "bid": 17503.5,
+      "ask": 17504.5,
+      "mid_price": 17504.0,
+      "spread": 1.0
+    },
+    "latest_dom": {
+      "subscription_id": "MNQ",
+      "symbol": "MNQ",
+      "timestamp": "2024-03-01T00:00:02Z",
+      "depth": 10,
+      "bids": [
+        {"price": 17503.5, "size": 3.0, "market_maker": "MM1", "position": 0}
+      ],
+      "asks": [
+        {"price": 17504.5, "size": 2.0, "market_maker": "MM2", "position": 0}
+      ]
+    }
+  },
+  "historical_bars": [
+    {
+      "timestamp": "2024-03-01T00:00:00Z",
+      "open": 17500.0,
+      "high": 17505.0,
+      "low": 17495.0,
+      "close": 17502.5,
+      "volume": 12.0
+    }
+  ],
+  "latest_bar": {
+    "subscription_id": "MNQ",
+    "symbol": "MNQ",
+    "timestamp": "2024-03-01T00:00:02Z",
+    "open": 17502.0,
+    "high": 17506.0,
+    "low": 17500.5,
+    "close": 17504.0,
+    "volume": 8.0
+  },
+  "latest_dom": {
+    "subscription_id": "MNQ",
+    "symbol": "MNQ",
+    "timestamp": "2024-03-01T00:00:02Z",
+    "depth": 10,
+    "bids": [
+      {"price": 17503.5, "size": 3.0, "market_maker": "MM1", "position": 0}
+    ],
+    "asks": [
+      {"price": 17504.5, "size": 2.0, "market_maker": "MM2", "position": 0}
+    ]
+  },
+  "latest_ticker": {
+    "subscription_id": "MNQ",
+    "symbol": "MNQ",
+    "timestamp": "2024-03-01T00:00:02Z",
+    "last": 17504.0,
+    "bid": 17503.5,
+    "ask": 17504.5,
+    "mid_price": 17504.0,
+    "spread": 1.0
+  }
+}
+```
+
+`snapshot` 会把历史 K 线、最新 bar/DOM/ticker 合并在同一块结构下，顶层字段继续保留以兼容旧客户端。`symbol_state` 提供服务端最终确认的交易所、货币以及 `simplified`（去空格的大写标识），便于前端或下游按不同别名聚合。
+
+### `POST /market/subscription/stop`
+
+**请求体示例**
+
+```json
+{
+  "subscription_id": "MNQ",
+  "owner_id": "dashboard"
+}
+```
+
+**响应体示例**
+
+```json
+{
+  "subscription_id": "MNQ"
+}
+```
+
+当只需停用部分流（例如仅关闭 DOM），可以在请求体中携带 `enable_dom: false`、`enable_ticker: true` 等布尔切换。服务会根据 `stop_allowed` 标志判断是否接受完全停止请求。
+
+### `GET /market/subscription`
+
+**响应体示例（数组中的单个元素）**
+
+```json
+{
+  "subscription_id": "MNQ",
+  "symbol": "MNQ",
+  "sec_type": "FUT",
+  "exchange": "CME",
+  "enable_dom": true,
+  "enable_ticker": true,
+  "enable_bars": true,
+  "stop_allowed": true,
+  "symbol_state": {
+    "symbol": "MNQ",
+    "local_symbol": "MNQH4",
+    "simplified": "MNQH4"
+  },
+  "dom_subscribers": [
+    {
+      "owner_id": "dashboard",
+      "source": "frontend",
+      "metadata": {
+        "timeframe": "bar_1s"
+      }
+    }
+  ],
+  "ticker_subscribers": [],
+  "bar_subscribers": []
+}
+```
+
+`dom_subscribers` / `ticker_subscribers` / `bar_subscribers` 保留 `source` 字段，前端可直接展示订阅来源或在运维面板按来源聚合。`stop_allowed` 统一指示当前订阅是否允许完全停止，协调器会在存在其他引用时返回 `false`。
+
+## 5. 测试
 - `tests/market_data/test_service.py` 使用伪 IB 客户端与发布器覆盖：
   - DOM、Ticker、K 线三类订阅的推送正确性。
   - 节流参数对高频快照的影响及最新快照缓存。
