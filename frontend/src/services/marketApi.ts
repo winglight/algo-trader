@@ -69,14 +69,38 @@ export interface MarketSubscriptionStartPayload {
   ownerId?: string | null;
 }
 
+export interface MarketSubscriptionSnapshotEntryPayload {
+  stream?: string | null;
+  payload?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+export interface MarketSubscriptionHistoricalSnapshotPayload {
+  bars?: Record<string, unknown>[] | null;
+  metadata?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+export interface MarketSubscriptionSnapshotsPayload {
+  historical?: MarketSubscriptionHistoricalSnapshotPayload | null;
+  bars?: MarketSubscriptionSnapshotEntryPayload | null;
+  ticker?: MarketSubscriptionSnapshotEntryPayload | null;
+  dom?: MarketSubscriptionSnapshotEntryPayload | null;
+  metadata?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
 export interface MarketSubscriptionResponsePayload {
   subscription_id: string;
   status: string;
-  latest_bar?: Record<string, unknown> | null;
-  latest_dom?: Record<string, unknown> | null;
-  latest_ticker?: Record<string, unknown> | null;
-  historical_bars?: Record<string, unknown>[] | null;
+  stop_allowed?: boolean;
+  symbol_state?: Record<string, unknown> | null;
+  snapshots?: MarketSubscriptionSnapshotsPayload | null;
+  subscribers?: Record<string, unknown>[] | null;
+  features?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
+  streams?: Record<string, unknown> | null;
 }
 
 export class MarketApiError extends Error {
@@ -127,6 +151,34 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
   } catch (error) {
     throw new MarketApiError('解析行情服务响应失败', response.status);
   }
+};
+
+const coerceRecordArray = (value: unknown): Record<string, unknown>[] | null => {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>[];
+};
+
+const extractHistoricalBarsFromSubscription = (
+  payload: MarketSubscriptionResponsePayload | null | undefined
+): Record<string, unknown>[] | null => {
+  if (!payload) {
+    return null;
+  }
+  const snapshots = payload.snapshots;
+  if (!snapshots || typeof snapshots !== 'object') {
+    return null;
+  }
+  const historical = (snapshots as Record<string, unknown>)['historical'];
+  if (!historical || typeof historical !== 'object') {
+    return null;
+  }
+  const historicalEntry = historical as Record<string, unknown>;
+  return (
+    coerceRecordArray(historicalEntry['bars'] ?? null) ??
+    coerceRecordArray(historicalEntry['payload'] ?? null)
+  );
 };
 
 export const fetchMarketHistorical = async (
@@ -629,13 +681,17 @@ export const loadMarketSnapshot = async (
     }
   }
 
-  if (!kline && subscriptionPayload?.historical_bars) {
+  const subscriptionHistoricalBars = extractHistoricalBarsFromSubscription(
+    subscriptionPayload
+  );
+
+  if (!kline && subscriptionHistoricalBars) {
     kline = buildKlineFromHistoricalBars(
       params.symbol,
       timeframe,
       intervalSeconds,
       durationSeconds,
-      subscriptionPayload.historical_bars
+      subscriptionHistoricalBars
     );
   }
 
@@ -678,6 +734,7 @@ export interface MarketSubscriptionStreamPayload {
   metadata?: Record<string, unknown> | null;
   subscribers: MarketSubscriptionStreamSubscriberPayload[];
   requestId?: string | null;
+  features?: Record<string, unknown> | null;
 }
 
 export interface ActiveSubscriptionSummaryPayload {
@@ -697,6 +754,7 @@ export interface ActiveSubscriptionSummaryPayload {
   metadata?: Record<string, unknown> | null;
   sources?: string[] | null;
   streams: MarketSubscriptionStreamPayload[];
+  features?: Record<string, unknown> | null;
 }
 
 export interface StrategyMarketDataEventPayload {
@@ -729,6 +787,7 @@ interface ActiveSubscriptionResponseStreamItem {
   metadata?: Record<string, unknown> | null;
   subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
   request_id?: string | number | null;
+  features?: Record<string, unknown> | null;
 }
 
 const normalizeRequestId = (value: unknown): string | null => {
@@ -780,6 +839,7 @@ interface ActiveSubscriptionResponseItem {
   streams?: ActiveSubscriptionResponseStreamItem[] | null;
   // Optional sources from backend; normalize below if present
   sources?: unknown[] | null;
+  features?: Record<string, unknown> | null;
 }
 
 export const listActiveSubscriptions = async (
@@ -882,15 +942,23 @@ export const listActiveSubscriptions = async (
         : null;
     const metadata = isRecord(stream.metadata) ? stream.metadata : null;
     const requestId = normalizeRequestId(stream.request_id);
+    const enabled =
+      typeof stream.enabled === 'boolean'
+        ? stream.enabled
+        : typeof stream.enabled === 'number' && Number.isFinite(stream.enabled)
+          ? Boolean(stream.enabled)
+          : null;
+    const features = isRecord(stream.features) ? stream.features : null;
     return {
       subscriptionId,
       streamType,
-      enabled: stream.enabled ?? null,
+      enabled,
       ownerCount,
       totalReferences,
       metadata: metadata ?? undefined,
       subscribers,
-      requestId
+      requestId,
+      features: features ?? undefined
     };
   };
 
@@ -917,6 +985,7 @@ export const listActiveSubscriptions = async (
         ? item.owner_count
         : uniqueOwners.size;
     const metadata = isRecord(item.metadata) ? item.metadata : null;
+    const features = isRecord(item.features) ? item.features : null;
     const enableDom =
       item.enable_dom ??
       (streams.some((stream) => stream.streamType === 'dom' && (stream.enabled || stream.ownerCount > 0))
@@ -948,7 +1017,8 @@ export const listActiveSubscriptions = async (
       owners: ownerList.length > 0 ? ownerList : null,
       metadata: metadata ?? null,
       sources: sources.length > 0 ? sources : null,
-      streams
+      streams,
+      features: features ?? null
     };
   });
 };

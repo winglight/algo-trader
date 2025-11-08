@@ -17,6 +17,10 @@ from src.server.market_subscriptions import (
     SubscriptionRecord,
 )
 from src.server.routes.websocket import _build_subscription_ack
+from tests.common.market_data import (
+    build_subscription_config_payload,
+    build_subscription_start_payload,
+)
 
 
 @pytest.mark.anyio("asyncio")
@@ -32,16 +36,13 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             return httpx.Response(
                 200,
                 json=[
-                    {
-                        "subscription_id": "ES",
-                        "symbol": "ES",
-                        "sec_type": "FUT",
-                        "exchange": "CME",
-                        "currency": "USD",
-                        "enable_dom": False,
-                        "enable_ticker": False,
-                        "enable_bars": False,
-                        "subscribers": [
+                    build_subscription_config_payload(
+                        subscription_id="ES",
+                        symbol="ES",
+                        enable_dom=False,
+                        enable_ticker=False,
+                        enable_bars=False,
+                        subscribers=[
                             {
                                 "stream": "market.ticker",
                                 "owner_id": "ws:client-a",
@@ -49,7 +50,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                                 "reference_count": 1,
                             }
                         ],
-                    }
+                    )
                 ],
             )
         if path == "/market/subscription/start":
@@ -67,21 +68,9 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                 and isinstance(features.get("bars"), Mapping)
                 and bool(features["bars"].get("enabled"))
             )
-            response: dict[str, object] = {
-                "subscription_id": "ES",
-                "status": "created" if calls["start"] == 1 else "attached",
-                "snapshots": {},
-                "subscribers": [
-                    {
-                        "stream": "market.ticker",
-                        "owner_id": payload.get("owner_id", "unknown"),
-                        "source": "websocket",
-                        "reference_count": 1,
-                    }
-                ],
-            }
+            snapshot_payload: dict[str, Any] = {}
             if ticker_enabled:
-                response["snapshots"]["ticker"] = {
+                snapshot_payload["ticker"] = {
                     "payload": {
                         "subscription_id": "ES",
                         "symbol": "ES",
@@ -90,7 +79,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     }
                 }
             if bar_enabled:
-                response["snapshots"]["bars"] = {
+                snapshot_payload["bars"] = {
                     "payload": {
                         "subscription_id": "ES",
                         "symbol": "ES",
@@ -102,18 +91,36 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "volume": 10.0,
                     }
                 }
-            return httpx.Response(200, json=response)
+            return httpx.Response(
+                200,
+                json=build_subscription_start_payload(
+                    subscription_id="ES",
+                    symbol="ES",
+                    status="created" if calls["start"] == 1 else "attached",
+                    snapshots=snapshot_payload,
+                    subscribers=[
+                        {
+                            "stream": "market.ticker",
+                            "owner_id": payload.get("owner_id", "unknown"),
+                            "source": "websocket",
+                            "reference_count": 1,
+                        }
+                    ],
+                ),
+            )
         if path == "/market/subscription/stop":
             calls["stop"] += 1
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop") is True
             stop_payloads.append(body)
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": "ES",
-                    "stop": True,
+                    "status": "stopped",
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -203,9 +210,11 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second_features["bars"]["throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["owner_id"] == "ws:client-b"
     assert stop_payloads[0]["owner_id"] == "ws:client-a"
-    assert stop_payloads[0]["stop"] is True
+    assert stop_payloads[0]["subscription_id"] == "ES"
+    assert "enable_dom" not in stop_payloads[0]
     assert stop_payloads[1]["owner_id"] == "ws:client-b"
-    assert stop_payloads[1]["stop"] is True
+    assert stop_payloads[1]["subscription_id"] == "ES"
+    assert "enable_dom" not in stop_payloads[1]
 
     await client.aclose()
 
@@ -225,28 +234,30 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
             payload = json.loads(request.content.decode())
             symbol = payload["symbol"]
             subscription_id = f"sub-{symbol}"
-            response: dict[str, Any] = {
-                "subscription_id": subscription_id,
-                "status": "created",
-                "snapshots": {
-                    "ticker": {
-                        "payload": {
-                            "subscription_id": subscription_id,
-                            "symbol": symbol,
-                            "timestamp": "2024-01-01T00:00:00+00:00",
-                            "last": 100.0,
+            return httpx.Response(
+                200,
+                json=build_subscription_start_payload(
+                    subscription_id=subscription_id,
+                    symbol=symbol,
+                    snapshots={
+                        "ticker": {
+                            "payload": {
+                                "subscription_id": subscription_id,
+                                "symbol": symbol,
+                                "timestamp": "2024-01-01T00:00:00+00:00",
+                                "last": 100.0,
+                            }
                         }
-                    }
-                },
-                "subscribers": [
-                    {
-                        "stream": "market.ticker",
-                        "owner_id": payload.get("owner_id", "unknown"),
-                        "source": "websocket",
-                    }
-                ],
-            }
-            return httpx.Response(200, json=response)
+                    },
+                    subscribers=[
+                        {
+                            "stream": "market.ticker",
+                            "owner_id": payload.get("owner_id", "unknown"),
+                            "source": "websocket",
+                        }
+                    ],
+                ),
+            )
         if path == "/market/subscription/stop":
             calls["stop"] += 1
             payload = json.loads(request.content.decode())
@@ -300,26 +311,26 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
             return httpx.Response(
                 200,
                 json=[
-                    {
-                        "subscription_id": "MNQ",
-                        "symbol": "MNQ",
-                        "sec_type": "FUT",
-                        "exchange": "CME",
-                        "currency": "USD",
-                        "subscribers": [],
-                    }
+                    build_subscription_config_payload(
+                        subscription_id="MNQ",
+                        symbol="MNQ",
+                        enable_dom=False,
+                        enable_ticker=False,
+                        enable_bars=False,
+                        subscribers=[],
+                    )
                 ],
             )
         if path == "/market/subscription/start":
             calls["start"] += 1
             return httpx.Response(
                 200,
-                json={
-                    "subscription_id": "MNQ",
-                    "status": "created",
-                    "snapshots": {},
-                    "subscribers": [],
-                },
+                json=build_subscription_start_payload(
+                    subscription_id="MNQ",
+                    symbol="MNQ",
+                    snapshots={},
+                    subscribers=[],
+                ),
             )
         if path == "/market/dom/latest":
             calls["dom"] += 1
@@ -469,12 +480,12 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
             assert payload["symbol"] == "ES"
             return httpx.Response(
                 200,
-                json={
-                    "subscription_id": "ES",
-                    "status": "created",
-                    "snapshots": {},
-                    "subscribers": [],
-                },
+                json=build_subscription_start_payload(
+                    subscription_id="ES",
+                    symbol="ES",
+                    snapshots={},
+                    subscribers=[],
+                ),
             )
         if path == "/market/ticker/latest":
             calls["ticker"] += 1
@@ -526,10 +537,10 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
             assert body["sec_type"] == "STK"
             return httpx.Response(
                 200,
-                json={
-                    "subscription_id": "AAPL",
-                    "status": "created",
-                    "snapshots": {
+                json=build_subscription_start_payload(
+                    subscription_id="AAPL",
+                    symbol="AAPL",
+                    snapshots={
                         "ticker": {
                             "payload": {
                                 "subscription_id": "AAPL",
@@ -565,8 +576,13 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
                             ]
                         },
                     },
-                    "subscribers": [],
-                },
+                    subscribers=[],
+                    symbol_state={
+                        "symbol": "AAPL",
+                        "sec_type": "STK",
+                        "simplified": "AAPL",
+                    },
+                ),
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 

@@ -9,7 +9,7 @@
 ### 2.1 `MarketDataService`
 - 位于 `src/market_data/service.py`，负责：
   - 基于 `MarketDataSubscription` 创建或更新订阅，封装 K 线、DOM 与实时价格流的异步任务。
-  - 统一 Redis 发布渠道，支持频道前缀、K 线/DOM/Ticker 分离的推送通道，同时将最新快照缓存到内存 (`get_latest_bar` / `get_latest_dom` / `get_latest_price`) 以便 REST 查询或健康检查。
+  - 统一 Redis 发布渠道，支持频道前缀、K 线/DOM/Ticker 分离的推送通道，同时将最新快照聚合为统一的 `snapshots` 缓存，供 REST 查询或健康检查直接读取。
   - 在订阅启动阶段先拉取历史 K 线/DOM 快照，触发一次性落盘与首批 Redis 推送，再开启持续监听。
   - 内建节流与自动重连控制，防止高频事件淹没消息通道，并在订阅被动停止时自动按照策略重试。
 - 与 `IBAsyncClient` 解耦，通过 `ib_client_factory`/`contract_resolver` 参数完成依赖注入，便于测试；同时通过注入的 `ParquetPersistenceWorker` 将流式数据写入本地目录。
@@ -70,14 +70,20 @@
 
 ```json
 {
+  "subscription_id": "MNQ",
+  "owner_id": "dashboard",
   "symbol": "MNQ",
   "sec_type": "FUT",
   "exchange": "CME",
+  "currency": "USD",
+  "local_symbol": "MNQH4",
   "enable_dom": true,
   "enable_ticker": true,
   "enable_bars": true,
+  "dom_throttle_seconds": 0.1,
+  "ticker_throttle_seconds": 0.25,
+  "bar_throttle_seconds": 1.0,
   "metadata": {
-    "owner": "dashboard",
     "timeframe": "bar_1s"
   }
 }
@@ -98,96 +104,119 @@
     "local_symbol": "MNQH4",
     "simplified": "MNQH4"
   },
-  "snapshot": {
-    "historical_bars": [
-      {
-        "timestamp": "2024-03-01T00:00:00Z",
-        "open": 17500.0,
-        "high": 17505.0,
-        "low": 17495.0,
-        "close": 17502.5,
-        "volume": 12.0
+  "snapshots": {
+    "ticker": {
+      "stream": "ticker",
+      "status": "ok",
+      "subscription_id": "MNQ",
+      "symbol": "MNQ",
+      "timestamp": "2024-03-01T00:00:02Z",
+      "payload": {
+        "last": 17504.0,
+        "bid": 17503.5,
+        "ask": 17504.5,
+        "mid_price": 17504.0,
+        "spread": 1.0,
+        "volume": 8.0
+      },
+      "features": {
+        "price_scale": 0.5
       }
-    ],
-    "latest_bar": {
-      "subscription_id": "MNQ",
-      "symbol": "MNQ",
-      "timestamp": "2024-03-01T00:00:02Z",
-      "open": 17502.0,
-      "high": 17506.0,
-      "low": 17500.5,
-      "close": 17504.0,
-      "volume": 8.0
     },
-    "latest_ticker": {
+    "dom": {
+      "stream": "dom",
+      "status": "ok",
       "subscription_id": "MNQ",
       "symbol": "MNQ",
       "timestamp": "2024-03-01T00:00:02Z",
-      "last": 17504.0,
-      "bid": 17503.5,
-      "ask": 17504.5,
-      "mid_price": 17504.0,
-      "spread": 1.0
+      "payload": {
+        "depth": 10,
+        "bids": [
+          {"price": 17503.5, "size": 3.0, "market_maker": "MM1", "position": 0}
+        ],
+        "asks": [
+          {"price": 17504.5, "size": 2.0, "market_maker": "MM2", "position": 0}
+        ]
+      }
     },
-    "latest_dom": {
+    "bars": {
+      "stream": "bars",
+      "status": "ok",
       "subscription_id": "MNQ",
       "symbol": "MNQ",
       "timestamp": "2024-03-01T00:00:02Z",
-      "depth": 10,
-      "bids": [
-        {"price": 17503.5, "size": 3.0, "market_maker": "MM1", "position": 0}
+      "payload": {
+        "open": 17502.0,
+        "high": 17506.0,
+        "low": 17500.5,
+        "close": 17504.0,
+        "volume": 8.0
+      }
+    },
+    "historical": {
+      "stream": "historical",
+      "bars": [
+        {
+          "timestamp": "2024-03-01T00:00:00Z",
+          "open": 17500.0,
+          "high": 17505.0,
+          "low": 17495.0,
+          "close": 17502.5,
+          "volume": 12.0
+        }
       ],
-      "asks": [
-        {"price": 17504.5, "size": 2.0, "market_maker": "MM2", "position": 0}
-      ]
+      "metadata": {
+        "duration": "30m"
+      }
+    },
+    "metadata": {
+      "bootstrap_completed": true
     }
   },
-  "historical_bars": [
+  "subscribers": [
     {
-      "timestamp": "2024-03-01T00:00:00Z",
-      "open": 17500.0,
-      "high": 17505.0,
-      "low": 17495.0,
-      "close": 17502.5,
-      "volume": 12.0
+      "stream": "ticker",
+      "owner_id": "dashboard",
+      "source": "frontend",
+      "reference_count": 1,
+      "metadata": {
+        "timeframe": "bar_1s"
+      }
+    },
+    {
+      "stream": "dom",
+      "owner_id": "dashboard",
+      "source": "frontend",
+      "reference_count": 1
+    },
+    {
+      "stream": "bars",
+      "owner_id": "dashboard",
+      "source": "frontend",
+      "reference_count": 1
     }
   ],
-  "latest_bar": {
-    "subscription_id": "MNQ",
-    "symbol": "MNQ",
-    "timestamp": "2024-03-01T00:00:02Z",
-    "open": 17502.0,
-    "high": 17506.0,
-    "low": 17500.5,
-    "close": 17504.0,
-    "volume": 8.0
-  },
-  "latest_dom": {
-    "subscription_id": "MNQ",
-    "symbol": "MNQ",
-    "timestamp": "2024-03-01T00:00:02Z",
-    "depth": 10,
-    "bids": [
-      {"price": 17503.5, "size": 3.0, "market_maker": "MM1", "position": 0}
-    ],
-    "asks": [
-      {"price": 17504.5, "size": 2.0, "market_maker": "MM2", "position": 0}
-    ]
-  },
-  "latest_ticker": {
-    "subscription_id": "MNQ",
-    "symbol": "MNQ",
-    "timestamp": "2024-03-01T00:00:02Z",
-    "last": 17504.0,
-    "bid": 17503.5,
-    "ask": 17504.5,
-    "mid_price": 17504.0,
-    "spread": 1.0
+  "features": {
+    "dom": {
+      "enabled": true,
+      "depth_rows": 10,
+      "throttle_seconds": 0.1
+    },
+    "ticker": {
+      "enabled": true,
+      "throttle_seconds": 0.25
+    },
+    "bars": {
+      "enabled": true,
+      "throttle_seconds": 1.0,
+      "bar_size": "1 sec",
+      "duration": "30 m"
+    }
   }
 }
 ```
 
-`snapshot` 会把历史 K 线、最新 bar/DOM/ticker 合并在同一块结构下，顶层字段继续保留以兼容旧客户端。`symbol_state` 提供服务端最终确认的交易所、货币以及 `simplified`（去空格的大写标识），便于前端或下游按不同别名聚合。
+`snapshots` 将实时快照与历史片段统一放入一个对象中：`ticker`、`dom`、`bars` 均返回 `MarketDataSnapshotEntry`，`payload` 字段携带底层业务数据，`features` 可补充节流、倍数等附加信息，`historical.bars` 则承载初始化阶段拉取的历史区间。`symbol_state` 仍包含交易所、货币、`local_symbol`，同时通过 `simplified` 提供去空格的大写别名，方便在前端或风控聚合多种符号写法。`subscribers` 为统一 schema 的数组，描述每个流的 `stream`、`owner_id`、`source`、`reference_count` 与可选元数据，兼容主程序和协调器的订阅面板。
 
 ### `POST /market/subscription/stop`
 
@@ -195,8 +224,11 @@
 
 ```json
 {
-  "subscription_id": "MNQ",
-  "owner_id": "dashboard"
+  "symbol": "MNQ",
+  "owner_id": "dashboard",
+  "enable_dom": false,
+  "enable_ticker": true,
+  "enable_bars": true
 }
 ```
 
@@ -204,11 +236,27 @@
 
 ```json
 {
-  "subscription_id": "MNQ"
+  "subscription_id": "MNQ",
+  "symbol": "MNQ",
+  "status": "accepted",
+  "enable_dom": false,
+  "enable_ticker": true,
+  "enable_bars": true,
+  "features": {
+    "dom": {
+      "enabled": false
+    },
+    "ticker": {
+      "enabled": true
+    },
+    "bars": {
+      "enabled": true
+    }
+  }
 }
 ```
 
-当只需停用部分流（例如仅关闭 DOM），可以在请求体中携带 `enable_dom: false`、`enable_ticker: true` 等布尔切换。服务会根据 `stop_allowed` 标志判断是否接受完全停止请求。
+`subscription_id` 与 `symbol` 在停用请求中互斥，必须且只能提供一个标识；协调器将基于该标识定位订阅记录。布尔切换字段（`enable_dom`、`enable_ticker`、`enable_bars`）用于声明希望保留或停用的流，未提供的值沿用当前状态。服务会根据 `stop_allowed` 标志判断是否接受完全停止请求，并通过响应中的 `features` 回显最终启用情况。
 
 ### `GET /market/subscription`
 
@@ -229,21 +277,44 @@
     "local_symbol": "MNQH4",
     "simplified": "MNQH4"
   },
-  "dom_subscribers": [
+  "subscribers": [
     {
+      "stream": "dom",
       "owner_id": "dashboard",
       "source": "frontend",
+      "reference_count": 1,
       "metadata": {
         "timeframe": "bar_1s"
       }
+    },
+    {
+      "stream": "ticker",
+      "owner_id": "strategy-service",
+      "source": "strategy",
+      "reference_count": 2
     }
   ],
-  "ticker_subscribers": [],
-  "bar_subscribers": []
+  "streams": {
+    "dom": {
+      "enabled": true,
+      "owner_count": 1,
+      "total_references": 1
+    },
+    "ticker": {
+      "enabled": true,
+      "owner_count": 2,
+      "total_references": 3
+    },
+    "bars": {
+      "enabled": true,
+      "owner_count": 1,
+      "total_references": 1
+    }
+  }
 }
 ```
 
-`dom_subscribers` / `ticker_subscribers` / `bar_subscribers` 保留 `source` 字段，前端可直接展示订阅来源或在运维面板按来源聚合。`stop_allowed` 统一指示当前订阅是否允许完全停止，协调器会在存在其他引用时返回 `false`。
+`subscribers` 数组统一描述所有流的订阅者，使用 `stream` 指示所属流，避免再分别维护 `dom_subscribers`、`ticker_subscribers` 等冗余字段。`streams` 字段（如存在）会使用标准化的 `dom`/`ticker`/`bars` 键返回下游特性摘要，取代旧版非标准名称。`stop_allowed` 统一指示当前订阅是否允许完全停止，协调器会在存在其他引用时返回 `false`。
 
 ## 5. 测试
 - `tests/market_data/test_service.py` 使用伪 IB 客户端与发布器覆盖：

@@ -7,15 +7,16 @@ service was able to register the subscription but never cached any snapshots.
 
 ## ACK delivers only partial snapshots
 
-When the WebSocket ACK contains only `latest_dom`, `latest_ticker`, or a single
-`latest_bar` object, the dashboard now rehydrates the Redux store immediately so
-DOM, ticker, and candlesticks render without waiting for an additional push. If
-the UI still appears empty after receiving the ACK, collect the browser console
-logs that start with `[MarketRealtime]`—they include the normalized symbol,
-topics, and whether each snapshot (DOM/Ticker/Bars) was applied. Also capture
-the network response body of the ACK frame. Support can compare those logs with
-the fallback HTTP subscription (triggered automatically when ACK data is
-missing) to identify which payload field was malformed or omitted.
+When the WebSocket ACK contains only `snapshots.dom`, `snapshots.ticker`, or a
+single `snapshots.bars` entry, the dashboard now rehydrates the Redux store
+immediately so DOM, ticker, and candlesticks render without waiting for an
+additional push. If the UI still appears empty after receiving the ACK, collect
+the browser console logs that start with `[MarketRealtime]`—they include the
+normalized symbol, topics, and whether each snapshot (DOM/Ticker/Bars) was
+applied. Also capture the network response body of the ACK frame. Support can
+compare those logs with the fallback HTTP subscription (triggered automatically
+when ACK data is missing) to identify which payload field was malformed or
+omitted.
 
 ## Root symbol alignment between ACK and live pushes
 
@@ -42,10 +43,12 @@ recorded when the upstream Interactive Brokers (IB) client successfully returns
 historical bars or live updates. During bootstrap the service tries to load
 historical bars through `IBAsyncClient.get_historical_data()`; if that call fails the
 exception is logged, an empty history is stored, and `_latest_bar` remains unset, so
-subsequent `GET /market/bar/latest` calls raise the 404 error shown above.【F:src/market_data/service.py†L431-L465】【F:src/market_data/routes/subscription.py†L248-L264】
+subsequent `GET /market/bar/latest` calls raise the 404 error shown above while
+the WebSocket ACK exposes empty `snapshots.historical.bars` entries.【F:src/market_data/service.py†L431-L465】【F:src/market_data/routes/subscription.py†L248-L264】
 The same pattern is used for DOM and ticker updates: `_run_dom_stream()` and
 `_run_price_stream()` catch any IB errors, log them, and retry without populating the
-cache, so the latest endpoints still return `404`.【F:src/market_data/service.py†L96-L171】【F:src/market_data/service.py†L542-L559】【F:src/market_data/routes/subscription.py†L267-L363】
+cache, so both the latest endpoints and the ACK's `snapshots.dom` / `snapshots.ticker`
+entries remain empty, causing the API to keep returning `404`.【F:src/market_data/service.py†L96-L171】【F:src/market_data/service.py†L542-L559】【F:src/market_data/routes/subscription.py†L267-L363】
 
 For futures contracts the default configuration expects exchange `CME`; this is
 encoded in `MarketDataServiceSettings.default_future_exchange`.【F:src/market_data/config.py†L85-L109】

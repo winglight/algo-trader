@@ -18,6 +18,7 @@ from src.strategy.resources import (
 )
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.dom import DOMSubscriptionStrategy
+from tests.common.market_data import build_subscription_response
 
 
 class DummyMarketDataClient(MarketDataServiceClient):
@@ -42,10 +43,13 @@ class DummyMarketDataClient(MarketDataServiceClient):
         response = MarketDataSubscriptionResponse(
             subscription_id=request.get("subscription_id") or "sub-1",
             status="ok",
+            symbol_state=None,
+        )
+        response = build_subscription_response(
+            subscription_id=response.subscription_id,
+            symbol=request.get("symbol", "ES"),
+            status=response.status,
             historical_bars=[],
-            latest_bar=None,
-            latest_dom=None,
-            latest_ticker=None,
         )
         self.started.append(response)
         return response
