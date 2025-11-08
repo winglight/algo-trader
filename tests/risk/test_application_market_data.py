@@ -40,7 +40,9 @@ async def test_risk_application_bootstraps_market_data(
             created_clients.append(self)
 
         async def start_subscription(self, request):
-            if hasattr(request, "model_dump"):
+            if hasattr(request, "to_payload"):
+                payload = request.to_payload()
+            elif hasattr(request, "model_dump"):
                 payload = request.model_dump()
             else:  # pragma: no cover - defensive branch for mapping payloads
                 payload = dict(request)
@@ -72,6 +74,7 @@ async def test_risk_application_bootstraps_market_data(
                 stop_dom=payload.get("stop_dom"),
                 stop_ticker=payload.get("stop_ticker"),
                 stop_bars=payload.get("stop_bars"),
+                stop=payload.get("stop"),
             )
 
         async def aclose(self) -> None:
@@ -96,7 +99,8 @@ async def test_risk_application_bootstraps_market_data(
     assert payload["enable_dom"] is False
     assert payload["enable_ticker"] is True
     assert payload["enable_bars"] is False
-    assert payload["ticker_throttle_seconds"] == pytest.approx(
+    ticker_feature = payload["features"]["ticker"]
+    assert ticker_feature["throttle_seconds"] == pytest.approx(
         settings.market_data_ticker_throttle_seconds
     )
     assert payload["metadata"]["owner_id"] == "risk-service"
@@ -105,7 +109,5 @@ async def test_risk_application_bootstraps_market_data(
     assert payload["metadata"]["symbol"] == "ES"
 
     assert [payload["subscription_id"] for payload in stop_payloads] == subscription_ids
-    assert all(payload.get("stop_dom") is True for payload in stop_payloads)
-    assert all(payload.get("stop_ticker") is True for payload in stop_payloads)
-    assert all(payload.get("stop_bars") is True for payload in stop_payloads)
+    assert all(payload.get("stop") is True for payload in stop_payloads)
     assert created_clients and created_clients[0].closed is True

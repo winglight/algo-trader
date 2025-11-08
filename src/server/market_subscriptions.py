@@ -404,6 +404,7 @@ class SubscriptionRecord:
     owners: dict[str, OwnerStreamState] = field(default_factory=dict)
     snapshots: dict[str, Any] = field(default_factory=dict)
     subscribers: list[dict[str, Any]] = field(default_factory=list)
+    features: dict[str, Any] = field(default_factory=dict)
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the record for acknowledgements."""
@@ -425,6 +426,8 @@ class SubscriptionRecord:
             payload["subscribers"] = [
                 _normalize_subscriber_entry(entry) for entry in self.subscribers
             ]
+        if self.features:
+            payload["features"] = _clone_snapshot_value(self.features)
         if self.owners:
             payload["owners"] = {
                 owner: state.to_payload() for owner, state in self.owners.items()
@@ -603,7 +606,6 @@ class MarketSubscriptionCoordinator:
                 )
                 self._records[key] = record
                 self._subscription_index[record.subscription_id] = key
-                self._store_template(symbol, record)
                 created = True
             else:
                 self._subscription_index.setdefault(record.subscription_id, key)
@@ -650,7 +652,6 @@ class MarketSubscriptionCoordinator:
                     record.metadata = metadata
                     if timeframe and record.timeframe != timeframe:
                         record.timeframe = timeframe
-                    self._store_template(record.symbol, record)
                 owner_state = record.owners.setdefault(owner_id, OwnerStreamState())
                 owner_state.add_reference(
                     enable_dom=requested_dom,
@@ -667,9 +668,11 @@ class MarketSubscriptionCoordinator:
             self._register_client_topics(client_id, key, canonical_topics)
             record.ref_count += self._register_client_key(client_id, key)
 
-            if update_response is not None:
-                self._apply_response_snapshots(record, update_response)
-                self._apply_response_subscribers(record, update_response)
+        if update_response is not None:
+            self._apply_response_snapshots(record, update_response)
+            self._apply_response_subscribers(record, update_response)
+            self._apply_response_features(record, update_response)
+            self._store_template(record.symbol, record)
 
             snapshots, missing_features = self._collect_snapshots(
                 record, requested_features
@@ -916,9 +919,7 @@ class MarketSubscriptionCoordinator:
                 request = MarketDataSubscriptionStopRequest(
                     subscription_id=subscription_id,
                     owner_id=owner_id,
-                    stop_dom=True,
-                    stop_ticker=True,
-                    stop_bars=True,
+                    stop=True,
                 )
                 await self._client.stop_subscription(request)
                 LOGGER.info(
@@ -1021,16 +1022,6 @@ class MarketSubscriptionCoordinator:
         except Exception:  # pragma: no cover - defensive against serialization bugs
             raw_snapshots = {}
         snapshot_payload.update(_normalize_snapshot_payload(raw_snapshots))
-        if response.latest_dom is not None and "dom" not in snapshot_payload:
-            snapshot_payload["dom"] = {"payload": dict(response.latest_dom)}
-        if response.latest_ticker is not None and "ticker" not in snapshot_payload:
-            snapshot_payload["ticker"] = {"payload": dict(response.latest_ticker)}
-        if response.latest_bar is not None and "bars" not in snapshot_payload:
-            snapshot_payload["bars"] = {"payload": dict(response.latest_bar)}
-        if response.historical_bars and "historical" not in snapshot_payload:
-            snapshot_payload["historical"] = {
-                "bars": [dict(item) for item in response.historical_bars]
-            }
         if snapshot_payload:
             self._update_record_snapshots(record, snapshot_payload)
 
@@ -1049,6 +1040,26 @@ class MarketSubscriptionCoordinator:
         except Exception:
             subscriber_entries = list(response.subscribers or [])
         record.subscribers = _normalize_subscribers(subscriber_entries)
+
+    def _apply_response_features(
+        self,
+        record: SubscriptionRecord,
+        response: MarketDataSubscriptionResponse,
+    ) -> None:
+        features = getattr(response, "features", None)
+        if isinstance(features, Mapping):
+            record.features = _clone_snapshot_value(features)
+            dom_state = features.get("dom")
+            if isinstance(dom_state, Mapping) and "enabled" in dom_state:
+                record.enable_dom = bool(dom_state.get("enabled"))
+            ticker_state = features.get("ticker")
+            if isinstance(ticker_state, Mapping) and "enabled" in ticker_state:
+                record.enable_ticker = bool(ticker_state.get("enabled"))
+            bar_state = features.get("bars")
+            if isinstance(bar_state, Mapping) and "enabled" in bar_state:
+                record.enable_bars = bool(bar_state.get("enabled"))
+        elif features:
+            record.features = _clone_snapshot_value(features)
 
     def _update_record_snapshots(
         self,
@@ -1089,6 +1100,9 @@ class MarketSubscriptionCoordinator:
                 subscribers=[
                     _normalize_subscriber_entry(entry) for entry in record.subscribers
                 ],
+                features=_clone_snapshot_value(record.features)
+                if record.features
+                else {},
             )
         except Exception:  # pragma: no cover - defensive, pydantic may raise
             return

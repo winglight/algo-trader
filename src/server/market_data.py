@@ -1119,7 +1119,63 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     def to_payload(self) -> dict[str, Any]:
         """Serialize the request for downstream HTTP transport."""
 
-        return self.model_dump(exclude_none=True)
+        allowed_fields = {
+            "subscription_id",
+            "owner_id",
+            "symbol",
+            "sec_type",
+            "exchange",
+            "currency",
+            "local_symbol",
+            "enable_dom",
+            "enable_ticker",
+            "enable_bars",
+            "metadata",
+            "contract",
+        }
+        payload = self.model_dump(include=allowed_fields, exclude_none=True)
+
+        def _compact_feature(enabled: bool, **kwargs: Any) -> dict[str, Any]:
+            data: dict[str, Any] = {"enabled": bool(enabled)}
+            for key, value in kwargs.items():
+                if value is None:
+                    continue
+                data[key] = value
+            return data
+
+        features: dict[str, Any] = {}
+        features["dom"] = _compact_feature(
+            self.enable_dom,
+            depth_rows=self.depth_rows,
+            channel=self.dom_channel,
+            throttle_seconds=self.dom_throttle_seconds,
+        )
+        features["ticker"] = _compact_feature(
+            self.enable_ticker,
+            channel=self.ticker_channel,
+            throttle_seconds=self.ticker_throttle_seconds,
+            snapshot=self.ticker_snapshot,
+        )
+        features["bars"] = _compact_feature(
+            self.enable_bars,
+            channel=self.bar_channel,
+            throttle_seconds=self.bar_throttle_seconds,
+            bar_size=self.bar_size,
+            duration=self.bar_duration,
+            what_to_show=self.bar_what_to_show,
+            use_rth=self.bar_use_rth,
+        )
+        if features:
+            payload["features"] = features
+
+        if self.keep_up_to_date is not None:
+            payload["keep_up_to_date"] = self.keep_up_to_date
+        if self.auto_restart is not None:
+            payload["auto_restart"] = self.auto_restart
+        if self.restart_delay_seconds is not None:
+            payload["restart_delay_seconds"] = self.restart_delay_seconds
+
+        return payload
 
 
 class MarketDataSymbolState(BaseModel):
@@ -1544,6 +1600,10 @@ class MarketDataSubscriptionResponse(BaseModel):
     stop_allowed: bool = Field(
         True, description="Whether the downstream service will accept stop requests"
     )
+    features: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Feature toggles reported by the downstream service",
+    )
 
     @classmethod
     def _merge_snapshots(cls, payload: Any) -> dict[str, Any]:
@@ -1654,6 +1714,14 @@ class MarketDataSubscriptionResponse(BaseModel):
             stop_allowed = data.get("stop_allowed")
             if not isinstance(stop_allowed, bool):
                 data["stop_allowed"] = True
+            features = data.get("features")
+            if isinstance(features, Mapping):
+                data["features"] = {
+                    key: dict(val) if isinstance(val, Mapping) else val
+                    for key, val in features.items()
+                }
+            else:
+                data["features"] = {}
             obj = data
         return super().model_validate(obj, *args, **kwargs)
 
@@ -1722,6 +1790,9 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     stop_bars: bool | None = Field(
         None, description="Disable the bar stream for the target"
     )
+    stop: bool | None = Field(
+        None, description="Whether to fully stop the subscription",
+    )
 
     @model_validator(mode="after")
     def _validate_payload(
@@ -1738,22 +1809,34 @@ class MarketDataSubscriptionStopRequest(BaseModel):
                 "Either subscription_id or symbol must be provided in stop requests"
             )
 
+        stop_value = self.stop
         toggles = {
             "stop_dom": self.stop_dom,
             "stop_ticker": self.stop_ticker,
             "stop_bars": self.stop_bars,
         }
+        provided_toggles = [name for name, value in toggles.items() if value is not None]
+        if subscription_id and stop_value is None and not provided_toggles:
+            self.stop = True
+            stop_value = True
         if symbol:
+            if stop_value is None:
+                self.stop = False
+                stop_value = False
             missing = [name for name, value in toggles.items() if value is None]
             if missing:
                 joined = ", ".join(sorted(missing))
                 raise ValueError(
                     f"{joined} must be supplied when cancelling by symbol"
                 )
-            if not any(toggles.values()):
+            if stop_value is False and not any(toggles.values()):
                 raise ValueError(
                     "At least one stop toggle must be true when cancelling by symbol"
                 )
+        if stop_value is False and not any(value is True for value in toggles.values()):
+            raise ValueError(
+                "At least one stop toggle must be true when stop is explicitly false"
+            )
         return self
 
     def to_payload(self) -> dict[str, Any]:
@@ -1777,6 +1860,9 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     )
     stop_bars: bool | None = Field(
         None, description="Whether the bar stream was disabled"
+    )
+    stop: bool | None = Field(
+        None, description="Indicates whether the subscription was fully stopped",
     )
 
     @model_validator(mode="after")
@@ -1945,6 +2031,14 @@ class MarketDataSubscriptionConfig(BaseModel):
             _extend("bar_subscribers", "bars")
 
             data["subscribers"] = subscribers
+            features = data.get("features")
+            if isinstance(features, Mapping):
+                data["features"] = {
+                    key: dict(val) if isinstance(val, Mapping) else val
+                    for key, val in features.items()
+                }
+            else:
+                data["features"] = {}
             obj = data
         return super().model_validate(obj, *args, **kwargs)
 
@@ -2265,6 +2359,33 @@ class MarketDataServiceClient:
                     entry["symbol"] = cached_symbol
                 if isinstance(cached_sec_type, str) and cached_sec_type:
                     entry["sec_type"] = cached_sec_type
+                entry["symbol_state"] = dict(symbol_state)
+            features = normalized.get("features")
+            if isinstance(features, Mapping):
+                entry["features"] = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in features.items()
+                }
+            subscribers_payload = normalized.get("subscribers")
+            if isinstance(subscribers_payload, Sequence) and not isinstance(
+                subscribers_payload, (str, bytes, bytearray)
+            ):
+                serialized: list[Any] = []
+                for subscriber in subscribers_payload:
+                    if hasattr(subscriber, "model_dump"):
+                        try:
+                            serialized.append(subscriber.model_dump())
+                            continue
+                        except Exception:
+                            pass
+                    if isinstance(subscriber, Mapping):
+                        serialized.append(dict(subscriber))
+                    else:
+                        serialized.append(subscriber)
+                entry["subscribers"] = serialized
+            stop_allowed = normalized.get("stop_allowed")
+            if isinstance(stop_allowed, bool):
+                entry["stop_allowed"] = stop_allowed
         return MarketDataSubscriptionResponse.model_validate(normalized)
 
     async def stop_subscription(
@@ -2291,6 +2412,7 @@ class MarketDataServiceClient:
             request_model = MarketDataSubscriptionStopRequest(
                 subscription_id=subscription,
                 owner_id=owner_id,
+                stop=True,
             )
         body = request_model.to_payload()
         response = await self._request(
@@ -2333,6 +2455,21 @@ class MarketDataServiceClient:
                 cache_entry["symbol"] = config.symbol_state.symbol
             if config.symbol_state and config.symbol_state.sec_type:
                 cache_entry["sec_type"] = config.symbol_state.sec_type
+            if config.symbol_state:
+                cache_entry["symbol_state"] = config.symbol_state.model_dump()
+            if config.features:
+                cache_entry["features"] = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in config.features.items()
+                }
+            if config.subscribers:
+                cache_entry["subscribers"] = [
+                    subscriber.model_dump()
+                    if hasattr(subscriber, "model_dump")
+                    else subscriber
+                    for subscriber in config.subscribers
+                ]
+            cache_entry["stop_allowed"] = config.stop_allowed
             self._subscription_cache[config.subscription_id] = cache_entry
         return configs
 
@@ -3351,6 +3488,39 @@ class MarketDataServiceClient:
             return payload
 
         data = dict(payload)
+        subscription_block = data.get("subscription")
+        if isinstance(subscription_block, Mapping):
+            merged = dict(subscription_block)
+            for key in (
+                "subscription_id",
+                "symbol",
+                "sec_type",
+                "exchange",
+                "currency",
+                "local_symbol",
+                "symbol_state",
+                "stop_allowed",
+            ):
+                if key not in data and key in merged:
+                    data[key] = merged[key]
+
+            block_snapshots = merged.get("snapshots")
+            if block_snapshots is not None and "snapshots" not in data:
+                data["snapshots"] = block_snapshots
+
+            block_subscribers = merged.get("subscribers")
+            if block_subscribers is not None and "subscribers" not in data:
+                data["subscribers"] = block_subscribers
+
+            block_features = merged.get("features")
+            if isinstance(block_features, Mapping):
+                data["features"] = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in block_features.items()
+                }
+
+            data.pop("subscription", None)
+
         request_mapping = dict(request) if isinstance(request, Mapping) else {}
         subscription_id = data.get("subscription_id")
         if not isinstance(subscription_id, str) or not subscription_id.strip():
@@ -3407,6 +3577,15 @@ class MarketDataServiceClient:
             data["subscribers"] = normalized_subscribers
         elif raw_subscribers is not None:
             data["subscribers"] = []
+
+        features_payload = data.get("features")
+        if isinstance(features_payload, Mapping):
+            data["features"] = {
+                key: self._clone_snapshot_structure(val)
+                for key, val in features_payload.items()
+            }
+        elif features_payload is not None:
+            data["features"] = {}
 
         if not isinstance(data.get("stop_allowed"), bool):
             data["stop_allowed"] = True

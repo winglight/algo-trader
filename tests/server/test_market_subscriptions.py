@@ -56,6 +56,17 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             calls["start"] += 1
             payload = json.loads(request.content.decode())
             start_payloads.append(payload)
+            features = payload.get("features", {})
+            ticker_enabled = (
+                isinstance(features, Mapping)
+                and isinstance(features.get("ticker"), Mapping)
+                and bool(features["ticker"].get("enabled"))
+            )
+            bar_enabled = (
+                isinstance(features, Mapping)
+                and isinstance(features.get("bars"), Mapping)
+                and bool(features["bars"].get("enabled"))
+            )
             response: dict[str, object] = {
                 "subscription_id": "ES",
                 "status": "created" if calls["start"] == 1 else "attached",
@@ -69,7 +80,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     }
                 ],
             }
-            if payload.get("enable_ticker"):
+            if ticker_enabled:
                 response["snapshots"]["ticker"] = {
                     "payload": {
                         "subscription_id": "ES",
@@ -78,7 +89,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "last": 100.5,
                     }
                 }
-            if payload.get("enable_bars"):
+            if bar_enabled:
                 response["snapshots"]["bars"] = {
                     "payload": {
                         "subscription_id": "ES",
@@ -96,17 +107,13 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             calls["stop"] += 1
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop_dom") is True
-            assert body.get("stop_ticker") is True
-            assert body.get("stop_bars") is True
+            assert body.get("stop") is True
             stop_payloads.append(body)
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": "ES",
-                    "stop_dom": body.get("stop_dom"),
-                    "stop_ticker": body.get("stop_ticker"),
-                    "stop_bars": body.get("stop_bars"),
+                    "stop": True,
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -181,26 +188,24 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert calls["start"] == 2
 
     # First start request should omit enable_bars while the second includes it.
-    assert start_payloads[0]["enable_ticker"] is True
-    assert start_payloads[0]["enable_bars"] is False
+    first_features = start_payloads[0].get("features", {})
+    assert first_features["ticker"]["enabled"] is True
+    assert first_features["bars"]["enabled"] is False
     assert start_payloads[0]["owner_id"] == "ws:client-a"
-    assert start_payloads[0]["dom_throttle_seconds"] == pytest.approx(0.1)
-    assert start_payloads[0]["ticker_throttle_seconds"] == pytest.approx(0.25)
-    assert start_payloads[0]["bar_throttle_seconds"] == pytest.approx(1.0)
+    assert first_features["dom"]["throttle_seconds"] == pytest.approx(0.1)
+    assert first_features["ticker"]["throttle_seconds"] == pytest.approx(0.25)
+    assert first_features["bars"]["throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["subscription_id"] == "ES"
-    assert start_payloads[1]["enable_bars"] is True
-    assert start_payloads[1]["dom_throttle_seconds"] == pytest.approx(0.1)
-    assert start_payloads[1]["ticker_throttle_seconds"] == pytest.approx(0.25)
-    assert start_payloads[1]["bar_throttle_seconds"] == pytest.approx(1.0)
+    second_features = start_payloads[1].get("features", {})
+    assert second_features["bars"]["enabled"] is True
+    assert second_features["dom"]["throttle_seconds"] == pytest.approx(0.1)
+    assert second_features["ticker"]["throttle_seconds"] == pytest.approx(0.25)
+    assert second_features["bars"]["throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["owner_id"] == "ws:client-b"
     assert stop_payloads[0]["owner_id"] == "ws:client-a"
-    assert stop_payloads[0]["stop_dom"] is True
-    assert stop_payloads[0]["stop_ticker"] is True
-    assert stop_payloads[0]["stop_bars"] is True
+    assert stop_payloads[0]["stop"] is True
     assert stop_payloads[1]["owner_id"] == "ws:client-b"
-    assert stop_payloads[1]["stop_dom"] is True
-    assert stop_payloads[1]["stop_ticker"] is True
-    assert stop_payloads[1]["stop_bars"] is True
+    assert stop_payloads[1]["stop"] is True
 
     await client.aclose()
 
@@ -423,9 +428,10 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
         if request.url.path == "/market/subscription/start":
             payload = json.loads(request.content.decode())
             assert payload["symbol"] == "INVALID"
-            assert payload["dom_throttle_seconds"] == pytest.approx(0.1)
-            assert payload["ticker_throttle_seconds"] == pytest.approx(0.25)
-            assert payload["bar_throttle_seconds"] == pytest.approx(1.0)
+            features = payload.get("features", {})
+            assert features["dom"]["throttle_seconds"] == pytest.approx(0.1)
+            assert features["ticker"]["throttle_seconds"] == pytest.approx(0.25)
+            assert features["bars"]["throttle_seconds"] == pytest.approx(1.0)
             return httpx.Response(404, json={"detail": "not found"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
