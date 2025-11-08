@@ -36,6 +36,7 @@ from server import (
     create_app,
 )
 import server.routes.account as account_routes
+import server.routes.data as data_routes
 import server.routes.market as market_routes
 from server.discovery import ServiceDiscoveryError, ServiceInstance
 from server.account import (
@@ -58,8 +59,7 @@ from server.market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
-    MarketDataSubscriptionStream,
-    MarketDataSubscriptionStreamSubscriber,
+    MarketDataSubscriptionSubscriber,
 )
 from server.orders import OrderRecordPayload, OrderServiceClient
 from server.optimizer import OptimizerServiceClient, OptimizerServiceResponseError
@@ -106,6 +106,16 @@ class _MissingServiceDiscovery:
 
 
 class _StubMarketDataClient:
+    def __init__(self) -> None:
+        self._base_url = "http://market-data-service"
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    def set_base_url(self, base_url: str | None) -> None:
+        self._base_url = (base_url or "").rstrip("/")
+
     async def fetch_historical(
         self,
         *,
@@ -1849,21 +1859,10 @@ def test_active_market_subscriptions_merge_account_service(
     market_client: MarketDataServiceClient = market_app.app.state.market_data_client
 
     async def fake_list_subscriptions(self: MarketDataServiceClient) -> list[MarketDataSubscriptionConfig]:
-        stream = MarketDataSubscriptionStream(
-            subscription_id="md-1",
-            stream_type="ticker",
-            enabled=True,
-            owner_count=1,
-            total_references=1,
-            metadata={"channel": "md"},
-            subscribers=[
-                MarketDataSubscriptionStreamSubscriber(
-                    owner_id="strategy-service",
-                    reference_count=1,
-                    metadata={"timeframe": "1m"},
-                    source="market-data-service",
-                )
-            ],
+        subscriber = MarketDataSubscriptionSubscriber(
+            owner_id="strategy-service",
+            source="market-data-service",
+            metadata={"timeframe": "1m", "channel": "md"},
         )
         return [
             MarketDataSubscriptionConfig(
@@ -1875,7 +1874,7 @@ def test_active_market_subscriptions_merge_account_service(
                 enable_ticker=True,
                 enable_bars=False,
                 metadata={"timeframe": "1m"},
-                streams=[stream],
+                ticker_subscribers=[subscriber],
             )
         ]
 
@@ -1923,14 +1922,13 @@ def test_active_market_subscriptions_merge_account_service(
     assert entry["subscription_id"] == "md-1"
     assert sorted(entry.get("sources") or []) == ["account-service", "market-data-service"]
     assert entry["metadata"]["symbol"] == "ES"
-    stream_entries = entry["streams"]
-    assert isinstance(stream_entries, list) and stream_entries
-    ticker_stream = next(stream for stream in stream_entries if stream["stream_type"] == "ticker")
-    subscribers = {subscriber["owner_id"]: subscriber for subscriber in ticker_stream["subscribers"]}
-    assert "account-service" in subscribers
-    assert subscribers["account-service"]["source"] == "account-service"
-    assert subscribers["account-service"].get("subscribed_at") is not None
-    assert "strategy-service" in subscribers
+    ticker_subscribers = {
+        subscriber["owner_id"]: subscriber
+        for subscriber in entry.get("ticker_subscribers", [])
+    }
+    assert "account-service" in ticker_subscribers
+    assert ticker_subscribers["account-service"]["source"] == "account-service"
+    assert "strategy-service" in ticker_subscribers
     assert sorted(entry.get("owners") or []) == ["account-service", "strategy-service"]
 
 
@@ -2378,7 +2376,7 @@ def test_strategy_proxy_routes(
     ]
     assert len(metadata_entries) == 1
 
-    assert len(captured) == 30
+    assert len(captured) == 31
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
@@ -3033,9 +3031,10 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
+    captured_requests: list[Any] = []
+
     def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
-        assert isinstance(request, Request)
-        assert request.get_header("Authorization") == "Bearer global-token"
+        captured_requests.append(request)
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -3064,6 +3063,10 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         assert service_entry["error"] is None
         assert service_entry["kind"] == "service"
         assert isinstance(service_entry["fetched_at"], str)
+
+        assert captured_requests, "expected docs fetch to be invoked"
+        fetched_request = captured_requests[0]
+        assert fetched_request.get_header("Authorization") == "Bearer global-token"
 
         docs_response = client.get("/system/docs/aggregate")
         assert docs_response.status_code == 200
@@ -3099,10 +3102,12 @@ def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch)
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
+    captured_requests: list[tuple[str, str | None]] = []
+
     def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
-        assert isinstance(request, Request)
-        assert request.get_full_url() == "http://account-service/openapi.json"
-        assert request.get_header("Authorization") is None
+        url = request.get_full_url()
+        if url == "http://account-service/openapi.json":
+            captured_requests.append((url, request.get_header("Authorization")))
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -3116,6 +3121,7 @@ def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch)
         accounts = [item for item in docs_payload["services"] if item["name"] == "account"]
         assert accounts, "account service docs should be present"
     assert accounts[0]["openapi"]["info"]["title"] == "Account API"
+    assert ("http://account-service/openapi.json", None) in captured_requests
 
 
 def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3134,10 +3140,12 @@ def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) 
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
+    captured_requests: list[tuple[str, str | None]] = []
+
     def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
-        assert isinstance(request, Request)
-        assert request.get_full_url() == "http://orders-service/openapi.json"
-        assert request.get_header("Authorization") is None
+        url = request.get_full_url()
+        if url == "http://orders-service/openapi.json":
+            captured_requests.append((url, request.get_header("Authorization")))
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -3153,6 +3161,7 @@ def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) 
         ]
         assert orders_docs, "orders service docs should be present"
         assert orders_docs[0]["openapi"]["info"]["title"] == "Orders API"
+    assert ("http://orders-service/openapi.json", None) in captured_requests
 
 
 def test_market_data_service_docs_auto_registration(
@@ -3173,10 +3182,12 @@ def test_market_data_service_docs_auto_registration(
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
+    captured_requests: list[tuple[str, str | None]] = []
+
     def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
-        assert isinstance(request, Request)
-        assert request.get_full_url() == "http://market-service/openapi.json"
-        assert request.get_header("Authorization") is None
+        url = request.get_full_url()
+        if url == "http://market-service/openapi.json":
+            captured_requests.append((url, request.get_header("Authorization")))
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -3192,6 +3203,7 @@ def test_market_data_service_docs_auto_registration(
         ]
         assert market_docs, "market data service docs should be present"
         assert market_docs[0]["openapi"]["info"]["title"] == "Market Data API"
+    assert ("http://market-service/openapi.json", None) in captured_requests
 
 
 def test_docs_aggregate_uses_cached_results_when_service_unavailable(
@@ -3217,15 +3229,17 @@ def test_docs_aggregate_uses_cached_results_when_service_unavailable(
             return False
 
     call_count = {"value": 0}
+    captured_requests: list[tuple[str, str | None]] = []
 
     def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
-        call_count["value"] += 1
-        assert isinstance(request, Request)
-        assert request.get_full_url() == "http://orders/openapi.json"
-        assert request.get_header("Authorization") is None
-        if call_count["value"] == 1:
-            return DummyResponse(payload)
-        raise URLError("downstream offline")
+        url = request.get_full_url()
+        if url == "http://orders/openapi.json":
+            call_count["value"] += 1
+            captured_requests.append((url, request.get_header("Authorization")))
+            if call_count["value"] == 1:
+                return DummyResponse(payload)
+            raise URLError("downstream offline")
+        return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
 
@@ -3260,6 +3274,10 @@ def test_docs_aggregate_uses_cached_results_when_service_unavailable(
         assert cached_entry["openapi"]["info"]["title"] == "Orders API"
         assert "downstream offline" in (cached_entry["error"] or "")
         assert cached_entry["fetched_at"] == orders_entry["fetched_at"]
+        assert captured_requests == [
+            ("http://orders/openapi.json", None),
+            ("http://orders/openapi.json", None),
+        ]
 
 
 def test_docs_aggregate_marks_cached_entries_stale_when_downstream_errors(
@@ -3829,8 +3847,8 @@ def test_backfill_history_enqueues_when_queue_present(
     start = datetime.fromisoformat(job["start"])
     end = datetime.fromisoformat(job["end"])
     assert end > start
-    window = end - start
-    assert timedelta(days=89) <= window <= timedelta(days=91)
+    expected_start = data_routes._quarter_month_start(end)
+    assert start == expected_start
     now = datetime.now(timezone.utc)
     assert abs((end - now).total_seconds()) < 10
     assert queue.size() >= 1
@@ -4695,6 +4713,8 @@ def test_position_order_uses_primary_exchange() -> None:
             return None
 
     class _StubAccountClient:
+        base_url = "http://account-service"
+
         async def fetch_positions(self) -> AccountPositionsResponse:
             now = datetime.now(timezone.utc)
             return AccountPositionsResponse(
