@@ -190,9 +190,18 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
         "market.ticker-ES",
         "market.bar-ES",
     }
-    assert coordinator.snapshots["ES-1M"]["dom"]["subscription_id"] == "ES-1M"
-    assert coordinator.snapshots["ES-1M"]["ticker"]["subscription_id"] == "ES-1M"
-    assert coordinator.snapshots["ES-1M"]["bars"]["subscription_id"] == "ES-1M"
+    assert (
+        coordinator.snapshots["ES-1M"]["dom"]["payload"]["subscription_id"]
+        == "ES-1M"
+    )
+    assert (
+        coordinator.snapshots["ES-1M"]["ticker"]["payload"]["subscription_id"]
+        == "ES-1M"
+    )
+    assert (
+        coordinator.snapshots["ES-1M"]["bars"]["payload"]["subscription_id"]
+        == "ES-1M"
+    )
 
 
 @pytest.mark.anyio("asyncio")

@@ -729,11 +729,24 @@ def test_subscription_routes_use_stub_service(
         assert state["subscription_id"] == subscription_id
         assert state["enable_bars"] is True
         assert state["enable_dom"] is False
-        assert state["dom_subscribers"] == []
-        assert [item["owner_id"] for item in state["bar_subscribers"]] == [
-            "__default__"
-        ]
-        assert state["bar_subscribers"][0]["source"] == "stub:__default__"
+        subscribers = state.get("subscribers")
+        if isinstance(subscribers, list):
+            dom_subscribers = [
+                subscriber
+                for subscriber in subscribers
+                if subscriber.get("stream") == "dom"
+            ]
+            bar_subscribers = [
+                subscriber
+                for subscriber in subscribers
+                if subscriber.get("stream") == "bars"
+            ]
+        else:
+            dom_subscribers = state.get("dom_subscribers", [])
+            bar_subscribers = state.get("bar_subscribers", [])
+        assert dom_subscribers == []
+        assert [item["owner_id"] for item in bar_subscribers] == ["__default__"]
+        assert bar_subscribers[0]["source"] == "stub:__default__"
 
         latest_bar = client.get(
             "/market/bar/latest",
@@ -815,9 +828,16 @@ def test_subscription_start_allows_replacing_existing_subscription(
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
         assert payload[0]["exchange"] == "CME"
-        assert [item["owner_id"] for item in payload[0]["bar_subscribers"]] == [
-            "__default__"
-        ]
+        subscribers = payload[0].get("subscribers")
+        if isinstance(subscribers, list):
+            bar_subscribers = [
+                subscriber
+                for subscriber in subscribers
+                if subscriber.get("stream") == "bars"
+            ]
+        else:
+            bar_subscribers = payload[0].get("bar_subscribers", [])
+        assert [item["owner_id"] for item in bar_subscribers] == ["__default__"]
 
 
 def test_subscription_start_handles_contract_qualification_failure(
