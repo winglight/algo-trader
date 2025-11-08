@@ -136,6 +136,9 @@ class SubscriptionStatus(BaseModel):
         False, description="Whether ticker streaming is enabled"
     )
     enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
+    status: str | None = Field(
+        None, description="Provisioning status for the most recent request"
+    )
     dom_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the DOM stream",
@@ -147,6 +150,10 @@ class SubscriptionStatus(BaseModel):
     bar_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the bar stream",
+    )
+    historical_bars: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Historical bar snapshots associated with the subscription",
     )
 
 
@@ -250,11 +257,29 @@ def _extract_snapshot_subscribers(
             resolved_owner = owner_part or _normalise_string(metadata.get("owner_id"))
             if not resolved_owner:
                 continue
-            resolved_source = (
-                source_part
-                or _normalise_string(metadata.get("source"))
-                or resolved_owner
-            )
+            entry_source = _normalise_string(entry.get("source"))
+            metadata_source = _normalise_string(metadata.get("source"))
+            source_token = _normalise_string(source_part)
+            resolved_source: str | None = None
+            if source_token and source_token != "default":
+                resolved_source = source_token
+            if not resolved_source and entry_source:
+                resolved_source = entry_source
+            if not resolved_source and metadata_source:
+                resolved_source = metadata_source
+            if not resolved_source:
+                attachments_payload = entry.get("attachments")
+                if isinstance(attachments_payload, Iterable):
+                    for attachment in attachments_payload:
+                        if not isinstance(attachment, Mapping):
+                            continue
+                        attachment_source = _normalise_string(attachment.get("source"))
+                        if attachment_source:
+                            resolved_source = attachment_source
+                            break
+            if not resolved_source and source_token:
+                resolved_source = source_token
+            resolved_source = resolved_source or resolved_owner
             key = (resolved_owner, resolved_source)
             if key in seen:
                 continue
@@ -442,10 +467,21 @@ async def start_subscription(
             status.HTTP_404_NOT_FOUND,
             detail="Subscription not found after provisioning",
         )
-    return _snapshot_to_status(snapshot)
+    status_payload = _snapshot_to_status(snapshot)
+    historical_bars = await service.get_historical_bars(
+        last_result.subscription_id
+    )
+    status_payload.status = last_result.status
+    if historical_bars is not None:
+        status_payload.historical_bars = historical_bars
+    return status_payload
 
 
-@router.post("/subscription/stop", response_model=SubscriptionStatus)
+@router.post(
+    "/subscription/stop",
+    response_model=SubscriptionStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def stop_subscription(
     payload: SubscriptionStopRequest,
     service: MarketDataService = Depends(_get_service),
@@ -454,16 +490,14 @@ async def stop_subscription(
         payload.enable_dom, payload.enable_ticker, payload.enable_bars
     )
     if not disabled_streams:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="At least one enable_* flag must be false to stop a subscription",
-        )
+        disabled_streams = list(_STREAM_KEYS)
 
     subscription_id = payload.subscription_id
     resolved_config: MarketDataSubscription | None = None
     symbol_key: str | None = None
     sec_type_value: str | None = None
     exchange_value: str | None = None
+    symbol_value: str | None = None
 
     if payload.symbol:
         symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
@@ -471,6 +505,7 @@ async def stop_subscription(
             payload.sec_type,
             payload.exchange,
         )
+        symbol_value = symbol_key
 
     if subscription_id is None:
         if symbol_key is None:
@@ -522,42 +557,65 @@ async def stop_subscription(
         symbol_key = resolved_config.symbol
         sec_type_value = resolved_config.sec_type
         exchange_value = resolved_config.exchange
+        symbol_value = resolved_config.symbol
 
     removals = 0
+    first_error: SubscriptionNotFoundError | None = None
+    error_context: dict[str, Any] | None = None
     assert subscription_id is not None  # for mypy
     for stream in disabled_streams:
         owner_token = _compose_owner_token(payload.owner_id, payload.source, stream)
         try:
             await service.remove_subscription(
-                subscription_id, owner_id=owner_token
+                subscription_id,
+                owner_id=owner_token,
+                source=payload.source,
             )
         except SubscriptionNotFoundError as exc:
-            if removals == 0:
-                LOGGER.warning(
-                    "Failed to stop subscription: %s (context=%s)",
-                    exc,
-                    {
-                        "subscription_id": subscription_id,
-                        "owner_id": payload.owner_id,
-                        "source": payload.source,
-                        "symbol": symbol_key,
-                        "sec_type": sec_type_value,
-                        "exchange": exchange_value,
-                        "currency": payload.currency,
-                        "local_symbol": payload.local_symbol,
-                        "stream": stream,
-                    },
-                )
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND, detail=str(exc)
-                ) from exc
-            break
+            if first_error is None:
+                first_error = exc
+                error_context = {
+                    "subscription_id": subscription_id,
+                    "owner_id": payload.owner_id,
+                    "source": payload.source,
+                    "symbol": symbol_key,
+                    "sec_type": sec_type_value,
+                    "exchange": exchange_value,
+                    "currency": payload.currency,
+                    "local_symbol": payload.local_symbol,
+                    "stream": stream,
+                }
+            continue
         removals += 1
+
+    if removals == 0:
+        if first_error is not None:
+            LOGGER.warning(
+                "Failed to stop subscription: %s (context=%s)",
+                first_error,
+                error_context,
+            )
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, detail=str(first_error)
+            ) from first_error
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail="subscription not found"
+        )
 
     snapshot = await _locate_snapshot(
         service, subscription_id=subscription_id, symbol=symbol_key
     )
     if snapshot is None:
+        if removals > 0:
+            fallback_symbol = symbol_value or subscription_id
+            return SubscriptionStatus(
+                subscription_id=subscription_id,
+                symbol=fallback_symbol,
+                enable_dom=False,
+                enable_ticker=False,
+                enable_bars=False,
+                status="detached",
+            )
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             detail="Subscription not found for symbol",

@@ -145,6 +145,7 @@ def _collect_stream_subscribers(
                 {
                     "owner_id": attachment.owner_id,
                     "name": attachment.name,
+                    "source": attachment.source,
                     "subscribed_at": attachment.subscribed_at,
                     "features": {
                         "dom": bool(attachment.enable_dom),
@@ -162,6 +163,12 @@ def _collect_stream_subscribers(
         metadata_union: dict[str, Any] = {}
         for metadata in state.metadata_items():
             metadata_union.update(metadata)
+        resolved_source = None
+        for attachment in reversed(stream_attachments):
+            candidate = _normalise_string(attachment.get("source"))
+            if candidate:
+                resolved_source = candidate
+                break
         subscriber_entry: dict[str, Any] = {
             "owner_id": owner_id,
             "name": latest_attachment.get("name"),
@@ -174,6 +181,9 @@ def _collect_stream_subscribers(
             },
             "attachments": stream_attachments,
         }
+        if resolved_source:
+            subscriber_entry["source"] = resolved_source
+            metadata_union.setdefault("source", resolved_source)
         if metadata_union:
             subscriber_entry["metadata"] = metadata_union
         subscribers.append(subscriber_entry)
@@ -239,6 +249,11 @@ def _flatten_subscription_metadata(
                         for attachment in attachments:
                             if not isinstance(attachment, Mapping):
                                 continue
+                            attachment_source = _normalise_string(
+                                attachment.get("source")
+                            )
+                            if attachment_source:
+                                flattened["source"] = attachment_source
                             attachment_metadata = attachment.get("metadata")
                             if isinstance(attachment_metadata, Mapping):
                                 flattened.update(attachment_metadata)
@@ -265,6 +280,26 @@ def _derive_owner_name(
                 return normalised
     owner_token = _normalise_string(owner_id)
     return owner_token
+
+
+def _derive_attachment_source(
+    owner_id: str,
+    metadata: Mapping[str, Any] | None,
+    name: str | None = None,
+) -> str:
+    if metadata:
+        for key in ("source", "strategy_id", "strategyId", "strategyID"):
+            candidate = metadata.get(key)
+            normalised = _normalise_string(candidate)
+            if normalised:
+                return normalised
+    name_token = _normalise_string(name)
+    if name_token:
+        return name_token
+    owner_token = _normalise_string(owner_id)
+    if owner_token:
+        return owner_token
+    return _DEFAULT_OWNER_ID
 
 
 def _config_signature(config: MarketDataSubscription) -> tuple[Any, ...]:
@@ -720,6 +755,7 @@ class _OwnerAttachment:
     enable_bars: bool
     metadata: dict[str, Any]
     name: str
+    source: str
     subscribed_at: int
 
     def copy(self) -> "_OwnerAttachment":
@@ -730,6 +766,7 @@ class _OwnerAttachment:
             enable_bars=self.enable_bars,
             metadata=dict(self.metadata),
             name=self.name,
+            source=self.source,
             subscribed_at=self.subscribed_at,
         )
 
@@ -762,13 +799,16 @@ class SubscriptionFeatureState:
             if isinstance(metadata_input, Mapping)
             else {}
         )
+        name = _derive_owner_name(owner_id, metadata_mapping) or owner_id
+        source = _derive_attachment_source(owner_id, metadata_mapping, name)
         attachment = _OwnerAttachment(
             owner_id=owner_id,
             enable_dom=bool(config.enable_dom),
             enable_ticker=bool(config.enable_ticker),
             enable_bars=bool(config.enable_bars),
             metadata=metadata_mapping,
-            name=_derive_owner_name(owner_id, metadata_mapping) or owner_id,
+            name=name,
+            source=source,
             subscribed_at=_epoch_milliseconds(),
         )
         self._references.append(attachment)
@@ -779,10 +819,22 @@ class SubscriptionFeatureState:
         if attachment.enable_bars:
             self.bars += 1
 
-    def remove_reference(self) -> _OwnerAttachment | None:
+    def remove_reference(self, *, source: str | None = None) -> _OwnerAttachment | None:
         if not self._references:
             return None
-        attachment = self._references.pop()
+        attachment: _OwnerAttachment | None = None
+        if source is None:
+            attachment = self._references.pop()
+        else:
+            target_source = _normalise_string(source)
+            for index in range(len(self._references) - 1, -1, -1):
+                candidate = self._references[index]
+                candidate_source = _normalise_string(candidate.source)
+                if candidate_source == target_source:
+                    attachment = self._references.pop(index)
+                    break
+            if attachment is None:
+                return None
         if attachment.enable_dom and self.dom > 0:
             self.dom -= 1
         if attachment.enable_ticker and self.ticker > 0:
@@ -1475,7 +1527,11 @@ class MarketDataService:
         )
 
     async def remove_subscription(
-        self, subscription_id: str, *, owner_id: str | None = None
+        self,
+        subscription_id: str,
+        *,
+        owner_id: str | None = None,
+        source: str | None = None,
     ) -> None:
         """Stop and remove a subscription for a specific owner."""
 
@@ -1504,7 +1560,9 @@ class MarketDataService:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
                         )
-                    removed_passive = passive_owner_state.remove_reference()
+                    removed_passive = passive_owner_state.remove_reference(
+                        source=source
+                    )
                     if removed_passive is None:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
@@ -1513,7 +1571,7 @@ class MarketDataService:
                         passive_record.owners.pop(owner_key, None)
                     return
 
-                removed = owner_state.remove_reference()
+                removed = owner_state.remove_reference(source=source)
                 if removed is None:
                     raise SubscriptionNotFoundError(
                         f"subscription {subscription_id} not found"
@@ -1558,7 +1616,7 @@ class MarketDataService:
                     raise SubscriptionNotFoundError(
                         f"subscription {subscription_id} not found"
                     )
-                removed = owner_state.remove_reference()
+                removed = owner_state.remove_reference(source=source)
                 if removed is None:
                     raise SubscriptionNotFoundError(
                         f"subscription {subscription_id} not found"
@@ -1861,6 +1919,7 @@ class MarketDataService:
                             {
                                 "owner_id": attachment.owner_id,
                                 "name": attachment.name,
+                                "source": attachment.source,
                                 "subscribed_at": attachment.subscribed_at,
                                 "features": {
                                     "dom": bool(attachment.enable_dom),
@@ -1885,6 +1944,15 @@ class MarketDataService:
                     metadata_union: dict[str, Any] = {}
                     for metadata_entry in state.metadata_items():
                         metadata_union.update(metadata_entry)
+                    latest_source: str | None = None
+                    for attachment in reversed(attachments):
+                        candidate = _normalise_string(attachment.get("source"))
+                        if candidate:
+                            latest_source = candidate
+                            break
+                    if latest_source:
+                        payload["source"] = latest_source
+                        metadata_union.setdefault("source", latest_source)
                     if metadata_union:
                         payload["metadata"] = metadata_union
                     latest_attachment = state.latest_attachment
