@@ -10,8 +10,9 @@
   - `fetch_historical()`：代理 `/market/historical`，支持 `symbol/timeframe/start/end` 参数，返回 `MarketDataRangeResponse`。
   - `fetch_kline()`：代理 `/market/kline`，封装聚合区间、时长与可选 `end`。
   - `fetch_availability()`：代理 `/market/availability`，可通过 `refresh` 强制索引刷新，并在缺失数据时返回建议回补区间，结构详见《[接口设计说明](./market_data_service_availability.md)》。
-  - `start_subscription()`/`stop_subscription()`/`list_subscriptions()`：代理 `/market/subscription/*` 控制订阅生命周期，透出 `MarketDataSubscriptionConfig`、`MarketDataSubscriptionResponse`、`MarketDataSubscriptionStopResponse`。
-  - `fetch_latest_bar()`/`fetch_latest_ticker()`/`fetch_latest_dom()`/`fetch_latest_price()`：代理实时快照接口，提供最新 K 线、盘口、Ticker 以及派生价格视图。
+  - `start_subscription()`/`stop_subscription()`/`list_subscriptions()`：代理 `/market/subscription/*` 控制订阅生命周期，统一返回新的 `snapshots` 块、简化的 `symbol_state` 以及订阅者列表。
+  - `fetch_latest_bar()`/`fetch_latest_ticker()`/`fetch_latest_dom()`/`fetch_latest_price()`：代理实时快照接口，配合订阅响应中缓存的 `symbol_state` 与 `snapshots` 元数据提供最新视图。
+- `snapshots` 块按流类型（`ticker`/`dom`/`bars`/`historical`）聚合最新响应，字段统一包含 `stream`、`status`、`payload`、`features` 等描述；历史段落下发时会落在 `snapshots.historical.bars` 数组中。`symbol_state` 将交易所、货币、`local_symbol` 与新的 `simplified` 字段收敛在同一对象中，避免多处重复解析。订阅列表中的 `subscribers` 数组使用统一的 `stream`/`owner_id`/`source`/`reference_count` schema，协调器和主程序都依赖该结构进行面板渲染与权限判断。
 - 对下游响应统一做 JSON 校验并转换为 Pydantic 模型，异常时抛出 `MarketDataServiceResponseError`/`MarketDataServiceUnavailable`，便于路由层处理。
 
 ## 3. 主程序路由
@@ -21,7 +22,8 @@
   - `GET /api/market/availability` → `MarketDataAvailability`
   - `POST /api/market/subscription/start` → `MarketDataSubscriptionResponse`
   - `POST /api/market/subscription/stop` → `MarketDataSubscriptionStopResponse`
-  - `GET /api/market/subscription` → `list[MarketDataSubscriptionConfig]`（每个配置包含 `streams` 列表，列出 DOM/Ticker/Bars 流及其订阅者的 `owner_id`、`reference_count` 与 `metadata`）
+  - `GET /api/market/subscription` → `list[MarketDataSubscriptionConfig]`（`subscribers` 字段为扁平化的订阅者数组，包含 `stream`、`owner_id`、`source`、`reference_count`、`metadata` 等信息，服务端会自动聚合每个流的订阅者）
+  - `GET /api/market/subscription/active` → 聚合协调器与下游服务的订阅概览（保留 `streams` 汇总以兼容旧面板）
   - `GET /api/market/bar/latest` → `MarketLatestBarResponse`
   - `GET /api/market/ticker/latest` → `MarketLatestTickerResponse`
   - `GET /api/market/dom/latest` → `MarketLatestDOMResponse`
@@ -41,7 +43,7 @@
 ## 6. 测试覆盖
 - `tests/server/test_routes.py` 新增端到端代理用例：
   - 验证历史、聚合、可用性接口会携带鉴权头并正确转发查询参数。
-  - 覆盖订阅启停、订阅列表与实时快照代理路径，确保请求体/查询参数与响应模型符合预期。
+  - 覆盖订阅启停、订阅列表与实时快照代理路径，确保请求体/查询参数与响应模型符合预期，并断言响应包含 `snapshots`、`symbol_state.simplified` 与 `subscribers` 的新结构。
   - 校验当下游返回缺失状态时主程序能够透传 `status=missing`、`suggested_*` 字段，并在 `refresh=true` 时回传自动回补任务标识。
   - 检查默认 WebSocket 频道与文档聚合行为。
 
