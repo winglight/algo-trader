@@ -38,6 +38,12 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "sec_type": "FUT",
                         "exchange": "CME",
                         "currency": "USD",
+                        "enable_dom": False,
+                        "enable_ticker": False,
+                        "enable_bars": False,
+                        "dom_subscribers": [],
+                        "ticker_subscribers": [],
+                        "bar_subscribers": [],
                     }
                 ],
             )
