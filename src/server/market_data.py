@@ -1157,59 +1157,13 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     subscription_id: str = Field(..., description="Cancelled subscription identifier")
 
 
-class MarketDataSubscriptionStreamSubscriber(BaseModel):
-    """Per-owner attachment details for an individual stream."""
-
-    model_config = ConfigDict(extra="allow")
+class MarketDataSubscriptionSubscriber(BaseModel):
+    """Simplified subscriber representation returned by the service."""
 
     owner_id: str = Field(..., description="Subscriber owner identifier")
-    reference_count: int | None = Field(
-        None, description="Number of references held by the owner"
-    )
+    source: str = Field(..., description="Resolved subscriber source identifier")
     metadata: dict[str, Any] | None = Field(
-        None, description="Merged metadata provided by the owner"
-    )
-    source: str | None = Field(
-        None, description="Origin service contributing the subscriber"
-    )
-    name: str | None = Field(
-        None, description="Display name resolved for the owner where available"
-    )
-    subscribed_at: int | None = Field(
-        None, description="Epoch timestamp (ms) capturing the latest attachment time"
-    )
-    features: dict[str, Any] | None = Field(
-        None, description="Feature flags advertised for the subscriber"
-    )
-    attachments: list[dict[str, Any]] | None = Field(
-        None,
-        description="Detailed attachment breakdowns reported by the downstream service",
-    )
-
-
-class MarketDataSubscriptionStream(BaseModel):
-    """Stream feature details grouped under a subscription."""
-
-    model_config = ConfigDict(extra="allow")
-
-    subscription_id: str = Field(..., description="Owning subscription identifier")
-    stream_type: str = Field(..., description="Feature type (dom/ticker/bars)")
-    request_id: int | str | None = Field(
-        None, description="Downstream request identifier if available"
-    )
-    enabled: bool | None = Field(
-        None, description="Whether the downstream service reports the stream active"
-    )
-    owner_count: int = Field(..., description="Unique owners consuming the stream")
-    total_references: int | None = Field(
-        None, description="Total attachment references for the stream"
-    )
-    metadata: dict[str, Any] | None = Field(
-        None, description="Stream-level metadata from the service"
-    )
-    subscribers: list[MarketDataSubscriptionStreamSubscriber] = Field(
-        default_factory=list,
-        description="Breakdown of owners attached to the stream",
+        None, description="Merged metadata collected for the subscriber"
     )
 
 
@@ -1225,13 +1179,22 @@ class MarketDataSubscriptionConfig(BaseModel):
     currency: str | None = Field(None, description="Currency code")
     local_symbol: str | None = Field(None, description="Local symbol override")
     timeframe: str | None = Field(None, description="Preferred timeframe hint")
-    enable_dom: bool | None = Field(None, description="Whether DOM is enabled")
-    enable_ticker: bool | None = Field(None, description="Whether tickers are enabled")
-    enable_bars: bool | None = Field(None, description="Whether bars are enabled")
-    metadata: dict[str, Any] | None = Field(None, description="Custom metadata")
-    streams: list[MarketDataSubscriptionStream] | None = Field(
-        None, description="Per-feature stream details including subscribers"
+    enable_dom: bool = Field(False, description="Whether DOM is enabled")
+    enable_ticker: bool = Field(False, description="Whether tickers are enabled")
+    enable_bars: bool = Field(False, description="Whether bars are enabled")
+    dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the DOM stream",
     )
+    ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the ticker stream",
+    )
+    bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the bar stream",
+    )
+    metadata: dict[str, Any] | None = Field(None, description="Custom metadata")
 
 
 class MarketDataPriceResponse(BaseModel):
