@@ -564,16 +564,29 @@ async def stop_subscription(
     error_context: dict[str, Any] | None = None
     assert subscription_id is not None  # for mypy
     for stream in disabled_streams:
-        owner_token = _compose_owner_token(payload.owner_id, payload.source, stream)
-        try:
-            await service.remove_subscription(
-                subscription_id,
-                owner_id=owner_token,
-                source=payload.source,
-            )
-        except SubscriptionNotFoundError as exc:
-            if first_error is None:
-                first_error = exc
+        owner_tokens = [
+            _compose_owner_token(payload.owner_id, payload.source, stream)
+        ]
+        fallback_owner_token = _compose_owner_token(payload.owner_id, None, stream)
+        if fallback_owner_token not in owner_tokens:
+            owner_tokens.append(fallback_owner_token)
+
+        last_error: SubscriptionNotFoundError | None = None
+        for owner_token in owner_tokens:
+            try:
+                await service.remove_subscription(
+                    subscription_id,
+                    owner_id=owner_token,
+                    source=payload.source,
+                )
+            except SubscriptionNotFoundError as exc:
+                last_error = exc
+                continue
+            removals += 1
+            break
+        else:
+            if first_error is None and last_error is not None:
+                first_error = last_error
                 error_context = {
                     "subscription_id": subscription_id,
                     "owner_id": payload.owner_id,
@@ -586,7 +599,6 @@ async def stop_subscription(
                     "stream": stream,
                 }
             continue
-        removals += 1
 
     if removals == 0:
         if first_error is not None:
