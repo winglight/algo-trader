@@ -1153,6 +1153,7 @@ class StrategyMarketDataCoordinator:
         request = MarketDataSubscriptionStartRequest(
             subscription_id=subscription_id,
             owner_id=self._owner_id,
+            source=self._owner_id,
             symbol=symbol,
             enable_dom="dom" in desired_streams,
             enable_ticker="ticker" in desired_streams,
