@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from itertools import chain
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from typing import Any, Mapping
 
 from ..account import (
@@ -88,18 +87,34 @@ class ActiveMarketSubscriptionSummary(BaseModel):
         default_factory=list,
         description="Services contributing to this subscription record",
     )
-    dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+    subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
-        description="Subscribers currently attached to the DOM stream",
+        description="Flattened subscribers across all streams",
     )
-    ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers currently attached to the ticker stream",
-    )
-    bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers currently attached to the bar stream",
-    )
+
+    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
+    def dom_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
+        return [
+            subscriber
+            for subscriber in self.subscribers
+            if subscriber.stream == "dom"
+        ]
+
+    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
+    def ticker_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
+        return [
+            subscriber
+            for subscriber in self.subscribers
+            if subscriber.stream == "ticker"
+        ]
+
+    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
+    def bar_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
+        return [
+            subscriber
+            for subscriber in self.subscribers
+            if subscriber.stream == "bars"
+        ]
 
 
 @router.post(
@@ -209,6 +224,36 @@ async def list_active_market_subscriptions(
     summary_map: dict[str, ActiveMarketSubscriptionSummary] = {}
     subscription_order: list[str] = []
 
+    def _extract_timeframe_from_entry(entry: Mapping[str, Any] | None) -> str | None:
+        if not isinstance(entry, Mapping):
+            return None
+        candidates: list[Any] = []
+        metadata = entry.get("metadata")
+        if isinstance(metadata, Mapping):
+            candidates.append(metadata)
+        payload = entry.get("payload")
+        if isinstance(payload, Mapping):
+            candidates.append(payload)
+        for candidate in candidates:
+            value = candidate.get("timeframe") if isinstance(candidate, Mapping) else None
+            if isinstance(value, str):
+                normalized = value.strip()
+                if normalized:
+                    return normalized
+        return None
+
+    def _extract_timeframe_from_snapshots(
+        snapshots: Mapping[str, Any] | None,
+    ) -> str | None:
+        if not isinstance(snapshots, Mapping):
+            return None
+        for key in ("bars", "historical", "ticker", "dom"):
+            entry = snapshots.get(key)
+            hint = _extract_timeframe_from_entry(entry)
+            if hint:
+                return hint
+        return None
+
     for config in configs:
         timeframe: str | None = (
             config.timeframe.strip() if isinstance(config.timeframe, str) else None
@@ -216,6 +261,7 @@ async def list_active_market_subscriptions(
         started_at: datetime | None = None
         owner_count: int | None = None
         owners: list[str] | None = None
+        record_snapshots: Mapping[str, Any] | None = None
         if isinstance(coordinator, MarketSubscriptionCoordinator):
             record = await coordinator.get_subscription_record(config.subscription_id)
             if record is not None:
@@ -227,34 +273,24 @@ async def list_active_market_subscriptions(
                     except Exception:
                         owners = list(record.owners.keys())
                 timeframe = record.timeframe or timeframe
-        dom_subscribers = [
-            subscriber.model_copy(deep=True) for subscriber in config.dom_subscribers
+                record_snapshots = getattr(record, "snapshots", None)
+        subscribers = [
+            subscriber.model_copy(deep=True) for subscriber in config.subscribers
         ]
-        ticker_subscribers = [
-            subscriber.model_copy(deep=True) for subscriber in config.ticker_subscribers
-        ]
-        bar_subscribers = [
-            subscriber.model_copy(deep=True) for subscriber in config.bar_subscribers
-        ]
-        combined_subscribers = list(
-            chain(dom_subscribers, ticker_subscribers, bar_subscribers)
-        )
-        if owner_count is None and combined_subscribers:
-            owner_ids = {
-                subscriber.owner_id
-                for subscriber in combined_subscribers
-                if subscriber.owner_id
-            }
+        if owner_count is None and subscribers:
+            owner_ids = {subscriber.owner_id for subscriber in subscribers if subscriber.owner_id}
             if owner_ids:
                 owner_count = len(owner_ids)
                 owners = sorted(owner_ids)
         timeframe_hint: str | None = None
-        if isinstance(config.metadata, Mapping):
+        if timeframe_hint is None and record_snapshots:
+            timeframe_hint = _extract_timeframe_from_snapshots(record_snapshots)
+        if timeframe_hint is None and isinstance(config.metadata, Mapping):
             tf_candidate = config.metadata.get("timeframe")
             if isinstance(tf_candidate, str) and tf_candidate.strip():
                 timeframe_hint = tf_candidate.strip()
         if timeframe_hint is None:
-            for subscriber in combined_subscribers:
+            for subscriber in subscribers:
                 metadata = subscriber.metadata or {}
                 if isinstance(metadata, Mapping):
                     tf_candidate = metadata.get("timeframe")
@@ -267,7 +303,7 @@ async def list_active_market_subscriptions(
             dict(config.metadata) if isinstance(config.metadata, Mapping) else None
         )
         sources: list[str] = []
-        for subscriber in combined_subscribers:
+        for subscriber in subscribers:
             if subscriber.source and subscriber.source not in sources:
                 sources.append(subscriber.source)
         if not sources:
@@ -285,9 +321,7 @@ async def list_active_market_subscriptions(
             owners=owners,
             metadata=metadata_copy,
             sources=sources,
-            dom_subscribers=dom_subscribers,
-            ticker_subscribers=ticker_subscribers,
-            bar_subscribers=bar_subscribers,
+            subscribers=subscribers,
         )
         subscription_order.append(config.subscription_id)
 
@@ -369,48 +403,37 @@ async def list_active_market_subscriptions(
             if "account-service" not in summary.sources:
                 summary.sources.append("account-service")
 
-        subscriber: MarketDataSubscriptionSubscriber | None = None
-        if record.owner_id:
-            subscriber_metadata = dict(sanitized_metadata)
-            subscriber_metadata.pop("source", None)
-            subscriber_metadata.pop("sec_type", None)
-            subscriber = MarketDataSubscriptionSubscriber(
-                owner_id=record.owner_id,
-                source="account-service",
-                metadata=subscriber_metadata or None,
-            )
-
         for stream_name in streams:
             stream_type = "bars" if stream_name == "bar" else stream_name
-            if stream_type == "dom":
-                targets = summary.dom_subscribers
-            elif stream_type == "ticker":
-                targets = summary.ticker_subscribers
-            elif stream_type == "bars":
-                targets = summary.bar_subscribers
-            else:
+            if stream_type not in {"dom", "ticker", "bars"}:
                 continue
-            if subscriber:
-                if not any(
-                    existing.owner_id == subscriber.owner_id
-                    and existing.source == subscriber.source
-                    for existing in targets
-                ):
-                    targets.append(subscriber.model_copy(deep=True))
-            if stream_type == "dom" and summary.enable_dom is None:
+            if summary.enable_dom is None and stream_type == "dom":
                 summary.enable_dom = True
-            if stream_type == "ticker" and summary.enable_ticker is None:
+            if summary.enable_ticker is None and stream_type == "ticker":
                 summary.enable_ticker = True
-            if stream_type == "bars" and summary.enable_bars is None:
+            if summary.enable_bars is None and stream_type == "bars":
                 summary.enable_bars = True
+            if record.owner_id:
+                subscriber_metadata = dict(sanitized_metadata)
+                subscriber_metadata.pop("source", None)
+                subscriber_metadata.pop("sec_type", None)
+                candidate = MarketDataSubscriptionSubscriber(
+                    stream=stream_type,
+                    owner_id=record.owner_id,
+                    source="account-service",
+                    metadata=subscriber_metadata or None,
+                )
+                if not any(
+                    existing.owner_id == candidate.owner_id
+                    and existing.source == candidate.source
+                    and existing.stream == candidate.stream
+                    for existing in summary.subscribers
+                ):
+                    summary.subscribers.append(candidate)
 
     for summary in summary_map.values():
         owner_ids: set[str] = set(summary.owners or [])
-        for subscriber in chain(
-            summary.dom_subscribers,
-            summary.ticker_subscribers,
-            summary.bar_subscribers,
-        ):
+        for subscriber in summary.subscribers:
             if subscriber.owner_id:
                 owner_ids.add(subscriber.owner_id)
             if subscriber.source and subscriber.source not in summary.sources:
