@@ -1430,14 +1430,25 @@ def create_app(
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
 
-    if settings.cors_enabled:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(settings.cors_allow_origins),
-            allow_methods=list(settings.cors_allow_methods),
-            allow_headers=list(settings.cors_allow_headers),
-            allow_credentials=True,
-        )
+    # Configure CORS: when '*' is used together with credentials, browsers may reject
+    # responses that include 'Access-Control-Allow-Origin: *' and 'Allow-Credentials: true'.
+    # To ensure the response echoes the actual Origin, switch to a permissive regex
+    # when the configuration contains '*'.
+    _allowed_origins = list(settings.cors_allow_origins)
+    _origin_regex: str | None = None
+    if "*" in _allowed_origins:
+        # Use regex to match any origin and have Starlette echo the request origin
+        _origin_regex = ".*"
+        _allowed_origins = []
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_allowed_origins,
+        allow_origin_regex=_origin_regex,
+        allow_methods=list(settings.cors_allow_methods),
+        allow_headers=list(settings.cors_allow_headers),
+        allow_credentials=True,
+    )
 
     include_routes(app)
 

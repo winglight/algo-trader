@@ -4,6 +4,7 @@ interface RuntimeConfig {
   apiBaseUrl?: string;
   wsBaseUrl?: string;
   optimizerEnabled?: boolean;
+  strategyApiBaseUrl?: string;
 }
 
 const parseBooleanFlag = (value: unknown): boolean | null => {
@@ -72,6 +73,13 @@ const readRuntimeConfig = (): RuntimeConfig => {
       }
     }
 
+    if (!runtimeConfig.strategyApiBaseUrl) {
+      const metaValue = readMetaTag('algo-trader:strategy-api-base-url');
+      if (metaValue) {
+        runtimeConfig.strategyApiBaseUrl = metaValue;
+      }
+    }
+
     if (typeof runtimeConfig.optimizerEnabled !== 'boolean') {
       const metaValue = readMetaTag('algo-trader:optimizer-enabled');
       const parsed = parseBooleanFlag(metaValue);
@@ -105,6 +113,11 @@ const resolveConfiguredApiBaseUrl = (): string => {
 const resolveConfiguredWsBaseUrl = (): string => {
   const runtimeConfig = readRuntimeConfig();
   return pickConfiguredBaseUrl(runtimeConfig.wsBaseUrl, metaEnv.VITE_WS_URL);
+};
+
+const resolveConfiguredStrategyApiBaseUrl = (): string => {
+  const runtimeConfig = readRuntimeConfig();
+  return pickConfiguredBaseUrl(runtimeConfig.strategyApiBaseUrl, metaEnv.VITE_STRATEGY_API_BASE_URL);
 };
 
 export const isOptimizerIntegrationEnabled = (): boolean => {
@@ -295,8 +308,22 @@ export const resolveApiUrl = (path: string): string => {
 };
 
 export const resolveRequestUrl = (path: string): string => {
-  const url = resolveApiUrl(joinPath('/api', ensureLeadingSlash(path)));
-  return url;
+  const normalized = ensureLeadingSlash(path);
+  // 策略服务直接使用根路径（不附加 /api 前缀）
+  if (normalized.startsWith('/strategy') || normalized.startsWith('/strategies')) {
+    const strategyBase = resolveConfiguredStrategyApiBaseUrl();
+    const fromConfigured = buildApiUrlFromConfiguredBase(strategyBase, normalized);
+    if (fromConfigured) {
+      return fromConfigured;
+    }
+    // 如果未配置策略服务基地址，回落到默认回测服务逻辑（附加 /api 前缀）
+    const apiPathFallback = joinPath('/api', normalized);
+    return resolveApiUrl(apiPathFallback);
+  }
+
+  // 默认后端使用 /api 前缀（回测服务）
+  const apiPath = joinPath('/api', normalized);
+  return resolveApiUrl(apiPath);
 };
 
 const getWsBaseUrl = (): string => resolveConfiguredWsBaseUrl();
