@@ -2862,7 +2862,21 @@ class MarketDataServiceClient:
                 if normalized_stream in streams:
                     _assign_entry(normalized_stream, item)
                 elif normalized_stream == "metadata" and metadata is None:
-                    metadata = _clone_metadata(item.get("metadata"))
+                    metadata_candidate: Any = item.get("metadata")
+                    if metadata_candidate is None:
+                        payload_candidate = item.get("payload")
+                        if isinstance(payload_candidate, Mapping):
+                            metadata_candidate = payload_candidate
+                        else:
+                            metadata_candidate = {
+                                key: value
+                                for key, value in item.items()
+                                if key not in {"stream", "stream_key", "payload"}
+                            }
+
+                    cloned_metadata = _clone_metadata(metadata_candidate)
+                    if cloned_metadata is not None:
+                        metadata = cloned_metadata
 
         if streams["ticker"] is None:
             _assign_entry("ticker", latest_ticker)
