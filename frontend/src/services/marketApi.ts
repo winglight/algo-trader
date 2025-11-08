@@ -747,6 +747,7 @@ export interface MarketSubscriptionStreamPayload {
   metadata?: Record<string, unknown> | null;
   subscribers: MarketSubscriptionStreamSubscriberPayload[];
   requestId?: string | null;
+  features?: Record<string, unknown> | null;
 }
 
 export interface ActiveSubscriptionSummaryPayload {
@@ -766,6 +767,7 @@ export interface ActiveSubscriptionSummaryPayload {
   metadata?: Record<string, unknown> | null;
   sources?: string[] | null;
   streams: MarketSubscriptionStreamPayload[];
+  features?: Record<string, unknown> | null;
 }
 
 export interface StrategyMarketDataEventPayload {
@@ -798,6 +800,7 @@ interface ActiveSubscriptionResponseStreamItem {
   metadata?: Record<string, unknown> | null;
   subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
   request_id?: string | number | null;
+  features?: Record<string, unknown> | null;
 }
 
 const normalizeRequestId = (value: unknown): string | null => {
@@ -849,6 +852,7 @@ interface ActiveSubscriptionResponseItem {
   streams?: ActiveSubscriptionResponseStreamItem[] | null;
   // Optional sources from backend; normalize below if present
   sources?: unknown[] | null;
+  features?: Record<string, unknown> | null;
 }
 
 export const listActiveSubscriptions = async (
@@ -951,15 +955,23 @@ export const listActiveSubscriptions = async (
         : null;
     const metadata = isRecord(stream.metadata) ? stream.metadata : null;
     const requestId = normalizeRequestId(stream.request_id);
+    const enabled =
+      typeof stream.enabled === 'boolean'
+        ? stream.enabled
+        : typeof stream.enabled === 'number' && Number.isFinite(stream.enabled)
+          ? Boolean(stream.enabled)
+          : null;
+    const features = isRecord(stream.features) ? stream.features : null;
     return {
       subscriptionId,
       streamType,
-      enabled: stream.enabled ?? null,
+      enabled,
       ownerCount,
       totalReferences,
       metadata: metadata ?? undefined,
       subscribers,
-      requestId
+      requestId,
+      features: features ?? undefined
     };
   };
 
@@ -986,6 +998,7 @@ export const listActiveSubscriptions = async (
         ? item.owner_count
         : uniqueOwners.size;
     const metadata = isRecord(item.metadata) ? item.metadata : null;
+    const features = isRecord(item.features) ? item.features : null;
     const enableDom =
       item.enable_dom ??
       (streams.some((stream) => stream.streamType === 'dom' && (stream.enabled || stream.ownerCount > 0))
@@ -1017,7 +1030,8 @@ export const listActiveSubscriptions = async (
       owners: ownerList.length > 0 ? ownerList : null,
       metadata: metadata ?? null,
       sources: sources.length > 0 ? sources : null,
-      streams
+      streams,
+      features: features ?? null
     };
   });
 };
