@@ -547,6 +547,7 @@ class MarketDataSubscriptionBootstrapper:
                     request = MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
                         owner_id=owner_id,
+                        source=owner_id,
                         symbol=normalized_symbol,
                         enable_dom="dom" in requested_streams,
                         enable_ticker="ticker" in requested_streams,
@@ -590,6 +591,7 @@ class MarketDataSubscriptionBootstrapper:
         async def _start() -> _T:
             request = MarketDataSubscriptionStartRequest(
                 owner_id=owner_id,
+                source=owner_id,
                 symbol=normalized_symbol,
                 enable_dom="dom" in requested_streams,
                 enable_ticker="ticker" in requested_streams,
@@ -719,6 +721,7 @@ class MarketDataSubscriptionBootstrapper:
                     request = MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
                         owner_id=owner_id,
+                        source=owner_id,
                         symbol=normalized_symbol,
                         enable_dom="dom" in remaining_streams,
                         enable_ticker="ticker" in remaining_streams,
@@ -762,6 +765,10 @@ class MarketDataSubscriptionBootstrapper:
         stop_request = MarketDataSubscriptionStopRequest(
             subscription_id=restore_record.subscription_id,
             owner_id=owner_id,
+            source=owner_id,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
         )
 
         async def _stop() -> _T:
@@ -772,7 +779,9 @@ class MarketDataSubscriptionBootstrapper:
                 if "owner_id" not in message:
                     raise
                 return await self._client.stop_subscription(
-                    restore_record.subscription_id
+                    restore_record.subscription_id,
+                    owner_id=owner_id,
+                    source=owner_id,
                 )
 
         try:
