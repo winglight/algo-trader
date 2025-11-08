@@ -128,8 +128,11 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert first.snapshots["ticker"]["payload"]["last"] == pytest.approx(100.5)
     assert first.topics == {"market.ticker-ES"}
     assert first.topic_map == {"market.ticker-ES": "market.ticker"}
+    assert first.record.subscribers and first.record.subscribers[0]["source"] == "websocket"
     ack_first = _build_subscription_ack(first)
     assert ack_first["topics"] == ["market.ticker-ES"]
+    assert ack_first["subscribers"][0]["source"] == "websocket"
+    assert ack_first["snapshot"]["ticker"]["payload"]["last"] == pytest.approx(100.5)
     ticker_snapshot = ack_first["snapshots"]["market.ticker-ES"]
     assert ticker_snapshot["symbol"] == "ES"
 
@@ -148,8 +151,11 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second.record.owners["ws:client-b"].bars == 1
     assert second.record.owners["ws:client-b"].dom == 0
     assert second.topic_map == {"market.bar-ES": "market.bar"}
+    assert second.record.subscribers and second.record.subscribers[0]["owner_id"] == "ws:client-b"
     ack_second = _build_subscription_ack(second)
     assert ack_second["topics"] == ["market.bar-ES"]
+    assert ack_second["subscribers"][0]["owner_id"] == "ws:client-b"
+    assert ack_second["snapshot"]["bars"]["payload"]["open"] == pytest.approx(100.0)
     assert ack_second["snapshots"]["market.bar-ES"]["symbol"] == "ES"
 
     await coordinator.unsubscribe("client-a", ["market.ticker-ES"])

@@ -289,6 +289,12 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         payload["timeframe"] = record.timeframe
     if record.metadata:
         payload["metadata"] = dict(record.metadata)
+    if details.snapshots:
+        payload["snapshot"] = _json_safe(details.snapshots)
+    if record.subscribers:
+        payload["subscribers"] = [
+            _json_safe(entry) for entry in record.subscribers
+        ]
 
     snapshots: dict[str, Any] = {}
     snapshots_payload = details.snapshots or {}
