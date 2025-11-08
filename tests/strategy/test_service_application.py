@@ -14,10 +14,7 @@ from src.data_layer import (
 )
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings
-from src.server.market_data import (
-    MarketDataSubscriptionResponse,
-    MarketDataSubscriptionStopResponse,
-)
+from src.server.market_data import MarketDataSubscriptionStopResponse
 from src.shared.service_config import ResolvedRedisConfig, ResolvedServiceConfig
 from src.strategy.repository import (
     StrategyRecord,
@@ -27,6 +24,7 @@ from src.strategy.registry import StrategyConfigModel
 from src.strategy_service.application import create_app
 from src.strategy.resources import StrategyServiceResources
 from src.strategies.candle import CandleSubscriptionStrategy
+from tests.common.market_data import build_subscription_response
 
 
 class _StubPubSub:
@@ -216,13 +214,11 @@ async def test_strategy_application_bootstraps_market_data(
                 f"{payload['symbol']}-{metadata.get('owner_id', '')}-{metadata.get('timeframe') or 'none'}"
             )
             subscription_ids.append(subscription_id)
-            return MarketDataSubscriptionResponse(
+            return build_subscription_response(
                 subscription_id=subscription_id,
+                symbol=payload.get("symbol", "UNKNOWN"),
                 status="created",
                 historical_bars=[],
-                latest_dom=None,
-                latest_ticker=None,
-                latest_bar=None,
             )
 
         async def stop_subscription(self, subscription):
@@ -379,13 +375,11 @@ async def test_restart_starts_persisted_dom_strategy(
             else:
                 payload = dict(request)
             subscription_id = f"{payload['symbol']}-{payload.get('timeframe') or 'none'}"
-            return MarketDataSubscriptionResponse(
+            return build_subscription_response(
                 subscription_id=subscription_id,
+                symbol=payload.get("symbol", "UNKNOWN"),
                 status="created",
                 historical_bars=[],
-                latest_dom=None,
-                latest_ticker=None,
-                latest_bar=None,
             )
 
         async def stop_subscription(self, subscription):
@@ -545,13 +539,11 @@ async def test_unified_startup_preserves_unified_candle_subscription(
             else:
                 payload = dict(request)
             subscription_id = f"{payload['symbol']}-{payload.get('timeframe') or 'none'}"
-            return MarketDataSubscriptionResponse(
+            return build_subscription_response(
                 subscription_id=subscription_id,
+                symbol=payload.get("symbol", "UNKNOWN"),
                 status="created",
                 historical_bars=[],
-                latest_dom=None,
-                latest_ticker=None,
-                latest_bar=None,
             )
 
         async def stop_subscription(self, subscription):

@@ -78,6 +78,11 @@ from src.server.routes.websocket import _json_safe
 from src.strategy.scanner.models import ScannerScheduleConfig
 from src.strategy.repository import StrategyRecord
 from src.strategy.routes import router as strategy_router
+from tests.common.market_data import (
+    build_subscription_config_payload,
+    build_subscription_snapshots_payload,
+    build_subscription_start_payload,
+)
 
 
 HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -352,78 +357,18 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
 
 
 def _build_market_transport() -> httpx.MockTransport:
-    historical_bars_payload = [
-        {
-            "timestamp": HISTORICAL_START.isoformat(),
-            "open": 200.0,
-            "high": 202.0,
-            "low": 199.0,
-            "close": 201.0,
-            "volume": 10.0,
-        }
-    ]
-    latest_bar_payload = {
-        "subscription_id": "ES",
-        "symbol": "ES",
-        "timestamp": HISTORICAL_END.isoformat(),
-        "open": 101.0,
-        "high": 101.6,
-        "low": 100.8,
-        "close": 101.25,
-        "volume": 15.0,
-    }
-    latest_dom_payload = {
-        "subscription_id": "ES",
-        "symbol": "ES",
-        "timestamp": HISTORICAL_END.isoformat(),
-        "depth": 1,
-        "bids": [
-            {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
-        ],
-        "asks": [
-            {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
-        ],
-    }
-    latest_ticker_payload = {
-        "subscription_id": "ES",
-        "symbol": "ES",
-        "timestamp": HISTORICAL_END.isoformat(),
-        "last": 101.3,
-        "bid": 101.0,
-        "ask": 101.6,
-        "mid_price": 101.3,
-        "spread": 0.6,
-        "volume": 25.0,
-    }
-    snapshots_payload = {
-        "historical": {"bars": historical_bars_payload},
-        "bars": {
-            "payload": latest_bar_payload,
-            "metadata": {"price_multiplier": 0.5},
-        },
-        "dom": {
-            "payload": latest_dom_payload,
-            "metadata": {"price_multiplier": 0.5},
-        },
-        "ticker": {
-            "payload": latest_ticker_payload,
-            "metadata": {"price_multiplier": 0.5},
-        },
-    }
-    subscription_start_payload = {
-        "subscription_id": "ES",
-        "status": "created",
-        "symbol_state": {
-            "symbol": "ES",
-            "sec_type": "FUT",
-            "exchange": "CME",
-            "currency": "USD",
-            "local_symbol": "ESM4",
-            "simplified": "ESM4",
-        },
-        "stop_allowed": True,
-        "snapshots": snapshots_payload,
-        "subscribers": [
+    snapshots_payload = build_subscription_snapshots_payload(
+        subscription_id="ES",
+        symbol="ES",
+        timestamp=HISTORICAL_END,
+        historical_timestamp=HISTORICAL_START,
+    )
+    subscription_start_payload = build_subscription_start_payload(
+        subscription_id="ES",
+        symbol="ES",
+        status="created",
+        stop_allowed=True,
+        subscribers=[
             {
                 "stream": "market.ticker",
                 "owner_id": "ws:client-a",
@@ -446,19 +391,22 @@ def _build_market_transport() -> httpx.MockTransport:
                 "features": {"bars": True},
             },
         ],
-    }
+        snapshot_kwargs={
+            "timestamp": HISTORICAL_END,
+            "historical_timestamp": HISTORICAL_START,
+        },
+    )
 
     subscription_list_payload = [
-        {
-            "subscription_id": "ES",
-            "symbol": "ES",
-            "sec_type": "FUT",
-            "exchange": "CME",
-            "enable_dom": True,
-            "enable_ticker": True,
-            "enable_bars": True,
-            "subscribers": subscription_start_payload["subscribers"],
-        }
+        build_subscription_config_payload(
+            subscription_id="ES",
+            symbol="ES",
+            enable_dom=True,
+            enable_ticker=True,
+            enable_bars=True,
+            stop_allowed=True,
+            subscribers=subscription_start_payload["subscribers"],
+        )
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -470,12 +418,14 @@ def _build_market_transport() -> httpx.MockTransport:
         if request.url.path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop") is True
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": body["subscription_id"],
-                    "stop": True,
+                    "status": "stopped",
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
                 },
             )
         if request.url.path == "/market/subscription":
@@ -605,10 +555,10 @@ async def test_market_data_client_subscription_methods() -> None:
             assert body["symbol"] == "ES"
             return httpx.Response(
                 200,
-                json={
-                    "subscription_id": "ES",
-                    "status": "created",
-                    "snapshots": {
+                json=build_subscription_start_payload(
+                    subscription_id="ES",
+                    symbol="ES",
+                    snapshots={
                         "ticker": {
                             "payload": {
                                 "subscription_id": "ES",
@@ -620,18 +570,19 @@ async def test_market_data_client_subscription_methods() -> None:
                             }
                         }
                     },
-                    "subscribers": [],
-                },
+                ),
             )
         if path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
-            assert body.get("stop") is True
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": body["subscription_id"],
-                    "stop": True,
+                    "status": "stopped",
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
                 },
             )
         if path == "/market/subscription":
@@ -739,12 +690,13 @@ async def test_market_data_client_subscription_methods() -> None:
     assert "price_scale" not in dom_dump
     assert "price_scale_source" not in dom_dump
 
-    stop_request = MarketDataSubscriptionStopRequest(
-        subscription_id="ES", stop=True, stop_dom=True, stop_ticker=True, stop_bars=True
-    )
+    stop_request = MarketDataSubscriptionStopRequest(subscription_id="ES")
     stop_response = await client.stop_subscription(stop_request)
     assert stop_response.subscription_id == "ES"
-    assert stop_response.stop is True
+    assert stop_response.status == "stopped"
+    assert stop_response.enable_dom is False
+    assert stop_response.enable_ticker is False
+    assert stop_response.enable_bars is False
 
     await client.aclose()
 
@@ -756,29 +708,12 @@ async def test_market_data_client_subscription_methods() -> None:
             {
                 "subscription_id": "sub-id",
                 "symbol": "ES",
-                "stop": True,
-                "stop_dom": True,
-                "stop_ticker": True,
-                "stop_bars": True,
             },
             "mutually exclusive",
         ),
         (
             {},
             "Either subscription_id or symbol must be provided",
-        ),
-        (
-            {"symbol": "ES"},
-            "stop_bars, stop_dom, stop_ticker must be supplied when cancelling by symbol",
-        ),
-        (
-            {
-                "symbol": "ES",
-                "stop_dom": False,
-                "stop_ticker": False,
-                "stop_bars": False,
-            },
-            "At least one stop toggle must be true when cancelling by symbol",
         ),
     ],
 )
@@ -792,18 +727,17 @@ def test_market_data_stop_request_symbol_payload() -> None:
     request = MarketDataSubscriptionStopRequest(
         symbol="ES",
         owner_id="owner",
-        stop_dom=True,
-        stop_ticker=False,
-        stop_bars=True,
+        enable_dom=False,
+        enable_ticker=True,
+        enable_bars=False,
     )
     payload = request.to_payload()
     assert payload == {
         "symbol": "ES",
         "owner_id": "owner",
-        "stop": False,
-        "stop_dom": True,
-        "stop_ticker": False,
-        "stop_bars": True,
+        "enable_dom": False,
+        "enable_ticker": True,
+        "enable_bars": False,
     }
 
 
@@ -2052,7 +1986,21 @@ def test_active_market_subscriptions_merge_account_service(
                         subscription_id="md-1",
                         symbol="ES",
                         owner_id="account-service",
-                        streams=["ticker"],
+                        streams=[
+                            {
+                                "stream_type": "ticker",
+                                "enabled": True,
+                                "owner_count": 1,
+                                "metadata": {"timeframe": "1m"},
+                                "subscribers": [
+                                    {
+                                        "owner_id": "account-service",
+                                        "source": "account-service",
+                                        "metadata": {"timeframe": "1m"},
+                                    }
+                                ],
+                            }
+                        ],
                         metadata={
                             "symbol": "ES",
                             "timeframe": "1m",
@@ -2080,6 +2028,7 @@ def test_active_market_subscriptions_merge_account_service(
     assert entry["subscription_id"] == "md-1"
     assert sorted(entry.get("sources") or []) == ["account-service", "market-data-service"]
     assert entry["metadata"]["symbol"] == "ES"
+    assert entry.get("owner_count") == 2
     subscribers = {
         subscriber["owner_id"]: subscriber
         for subscriber in entry.get("subscribers", [])
@@ -2090,6 +2039,23 @@ def test_active_market_subscriptions_merge_account_service(
     assert "strategy-service" in subscribers
     assert subscribers["strategy-service"]["stream"] == "ticker"
     assert sorted(entry.get("owners") or []) == ["account-service", "strategy-service"]
+    streams = {
+        stream.get("stream_type"): stream for stream in entry.get("streams", [])
+    }
+    assert "ticker" in streams
+    ticker_stream = streams["ticker"]
+    assert ticker_stream.get("enabled") is True
+    assert ticker_stream.get("owner_count") == 2
+    ticker_subscribers = ticker_stream.get("subscribers") or []
+    assert sorted(sub.get("owner_id") for sub in ticker_subscribers) == [
+        "account-service",
+        "strategy-service",
+    ]
+    assert any(sub.get("source") == "account-service" for sub in ticker_subscribers)
+    assert any(
+        isinstance((sub.get("metadata") or {}).get("timeframe"), str)
+        for sub in ticker_subscribers
+    )
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:
@@ -3670,8 +3636,20 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         bar_snapshot = snapshots["market.bar"]
         assert bar_snapshot["close"] == pytest.approx(101.25)
         assert "price_scale" not in bar_snapshot
-        assert "historical_bars" in snapshots
-        assert snapshots["historical_bars"][0]["close"] == pytest.approx(100.5)
+        historical_snapshot = None
+        if isinstance(snapshots, dict):
+            historical_snapshot = snapshots.get("historical")
+        bars = None
+        if isinstance(historical_snapshot, dict):
+            candidate_bars = historical_snapshot.get("bars")
+            if isinstance(candidate_bars, list) and candidate_bars:
+                bars = candidate_bars
+        if bars is None:
+            legacy = snapshots.get("historical_bars") if isinstance(snapshots, dict) else None
+            if isinstance(legacy, list) and legacy:
+                bars = legacy
+        assert bars is not None
+        assert bars[0]["close"] == pytest.approx(100.5)
 
 
 class _RecordingStreamManager:
