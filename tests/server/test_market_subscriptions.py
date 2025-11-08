@@ -4,7 +4,7 @@ from http import HTTPStatus
 
 import httpx
 import pytest
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 from src.server.market_data import (
     MarketDataServiceClient,
@@ -128,7 +128,12 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert first.snapshots["ticker"]["payload"]["last"] == pytest.approx(100.5)
     assert first.topics == {"market.ticker-ES"}
     assert first.topic_map == {"market.ticker-ES": "market.ticker"}
-    assert first.record.subscribers and first.record.subscribers[0]["source"] == "websocket"
+    assert first.record.subscribers
+    first_subscriber = first.record.subscribers[0]
+    if isinstance(first_subscriber, Mapping):
+        assert first_subscriber["source"] == "websocket"
+    else:
+        assert first_subscriber.source == "websocket"
     ack_first = _build_subscription_ack(first)
     assert ack_first["topics"] == ["market.ticker-ES"]
     assert ack_first["subscribers"][0]["source"] == "websocket"
@@ -151,7 +156,12 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second.record.owners["ws:client-b"].bars == 1
     assert second.record.owners["ws:client-b"].dom == 0
     assert second.topic_map == {"market.bar-ES": "market.bar"}
-    assert second.record.subscribers and second.record.subscribers[0]["owner_id"] == "ws:client-b"
+    assert second.record.subscribers
+    second_subscriber = second.record.subscribers[0]
+    if isinstance(second_subscriber, Mapping):
+        assert second_subscriber["owner_id"] == "ws:client-b"
+    else:
+        assert second_subscriber.owner_id == "ws:client-b"
     ack_second = _build_subscription_ack(second)
     assert ack_second["topics"] == ["market.bar-ES"]
     assert ack_second["subscribers"][0]["owner_id"] == "ws:client-b"
@@ -567,24 +577,25 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
         )
     )
 
-    assert response.latest_ticker is not None
-    assert response.latest_ticker["symbol"] == "AAPL"
-    assert response.latest_ticker["sec_type"] == "STK"
-    assert response.snapshot.latest_ticker is not None
-    assert response.snapshot.latest_ticker["symbol"] == "AAPL"
+    ticker_entry = response.snapshots.ticker
+    assert ticker_entry is not None
+    ticker_payload = ticker_entry.payload
+    assert ticker_payload["symbol"] == "AAPL"
+    assert ticker_payload["sec_type"] == "STK"
 
-    assert response.latest_bar is not None
-    assert response.latest_bar["symbol"] == "AAPL"
-    assert response.latest_bar["sec_type"] == "STK"
-    assert response.snapshot.latest_bar is not None
-    assert response.snapshot.latest_bar["symbol"] == "AAPL"
+    bar_entry = response.snapshots.bars
+    assert bar_entry is not None
+    bar_payload = bar_entry.payload
+    assert bar_payload["symbol"] == "AAPL"
+    assert bar_payload["sec_type"] == "STK"
 
-    assert response.historical_bars
-    first_bar = response.historical_bars[0]
+    historical_entry = response.snapshots.historical
+    assert historical_entry is not None
+    assert historical_entry.bars
+    first_bar = historical_entry.bars[0]
     assert first_bar["symbol"] == "AAPL"
     assert first_bar["sec_type"] == "STK"
     assert "subscription_id" not in first_bar
-    assert response.snapshot.historical_bars[0]["symbol"] == "AAPL"
     assert response.symbol_state is not None
     assert response.symbol_state.symbol == "AAPL"
     assert response.symbol_state.simplified == "AAPL"
