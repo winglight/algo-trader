@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable, Literal, Mapping, cast
+from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -17,7 +17,6 @@ from ..service import (
     SubscriptionNotFoundError,
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
-    _flatten_subscription_metadata,
 )
 
 __all__ = ["router"]
@@ -85,24 +84,6 @@ def _resolve_symbol_params(
     )
 
 
-def _resolve_timeframe_hint(
-    config: MarketDataSubscription, metadata: Mapping[str, Any] | None
-) -> str | None:
-    timeframe_candidate = getattr(config, "bar_timeframe", None)
-    if isinstance(timeframe_candidate, str):
-        normalized = timeframe_candidate.strip()
-        if normalized:
-            return normalized
-    if metadata:
-        for key in ("timeframe", "bar_timeframe"):
-            value = metadata.get(key)
-            if isinstance(value, str):
-                normalized = value.strip()
-                if normalized:
-                    return normalized
-    return None
-
-
 class SubscriptionRequest(BaseModel):
     subscription_id: str | None = Field(None, min_length=1)
     owner_id: str | None = Field(None, min_length=1)
@@ -142,65 +123,320 @@ class SubscriptionResponse(BaseModel):
     status: str
 
 
-class SubscriptionStreamSubscriberResponse(BaseModel):
-    owner_id: str = Field(..., description="Subscriber owner identifier")
-    reference_count: int = Field(
-        ..., description="Number of active attachments referencing this stream"
-    )
+class MarketSubscriptionSubscriber(BaseModel):
+    """Simplified subscriber information derived from active attachments."""
+
+    owner_id: str = Field(..., description="Logical owner identifier")
+    source: str = Field(..., description="Resolved subscriber source identifier")
     metadata: dict[str, Any] | None = Field(
-        None, description="Caller-provided metadata merged for the owner"
-    )
-    name: str | None = Field(
-        None, description="Latest resolved display name for the owner"
-    )
-    subscribed_at: int | None = Field(
-        None, description="Epoch timestamp (ms) when the owner last attached"
+        None, description="Merged metadata collected from attachments"
     )
 
 
-class SubscriptionStreamResponse(BaseModel):
-    subscription_id: str = Field(..., description="Underlying subscription identifier")
-    stream_type: Literal["dom", "ticker", "bars"] = Field(
-        ..., description="Logical stream feature type"
-    )
-    request_id: int | None = Field(
-        None, description="Downstream request identifier associated with the stream"
-    )
-    enabled: bool | None = Field(
-        None, description="Whether the downstream stream is currently enabled"
-    )
-    owner_count: int = Field(
-        ..., description="Number of unique owners attached to the stream"
-    )
-    total_references: int | None = Field(
-        None, description="Aggregate reference count across all owners"
-    )
-    metadata: dict[str, Any] | None = Field(
-        None, description="Subscription metadata relevant to the stream"
-    )
-    subscribers: list[SubscriptionStreamSubscriberResponse] = Field(
-        default_factory=list,
-        description="Per-owner breakdown for the stream",
-    )
+class MarketSubscriptionState(BaseModel):
+    """Summary of an active market data subscription."""
 
-
-class SubscriptionSymbolResponse(BaseModel):
-    subscription_id: str = Field(
-        ..., description="Canonical subscription identifier"
-    )
+    subscription_id: str = Field(..., description="Canonical subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = Field(None, description="Exchange code")
     currency: str | None = Field(None, description="Currency code")
     local_symbol: str | None = Field(None, description="Local symbol override")
-    timeframe: str | None = Field(None, description="Preferred bar timeframe hint")
-    metadata: dict[str, Any] | None = Field(
-        None, description="Subscription metadata supplied during provisioning"
+    enable_dom: bool = Field(False, description="Whether DOM streaming is enabled")
+    enable_ticker: bool = Field(
+        False, description="Whether ticker streaming is enabled"
     )
-    streams: list[SubscriptionStreamResponse] = Field(
+    enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
+    dom_subscribers: list[MarketSubscriptionSubscriber] = Field(
         default_factory=list,
-        description="Active streams grouped by feature type",
+        description="Subscribers currently attached to the DOM stream",
     )
+    ticker_subscribers: list[MarketSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the ticker stream",
+    )
+    bar_subscribers: list[MarketSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the bar stream",
+    )
+
+
+_STREAM_KEYS = ("dom", "ticker", "bars")
+
+
+def _normalise_string(value: Any) -> str | None:
+    if isinstance(value, str):
+        candidate = value.strip()
+        return candidate or None
+    if value is None:
+        return None
+    try:
+        candidate = str(value)
+    except Exception:  # pragma: no cover - defensive
+        return None
+    candidate = candidate.strip()
+    return candidate or None
+
+
+def _extract_feature_flags(*candidates: Mapping[str, Any] | None) -> dict[str, bool]:
+    flags = {key: False for key in _STREAM_KEYS}
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            continue
+        for key in _STREAM_KEYS:
+            value = candidate.get(key)
+            if isinstance(value, bool):
+                flags[key] = flags[key] or value
+            elif isinstance(value, (int, float)):
+                flags[key] = flags[key] or bool(value)
+    return flags
+
+
+def _merge_metadata(
+    candidates: Iterable[Mapping[str, Any] | None]
+) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            continue
+        merged.update(dict(candidate))
+    return merged
+
+
+def _resolve_subscriber_source(
+    owner_id: str,
+    metadata_candidates: Iterable[Mapping[str, Any] | None],
+    name_candidates: Iterable[Any],
+) -> str:
+    for metadata in metadata_candidates:
+        if not isinstance(metadata, Mapping):
+            continue
+        for key in ("source", "strategy_id"):
+            resolved = _normalise_string(metadata.get(key))
+            if resolved:
+                return resolved
+    for name in name_candidates:
+        resolved = _normalise_string(name)
+        if resolved:
+            return resolved
+    return owner_id
+
+
+def _register_subscriber(
+    buckets: dict[str, dict[tuple[str, str], dict[str, Any]]],
+    owner_id: str,
+    feature_flags: Mapping[str, bool],
+    metadata_candidates: Iterable[Mapping[str, Any] | None],
+    name_candidates: Iterable[Any],
+) -> None:
+    if not owner_id:
+        return
+    flags = {key: bool(feature_flags.get(key, False)) for key in _STREAM_KEYS}
+    if not any(flags.values()):
+        return
+    metadata_list = [
+        candidate for candidate in metadata_candidates if isinstance(candidate, Mapping)
+    ]
+    name_list = list(name_candidates)
+    source = _resolve_subscriber_source(owner_id, metadata_list, name_list)
+    merged_metadata = _merge_metadata(metadata_list)
+    for stream_key, enabled in flags.items():
+        if not enabled:
+            continue
+        bucket = buckets[stream_key]
+        entry_key = (owner_id, source)
+        entry = bucket.get(entry_key)
+        if entry is None:
+            payload: dict[str, Any] = {
+                "owner_id": owner_id,
+                "source": source,
+            }
+            if merged_metadata:
+                payload["metadata"] = dict(merged_metadata)
+            bucket[entry_key] = payload
+            continue
+        if merged_metadata:
+            metadata_payload = entry.setdefault("metadata", {})
+            metadata_payload.update(merged_metadata)
+
+
+def _extract_snapshot_subscribers(
+    snapshot: ActiveSubscriptionSnapshot,
+) -> dict[str, list[MarketSubscriptionSubscriber]]:
+    buckets: dict[str, dict[tuple[str, str], dict[str, Any]]] = {
+        key: {} for key in _STREAM_KEYS
+    }
+    owners = snapshot.owners or {}
+    owner_context: dict[str, dict[str, Any]] = {}
+
+    for owner_id, payload in owners.items():
+        if not isinstance(owner_id, str) or not owner_id:
+            continue
+        owner_payload = payload if isinstance(payload, Mapping) else {}
+        owner_metadata = owner_payload.get("metadata")
+        if not isinstance(owner_metadata, Mapping):
+            owner_metadata = None
+        owner_name = owner_payload.get("name")
+        if not isinstance(owner_name, str):
+            owner_name = None
+        owner_features = _extract_feature_flags(owner_payload.get("features"))
+        owner_context[owner_id] = {
+            "metadata": owner_metadata,
+            "name": owner_name,
+            "features": owner_features,
+        }
+        attachments = owner_payload.get("attachments")
+        has_attachment = False
+        if isinstance(attachments, Iterable):
+            for attachment in attachments:
+                if not isinstance(attachment, Mapping):
+                    continue
+                has_attachment = True
+                attachment_metadata = attachment.get("metadata")
+                if not isinstance(attachment_metadata, Mapping):
+                    attachment_metadata = None
+                attachment_name = attachment.get("name")
+                if not isinstance(attachment_name, str):
+                    attachment_name = None
+                attachment_features = _extract_feature_flags(
+                    attachment.get("features"), owner_features
+                )
+                _register_subscriber(
+                    buckets,
+                    owner_id,
+                    attachment_features,
+                    filter(
+                        None,
+                        [attachment_metadata, owner_metadata],
+                    ),
+                    filter(None, [attachment_name, owner_name]),
+                )
+        if not has_attachment and any(owner_features.values()):
+            _register_subscriber(
+                buckets,
+                owner_id,
+                owner_features,
+                [owner_metadata] if owner_metadata else [],
+                [owner_name] if owner_name else [],
+            )
+
+    streams = snapshot.streams or {}
+    for stream_key in _STREAM_KEYS:
+        stream_payload = streams.get(stream_key)
+        if not isinstance(stream_payload, Mapping):
+            continue
+        subscribers = stream_payload.get("subscribers", [])
+        if not isinstance(subscribers, Iterable):
+            continue
+        for subscriber in subscribers:
+            if not isinstance(subscriber, Mapping):
+                continue
+            owner_id = subscriber.get("owner_id")
+            if not isinstance(owner_id, str) or not owner_id:
+                continue
+            subscriber_metadata = subscriber.get("metadata")
+            if not isinstance(subscriber_metadata, Mapping):
+                subscriber_metadata = None
+            subscriber_name = subscriber.get("name")
+            if not isinstance(subscriber_name, str):
+                subscriber_name = None
+            owner_ctx = owner_context.get(owner_id, {})
+            subscriber_features = _extract_feature_flags(subscriber.get("features"))
+            if not subscriber_features.get(stream_key):
+                subscriber_features[stream_key] = True
+            metadata_candidates: list[Mapping[str, Any]] = []
+            if subscriber_metadata:
+                metadata_candidates.append(subscriber_metadata)
+            owner_metadata = owner_ctx.get("metadata")
+            if isinstance(owner_metadata, Mapping):
+                metadata_candidates.append(owner_metadata)
+            name_candidates = [
+                candidate
+                for candidate in (subscriber_name, owner_ctx.get("name"))
+                if isinstance(candidate, str)
+            ]
+            attachments = subscriber.get("attachments")
+            if not isinstance(attachments, Iterable):
+                if metadata_candidates or name_candidates:
+                    _register_subscriber(
+                        buckets,
+                        owner_id,
+                        subscriber_features,
+                        metadata_candidates,
+                        name_candidates,
+                    )
+                continue
+            for attachment in attachments:
+                if not isinstance(attachment, Mapping):
+                    continue
+                attachment_metadata = attachment.get("metadata")
+                if not isinstance(attachment_metadata, Mapping):
+                    attachment_metadata = None
+                attachment_name = attachment.get("name")
+                if not isinstance(attachment_name, str):
+                    attachment_name = None
+                attachment_features = _extract_feature_flags(
+                    attachment.get("features"), subscriber_features
+                )
+                if not attachment_features.get(stream_key):
+                    attachment_features[stream_key] = True
+                metadata_candidates = [
+                    candidate
+                    for candidate in (
+                        attachment_metadata,
+                        subscriber_metadata,
+                        owner_ctx.get("metadata"),
+                    )
+                    if isinstance(candidate, Mapping)
+                ]
+                name_candidates = [
+                    candidate
+                    for candidate in (
+                        attachment_name,
+                        subscriber_name,
+                        owner_ctx.get("name"),
+                    )
+                    if isinstance(candidate, str)
+                ]
+                _register_subscriber(
+                    buckets,
+                    owner_id,
+                    attachment_features,
+                    metadata_candidates,
+                    name_candidates,
+                )
+            if (not isinstance(attachments, Iterable) or not any(
+                isinstance(item, Mapping) for item in attachments
+            )) and not metadata_candidates and not name_candidates:
+                _register_subscriber(
+                    buckets,
+                    owner_id,
+                    subscriber_features,
+                    [],
+                    [],
+                )
+
+    result: dict[str, list[MarketSubscriptionSubscriber]] = {}
+    for stream_key, entries in buckets.items():
+        subscribers: list[MarketSubscriptionSubscriber] = []
+        for (owner_id, source), payload in sorted(
+            entries.items(), key=lambda item: (item[0][1], item[0][0])
+        ):
+            metadata_payload = payload.get("metadata")
+            metadata_value = (
+                dict(metadata_payload)
+                if isinstance(metadata_payload, Mapping) and metadata_payload
+                else None
+            )
+            subscribers.append(
+                MarketSubscriptionSubscriber(
+                    owner_id=owner_id,
+                    source=source,
+                    metadata=metadata_value,
+                )
+            )
+        result[stream_key] = subscribers
+    return result
 
 
 class SubscriptionStopRequest(BaseModel):
@@ -374,157 +610,33 @@ async def stop_subscription(
     return {"subscription_id": subscription_id}
 
 
-@router.get("/subscription", response_model=list[SubscriptionSymbolResponse])
+@router.get("/subscription", response_model=list[MarketSubscriptionState])
 async def list_subscriptions(
     service: MarketDataService = Depends(_get_service),
-) -> list[SubscriptionSymbolResponse]:
+) -> list[MarketSubscriptionState]:
     snapshots = await service.list_active()
-    response: list[SubscriptionSymbolResponse] = []
+    states: list[MarketSubscriptionState] = []
     for snapshot in snapshots:
         config = snapshot.config
-        metadata_mapping: Mapping[str, Any] | None = None
-        stream_summary: Mapping[str, Any] | None = None
-        if snapshot.streams:
-            stream_summary = snapshot.streams
-        elif isinstance(config.metadata, Mapping):
-            stream_summary = config.metadata
-        if isinstance(config.metadata, Mapping):
-            metadata_mapping = config.metadata
-        flat_metadata = _flatten_subscription_metadata(metadata_mapping)
-        streams: list[SubscriptionStreamResponse] = []
-        for stream_type, enabled in (
-            ("bars", config.enable_bars),
-            ("ticker", config.enable_ticker),
-            ("dom", config.enable_dom),
-        ):
-            stream_key = cast(Literal["dom", "ticker", "bars"], stream_type)
-            subscribers: list[SubscriptionStreamSubscriberResponse] = []
-            total_references = 0
-            stream_payload = (
-                stream_summary.get(stream_key)
-                if isinstance(stream_summary, Mapping)
-                else None
-            )
-            subscriber_entries: list[Mapping[str, Any]] = []
-            if isinstance(stream_payload, Mapping):
-                raw_subscribers = stream_payload.get("subscribers", [])
-                if isinstance(raw_subscribers, Iterable):
-                    subscriber_entries = [
-                        entry
-                        for entry in raw_subscribers
-                        if isinstance(entry, Mapping)
-                    ]
-            for entry in subscriber_entries:
-                owner_id = entry.get("owner_id")
-                if not isinstance(owner_id, str) or not owner_id:
-                    continue
-                reference_count = entry.get("reference_count")
-                if not isinstance(reference_count, int):
-                    attachments = entry.get("attachments")
-                    if isinstance(attachments, Iterable):
-                        reference_count = sum(
-                            1
-                            for attachment in attachments
-                            if isinstance(attachment, Mapping)
-                        )
-                    else:
-                        reference_count = 0
-                if reference_count <= 0:
-                    continue
-                metadata_obj = entry.get("metadata")
-                metadata_payload = (
-                    dict(metadata_obj)
-                    if isinstance(metadata_obj, Mapping)
-                    else None
-                )
-                name_obj = entry.get("name")
-                name_value = name_obj if isinstance(name_obj, str) and name_obj else None
-                subscribed_at_obj = entry.get("subscribed_at")
-                subscribed_at_value = (
-                    int(subscribed_at_obj)
-                    if isinstance(subscribed_at_obj, (int, float))
-                    else None
-                )
-                subscribers.append(
-                    SubscriptionStreamSubscriberResponse(
-                        owner_id=owner_id,
-                        reference_count=reference_count,
-                        metadata=metadata_payload,
-                        name=name_value,
-                        subscribed_at=subscribed_at_value,
-                    )
-                )
-                total_references += reference_count
-            if not subscribers and not enabled:
-                continue
-            stream_metadata: dict[str, Any] | None = None
-            if isinstance(stream_payload, Mapping):
-                flattened = _flatten_subscription_metadata({stream_key: stream_payload})
-                stream_metadata = flattened or None
-            if stream_metadata == {}:
-                stream_metadata = None
-            request_id_value: int | None = None
-            if isinstance(stream_payload, Mapping):
-                candidate = stream_payload.get("request_id")
-                if isinstance(candidate, int):
-                    request_id_value = candidate
-            enabled_override: bool | None = None
-            if isinstance(stream_payload, Mapping):
-                enabled_candidate = stream_payload.get("enabled")
-                if isinstance(enabled_candidate, bool):
-                    enabled_override = enabled_candidate
-            owner_count_value: int | None = None
-            if isinstance(stream_payload, Mapping):
-                owner_candidate = stream_payload.get("owner_count")
-                if isinstance(owner_candidate, int):
-                    owner_count_value = owner_candidate
-            if owner_count_value is None:
-                owner_count_value = len(subscribers)
-            total_reference_value: int | None = None
-            if isinstance(stream_payload, Mapping):
-                total_candidate = stream_payload.get("total_references")
-                if isinstance(total_candidate, int) and total_candidate > 0:
-                    total_reference_value = total_candidate
-            if total_reference_value is None:
-                total_reference_value = total_references or None
-            enabled_flag = (
-                enabled_override
-                if enabled_override is not None
-                else (bool(enabled) if enabled is not None else None)
-            )
-            streams.append(
-                SubscriptionStreamResponse(
-                    subscription_id=config.subscription_id,
-                    stream_type=stream_key,
-                    request_id=request_id_value,
-                    enabled=enabled_flag,
-                    owner_count=owner_count_value,
-                    total_references=total_reference_value,
-                    metadata=stream_metadata,
-                    subscribers=subscribers,
-                )
-            )
-        streams.sort(key=lambda item: (0 if item.enabled else 1, item.stream_type))
-        timeframe = _resolve_timeframe_hint(config, flat_metadata)
-        symbol_metadata = dict(flat_metadata) if flat_metadata else None
-        if symbol_metadata == {}:
-            symbol_metadata = None
-        response.append(
-            SubscriptionSymbolResponse(
+        subscriber_map = _extract_snapshot_subscribers(snapshot)
+        states.append(
+            MarketSubscriptionState(
                 subscription_id=config.subscription_id,
                 symbol=config.symbol,
                 sec_type=config.sec_type,
                 exchange=config.exchange,
                 currency=config.currency,
                 local_symbol=config.local_symbol,
-                timeframe=timeframe,
-                metadata=symbol_metadata,
-                streams=streams,
+                enable_dom=bool(getattr(config, "enable_dom", False)),
+                enable_ticker=bool(getattr(config, "enable_ticker", False)),
+                enable_bars=bool(getattr(config, "enable_bars", False)),
+                dom_subscribers=subscriber_map.get("dom", []),
+                ticker_subscribers=subscriber_map.get("ticker", []),
+                bar_subscribers=subscriber_map.get("bars", []),
             )
         )
-    response.sort(key=lambda item: item.symbol)
-    return response
-
+    states.sort(key=lambda item: (item.symbol, item.subscription_id))
+    return states
 
 @router.get("/bar/latest")
 async def get_latest_bar(
@@ -541,41 +653,29 @@ async def get_latest_bar(
     local_symbol: str | None = Query(None, description="Local symbol"),
     force_refresh: bool = Query(
         False,
-        description="Force refresh the latest bar snapshot for active subscriptions",
-    ),
-    ensure_snapshot: bool = Query(
-        True,
-        description="Fetch a historical snapshot if the symbol is not subscribed",
+        description="Force refresh from the downstream provider when possible",
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
+        _resolve_symbol_params(
+            subscription_id=subscription_id,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+        )
+    )
     try:
-        # Prefer subscription-based lookup when an id is provided, allowing
-        # callers to control refresh behavior explicitly.
-        if subscription_id:
-            latest = await service.get_latest_bar(
-                subscription_id,
-                force_refresh=force_refresh,
-            )
-        else:
-            symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
-                _resolve_symbol_params(
-                    subscription_id=subscription_id,
-                    symbol=symbol,
-                    sec_type=sec_type,
-                    exchange=exchange,
-                    currency=currency,
-                    local_symbol=local_symbol,
-                )
-            )
-            latest = await service.get_latest_bar_by_symbol(
-                symbol_value,
-                sec_type=sec_type_value,
-                exchange=exchange_value,
-                currency=currency_value,
-                local_symbol=local_symbol_value,
-                ensure_snapshot=ensure_snapshot,
-            )
+        latest = await service.get_latest_bar_by_symbol(
+            symbol_value,
+            sec_type=sec_type_value,
+            exchange=exchange_value,
+            currency=currency_value,
+            local_symbol=local_symbol_value,
+            force_refresh=force_refresh,
+        )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
