@@ -370,7 +370,6 @@ def _build_market_transport() -> httpx.MockTransport:
         "low": 100.8,
         "close": 101.25,
         "volume": 15.0,
-        "metadata": {"price_multiplier": 0.5},
     }
     latest_dom_payload = {
         "subscription_id": "ES",
@@ -383,7 +382,6 @@ def _build_market_transport() -> httpx.MockTransport:
         "asks": [
             {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
         ],
-        "metadata": {"price_multiplier": 0.5},
     }
     latest_ticker_payload = {
         "subscription_id": "ES",
@@ -395,15 +393,25 @@ def _build_market_transport() -> httpx.MockTransport:
         "mid_price": 101.3,
         "spread": 0.6,
         "volume": 25.0,
-        "metadata": {"price_multiplier": 0.5},
+    }
+    snapshots_payload = {
+        "historical": {"bars": historical_bars_payload},
+        "bars": {
+            "payload": latest_bar_payload,
+            "metadata": {"price_multiplier": 0.5},
+        },
+        "dom": {
+            "payload": latest_dom_payload,
+            "metadata": {"price_multiplier": 0.5},
+        },
+        "ticker": {
+            "payload": latest_ticker_payload,
+            "metadata": {"price_multiplier": 0.5},
+        },
     }
     subscription_start_payload = {
         "subscription_id": "ES",
         "status": "created",
-        "historical_bars": historical_bars_payload,
-        "latest_bar": latest_bar_payload,
-        "latest_dom": latest_dom_payload,
-        "latest_ticker": latest_ticker_payload,
         "symbol_state": {
             "symbol": "ES",
             "sec_type": "FUT",
@@ -413,12 +421,30 @@ def _build_market_transport() -> httpx.MockTransport:
             "simplified": "ESM4",
         },
         "stop_allowed": True,
-        "snapshot": {
-            "historical_bars": historical_bars_payload,
-            "latest_bar": latest_bar_payload,
-            "latest_dom": latest_dom_payload,
-            "latest_ticker": latest_ticker_payload,
-        },
+        "snapshots": snapshots_payload,
+        "subscribers": [
+            {
+                "stream": "market.ticker",
+                "owner_id": "ws:client-a",
+                "source": "websocket",
+                "reference_count": 1,
+                "features": {"ticker": True},
+            },
+            {
+                "stream": "market.dom",
+                "owner_id": "ws:client-b",
+                "source": "websocket",
+                "reference_count": 1,
+                "features": {"dom": True},
+            },
+            {
+                "stream": "market.bar",
+                "owner_id": "ws:client-c",
+                "source": "websocket",
+                "reference_count": 2,
+                "features": {"bars": True},
+            },
+        ],
     }
 
     subscription_list_payload = [
@@ -430,6 +456,7 @@ def _build_market_transport() -> httpx.MockTransport:
             "enable_dom": True,
             "enable_ticker": True,
             "enable_bars": True,
+            "subscribers": subscription_start_payload["subscribers"],
         }
     ]
 
@@ -449,13 +476,15 @@ def _build_market_transport() -> httpx.MockTransport:
             return httpx.Response(200, json=subscription_list_payload)
         if request.url.path == "/market/ticker/latest":
             assert params.get("subscription_id") == "ES"
-            return httpx.Response(200, json=subscription_start_payload["latest_ticker"])
+            return httpx.Response(
+                200, json=snapshots_payload["ticker"]["payload"]
+            )
         if request.url.path == "/market/bar/latest":
             assert params.get("subscription_id") == "ES"
-            return httpx.Response(200, json=subscription_start_payload["latest_bar"])
+            return httpx.Response(200, json=snapshots_payload["bars"]["payload"])
         if request.url.path == "/market/dom/latest":
             assert params.get("subscription_id") == "ES"
-            return httpx.Response(200, json=subscription_start_payload["latest_dom"])
+            return httpx.Response(200, json=snapshots_payload["dom"]["payload"])
         if request.url.path == "/market/historical":
             assert params.get("symbol") == "ES"
             assert params.get("start") == HISTORICAL_START.isoformat()
@@ -573,17 +602,19 @@ async def test_market_data_client_subscription_methods() -> None:
                 json={
                     "subscription_id": "ES",
                     "status": "created",
-                    "historical_bars": [],
-                    "latest_bar": None,
-                    "latest_dom": None,
-                    "latest_ticker": {
-                        "subscription_id": "ES",
-                        "symbol": "ES",
-                        "timestamp": HISTORICAL_END.isoformat(),
-                        "last": 100.5,
-                        "bid": 100.25,
-                        "ask": 100.75,
+                    "snapshots": {
+                        "ticker": {
+                            "payload": {
+                                "subscription_id": "ES",
+                                "symbol": "ES",
+                                "timestamp": HISTORICAL_END.isoformat(),
+                                "last": 100.5,
+                                "bid": 100.25,
+                                "ask": 100.75,
+                            }
+                        }
                     },
+                    "subscribers": [],
                 },
             )
         if path == "/market/subscription/stop":
@@ -603,6 +634,7 @@ async def test_market_data_client_subscription_methods() -> None:
                         "enable_dom": True,
                         "enable_ticker": True,
                         "enable_bars": False,
+                        "subscribers": [],
                     }
                 ],
             )
@@ -710,7 +742,12 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
         if path == "/market/subscription/start":
             return httpx.Response(
                 200,
-                json={"subscription_id": "MNQ", "status": "created", "latest_ticker": None},
+                json={
+                    "subscription_id": "MNQ",
+                    "status": "created",
+                    "snapshots": {},
+                    "subscribers": [],
+                },
             )
         if path == "/market/subscription":
             return httpx.Response(
@@ -771,7 +808,12 @@ async def test_market_data_client_handles_no_data_snapshots() -> None:
         if path == "/market/subscription/start":
             return httpx.Response(
                 200,
-                json={"subscription_id": "ES", "status": "created", "latest_ticker": None},
+                json={
+                    "subscription_id": "ES",
+                    "status": "created",
+                    "snapshots": {},
+                    "subscribers": [],
+                },
             )
         if path == "/market/ticker/latest":
             return httpx.Response(
@@ -1807,17 +1849,31 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         start_payload = start.json()
         subscription_id = start_payload["subscription_id"]
         assert subscription_id == "ES"
-        assert start_payload["historical_bars"]
+        snapshots = start_payload["snapshots"]
+        assert snapshots["historical"]["bars"]
         assert start_payload["stop_allowed"] is True
         assert start_payload["symbol_state"]["simplified"] == "ESM4"
-        snapshot = start_payload["snapshot"]
-        assert snapshot["latest_bar"]["close"] == pytest.approx(101.25)
-        assert snapshot["latest_ticker"]["mid_price"] == pytest.approx(101.3)
+        assert snapshots["bars"]["payload"]["close"] == pytest.approx(101.25)
+        assert snapshots["ticker"]["payload"]["mid_price"] == pytest.approx(101.3)
+        subscriber_streams = {
+            (lambda stream: "bars" if stream == "bar" else stream)(
+                (entry.get("stream") or "").split(".")[-1]
+            )
+            for entry in start_payload["subscribers"]
+        }
+        assert subscriber_streams == {"ticker", "dom", "bars"}
 
         listing = market_app.get(f"{base}/subscription", headers=headers)
         assert listing.status_code == 200
         listing_payload = listing.json()
         assert listing_payload[0]["symbol"] == "ES"
+        listing_streams = {
+            (lambda stream: "bars" if stream == "bar" else stream)(
+                (subscriber.get("stream") or "").split(".")[-1]
+            )
+            for subscriber in listing_payload[0]["subscribers"]
+        }
+        assert listing_streams == {"ticker", "dom", "bars"}
 
         ticker = market_app.get(
             f"{base}/ticker/latest",
@@ -1888,8 +1944,10 @@ def test_active_market_subscriptions_merge_account_service(
 
     async def fake_list_subscriptions(self: MarketDataServiceClient) -> list[MarketDataSubscriptionConfig]:
         subscriber = MarketDataSubscriptionSubscriber(
+            stream="ticker",
             owner_id="strategy-service",
             source="market-data-service",
+            reference_count=1,
             metadata={"timeframe": "1m", "channel": "md"},
         )
         return [
@@ -1902,7 +1960,7 @@ def test_active_market_subscriptions_merge_account_service(
                 enable_ticker=True,
                 enable_bars=False,
                 metadata={"timeframe": "1m"},
-                ticker_subscribers=[subscriber],
+                subscribers=[subscriber],
             )
         ]
 
@@ -1950,13 +2008,15 @@ def test_active_market_subscriptions_merge_account_service(
     assert entry["subscription_id"] == "md-1"
     assert sorted(entry.get("sources") or []) == ["account-service", "market-data-service"]
     assert entry["metadata"]["symbol"] == "ES"
-    ticker_subscribers = {
+    subscribers = {
         subscriber["owner_id"]: subscriber
-        for subscriber in entry.get("ticker_subscribers", [])
+        for subscriber in entry.get("subscribers", [])
     }
-    assert "account-service" in ticker_subscribers
-    assert ticker_subscribers["account-service"]["source"] == "account-service"
-    assert "strategy-service" in ticker_subscribers
+    assert "account-service" in subscribers
+    assert subscribers["account-service"]["source"] == "account-service"
+    assert subscribers["account-service"]["stream"] == "ticker"
+    assert "strategy-service" in subscribers
+    assert subscribers["strategy-service"]["stream"] == "ticker"
     assert sorted(entry.get("owners") or []) == ["account-service", "strategy-service"]
 
 
