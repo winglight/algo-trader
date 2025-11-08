@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_C
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 if find_spec("queue_manager") is not None:
     from queue_manager.queue import TaskQueue
@@ -58,6 +58,9 @@ __all__ = [
     "MarketDataServiceResponseError",
     "MarketDataServiceUnavailable",
     "MarketDataSubscriptionConfig",
+    "MarketDataSubscriptionSnapshots",
+    "MarketDataSnapshotEntry",
+    "MarketDataSnapshotHistoricalEntry",
     "MarketDataSubscriptionResponse",
     "MarketDataSubscriptionStartRequest",
     "MarketDataSubscriptionStopRequest",
@@ -1133,24 +1136,155 @@ class MarketDataSymbolState(BaseModel):
     )
 
 
-class MarketDataSubscriptionSnapshot(BaseModel):
+class MarketDataSnapshotEntry(BaseModel):
+    """Normalized snapshot entry returned by the market data service."""
+
+    model_config = ConfigDict(extra="allow")
+
+    payload: dict[str, Any] | None = Field(
+        None, description="Latest payload for the associated stream"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None,
+        description="Additional metadata describing the snapshot payload",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_payload(cls, value: Any) -> Any:
+        if isinstance(value, cls):  # pragma: no cover - defensive fast path
+            return value
+        if isinstance(value, Mapping):
+            if "payload" in value or "metadata" in value:
+                data = dict(value)
+            else:
+                data = {"payload": dict(value)}
+            payload = data.get("payload")
+            if isinstance(payload, Mapping):
+                data["payload"] = dict(payload)
+            metadata = data.get("metadata")
+            if isinstance(metadata, Mapping):
+                data["metadata"] = dict(metadata)
+            return data
+        return value
+
+
+class MarketDataSnapshotHistoricalEntry(BaseModel):
+    """Historical bootstrap payload returned alongside subscription snapshots."""
+
+    model_config = ConfigDict(extra="allow")
+
+    bars: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Historical bar snapshots returned during bootstrap",
+    )
+    metadata: dict[str, Any] | None = Field(
+        None,
+        description="Additional metadata describing the historical payload",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_payload(cls, value: Any) -> Any:
+        if isinstance(value, cls):  # pragma: no cover - defensive fast path
+            return value
+        if isinstance(value, Sequence) and not isinstance(
+            value, (str, bytes, bytearray)
+        ):
+            bars: list[Any] = []
+            for item in value:
+                if isinstance(item, Mapping):
+                    bars.append(dict(item))
+                else:
+                    bars.append(item)
+            return {"bars": bars}
+        if isinstance(value, Mapping):
+            data = dict(value)
+            payload = data.get("payload")
+            if isinstance(payload, Sequence) and not isinstance(
+                payload, (str, bytes, bytearray)
+            ):
+                payload_bars: list[Any] = []
+                for item in payload:
+                    if isinstance(item, Mapping):
+                        payload_bars.append(dict(item))
+                    else:
+                        payload_bars.append(item)
+                data.setdefault("bars", payload_bars)
+                data.pop("payload", None)
+            bars_obj = data.get("bars")
+            if isinstance(bars_obj, Sequence) and not isinstance(
+                bars_obj, (str, bytes, bytearray)
+            ):
+                data["bars"] = [
+                    dict(item) if isinstance(item, Mapping) else item for item in bars_obj
+                ]
+            metadata = data.get("metadata")
+            if isinstance(metadata, Mapping):
+                data["metadata"] = dict(metadata)
+            return data
+        return value
+
+
+class MarketDataSubscriptionSnapshots(BaseModel):
     """Unified snapshot block returned alongside subscription operations."""
 
     model_config = ConfigDict(extra="allow")
 
-    latest_bar: dict[str, Any] | None = Field(
-        None, description="Most recent bar snapshot if available"
-    )
-    latest_dom: dict[str, Any] | None = Field(
-        None, description="Most recent DOM snapshot if available"
-    )
-    latest_ticker: dict[str, Any] | None = Field(
+    ticker: MarketDataSnapshotEntry | None = Field(
         None, description="Most recent ticker snapshot if available"
     )
-    historical_bars: list[dict[str, Any]] = Field(
-        default_factory=list,
-        description="Historical bars returned during bootstrap",
+    dom: MarketDataSnapshotEntry | None = Field(
+        None, description="Most recent DOM snapshot if available"
     )
+    bars: MarketDataSnapshotEntry | None = Field(
+        None, description="Most recent bar snapshot if available"
+    )
+    historical: MarketDataSnapshotHistoricalEntry | None = Field(
+        None, description="Historical data returned during bootstrap"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Metadata describing the snapshot collection"
+    )
+
+    @property
+    def latest_ticker(self) -> dict[str, Any] | None:
+        entry = self.ticker
+        if entry is None:
+            return None
+        payload = entry.payload
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return payload
+
+    @property
+    def latest_dom(self) -> dict[str, Any] | None:
+        entry = self.dom
+        if entry is None:
+            return None
+        payload = entry.payload
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return payload
+
+    @property
+    def latest_bar(self) -> dict[str, Any] | None:
+        entry = self.bars
+        if entry is None:
+            return None
+        payload = entry.payload
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return payload
+
+    @property
+    def historical_bars(self) -> list[dict[str, Any]]:
+        if self.historical is None:
+            return []
+        return [
+            dict(item) if isinstance(item, Mapping) else item
+            for item in self.historical.bars
+        ]
 
 
 class MarketDataSubscriptionResponse(BaseModel):
@@ -1165,44 +1299,86 @@ class MarketDataSubscriptionResponse(BaseModel):
     symbol_state: MarketDataSymbolState | None = Field(
         None, description="Resolved symbol metadata including simplified variants"
     )
-    historical_bars: list[dict[str, Any]] = Field(
-        default_factory=list, description="Historical bars returned during bootstrap"
-    )
-    latest_bar: dict[str, Any] | None = Field(
-        None, description="Most recent bar snapshot if available"
-    )
-    latest_dom: dict[str, Any] | None = Field(
-        None, description="Most recent DOM snapshot if available"
-    )
-    latest_ticker: dict[str, Any] | None = Field(
-        None, description="Most recent ticker snapshot if available"
-    )
-    snapshot: MarketDataSubscriptionSnapshot = Field(
-        default_factory=MarketDataSubscriptionSnapshot,
-        description="Unified snapshot block combining latest payloads",
+    snapshots: MarketDataSubscriptionSnapshots = Field(
+        default_factory=MarketDataSubscriptionSnapshots,
+        description="Collection of latest snapshots grouped by stream",
     )
     stop_allowed: bool = Field(
         True, description="Whether the downstream service will accept stop requests"
     )
 
     @classmethod
-    def _merge_snapshot(cls, payload: Any) -> dict[str, Any]:
+    def _merge_snapshots(cls, payload: Any) -> dict[str, Any]:
+        if isinstance(payload, MarketDataSubscriptionSnapshots):
+            return payload.model_dump()
         if isinstance(payload, Mapping):
-            data = dict(payload)
-            historical = data.get("historical_bars")
-            if isinstance(historical, Sequence):
-                data["historical_bars"] = list(historical)
-            return data
+            result: dict[str, Any] = {}
+
+            def _normalized_key(key: str) -> str:
+                if key in {"latest_bar", "bar", "bars"}:
+                    return "bars"
+                if key in {"latest_dom", "dom"}:
+                    return "dom"
+                if key in {"latest_ticker", "ticker"}:
+                    return "ticker"
+                if key in {"historical_bars", "historical"}:
+                    return "historical"
+                return key
+
+            for key, value in payload.items():
+                normalized_key = _normalized_key(key)
+                if normalized_key in result and isinstance(value, Mapping):
+                    existing = result[normalized_key]
+                    if isinstance(existing, Mapping):
+                        merged = dict(existing)
+                        merged.update(dict(value))
+                        result[normalized_key] = merged
+                        continue
+                if normalized_key not in result:
+                    result[normalized_key] = value
+            return result
         return {}
 
     @classmethod
-    def _sync_snapshot_field(
-        cls, data: dict[str, Any], snapshot: dict[str, Any], key: str
-    ) -> None:
-        if key in data and data[key] is not None:
-            snapshot.setdefault(key, data[key])
-        elif key in snapshot and key not in data:
-            data[key] = snapshot[key]
+    def _coerce_stream_entry(cls, value: Any) -> Any:
+        if isinstance(value, MarketDataSnapshotEntry):
+            return value.model_dump()
+        if isinstance(value, Mapping):
+            return dict(value)
+        return value
+
+    @classmethod
+    def _coerce_historical_entry(cls, value: Any) -> Any:
+        if isinstance(value, MarketDataSnapshotHistoricalEntry):
+            return value.model_dump()
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            normalized: list[Any] = []
+            for item in value:
+                if isinstance(item, Mapping):
+                    normalized.append(dict(item))
+                else:
+                    normalized.append(item)
+            return {"bars": normalized}
+        if isinstance(value, Mapping):
+            return dict(value)
+        return value
+
+    @classmethod
+    def _coerce_snapshot_values(cls, payload: Mapping[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in payload.items():
+            if key in {"ticker", "dom", "bars"}:
+                entry = cls._coerce_stream_entry(value)
+                if entry is not None:
+                    result[key] = entry
+                continue
+            if key == "historical":
+                entry = cls._coerce_historical_entry(value)
+                if entry is not None:
+                    result[key] = entry
+                continue
+            result[key] = value
+        return result
 
     @classmethod
     def model_validate(
@@ -1210,20 +1386,74 @@ class MarketDataSubscriptionResponse(BaseModel):
     ) -> "MarketDataSubscriptionResponse":
         if isinstance(obj, Mapping):
             data = dict(obj)
-            snapshot = cls._merge_snapshot(data.get("snapshot"))
-            for field_name in (
-                "latest_bar",
-                "latest_dom",
-                "latest_ticker",
-                "historical_bars",
-            ):
-                cls._sync_snapshot_field(data, snapshot, field_name)
-            data["snapshot"] = snapshot
+            snapshots_payload = data.get("snapshots")
+            if snapshots_payload is None:
+                snapshots_payload = data.get("snapshot")
+            snapshots = cls._merge_snapshots(snapshots_payload)
+            legacy_fields = (
+                ("bars", "latest_bar"),
+                ("dom", "latest_dom"),
+                ("ticker", "latest_ticker"),
+            )
+            for stream_key, field_name in legacy_fields:
+                legacy_value = data.pop(field_name, _SENTINEL)
+                if legacy_value is _SENTINEL or legacy_value is None:
+                    continue
+                snapshots.setdefault(stream_key, legacy_value)
+            historical_legacy = data.pop("historical_bars", _SENTINEL)
+            if historical_legacy is not _SENTINEL and historical_legacy is not None:
+                snapshots.setdefault("historical", historical_legacy)
+            data.pop("snapshot", None)
+            if snapshots:
+                data["snapshots"] = cls._coerce_snapshot_values(snapshots)
+            else:
+                data["snapshots"] = {}
             stop_allowed = data.get("stop_allowed")
             if not isinstance(stop_allowed, bool):
                 data["stop_allowed"] = True
             obj = data
         return super().model_validate(obj, *args, **kwargs)
+
+    @property
+    def latest_bar(self) -> dict[str, Any] | None:
+        entry = self.snapshots.bars
+        if entry is None:
+            return None
+        payload = entry.payload
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return payload
+
+    @property
+    def latest_dom(self) -> dict[str, Any] | None:
+        entry = self.snapshots.dom
+        if entry is None:
+            return None
+        payload = entry.payload
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return payload
+
+    @property
+    def latest_ticker(self) -> dict[str, Any] | None:
+        entry = self.snapshots.ticker
+        if entry is None:
+            return None
+        payload = entry.payload
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return payload
+
+    @property
+    def historical_bars(self) -> list[dict[str, Any]]:
+        historical = self.snapshots.historical
+        if historical is None:
+            return []
+        return [dict(item) if isinstance(item, Mapping) else item for item in historical.bars]
+
+    @property
+    def snapshot(self) -> MarketDataSubscriptionSnapshots:
+        return self.snapshots
 
 
 class MarketDataSubscriptionStopRequest(BaseModel):
@@ -1247,8 +1477,27 @@ class MarketDataSubscriptionStopResponse(BaseModel):
 class MarketDataSubscriptionSubscriber(BaseModel):
     """Simplified subscriber representation returned by the service."""
 
+    model_config = ConfigDict(extra="allow")
+
+    stream: str = Field(..., description="Stream identifier this subscriber is attached to")
     owner_id: str = Field(..., description="Subscriber owner identifier")
     source: str = Field(..., description="Resolved subscriber source identifier")
+    reference_count: int | None = Field(
+        None,
+        ge=0,
+        description="Number of active references held by the subscriber",
+    )
+    name: str | None = Field(None, description="Human friendly subscriber name")
+    subscribed_at: datetime | None = Field(
+        None, description="Timestamp when the subscriber was attached"
+    )
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags enabled for the subscriber"
+    )
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Additional attachments associated with the subscriber",
+    )
     metadata: dict[str, Any] | None = Field(
         None, description="Merged metadata collected for the subscriber"
     )
@@ -1276,19 +1525,69 @@ class MarketDataSubscriptionConfig(BaseModel):
     stop_allowed: bool = Field(
         True, description="Whether the downstream service will accept stop requests"
     )
-    dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+    subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
-        description="Subscribers currently attached to the DOM stream",
+        description="Subscribers currently attached to the subscription",
     )
-    ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers currently attached to the ticker stream",
+    streams: dict[str, Any] | None = Field(
+        None,
+        description="Stream descriptors advertised by the downstream service",
     )
-    bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers currently attached to the bar stream",
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags enabled for the subscription"
     )
     metadata: dict[str, Any] | None = Field(None, description="Custom metadata")
+
+    @classmethod
+    def model_validate(
+        cls, obj: Any, *args: Any, **kwargs: Any
+    ) -> "MarketDataSubscriptionConfig":
+        if isinstance(obj, Mapping):
+            data = dict(obj)
+            subscribers: list[Any] = []
+
+            def _extend(key: str, stream: str) -> None:
+                value = data.pop(key, _SENTINEL)
+                if value is _SENTINEL or value is None:
+                    return
+                if isinstance(value, Sequence) and not isinstance(
+                    value, (str, bytes, bytearray)
+                ):
+                    for entry in value:
+                        if isinstance(entry, Mapping):
+                            entry_data = dict(entry)
+                            entry_data.setdefault("stream", stream)
+                            subscribers.append(entry_data)
+                        else:
+                            subscribers.append(entry)
+
+            existing = data.get("subscribers")
+            if isinstance(existing, Sequence) and not isinstance(
+                existing, (str, bytes, bytearray)
+            ):
+                subscribers.extend(existing)
+
+            _extend("dom_subscribers", "dom")
+            _extend("ticker_subscribers", "ticker")
+            _extend("bar_subscribers", "bars")
+
+            data["subscribers"] = subscribers
+            obj = data
+        return super().model_validate(obj, *args, **kwargs)
+
+    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
+    def dom_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
+        return [subscriber for subscriber in self.subscribers if subscriber.stream == "dom"]
+
+    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
+    def ticker_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
+        return [
+            subscriber for subscriber in self.subscribers if subscriber.stream == "ticker"
+        ]
+
+    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
+    def bar_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
+        return [subscriber for subscriber in self.subscribers if subscriber.stream == "bars"]
 
 
 class MarketDataPriceResponse(BaseModel):
@@ -1871,7 +2170,7 @@ class MarketDataServiceClient:
         return data
 
     @staticmethod
-    def _build_snapshot_block(
+    def _build_snapshots_block(
         snapshot: Any,
         *,
         latest_bar: Any,
@@ -1880,20 +2179,71 @@ class MarketDataServiceClient:
         historical: Any,
     ) -> dict[str, Any]:
         result: dict[str, Any] = {}
+        metadata: dict[str, Any] | None = None
+
         if isinstance(snapshot, Mapping):
-            result.update(snapshot)
-        if isinstance(latest_bar, Mapping):
-            result["latest_bar"] = latest_bar
-        if isinstance(latest_dom, Mapping):
-            result["latest_dom"] = latest_dom
-        if isinstance(latest_ticker, Mapping):
-            result["latest_ticker"] = latest_ticker
-        if isinstance(historical, Sequence):
-            result["historical_bars"] = list(historical)
-        elif "historical_bars" in result and isinstance(
-            result["historical_bars"], Sequence
+            for key, value in snapshot.items():
+                if key == "metadata" and isinstance(value, Mapping):
+                    metadata = dict(value)
+                    continue
+                normalized_key = key
+                if key in {"latest_bar", "bar", "bars"}:
+                    normalized_key = "bars"
+                elif key in {"latest_dom", "dom"}:
+                    normalized_key = "dom"
+                elif key in {"latest_ticker", "ticker"}:
+                    normalized_key = "ticker"
+                elif key in {"historical_bars", "historical"}:
+                    normalized_key = "historical"
+                if (
+                    normalized_key == "historical"
+                    and isinstance(value, Sequence)
+                    and not isinstance(value, (str, bytes, bytearray))
+                ):
+                    result.setdefault(
+                        "historical",
+                        {
+                            "bars": [
+                                dict(item) if isinstance(item, Mapping) else item
+                                for item in value
+                            ]
+                        },
+                    )
+                    continue
+                result.setdefault(normalized_key, value)
+
+        def _assign(key: str, value: Any) -> None:
+            if value is None or key in result:
+                return
+            if isinstance(value, Mapping):
+                result[key] = dict(value)
+            elif (
+                key == "historical"
+                and isinstance(value, Sequence)
+                and not isinstance(value, (str, bytes, bytearray))
+            ):
+                result[key] = [
+                    dict(item) if isinstance(item, Mapping) else item for item in value
+                ]
+            else:
+                result[key] = value
+
+        _assign("bars", latest_bar)
+        _assign("dom", latest_dom)
+        _assign("ticker", latest_ticker)
+
+        if isinstance(historical, Sequence) and not isinstance(
+            historical, (str, bytes, bytearray)
         ):
-            result["historical_bars"] = list(result["historical_bars"])
+            _assign(
+                "historical",
+                [dict(item) if isinstance(item, Mapping) else item for item in historical],
+            )
+        elif isinstance(historical, Mapping):
+            _assign("historical", dict(historical))
+
+        if metadata:
+            result["metadata"] = metadata
         return result
 
     def _normalize_symbol_state(
@@ -2232,18 +2582,17 @@ class MarketDataServiceClient:
 
         latest_ticker = data.get("latest_ticker")
         if isinstance(latest_ticker, Mapping) and subscription_id:
-            normalized_ticker = self._normalize_snapshot_payload(
+            latest_ticker = self._normalize_snapshot_payload(
                 latest_ticker,
                 subscription_id,
                 kind="ticker",
                 symbol_hint=symbol_hint,
                 sec_type_hint=sec_type_hint,
             )
-            data["latest_ticker"] = normalized_ticker
 
         latest_dom = data.get("latest_dom")
         if isinstance(latest_dom, Mapping) and subscription_id:
-            data["latest_dom"] = self._normalize_snapshot_payload(
+            latest_dom = self._normalize_snapshot_payload(
                 latest_dom,
                 subscription_id,
                 kind="dom",
@@ -2253,14 +2602,13 @@ class MarketDataServiceClient:
 
         latest_bar = data.get("latest_bar")
         if isinstance(latest_bar, Mapping) and subscription_id:
-            normalized_bar = self._normalize_snapshot_payload(
+            latest_bar = self._normalize_snapshot_payload(
                 latest_bar,
                 subscription_id,
                 kind="bar",
                 symbol_hint=symbol_hint,
                 sec_type_hint=sec_type_hint,
             )
-            data["latest_bar"] = normalized_bar
 
         historical = data.get("historical_bars")
         if isinstance(historical, Sequence) and subscription_id:
@@ -2280,17 +2628,22 @@ class MarketDataServiceClient:
                     scaled_bars.append(scaled)
                 else:
                     scaled_bars.append(item)
-            data["historical_bars"] = scaled_bars
+            historical = scaled_bars
 
-        snapshot_payload = data.get("snapshot")
-        snapshot = self._build_snapshot_block(
+        snapshot_payload = data.get("snapshots") or data.get("snapshot")
+        snapshots = self._build_snapshots_block(
             snapshot_payload,
-            latest_bar=data.get("latest_bar"),
-            latest_dom=data.get("latest_dom"),
-            latest_ticker=data.get("latest_ticker"),
-            historical=data.get("historical_bars"),
+            latest_bar=latest_bar,
+            latest_dom=latest_dom,
+            latest_ticker=latest_ticker,
+            historical=historical,
         )
-        data["snapshot"] = snapshot
+        data["snapshots"] = snapshots
+        data.pop("snapshot", None)
+        data.pop("latest_bar", None)
+        data.pop("latest_dom", None)
+        data.pop("latest_ticker", None)
+        data.pop("historical_bars", None)
 
         symbol_state = self._normalize_symbol_state(
             data.get("symbol_state"),
@@ -2299,9 +2652,9 @@ class MarketDataServiceClient:
             sec_type_hint=sec_type_hint,
             request_mapping=request_mapping,
             latest_payloads=[
-                data.get("latest_ticker"),
-                data.get("latest_bar"),
-                data.get("latest_dom"),
+                latest_ticker,
+                latest_bar,
+                latest_dom,
             ],
         )
         if symbol_state:
