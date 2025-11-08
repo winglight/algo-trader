@@ -519,15 +519,24 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
     assert response.latest_ticker is not None
     assert response.latest_ticker["symbol"] == "AAPL"
     assert response.latest_ticker["sec_type"] == "STK"
+    assert response.snapshot.latest_ticker is not None
+    assert response.snapshot.latest_ticker["symbol"] == "AAPL"
 
     assert response.latest_bar is not None
     assert response.latest_bar["symbol"] == "AAPL"
     assert response.latest_bar["sec_type"] == "STK"
+    assert response.snapshot.latest_bar is not None
+    assert response.snapshot.latest_bar["symbol"] == "AAPL"
 
     assert response.historical_bars
     first_bar = response.historical_bars[0]
     assert first_bar["symbol"] == "AAPL"
     assert first_bar["sec_type"] == "STK"
     assert "subscription_id" not in first_bar
+    assert response.snapshot.historical_bars[0]["symbol"] == "AAPL"
+    assert response.symbol_state is not None
+    assert response.symbol_state.symbol == "AAPL"
+    assert response.symbol_state.simplified == "AAPL"
+    assert response.stop_allowed is True
 
     await client.aclose()
