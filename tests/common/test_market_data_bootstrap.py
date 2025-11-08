@@ -56,6 +56,8 @@ class StubMarketDataClient:
         subscription,
         *,
         owner_id=None,
+        source=None,
+        disable_streams=True,
     ):  # pragma: no cover - behaviour driven
         index = min(self.stop_calls, len(self._stop_behaviour) - 1)
         behaviour = self._stop_behaviour[index]
@@ -66,6 +68,14 @@ class StubMarketDataClient:
             payload = {"subscription_id": subscription}
             if owner_id is not None:
                 payload["owner_id"] = owner_id
+            if source is not None:
+                payload["source"] = source
+            if disable_streams:
+                payload.update(
+                    enable_dom=False,
+                    enable_ticker=False,
+                    enable_bars=False,
+                )
         self.last_stop_payloads.append(payload)
         if inspect.iscoroutinefunction(behaviour):  # pragma: no cover - defensive
             behaviour = await behaviour()
@@ -141,7 +151,8 @@ async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
     assert result.success
     payload = client.last_start_payloads[-1]
     assert payload["enable_bars"] is True
-    assert payload["features"]["bars"]["channel"] == "market.bar-ES"
+    assert payload["bar_channel"] == "market.bar-ES"
+    assert payload["source"] == "owner"
 
 
 @pytest.mark.anyio
@@ -242,7 +253,10 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["owner_id"] == "owner"
-    assert "enable_dom" not in stop_payload or stop_payload["enable_dom"] is False
+    assert stop_payload["source"] == "owner"
+    assert stop_payload["enable_dom"] is False
+    assert stop_payload["enable_ticker"] is False
+    assert stop_payload["enable_bars"] is False
 
 
 @pytest.mark.anyio
@@ -309,4 +323,7 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["owner_id"] == "owner"
-    assert "enable_dom" not in stop_payload or stop_payload["enable_dom"] is False
+    assert stop_payload["source"] == "owner"
+    assert stop_payload["enable_dom"] is False
+    assert stop_payload["enable_ticker"] is False
+    assert stop_payload["enable_bars"] is False

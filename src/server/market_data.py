@@ -1072,6 +1072,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     owner_id: str | None = Field(
         None, min_length=1, description="Logical owner of the subscription"
     )
+    source: str = Field(..., min_length=1, description="Originator of the request")
     symbol: str = Field(..., min_length=1, description="Instrument symbol")
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = Field(None, description="Exchange code")
@@ -1104,13 +1105,6 @@ class MarketDataSubscriptionStartRequest(BaseModel):
         None, description="IB whatToShow argument for bars"
     )
     bar_use_rth: bool | None = Field(None, description="Limit bars to regular trading")
-    keep_up_to_date: bool = Field(True, description="Keep the subscription active")
-    auto_restart: bool | None = Field(
-        None, description="Automatically restart on transient failures"
-    )
-    restart_delay_seconds: float | None = Field(
-        None, ge=0, description="Delay before attempting restarts"
-    )
     metadata: dict[str, Any] | None = Field(None, description="Arbitrary metadata")
     contract: dict[str, Any] | None = Field(
         None, description="Pre-resolved IB contract descriptor"
@@ -1122,6 +1116,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
         allowed_fields = {
             "subscription_id",
             "owner_id",
+            "source",
             "symbol",
             "sec_type",
             "exchange",
@@ -1130,50 +1125,22 @@ class MarketDataSubscriptionStartRequest(BaseModel):
             "enable_dom",
             "enable_ticker",
             "enable_bars",
+            "depth_rows",
+            "dom_channel",
+            "ticker_channel",
+            "bar_channel",
+            "dom_throttle_seconds",
+            "ticker_throttle_seconds",
+            "bar_throttle_seconds",
+            "ticker_snapshot",
+            "bar_size",
+            "bar_duration",
+            "bar_what_to_show",
+            "bar_use_rth",
             "metadata",
             "contract",
         }
         payload = self.model_dump(include=allowed_fields, exclude_none=True)
-
-        def _compact_feature(enabled: bool, **kwargs: Any) -> dict[str, Any]:
-            data: dict[str, Any] = {"enabled": bool(enabled)}
-            for key, value in kwargs.items():
-                if value is None:
-                    continue
-                data[key] = value
-            return data
-
-        features: dict[str, Any] = {}
-        features["dom"] = _compact_feature(
-            self.enable_dom,
-            depth_rows=self.depth_rows,
-            channel=self.dom_channel,
-            throttle_seconds=self.dom_throttle_seconds,
-        )
-        features["ticker"] = _compact_feature(
-            self.enable_ticker,
-            channel=self.ticker_channel,
-            throttle_seconds=self.ticker_throttle_seconds,
-            snapshot=self.ticker_snapshot,
-        )
-        features["bars"] = _compact_feature(
-            self.enable_bars,
-            channel=self.bar_channel,
-            throttle_seconds=self.bar_throttle_seconds,
-            bar_size=self.bar_size,
-            duration=self.bar_duration,
-            what_to_show=self.bar_what_to_show,
-            use_rth=self.bar_use_rth,
-        )
-        if features:
-            payload["features"] = features
-
-        if self.keep_up_to_date is not None:
-            payload["keep_up_to_date"] = self.keep_up_to_date
-        if self.auto_restart is not None:
-            payload["auto_restart"] = self.auto_restart
-        if self.restart_delay_seconds is not None:
-            payload["restart_delay_seconds"] = self.restart_delay_seconds
 
         return payload
 
@@ -1784,9 +1751,14 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         min_length=1,
         description="Canonical symbol selector when stopping by instrument",
     )
+    sec_type: str | None = Field(None, description="Security type override")
+    exchange: str | None = Field(None, description="Exchange override")
+    currency: str | None = Field(None, description="Currency override")
+    local_symbol: str | None = Field(None, description="Local symbol override")
     owner_id: str | None = Field(
         None, min_length=1, description="Logical owner releasing the subscription"
     )
+    source: str = Field(..., min_length=1, description="Originator of the request")
     enable_dom: bool | None = Field(
         None,
         description="Set to ``False`` to disable DOM streaming, ``True`` to keep it active",
@@ -1814,10 +1786,31 @@ class MarketDataSubscriptionStopRequest(BaseModel):
             raise ValueError(
                 "Either subscription_id or symbol must be provided in stop requests"
             )
+        if (
+            self.enable_dom is None
+            and self.enable_ticker is None
+            and self.enable_bars is None
+        ):
+            raise ValueError(
+                "At least one enable_* flag must be provided in stop requests"
+            )
         return self
 
     def to_payload(self) -> dict[str, Any]:
-        return self.model_dump(exclude_none=True)
+        allowed_fields = {
+            "subscription_id",
+            "symbol",
+            "sec_type",
+            "exchange",
+            "currency",
+            "local_symbol",
+            "owner_id",
+            "source",
+            "enable_dom",
+            "enable_ticker",
+            "enable_bars",
+        }
+        return self.model_dump(include=allowed_fields, exclude_none=True)
 
 
 class MarketDataSubscriptionStopResponse(BaseModel):
@@ -2426,6 +2419,8 @@ class MarketDataServiceClient:
         subscription: MarketDataSubscriptionStopRequest | str,
         *,
         owner_id: str | None = None,
+        source: str | None = None,
+        disable_streams: bool = True,
     ) -> MarketDataSubscriptionStopResponse:
         if isinstance(subscription, MarketDataSubscriptionStopRequest):
             request_model = subscription
@@ -2441,11 +2436,28 @@ class MarketDataServiceClient:
                     request_model = subscription.model_copy(
                         update={"owner_id": owner_id}
                     )
+            if source is not None and subscription.source != source:
+                raise ValueError(
+                    "Conflicting source provided for stop subscription request"
+                )
         else:
-            request_model = MarketDataSubscriptionStopRequest(
-                subscription_id=subscription,
-                owner_id=owner_id,
-            )
+            effective_source = source or owner_id
+            if not effective_source:
+                raise ValueError(
+                    "source is required when stopping subscriptions by identifier"
+                )
+            payload: dict[str, Any] = {
+                "subscription_id": subscription,
+                "owner_id": owner_id,
+                "source": effective_source,
+            }
+            if disable_streams:
+                payload.update(
+                    enable_dom=False,
+                    enable_ticker=False,
+                    enable_bars=False,
+                )
+            request_model = MarketDataSubscriptionStopRequest(**payload)
         body = request_model.to_payload()
         response = await self._request(
             "POST",

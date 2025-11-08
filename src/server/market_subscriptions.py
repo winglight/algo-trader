@@ -563,6 +563,7 @@ class MarketSubscriptionCoordinator:
                 metadata = self._build_metadata(template, timeframe)
                 request = MarketDataSubscriptionStartRequest(
                     owner_id=owner_id,
+                    source=owner_id,
                     symbol=symbol,
                     sec_type=_get_optional_field(template, "sec_type")
                     or self._get_default_field(symbol, "sec_type"),
@@ -632,6 +633,7 @@ class MarketSubscriptionCoordinator:
                     request = MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
                         owner_id=owner_id,
+                        source=owner_id,
                         symbol=record.symbol,
                         sec_type=record.sec_type,
                         exchange=record.exchange,
@@ -921,6 +923,10 @@ class MarketSubscriptionCoordinator:
                 request = MarketDataSubscriptionStopRequest(
                     subscription_id=subscription_id,
                     owner_id=owner_id,
+                    source=owner_id,
+                    enable_dom=False,
+                    enable_ticker=False,
+                    enable_bars=False,
                 )
                 await self._client.stop_subscription(request)
                 LOGGER.info(
