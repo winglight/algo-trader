@@ -41,9 +41,14 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "enable_dom": False,
                         "enable_ticker": False,
                         "enable_bars": False,
-                        "dom_subscribers": [],
-                        "ticker_subscribers": [],
-                        "bar_subscribers": [],
+                        "subscribers": [
+                            {
+                                "stream": "market.ticker",
+                                "owner_id": "ws:client-a",
+                                "source": "websocket",
+                                "reference_count": 1,
+                            }
+                        ],
                     }
                 ],
             )
@@ -54,28 +59,37 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             response: dict[str, object] = {
                 "subscription_id": "ES",
                 "status": "created" if calls["start"] == 1 else "attached",
-                "historical_bars": [],
-                "latest_dom": None,
-                "latest_ticker": None,
-                "latest_bar": None,
+                "snapshots": {},
+                "subscribers": [
+                    {
+                        "stream": "market.ticker",
+                        "owner_id": payload.get("owner_id", "unknown"),
+                        "source": "websocket",
+                        "reference_count": 1,
+                    }
+                ],
             }
             if payload.get("enable_ticker"):
-                response["latest_ticker"] = {
-                    "subscription_id": "ES",
-                    "symbol": "ES",
-                    "timestamp": "2024-01-01T00:00:00+00:00",
-                    "last": 100.5,
+                response["snapshots"]["ticker"] = {
+                    "payload": {
+                        "subscription_id": "ES",
+                        "symbol": "ES",
+                        "timestamp": "2024-01-01T00:00:00+00:00",
+                        "last": 100.5,
+                    }
                 }
             if payload.get("enable_bars"):
-                response["latest_bar"] = {
-                    "subscription_id": "ES",
-                    "symbol": "ES",
-                    "timestamp": "2024-01-01T00:00:00+00:00",
-                    "open": 100.0,
-                    "high": 101.0,
-                    "low": 99.5,
-                    "close": 100.5,
-                    "volume": 10.0,
+                response["snapshots"]["bars"] = {
+                    "payload": {
+                        "subscription_id": "ES",
+                        "symbol": "ES",
+                        "timestamp": "2024-01-01T00:00:00+00:00",
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.5,
+                        "close": 100.5,
+                        "volume": 10.0,
+                    }
                 }
             return httpx.Response(200, json=response)
         if path == "/market/subscription/stop":
@@ -176,15 +190,23 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
             response: dict[str, Any] = {
                 "subscription_id": subscription_id,
                 "status": "created",
-                "historical_bars": [],
-                "latest_dom": None,
-                "latest_ticker": {
-                    "subscription_id": subscription_id,
-                    "symbol": symbol,
-                    "timestamp": "2024-01-01T00:00:00+00:00",
-                    "last": 100.0,
+                "snapshots": {
+                    "ticker": {
+                        "payload": {
+                            "subscription_id": subscription_id,
+                            "symbol": symbol,
+                            "timestamp": "2024-01-01T00:00:00+00:00",
+                            "last": 100.0,
+                        }
+                    }
                 },
-                "latest_bar": None,
+                "subscribers": [
+                    {
+                        "stream": "market.ticker",
+                        "owner_id": payload.get("owner_id", "unknown"),
+                        "source": "websocket",
+                    }
+                ],
             }
             return httpx.Response(200, json=response)
         if path == "/market/subscription/stop":
@@ -246,6 +268,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                         "sec_type": "FUT",
                         "exchange": "CME",
                         "currency": "USD",
+                        "subscribers": [],
                     }
                 ],
             )
@@ -256,10 +279,8 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                 json={
                     "subscription_id": "MNQ",
                     "status": "created",
-                    "historical_bars": [],
-                    "latest_dom": None,
-                    "latest_ticker": None,
-                    "latest_bar": None,
+                    "snapshots": {},
+                    "subscribers": [],
                 },
             )
         if path == "/market/dom/latest":
@@ -412,10 +433,8 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
                 json={
                     "subscription_id": "ES",
                     "status": "created",
-                    "historical_bars": [],
-                    "latest_dom": None,
-                    "latest_ticker": None,
-                    "latest_bar": None,
+                    "snapshots": {},
+                    "subscribers": [],
                 },
             )
         if path == "/market/ticker/latest":
@@ -471,34 +490,43 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
                 json={
                     "subscription_id": "AAPL",
                     "status": "created",
-                    "latest_ticker": {
-                        "subscription_id": "AAPL",
-                        "symbol": "MNQ",
-                        "sec_type": "FUT",
-                        "last": 123.45,
+                    "snapshots": {
+                        "ticker": {
+                            "payload": {
+                                "subscription_id": "AAPL",
+                                "symbol": "MNQ",
+                                "sec_type": "FUT",
+                                "last": 123.45,
+                            }
+                        },
+                        "bars": {
+                            "payload": {
+                                "subscription_id": "AAPL",
+                                "symbol": "MNQ",
+                                "sec_type": "FUT",
+                                "open": 120.0,
+                                "high": 125.0,
+                                "low": 119.5,
+                                "close": 124.5,
+                                "volume": 1000.0,
+                            }
+                        },
+                        "historical": {
+                            "bars": [
+                                {
+                                    "subscription_id": "AAPL",
+                                    "symbol": "MNQ",
+                                    "sec_type": "FUT",
+                                    "open": 110.0,
+                                    "high": 115.0,
+                                    "low": 109.5,
+                                    "close": 114.5,
+                                    "volume": 900.0,
+                                }
+                            ]
+                        },
                     },
-                    "latest_bar": {
-                        "subscription_id": "AAPL",
-                        "symbol": "MNQ",
-                        "sec_type": "FUT",
-                        "open": 120.0,
-                        "high": 125.0,
-                        "low": 119.5,
-                        "close": 124.5,
-                        "volume": 1000.0,
-                    },
-                    "historical_bars": [
-                        {
-                            "subscription_id": "AAPL",
-                            "symbol": "MNQ",
-                            "sec_type": "FUT",
-                            "open": 110.0,
-                            "high": 115.0,
-                            "low": 109.5,
-                            "close": 114.5,
-                            "volume": 900.0,
-                        }
-                    ],
+                    "subscribers": [],
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
