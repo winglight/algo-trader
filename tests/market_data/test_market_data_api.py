@@ -112,7 +112,11 @@ class StubMarketDataService:
         )
 
     async def remove_subscription(
-        self, subscription_id: str, *, owner_id: str | None = None
+        self,
+        subscription_id: str,
+        *,
+        owner_id: str | None = None,
+        source: str | None = None,
     ) -> None:
         owner_key = owner_id or "__default__"
         owners = self.owners.setdefault(subscription_id, {})
@@ -143,6 +147,7 @@ class StubMarketDataService:
                 "bars": {"request_id": None, "subscribers": []},
             }
             for owner_id, count in owner_counts.items():
+                source_value = f"stub:{owner_id.split('::', 1)[0]}"
                 feature_flags = {
                     "dom": bool(config.enable_dom),
                     "ticker": bool(config.enable_ticker),
@@ -152,9 +157,10 @@ class StubMarketDataService:
                     {
                         "owner_id": owner_id,
                         "name": owner_id,
+                        "source": source_value,
                         "subscribed_at": None,
                         "features": feature_flags,
-                        "metadata": {"source": f"stub:{owner_id}"},
+                        "metadata": {"source": source_value},
                     }
                     for _ in range(count)
                 ]
@@ -175,6 +181,7 @@ class StubMarketDataService:
                             {
                                 "owner_id": owner_id,
                                 "name": owner_id,
+                                "source": source_value,
                                 "reference_count": count,
                                 "subscribed_at": None,
                                 "features": feature_flags,
