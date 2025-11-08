@@ -298,7 +298,7 @@ async def test_strategy_application_bootstraps_market_data(
 
 @pytest.mark.anyio("asyncio")
 async def test_restart_starts_persisted_dom_strategy(
-    strategy_settings_factory, anyio_backend
+    monkeypatch, strategy_settings_factory, anyio_backend
 ) -> None:
     if anyio_backend != "asyncio":
         pytest.skip("Strategy restart test requires asyncio backend")
@@ -358,6 +358,53 @@ async def test_restart_starts_persisted_dom_strategy(
     risk_repository = _StubRiskRepository()
     order_executor = _RecordingOrderExecutor()
     pubsub = _StubPubSub()
+
+    class _StubMarketDataClient:
+        def __init__(
+            self,
+            base_url: str,
+            *,
+            timeout: float = 5.0,
+            transport=None,
+            base_url_resolver=None,
+        ) -> None:
+            self.base_url = base_url
+            self.timeout = timeout
+            self.transport = transport
+            self.closed = False
+
+        async def start_subscription(self, request):
+            if hasattr(request, "model_dump"):
+                payload = request.model_dump()
+            else:
+                payload = dict(request)
+            subscription_id = f"{payload['symbol']}-{payload.get('timeframe') or 'none'}"
+            return MarketDataSubscriptionResponse(
+                subscription_id=subscription_id,
+                status="created",
+                historical_bars=[],
+                latest_dom=None,
+                latest_ticker=None,
+                latest_bar=None,
+            )
+
+        async def stop_subscription(self, subscription):
+            if hasattr(subscription, "subscription_id"):
+                subscription_id = subscription.subscription_id
+            else:
+                subscription_id = str(subscription)
+            return MarketDataSubscriptionStopResponse(subscription_id=subscription_id)
+
+        async def list_subscriptions(self):
+            return []
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(
+        "src.common.market_data.bootstrap.MarketDataServiceClient",
+        _StubMarketDataClient,
+    )
 
     resources = StrategyServiceResources(
         repository=repository,
@@ -477,6 +524,53 @@ async def test_unified_startup_preserves_unified_candle_subscription(
     stub_manager = _StubUnifiedManager()
     repository = _StubRepository()
     risk_repository = _StubRiskRepository()
+
+    class _StubMarketDataClient:
+        def __init__(
+            self,
+            base_url: str,
+            *,
+            timeout: float = 5.0,
+            transport=None,
+            base_url_resolver=None,
+        ) -> None:
+            self.base_url = base_url
+            self.timeout = timeout
+            self.transport = transport
+            self.closed = False
+
+        async def start_subscription(self, request):
+            if hasattr(request, "model_dump"):
+                payload = request.model_dump()
+            else:
+                payload = dict(request)
+            subscription_id = f"{payload['symbol']}-{payload.get('timeframe') or 'none'}"
+            return MarketDataSubscriptionResponse(
+                subscription_id=subscription_id,
+                status="created",
+                historical_bars=[],
+                latest_dom=None,
+                latest_ticker=None,
+                latest_bar=None,
+            )
+
+        async def stop_subscription(self, subscription):
+            if hasattr(subscription, "subscription_id"):
+                subscription_id = subscription.subscription_id
+            else:
+                subscription_id = str(subscription)
+            return MarketDataSubscriptionStopResponse(subscription_id=subscription_id)
+
+        async def list_subscriptions(self):
+            return []
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(
+        "src.common.market_data.bootstrap.MarketDataServiceClient",
+        _StubMarketDataClient,
+    )
 
     resources = StrategyServiceResources(
         repository=repository,

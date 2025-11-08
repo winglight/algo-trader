@@ -14,6 +14,7 @@ from src.server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
     MarketDataSubscriptionStartRequest,
+    MarketDataSubscriptionStopRequest,
 )
 
 __all__ = [
@@ -758,11 +759,17 @@ class MarketDataSubscriptionBootstrapper:
                     enabled_streams=record.streams,
                 )
 
+        stop_request = MarketDataSubscriptionStopRequest(
+            subscription_id=restore_record.subscription_id,
+            owner_id=owner_id,
+            stop_dom=True,
+            stop_ticker=True,
+            stop_bars=True,
+        )
+
         async def _stop() -> _T:
             try:
-                return await self._client.stop_subscription(
-                    restore_record.subscription_id, owner_id=owner_id
-                )
+                return await self._client.stop_subscription(stop_request)
             except TypeError as exc:  # pragma: no cover - legacy clients without owner kwarg
                 message = str(exc)
                 if "owner_id" not in message:
