@@ -5,6 +5,7 @@ from src.risk_service.application import create_app
 from src.risk_service.resources import RiskServiceResources
 from src.server.market_data import (
     MarketDataSubscriptionResponse,
+    MarketDataSubscriptionStopRequest,
     MarketDataSubscriptionStopResponse,
 )
 
@@ -19,7 +20,7 @@ async def test_risk_application_bootstraps_market_data(
     monkeypatch, risk_settings_factory
 ) -> None:
     start_payloads: list[dict[str, object]] = []
-    stop_payloads: list[str] = []
+    stop_payloads: list[dict[str, object]] = []
     subscription_ids: list[str] = []
     created_clients: list["_DummyClient"] = []
 
@@ -59,12 +60,19 @@ async def test_risk_application_bootstraps_market_data(
             )
 
         async def stop_subscription(self, subscription, *, owner_id=None):
-            if isinstance(subscription, str):
-                subscription_id = subscription
+            if isinstance(subscription, MarketDataSubscriptionStopRequest):
+                payload = subscription.to_payload()
             else:
-                subscription_id = subscription.subscription_id
-            stop_payloads.append(subscription_id)
-            return MarketDataSubscriptionStopResponse(subscription_id=subscription_id)
+                payload = {"subscription_id": subscription}
+                if owner_id is not None:
+                    payload["owner_id"] = owner_id
+            stop_payloads.append(payload)
+            return MarketDataSubscriptionStopResponse(
+                subscription_id=str(payload.get("subscription_id", "")) or None,
+                stop_dom=payload.get("stop_dom"),
+                stop_ticker=payload.get("stop_ticker"),
+                stop_bars=payload.get("stop_bars"),
+            )
 
         async def aclose(self) -> None:
             self.closed = True
@@ -96,5 +104,8 @@ async def test_risk_application_bootstraps_market_data(
     assert payload["metadata"]["origin"] == "risk-settings"
     assert payload["metadata"]["symbol"] == "ES"
 
-    assert stop_payloads == subscription_ids
+    assert [payload["subscription_id"] for payload in stop_payloads] == subscription_ids
+    assert all(payload.get("stop_dom") is True for payload in stop_payloads)
+    assert all(payload.get("stop_ticker") is True for payload in stop_payloads)
+    assert all(payload.get("stop_bars") is True for payload in stop_payloads)
     assert created_clients and created_clients[0].closed is True
