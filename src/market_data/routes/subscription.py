@@ -15,6 +15,7 @@ from ..service import (
     MarketDataService,
     RealTimeDataUnavailableError,
     SubscriptionNotFoundError,
+    SubscriptionUpsertResult,
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
 )
@@ -92,9 +93,9 @@ class SubscriptionRequest(BaseModel):
     exchange: str | None = None
     currency: str | None = None
     local_symbol: str | None = None
-    enable_dom: bool = True
-    enable_ticker: bool = True
-    enable_bars: bool = True
+    enable_dom: bool | None = None
+    enable_ticker: bool | None = None
+    enable_bars: bool | None = None
     depth_rows: int | None = Field(None, ge=1)
     dom_channel: str | None = None
     ticker_channel: str | None = None
@@ -112,50 +113,38 @@ class SubscriptionRequest(BaseModel):
     restart_delay_seconds: float | None = Field(None, ge=0)
     metadata: dict[str, Any] | None = None
     contract: dict[str, Any] | None = None
-
-
-class SubscriptionResponse(BaseModel):
-    subscription_id: str
-    historical_bars: list[dict[str, Any]]
-    latest_bar: dict[str, Any] | None
-    latest_dom: dict[str, Any] | None
-    latest_ticker: dict[str, Any] | None
-    status: str
-
-
-class MarketSubscriptionSubscriber(BaseModel):
-    """Simplified subscriber information derived from active attachments."""
-
-    owner_id: str = Field(..., description="Logical owner identifier")
-    source: str = Field(..., description="Resolved subscriber source identifier")
-    metadata: dict[str, Any] | None = Field(
-        None, description="Merged metadata collected from attachments"
+    source: str | None = Field(
+        None,
+        description="Logical source identifier folded into metadata for downstream tracking",
     )
 
 
-class MarketSubscriptionState(BaseModel):
-    """Summary of an active market data subscription."""
+class SubscriptionSubscriber(BaseModel):
+    """Subscriber information exposed via the subscription status API."""
+
+    owner_id: str = Field(..., description="Logical owner identifier")
+    source: str = Field(..., description="Resolved subscriber source identifier")
+
+
+class SubscriptionStatus(BaseModel):
+    """Public representation of an active subscription."""
 
     subscription_id: str = Field(..., description="Canonical subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
-    sec_type: str | None = Field(None, description="Security type")
-    exchange: str | None = Field(None, description="Exchange code")
-    currency: str | None = Field(None, description="Currency code")
-    local_symbol: str | None = Field(None, description="Local symbol override")
     enable_dom: bool = Field(False, description="Whether DOM streaming is enabled")
     enable_ticker: bool = Field(
         False, description="Whether ticker streaming is enabled"
     )
     enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
-    dom_subscribers: list[MarketSubscriptionSubscriber] = Field(
+    dom_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the DOM stream",
     )
-    ticker_subscribers: list[MarketSubscriptionSubscriber] = Field(
+    ticker_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the ticker stream",
     )
-    bar_subscribers: list[MarketSubscriptionSubscriber] = Field(
+    bar_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the bar stream",
     )
@@ -178,307 +167,168 @@ def _normalise_string(value: Any) -> str | None:
     return candidate or None
 
 
-def _extract_feature_flags(*candidates: Mapping[str, Any] | None) -> dict[str, bool]:
-    flags = {key: False for key in _STREAM_KEYS}
-    for candidate in candidates:
-        if not isinstance(candidate, Mapping):
-            continue
-        for key in _STREAM_KEYS:
-            value = candidate.get(key)
-            if isinstance(value, bool):
-                flags[key] = flags[key] or value
-            elif isinstance(value, (int, float)):
-                flags[key] = flags[key] or bool(value)
-    return flags
+def _compose_owner_token(owner_id: str | None, source: str | None, stream: str) -> str:
+    owner_component = _normalise_string(owner_id) or "__default__"
+    source_component = _normalise_string(source) or "default"
+    return f"{owner_component}::{stream}::{source_component}"
 
 
-def _merge_metadata(
-    candidates: Iterable[Mapping[str, Any] | None]
-) -> dict[str, Any]:
+def _parse_owner_token(token: str | None) -> tuple[str | None, str | None, str | None]:
+    if not token:
+        return None, None, None
+    parts = token.split("::", 2)
+    if len(parts) == 3:
+        owner_part, stream_part, source_part = parts
+        return (
+            _normalise_string(owner_part),
+            _normalise_string(stream_part),
+            _normalise_string(source_part),
+        )
+    return _normalise_string(token), None, None
+
+
+def _merge_request_metadata(
+    metadata: Mapping[str, Any] | None, source: str | None
+) -> dict[str, Any] | None:
     merged: dict[str, Any] = {}
-    for candidate in candidates:
-        if not isinstance(candidate, Mapping):
-            continue
-        merged.update(dict(candidate))
-    return merged
+    if isinstance(metadata, Mapping):
+        merged.update(dict(metadata))
+    source_value = _normalise_string(source)
+    if source_value:
+        merged.setdefault("source", source_value)
+    return merged or None
 
 
-def _resolve_subscriber_source(
-    owner_id: str,
-    metadata_candidates: Iterable[Mapping[str, Any] | None],
-    name_candidates: Iterable[Any],
-) -> str:
-    for metadata in metadata_candidates:
-        if not isinstance(metadata, Mapping):
-            continue
-        for key in ("source", "strategy_id"):
-            resolved = _normalise_string(metadata.get(key))
-            if resolved:
-                return resolved
-    for name in name_candidates:
-        resolved = _normalise_string(name)
-        if resolved:
-            return resolved
-    return owner_id
+def _extract_true_streams(
+    enable_dom: bool | None, enable_ticker: bool | None, enable_bars: bool | None
+) -> list[str]:
+    streams: list[str] = []
+    if enable_dom is True:
+        streams.append("dom")
+    if enable_ticker is True:
+        streams.append("ticker")
+    if enable_bars is True:
+        streams.append("bars")
+    return streams
 
 
-def _register_subscriber(
-    buckets: dict[str, dict[tuple[str, str], dict[str, Any]]],
-    owner_id: str,
-    feature_flags: Mapping[str, bool],
-    metadata_candidates: Iterable[Mapping[str, Any] | None],
-    name_candidates: Iterable[Any],
-) -> None:
-    if not owner_id:
-        return
-    flags = {key: bool(feature_flags.get(key, False)) for key in _STREAM_KEYS}
-    if not any(flags.values()):
-        return
-    metadata_list = [
-        candidate for candidate in metadata_candidates if isinstance(candidate, Mapping)
-    ]
-    name_list = list(name_candidates)
-    source = _resolve_subscriber_source(owner_id, metadata_list, name_list)
-    merged_metadata = _merge_metadata(metadata_list)
-    for stream_key, enabled in flags.items():
-        if not enabled:
-            continue
-        bucket = buckets[stream_key]
-        entry_key = (owner_id, source)
-        entry = bucket.get(entry_key)
-        if entry is None:
-            payload: dict[str, Any] = {
-                "owner_id": owner_id,
-                "source": source,
-            }
-            if merged_metadata:
-                payload["metadata"] = dict(merged_metadata)
-            bucket[entry_key] = payload
-            continue
-        if merged_metadata:
-            metadata_payload = entry.setdefault("metadata", {})
-            metadata_payload.update(merged_metadata)
+def _extract_false_streams(
+    enable_dom: bool | None, enable_ticker: bool | None, enable_bars: bool | None
+) -> list[str]:
+    streams: list[str] = []
+    if enable_dom is False:
+        streams.append("dom")
+    if enable_ticker is False:
+        streams.append("ticker")
+    if enable_bars is False:
+        streams.append("bars")
+    return streams
 
 
 def _extract_snapshot_subscribers(
     snapshot: ActiveSubscriptionSnapshot,
-) -> dict[str, list[MarketSubscriptionSubscriber]]:
-    buckets: dict[str, dict[tuple[str, str], dict[str, Any]]] = {
-        key: {} for key in _STREAM_KEYS
-    }
-    owners = snapshot.owners or {}
-    owner_context: dict[str, dict[str, Any]] = {}
-
-    for owner_id, payload in owners.items():
-        if not isinstance(owner_id, str) or not owner_id:
-            continue
-        owner_payload = payload if isinstance(payload, Mapping) else {}
-        owner_metadata = owner_payload.get("metadata")
-        if not isinstance(owner_metadata, Mapping):
-            owner_metadata = None
-        owner_name = owner_payload.get("name")
-        if not isinstance(owner_name, str):
-            owner_name = None
-        owner_features = _extract_feature_flags(owner_payload.get("features"))
-        owner_context[owner_id] = {
-            "metadata": owner_metadata,
-            "name": owner_name,
-            "features": owner_features,
-        }
-        attachments = owner_payload.get("attachments")
-        has_attachment = False
-        if isinstance(attachments, Iterable):
-            for attachment in attachments:
-                if not isinstance(attachment, Mapping):
-                    continue
-                has_attachment = True
-                attachment_metadata = attachment.get("metadata")
-                if not isinstance(attachment_metadata, Mapping):
-                    attachment_metadata = None
-                attachment_name = attachment.get("name")
-                if not isinstance(attachment_name, str):
-                    attachment_name = None
-                attachment_features = _extract_feature_flags(
-                    attachment.get("features"), owner_features
-                )
-                _register_subscriber(
-                    buckets,
-                    owner_id,
-                    attachment_features,
-                    filter(
-                        None,
-                        [attachment_metadata, owner_metadata],
-                    ),
-                    filter(None, [attachment_name, owner_name]),
-                )
-        if not has_attachment and any(owner_features.values()):
-            _register_subscriber(
-                buckets,
-                owner_id,
-                owner_features,
-                [owner_metadata] if owner_metadata else [],
-                [owner_name] if owner_name else [],
-            )
-
+) -> dict[str, list[SubscriptionSubscriber]]:
     streams = snapshot.streams or {}
+    result: dict[str, list[SubscriptionSubscriber]] = {key: [] for key in _STREAM_KEYS}
     for stream_key in _STREAM_KEYS:
         stream_payload = streams.get(stream_key)
         if not isinstance(stream_payload, Mapping):
             continue
-        subscribers = stream_payload.get("subscribers", [])
-        if not isinstance(subscribers, Iterable):
+        subscribers_payload = stream_payload.get("subscribers")
+        if not isinstance(subscribers_payload, Iterable):
             continue
-        for subscriber in subscribers:
-            if not isinstance(subscriber, Mapping):
+        seen: set[tuple[str, str]] = set()
+        for entry in subscribers_payload:
+            if not isinstance(entry, Mapping):
                 continue
-            owner_id = subscriber.get("owner_id")
-            if not isinstance(owner_id, str) or not owner_id:
+            owner_token = _normalise_string(entry.get("owner_id"))
+            owner_part, stream_part, source_part = _parse_owner_token(owner_token)
+            if stream_part and stream_part != stream_key:
                 continue
-            subscriber_metadata = subscriber.get("metadata")
-            if not isinstance(subscriber_metadata, Mapping):
-                subscriber_metadata = None
-            subscriber_name = subscriber.get("name")
-            if not isinstance(subscriber_name, str):
-                subscriber_name = None
-            owner_ctx = owner_context.get(owner_id, {})
-            subscriber_features = _extract_feature_flags(subscriber.get("features"))
-            if not subscriber_features.get(stream_key):
-                subscriber_features[stream_key] = True
-            metadata_candidates: list[Mapping[str, Any]] = []
-            if subscriber_metadata:
-                metadata_candidates.append(subscriber_metadata)
-            owner_metadata = owner_ctx.get("metadata")
-            if isinstance(owner_metadata, Mapping):
-                metadata_candidates.append(owner_metadata)
-            name_candidates = [
-                candidate
-                for candidate in (subscriber_name, owner_ctx.get("name"))
-                if isinstance(candidate, str)
-            ]
-            attachments = subscriber.get("attachments")
-            if not isinstance(attachments, Iterable):
-                if metadata_candidates or name_candidates:
-                    _register_subscriber(
-                        buckets,
-                        owner_id,
-                        subscriber_features,
-                        metadata_candidates,
-                        name_candidates,
-                    )
+            metadata_mapping = entry.get("metadata")
+            metadata = metadata_mapping if isinstance(metadata_mapping, Mapping) else {}
+            resolved_owner = owner_part or _normalise_string(metadata.get("owner_id"))
+            if not resolved_owner:
                 continue
-            for attachment in attachments:
-                if not isinstance(attachment, Mapping):
-                    continue
-                attachment_metadata = attachment.get("metadata")
-                if not isinstance(attachment_metadata, Mapping):
-                    attachment_metadata = None
-                attachment_name = attachment.get("name")
-                if not isinstance(attachment_name, str):
-                    attachment_name = None
-                attachment_features = _extract_feature_flags(
-                    attachment.get("features"), subscriber_features
-                )
-                if not attachment_features.get(stream_key):
-                    attachment_features[stream_key] = True
-                metadata_candidates = [
-                    candidate
-                    for candidate in (
-                        attachment_metadata,
-                        subscriber_metadata,
-                        owner_ctx.get("metadata"),
-                    )
-                    if isinstance(candidate, Mapping)
-                ]
-                name_candidates = [
-                    candidate
-                    for candidate in (
-                        attachment_name,
-                        subscriber_name,
-                        owner_ctx.get("name"),
-                    )
-                    if isinstance(candidate, str)
-                ]
-                _register_subscriber(
-                    buckets,
-                    owner_id,
-                    attachment_features,
-                    metadata_candidates,
-                    name_candidates,
-                )
-            if (not isinstance(attachments, Iterable) or not any(
-                isinstance(item, Mapping) for item in attachments
-            )) and not metadata_candidates and not name_candidates:
-                _register_subscriber(
-                    buckets,
-                    owner_id,
-                    subscriber_features,
-                    [],
-                    [],
-                )
-
-    result: dict[str, list[MarketSubscriptionSubscriber]] = {}
-    for stream_key, entries in buckets.items():
-        subscribers: list[MarketSubscriptionSubscriber] = []
-        for (owner_id, source), payload in sorted(
-            entries.items(), key=lambda item: (item[0][1], item[0][0])
-        ):
-            metadata_payload = payload.get("metadata")
-            metadata_value = (
-                dict(metadata_payload)
-                if isinstance(metadata_payload, Mapping) and metadata_payload
-                else None
+            resolved_source = (
+                source_part
+                or _normalise_string(metadata.get("source"))
+                or resolved_owner
             )
-            subscribers.append(
-                MarketSubscriptionSubscriber(
-                    owner_id=owner_id,
-                    source=source,
-                    metadata=metadata_value,
-                )
+            key = (resolved_owner, resolved_source)
+            if key in seen:
+                continue
+            seen.add(key)
+            result[stream_key].append(
+                SubscriptionSubscriber(owner_id=resolved_owner, source=resolved_source)
             )
-        result[stream_key] = subscribers
+        result[stream_key].sort(key=lambda item: (item.source, item.owner_id))
     return result
 
 
-class SubscriptionStopRequest(BaseModel):
-    subscription_id: str | None = Field(None, min_length=1)
-    symbol: str | None = Field(None, min_length=1)
-    sec_type: str | None = Field(None, description="Security type override")
-    exchange: str | None = None
-    currency: str | None = None
-    local_symbol: str | None = None
-    owner_id: str | None = Field(None, min_length=1)
+def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionStatus:
+    config = snapshot.config
+    subscriber_map = _extract_snapshot_subscribers(snapshot)
+    return SubscriptionStatus(
+        subscription_id=config.subscription_id,
+        symbol=config.symbol,
+        enable_dom=bool(getattr(config, "enable_dom", False)),
+        enable_ticker=bool(getattr(config, "enable_ticker", False)),
+        enable_bars=bool(getattr(config, "enable_bars", False)),
+        dom_subscribers=subscriber_map.get("dom", []),
+        ticker_subscribers=subscriber_map.get("ticker", []),
+        bar_subscribers=subscriber_map.get("bars", []),
+    )
 
-    @model_validator(mode="after")
-    def _ensure_identifier(self) -> "SubscriptionStopRequest":
-        if not self.subscription_id and not self.symbol:
-            raise ValueError("subscription_id or symbol must be provided")
-        return self
+
+async def _locate_snapshot(
+    service: MarketDataService,
+    *,
+    subscription_id: str | None = None,
+    symbol: str | None = None,
+) -> ActiveSubscriptionSnapshot | None:
+    snapshots = await service.list_active()
+    for snapshot in snapshots:
+        config = snapshot.config
+        if subscription_id and config.subscription_id == subscription_id:
+            return snapshot
+        if symbol and config.symbol == symbol:
+            return snapshot
+    return None
 
 
-@router.post("/subscription/start", response_model=SubscriptionResponse)
-async def start_subscription(
-    payload: SubscriptionRequest,
-    service: MarketDataService = Depends(_get_service),
-) -> SubscriptionResponse:
-    # 针对特殊符号进行归一化覆写：MET 路由至 CME 期货
-    symbol_key = (payload.symbol or "").strip().upper()
-    sec_type = (payload.sec_type or "STK").strip().upper()
-    exchange = (payload.exchange or "").strip().upper() or None
-
+def _normalise_subscription_coordinates(
+    symbol: str,
+    sec_type: str | None,
+    exchange: str | None,
+) -> tuple[str, str, str | None]:
+    symbol_key = symbol.strip().upper()
+    sec_type_value = (sec_type or "STK").strip().upper()
+    exchange_value = (exchange or "").strip().upper() or None
     if symbol_key == "MET":
-        # 强制修正为期货合约，并路由到 CME（IB 对 MET 的交易所编码)
-        sec_type = "FUT"
-        exchange = "CME"
+        sec_type_value = "FUT"
+        exchange_value = "CME"
+    return symbol_key, sec_type_value, exchange_value
 
-    config = MarketDataSubscription(
-        symbol=symbol_key,
+
+def _build_stream_config(
+    stream: str,
+    *,
+    symbol: str,
+    sec_type: str,
+    exchange: str | None,
+    payload: SubscriptionRequest,
+    metadata: Mapping[str, Any] | None,
+) -> MarketDataSubscription:
+    return MarketDataSubscription(
+        symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
         currency=payload.currency,
         local_symbol=payload.local_symbol,
-        enable_dom=payload.enable_dom,
-        enable_ticker=payload.enable_ticker,
-        enable_bars=payload.enable_bars,
+        enable_dom=stream == "dom",
+        enable_ticker=stream == "ticker",
+        enable_bars=stream == "bars",
         depth_rows=payload.depth_rows,
         dom_channel=payload.dom_channel,
         ticker_channel=payload.ticker_channel,
@@ -494,61 +344,145 @@ async def start_subscription(
         keep_up_to_date=payload.keep_up_to_date,
         auto_restart=payload.auto_restart,
         restart_delay_seconds=payload.restart_delay_seconds,
-        metadata=payload.metadata,
+        metadata=dict(metadata) if isinstance(metadata, Mapping) else None,
         contract=payload.contract,
     )
 
-    try:
-        upsert_result = await service.upsert_subscription(
-            config,
-            replace_subscription_id=payload.subscription_id,
-            owner_id=payload.owner_id,
-        )
-    except ContractQualificationError as exc:
-        LOGGER.warning(
-            "Failed to start subscription due to contract qualification error: %s",
-            exc,
-            extra={
-                "subscription_id": payload.subscription_id,
-                "symbol": payload.symbol,
-                "sec_type": payload.sec_type,
-                "exchange": payload.exchange,
-                "currency": payload.currency,
-                "local_symbol": payload.local_symbol,
-                "owner_id": payload.owner_id,
-            },
-        )
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    subscription_id = upsert_result.subscription_id
-    historical = await service.get_historical_bars(subscription_id) or []
-    latest_bar = await service.get_latest_bar(subscription_id)
-    latest_dom = await service.get_latest_dom(subscription_id)
-    latest_ticker = await service.get_latest_price(subscription_id)
 
-    return SubscriptionResponse(
-        subscription_id=subscription_id,
-        historical_bars=historical,
-        latest_bar=latest_bar,
-        latest_dom=latest_dom,
-        latest_ticker=latest_ticker,
-        status=upsert_result.status,
+class SubscriptionStopRequest(BaseModel):
+    subscription_id: str | None = Field(None, min_length=1)
+    symbol: str | None = Field(None, min_length=1)
+    sec_type: str | None = Field(None, description="Security type override")
+    exchange: str | None = None
+    currency: str | None = None
+    local_symbol: str | None = None
+    owner_id: str | None = Field(None, min_length=1)
+    source: str | None = Field(None, min_length=1)
+    enable_dom: bool | None = None
+    enable_ticker: bool | None = None
+    enable_bars: bool | None = None
+
+    @model_validator(mode="after")
+    def _ensure_identifier(self) -> "SubscriptionStopRequest":
+        if not self.subscription_id and not self.symbol:
+            raise ValueError("subscription_id or symbol must be provided")
+        return self
+
+
+@router.post("/subscription/start", response_model=SubscriptionStatus)
+async def start_subscription(
+    payload: SubscriptionRequest,
+    service: MarketDataService = Depends(_get_service),
+) -> SubscriptionStatus:
+    requested_streams = _extract_true_streams(
+        payload.enable_dom, payload.enable_ticker, payload.enable_bars
     )
+    if not requested_streams:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="At least one enable_* flag must be true to start a subscription",
+        )
+
+    symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
+        payload.symbol, payload.sec_type, payload.exchange
+    )
+    metadata = _merge_request_metadata(payload.metadata, payload.source)
+    subscription_id_hint = payload.subscription_id
+    last_result: SubscriptionUpsertResult | None = None
+
+    for index, stream in enumerate(requested_streams):
+        config = _build_stream_config(
+            stream,
+            symbol=symbol_key,
+            sec_type=sec_type_value,
+            exchange=exchange_value,
+            payload=payload,
+            metadata=metadata,
+        )
+        owner_token = _compose_owner_token(payload.owner_id, payload.source, stream)
+        try:
+            last_result = await service.upsert_subscription(
+                config,
+                replace_subscription_id=subscription_id_hint if index == 0 else None,
+                owner_id=owner_token,
+            )
+        except ContractQualificationError as exc:
+            LOGGER.warning(
+                "Failed to start subscription due to contract qualification error: %s",
+                exc,
+                extra={
+                    "subscription_id": payload.subscription_id,
+                    "symbol": symbol_key,
+                    "sec_type": sec_type_value,
+                    "exchange": exchange_value,
+                    "currency": payload.currency,
+                    "local_symbol": payload.local_symbol,
+                    "owner_id": payload.owner_id,
+                    "source": payload.source,
+                    "stream": stream,
+                },
+            )
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        if last_result is not None:
+            subscription_id_hint = last_result.subscription_id
+
+    if last_result is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Subscription request did not create any streams",
+        )
+
+    snapshot = await _locate_snapshot(
+        service, subscription_id=last_result.subscription_id, symbol=symbol_key
+    )
+    if snapshot is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail="Subscription not found after provisioning",
+        )
+    return _snapshot_to_status(snapshot)
 
 
-@router.post("/subscription/stop", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/subscription/stop", response_model=SubscriptionStatus)
 async def stop_subscription(
     payload: SubscriptionStopRequest,
     service: MarketDataService = Depends(_get_service),
-) -> dict[str, str]:
+) -> SubscriptionStatus:
+    disabled_streams = _extract_false_streams(
+        payload.enable_dom, payload.enable_ticker, payload.enable_bars
+    )
+    if not disabled_streams:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="At least one enable_* flag must be false to stop a subscription",
+        )
+
     subscription_id = payload.subscription_id
     resolved_config: MarketDataSubscription | None = None
+    symbol_key: str | None = None
+    sec_type_value: str | None = None
+    exchange_value: str | None = None
+
+    if payload.symbol:
+        symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
+            payload.symbol,
+            payload.sec_type,
+            payload.exchange,
+        )
+
     if subscription_id is None:
-        assert payload.symbol is not None  # validated by model
+        if symbol_key is None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                detail="symbol must be provided when subscription_id is omitted",
+            )
         try:
-            config = await service.resolve_active_subscription(
-                payload.symbol,
-                sec_type=payload.sec_type,
-                exchange=payload.exchange,
+            resolved_config = await service.resolve_active_subscription(
+                symbol_key,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
                 currency=payload.currency,
                 local_symbol=payload.local_symbol,
             )
@@ -559,9 +493,10 @@ async def stop_subscription(
                 {
                     "subscription_id": payload.subscription_id,
                     "owner_id": payload.owner_id,
-                    "symbol": payload.symbol,
-                    "sec_type": payload.sec_type,
-                    "exchange": payload.exchange,
+                    "source": payload.source,
+                    "symbol": symbol_key,
+                    "sec_type": sec_type_value,
+                    "exchange": exchange_value,
                     "currency": payload.currency,
                     "local_symbol": payload.local_symbol,
                 },
@@ -574,67 +509,68 @@ async def stop_subscription(
                 {
                     "subscription_id": payload.subscription_id,
                     "owner_id": payload.owner_id,
-                    "symbol": payload.symbol,
-                    "sec_type": payload.sec_type,
-                    "exchange": payload.exchange,
+                    "source": payload.source,
+                    "symbol": symbol_key,
+                    "sec_type": sec_type_value,
+                    "exchange": exchange_value,
                     "currency": payload.currency,
                     "local_symbol": payload.local_symbol,
                 },
             )
             raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-        resolved_config = config
-        subscription_id = config.subscription_id
-    try:
-        await service.remove_subscription(
-            subscription_id, owner_id=payload.owner_id
+        subscription_id = resolved_config.subscription_id
+        symbol_key = resolved_config.symbol
+        sec_type_value = resolved_config.sec_type
+        exchange_value = resolved_config.exchange
+
+    removals = 0
+    assert subscription_id is not None  # for mypy
+    for stream in disabled_streams:
+        owner_token = _compose_owner_token(payload.owner_id, payload.source, stream)
+        try:
+            await service.remove_subscription(
+                subscription_id, owner_id=owner_token
+            )
+        except SubscriptionNotFoundError as exc:
+            if removals == 0:
+                LOGGER.warning(
+                    "Failed to stop subscription: %s (context=%s)",
+                    exc,
+                    {
+                        "subscription_id": subscription_id,
+                        "owner_id": payload.owner_id,
+                        "source": payload.source,
+                        "symbol": symbol_key,
+                        "sec_type": sec_type_value,
+                        "exchange": exchange_value,
+                        "currency": payload.currency,
+                        "local_symbol": payload.local_symbol,
+                        "stream": stream,
+                    },
+                )
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND, detail=str(exc)
+                ) from exc
+            break
+        removals += 1
+
+    snapshot = await _locate_snapshot(
+        service, subscription_id=subscription_id, symbol=symbol_key
+    )
+    if snapshot is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail="Subscription not found for symbol",
         )
-    except SubscriptionNotFoundError as exc:  # pragma: no cover - defensive
-        LOGGER.warning(
-            "Failed to stop subscription: %s (context=%s)",
-            exc,
-            {
-                "subscription_id": subscription_id,
-                "owner_id": payload.owner_id,
-                "symbol": getattr(resolved_config, "symbol", None) or payload.symbol,
-                "sec_type": getattr(resolved_config, "sec_type", None)
-                or payload.sec_type,
-                "exchange": getattr(resolved_config, "exchange", None)
-                or payload.exchange,
-                "currency": getattr(resolved_config, "currency", None)
-                or payload.currency,
-                "local_symbol": getattr(resolved_config, "local_symbol", None)
-                or payload.local_symbol,
-            },
-        )
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return {"subscription_id": subscription_id}
+    return _snapshot_to_status(snapshot)
 
 
-@router.get("/subscription", response_model=list[MarketSubscriptionState])
+@router.get("/subscription", response_model=list[SubscriptionStatus])
 async def list_subscriptions(
     service: MarketDataService = Depends(_get_service),
-) -> list[MarketSubscriptionState]:
+) -> list[SubscriptionStatus]:
     snapshots = await service.list_active()
-    states: list[MarketSubscriptionState] = []
-    for snapshot in snapshots:
-        config = snapshot.config
-        subscriber_map = _extract_snapshot_subscribers(snapshot)
-        states.append(
-            MarketSubscriptionState(
-                subscription_id=config.subscription_id,
-                symbol=config.symbol,
-                sec_type=config.sec_type,
-                exchange=config.exchange,
-                currency=config.currency,
-                local_symbol=config.local_symbol,
-                enable_dom=bool(getattr(config, "enable_dom", False)),
-                enable_ticker=bool(getattr(config, "enable_ticker", False)),
-                enable_bars=bool(getattr(config, "enable_bars", False)),
-                dom_subscribers=subscriber_map.get("dom", []),
-                ticker_subscribers=subscriber_map.get("ticker", []),
-                bar_subscribers=subscriber_map.get("bars", []),
-            )
-        )
+    states = [_snapshot_to_status(snapshot) for snapshot in snapshots]
     states.sort(key=lambda item: (item.symbol, item.subscription_id))
     return states
 
