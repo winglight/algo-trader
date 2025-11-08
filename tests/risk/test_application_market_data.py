@@ -4,10 +4,10 @@ from fastapi.testclient import TestClient
 from src.risk_service.application import create_app
 from src.risk_service.resources import RiskServiceResources
 from src.server.market_data import (
-    MarketDataSubscriptionResponse,
     MarketDataSubscriptionStopRequest,
     MarketDataSubscriptionStopResponse,
 )
+from tests.common.market_data import build_subscription_response
 
 
 class _StubRepository:
@@ -52,13 +52,11 @@ async def test_risk_application_bootstraps_market_data(
                 f"{payload['symbol']}-{metadata.get('owner_id', '')}-{metadata.get('timeframe') or 'none'}"
             )
             subscription_ids.append(subscription_id)
-            return MarketDataSubscriptionResponse(
+            return build_subscription_response(
                 subscription_id=subscription_id,
+                symbol=payload.get("symbol", "UNKNOWN"),
                 status="created",
                 historical_bars=[],
-                latest_dom=None,
-                latest_ticker=None,
-                latest_bar=None,
             )
 
         async def stop_subscription(self, subscription, *, owner_id=None):
@@ -71,10 +69,10 @@ async def test_risk_application_bootstraps_market_data(
             stop_payloads.append(payload)
             return MarketDataSubscriptionStopResponse(
                 subscription_id=str(payload.get("subscription_id", "")) or None,
-                stop_dom=payload.get("stop_dom"),
-                stop_ticker=payload.get("stop_ticker"),
-                stop_bars=payload.get("stop_bars"),
-                stop=payload.get("stop"),
+                status="stopped",
+                enable_dom=payload.get("enable_dom"),
+                enable_ticker=payload.get("enable_ticker"),
+                enable_bars=payload.get("enable_bars"),
             )
 
         async def aclose(self) -> None:
@@ -109,5 +107,4 @@ async def test_risk_application_bootstraps_market_data(
     assert payload["metadata"]["symbol"] == "ES"
 
     assert [payload["subscription_id"] for payload in stop_payloads] == subscription_ids
-    assert all(payload.get("stop") is True for payload in stop_payloads)
     assert created_clients and created_clients[0].closed is True

@@ -700,6 +700,8 @@ class MarketSubscriptionCoordinator:
                 record.timeframe,
             )
 
+        self._synchronise_feature_toggles(record)
+
         return SubscriptionDetails(
             record=record,
             topics=set(topic_map.keys()),
@@ -919,7 +921,6 @@ class MarketSubscriptionCoordinator:
                 request = MarketDataSubscriptionStopRequest(
                     subscription_id=subscription_id,
                     owner_id=owner_id,
-                    stop=True,
                 )
                 await self._client.stop_subscription(request)
                 LOGGER.info(
@@ -1060,6 +1061,33 @@ class MarketSubscriptionCoordinator:
                 record.enable_bars = bool(bar_state.get("enabled"))
         elif features:
             record.features = _clone_snapshot_value(features)
+
+        self._synchronise_feature_toggles(record)
+
+    def _synchronise_feature_toggles(self, record: SubscriptionRecord) -> None:
+        """Ensure feature toggles mirror the latest enablement state."""
+
+        features: dict[str, Any] = {}
+        if isinstance(record.features, Mapping):
+            for key, value in record.features.items():
+                if isinstance(value, Mapping):
+                    features[key] = dict(value)
+                else:
+                    features[key] = value
+        for stream_name, attr in (
+            ("dom", "enable_dom"),
+            ("ticker", "enable_ticker"),
+            ("bars", "enable_bars"),
+        ):
+            enabled_flag = bool(getattr(record, attr))
+            entry = features.get(stream_name)
+            if isinstance(entry, Mapping):
+                updated = dict(entry)
+                updated["enabled"] = enabled_flag
+            else:
+                updated = {"enabled": enabled_flag}
+            features[stream_name] = updated
+        record.features = features
 
     def _update_record_snapshots(
         self,

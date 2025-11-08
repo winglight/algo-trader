@@ -1606,38 +1606,6 @@ class MarketDataSubscriptionResponse(BaseModel):
     )
 
     @classmethod
-    def _merge_snapshots(cls, payload: Any) -> dict[str, Any]:
-        if isinstance(payload, MarketDataSubscriptionSnapshots):
-            return payload.model_dump()
-        if isinstance(payload, Mapping):
-            result: dict[str, Any] = {}
-
-            def _normalized_key(key: str) -> str:
-                if key in {"latest_bar", "bar", "bars"}:
-                    return "bars"
-                if key in {"latest_dom", "dom"}:
-                    return "dom"
-                if key in {"latest_ticker", "ticker"}:
-                    return "ticker"
-                if key in {"historical_bars", "historical"}:
-                    return "historical"
-                return key
-
-            for key, value in payload.items():
-                normalized_key = _normalized_key(key)
-                if normalized_key in result and isinstance(value, Mapping):
-                    existing = result[normalized_key]
-                    if isinstance(existing, Mapping):
-                        merged = dict(existing)
-                        merged.update(dict(value))
-                        result[normalized_key] = merged
-                        continue
-                if normalized_key not in result:
-                    result[normalized_key] = value
-            return result
-        return {}
-
-    @classmethod
     def _coerce_stream_entry(cls, value: Any) -> Any:
         if isinstance(value, MarketDataSnapshotEntry):
             return value.model_dump()
@@ -1684,44 +1652,82 @@ class MarketDataSubscriptionResponse(BaseModel):
     ) -> "MarketDataSubscriptionResponse":
         if isinstance(obj, Mapping):
             data = dict(obj)
+
             snapshots_payload = data.get("snapshots")
-            if snapshots_payload is None:
-                snapshots_payload = data.get("snapshot")
-            snapshots = cls._merge_snapshots(snapshots_payload)
-            legacy_fields = (
-                ("bars", "latest_bar"),
-                ("dom", "latest_dom"),
-                ("ticker", "latest_ticker"),
-            )
-            for stream_key, field_name in legacy_fields:
-                legacy_value = data.pop(field_name, _SENTINEL)
-                if legacy_value is _SENTINEL or legacy_value is None:
-                    continue
-                snapshots.setdefault(stream_key, legacy_value)
-            historical_legacy = data.pop("historical_bars", _SENTINEL)
-            if historical_legacy is not _SENTINEL and historical_legacy is not None:
-                snapshots.setdefault("historical", historical_legacy)
-            data.pop("snapshot", None)
-            if snapshots:
-                data["snapshots"] = cls._coerce_snapshot_values(snapshots)
-            else:
-                data["snapshots"] = {}
-            subscribers = data.get("subscribers")
-            if not isinstance(subscribers, Sequence) or isinstance(
-                subscribers, (str, bytes, bytearray)
+            normalized_snapshots: dict[str, Any]
+            if isinstance(snapshots_payload, Mapping):
+                normalized_snapshots = cls._coerce_snapshot_values(snapshots_payload)
+            elif isinstance(snapshots_payload, Sequence) and not isinstance(
+                snapshots_payload, (str, bytes, bytearray)
             ):
-                data["subscribers"] = [] if subscribers is None else [subscribers]
-            stop_allowed = data.get("stop_allowed")
-            if not isinstance(stop_allowed, bool):
-                data["stop_allowed"] = True
-            features = data.get("features")
-            if isinstance(features, Mapping):
+                stream_entries: dict[str, Any] = {}
+
+                def _normalize_stream_key(value: Any) -> str | None:
+                    if not isinstance(value, str):
+                        return None
+                    token = value.strip().lower()
+                    if not token:
+                        return None
+                    mapping = {
+                        "latest_ticker": "ticker",
+                        "ticker": "ticker",
+                        "tickers": "ticker",
+                        "market.ticker": "ticker",
+                        "market_ticker": "ticker",
+                        "latest_dom": "dom",
+                        "dom": "dom",
+                        "orderbook": "dom",
+                        "market.dom": "dom",
+                        "market_dom": "dom",
+                        "book": "dom",
+                        "latest_bar": "bars",
+                        "bar": "bars",
+                        "bars": "bars",
+                        "market.bar": "bars",
+                        "market.bars": "bars",
+                        "historical": "historical",
+                        "historical_bars": "historical",
+                        "history": "historical",
+                    }
+                    return mapping.get(token, token)
+
+                for item in snapshots_payload:
+                    if not isinstance(item, Mapping):
+                        continue
+                    stream_id = item.get("stream") or item.get("stream_key")
+                    normalized_key = _normalize_stream_key(stream_id)
+                    if not normalized_key:
+                        continue
+                    stream_entries[normalized_key] = item
+                normalized_snapshots = cls._coerce_snapshot_values(stream_entries)
+            else:
+                normalized_snapshots = {}
+            data["snapshots"] = normalized_snapshots
+
+            subscribers_value = data.get("subscribers")
+            if isinstance(subscribers_value, Sequence) and not isinstance(
+                subscribers_value, (str, bytes, bytearray)
+            ):
+                data["subscribers"] = list(subscribers_value)
+            elif isinstance(subscribers_value, Mapping):
+                data["subscribers"] = [dict(subscribers_value)]
+            elif subscribers_value is None:
+                data["subscribers"] = []
+            else:
+                data["subscribers"] = [subscribers_value]
+
+            features_value = data.get("features")
+            if isinstance(features_value, Mapping):
                 data["features"] = {
                     key: dict(val) if isinstance(val, Mapping) else val
-                    for key, val in features.items()
+                    for key, val in features_value.items()
                 }
             else:
                 data["features"] = {}
+
+            if not isinstance(data.get("stop_allowed"), bool):
+                data["stop_allowed"] = True
+
             obj = data
         return super().model_validate(obj, *args, **kwargs)
 
@@ -1768,7 +1774,7 @@ class MarketDataSubscriptionResponse(BaseModel):
 
 
 class MarketDataSubscriptionStopRequest(BaseModel):
-    """Request payload for cancelling a streaming subscription."""
+    """Request payload for cancelling or reconfiguring a subscription."""
 
     subscription_id: str | None = Field(
         None, min_length=1, description="Subscription identifier"
@@ -1781,17 +1787,17 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     owner_id: str | None = Field(
         None, min_length=1, description="Logical owner releasing the subscription"
     )
-    stop_dom: bool | None = Field(
-        None, description="Disable the depth-of-market stream for the target"
+    enable_dom: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable DOM streaming, ``True`` to keep it active",
     )
-    stop_ticker: bool | None = Field(
-        None, description="Disable the ticker stream for the target"
+    enable_ticker: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable ticker streaming, ``True`` to keep it active",
     )
-    stop_bars: bool | None = Field(
-        None, description="Disable the bar stream for the target"
-    )
-    stop: bool | None = Field(
-        None, description="Whether to fully stop the subscription",
+    enable_bars: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable bar streaming, ``True`` to keep it active",
     )
 
     @model_validator(mode="after")
@@ -1808,35 +1814,6 @@ class MarketDataSubscriptionStopRequest(BaseModel):
             raise ValueError(
                 "Either subscription_id or symbol must be provided in stop requests"
             )
-
-        stop_value = self.stop
-        toggles = {
-            "stop_dom": self.stop_dom,
-            "stop_ticker": self.stop_ticker,
-            "stop_bars": self.stop_bars,
-        }
-        provided_toggles = [name for name, value in toggles.items() if value is not None]
-        if subscription_id and stop_value is None and not provided_toggles:
-            self.stop = True
-            stop_value = True
-        if symbol:
-            if stop_value is None:
-                self.stop = False
-                stop_value = False
-            missing = [name for name, value in toggles.items() if value is None]
-            if missing:
-                joined = ", ".join(sorted(missing))
-                raise ValueError(
-                    f"{joined} must be supplied when cancelling by symbol"
-                )
-            if stop_value is False and not any(toggles.values()):
-                raise ValueError(
-                    "At least one stop toggle must be true when cancelling by symbol"
-                )
-        if stop_value is False and not any(value is True for value in toggles.values()):
-            raise ValueError(
-                "At least one stop toggle must be true when stop is explicitly false"
-            )
         return self
 
     def to_payload(self) -> dict[str, Any]:
@@ -1844,25 +1821,31 @@ class MarketDataSubscriptionStopRequest(BaseModel):
 
 
 class MarketDataSubscriptionStopResponse(BaseModel):
-    """Response returned when cancelling a subscription."""
+    """Response returned when cancelling or reconfiguring a subscription."""
+
+    model_config = ConfigDict(extra="allow")
 
     subscription_id: str | None = Field(
-        None, description="Cancelled subscription identifier"
+        None, description="Subscription identifier acknowledged by the service"
     )
     symbol: str | None = Field(
-        None, description="Canonical symbol selector acknowledged by the service"
+        None, description="Canonical symbol associated with the subscription"
     )
-    stop_dom: bool | None = Field(
-        None, description="Whether the depth-of-market stream was disabled"
+    status: str | None = Field(
+        None, description="Disposition returned by the downstream service"
     )
-    stop_ticker: bool | None = Field(
-        None, description="Whether the ticker stream was disabled"
+    enable_dom: bool | None = Field(
+        None, description="Indicates whether DOM streaming remains enabled"
     )
-    stop_bars: bool | None = Field(
-        None, description="Whether the bar stream was disabled"
+    enable_ticker: bool | None = Field(
+        None, description="Indicates whether ticker streaming remains enabled"
     )
-    stop: bool | None = Field(
-        None, description="Indicates whether the subscription was fully stopped",
+    enable_bars: bool | None = Field(
+        None, description="Indicates whether bar streaming remains enabled"
+    )
+    features: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Feature toggles reported after processing the stop request",
     )
 
     @model_validator(mode="after")
@@ -1873,6 +1856,13 @@ class MarketDataSubscriptionStopResponse(BaseModel):
             raise ValueError(
                 "Stop responses must include either a subscription_id or symbol"
             )
+        if not isinstance(self.features, Mapping):
+            self.features = {}
+        else:
+            self.features = {
+                key: dict(val) if isinstance(val, Mapping) else val
+                for key, val in self.features.items()
+            }
         return self
 
 
@@ -2003,42 +1993,85 @@ class MarketDataSubscriptionConfig(BaseModel):
     ) -> "MarketDataSubscriptionConfig":
         if isinstance(obj, Mapping):
             data = dict(obj)
-            subscribers: list[Any] = []
-
-            def _extend(key: str, stream: str) -> None:
-                value = data.pop(key, _SENTINEL)
-                if value is _SENTINEL or value is None:
-                    return
-                if isinstance(value, Sequence) and not isinstance(
-                    value, (str, bytes, bytearray)
-                ):
-                    for entry in value:
-                        if isinstance(entry, Mapping):
-                            entry_data = dict(entry)
-                            entry_data.setdefault("stream", stream)
-                            subscribers.append(entry_data)
-                        else:
-                            subscribers.append(entry)
-
-            existing = data.get("subscribers")
-            if isinstance(existing, Sequence) and not isinstance(
-                existing, (str, bytes, bytearray)
+            subscribers_value = data.get("subscribers")
+            if isinstance(subscribers_value, Sequence) and not isinstance(
+                subscribers_value, (str, bytes, bytearray)
             ):
-                subscribers.extend(existing)
+                data["subscribers"] = list(subscribers_value)
+            elif isinstance(subscribers_value, Mapping):
+                data["subscribers"] = [dict(subscribers_value)]
+            elif subscribers_value is None:
+                data["subscribers"] = []
+            else:
+                data["subscribers"] = [subscribers_value]
 
-            _extend("dom_subscribers", "dom")
-            _extend("ticker_subscribers", "ticker")
-            _extend("bar_subscribers", "bars")
-
-            data["subscribers"] = subscribers
-            features = data.get("features")
-            if isinstance(features, Mapping):
+            features_value = data.get("features")
+            if isinstance(features_value, Mapping):
                 data["features"] = {
                     key: dict(val) if isinstance(val, Mapping) else val
-                    for key, val in features.items()
+                    for key, val in features_value.items()
                 }
             else:
                 data["features"] = {}
+
+            streams_value = data.get("streams")
+
+            def _normalize_stream_key(value: Any) -> str | None:
+                if not isinstance(value, str):
+                    return None
+                token = value.strip().lower()
+                if not token:
+                    return None
+                mapping = {
+                    "latest_ticker": "ticker",
+                    "ticker": "ticker",
+                    "tickers": "ticker",
+                    "market.ticker": "ticker",
+                    "market_ticker": "ticker",
+                    "latest_dom": "dom",
+                    "dom": "dom",
+                    "orderbook": "dom",
+                    "market.dom": "dom",
+                    "market_dom": "dom",
+                    "book": "dom",
+                    "latest_bar": "bars",
+                    "bar": "bars",
+                    "bars": "bars",
+                    "market.bar": "bars",
+                    "market.bars": "bars",
+                    "historical": "historical",
+                    "historical_bars": "historical",
+                    "history": "historical",
+                }
+                return mapping.get(token, token)
+
+            if isinstance(streams_value, Mapping):
+                data["streams"] = {
+                    _normalize_stream_key(key) or key: (
+                        dict(val) if isinstance(val, Mapping) else val
+                    )
+                    for key, val in streams_value.items()
+                }
+            elif isinstance(streams_value, Sequence) and not isinstance(
+                streams_value, (str, bytes, bytearray)
+            ):
+                normalized_streams: dict[str, Any] = {}
+                for entry in streams_value:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    stream_id = (
+                        entry.get("stream")
+                        or entry.get("stream_key")
+                        or entry.get("stream_type")
+                    )
+                    normalized_key = _normalize_stream_key(stream_id)
+                    if not normalized_key:
+                        continue
+                    normalized_streams[normalized_key] = dict(entry)
+                data["streams"] = normalized_streams or None
+            elif streams_value is not None:
+                data["streams"] = {"value": streams_value}
+
             obj = data
         return super().model_validate(obj, *args, **kwargs)
 
@@ -2412,7 +2445,6 @@ class MarketDataServiceClient:
             request_model = MarketDataSubscriptionStopRequest(
                 subscription_id=subscription,
                 owner_id=owner_id,
-                stop=True,
             )
         body = request_model.to_payload()
         response = await self._request(
@@ -2422,15 +2454,66 @@ class MarketDataServiceClient:
         )
         result = MarketDataSubscriptionStopResponse.model_validate(response)
         subscription_id = result.subscription_id
+
+        def _extract_toggles() -> tuple[dict[str, Any], bool]:
+            normalized_features: dict[str, Any] = {}
+            toggles: dict[str, bool] = {}
+
+            features_payload = result.features
+            if isinstance(features_payload, Mapping):
+                normalized_features = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in features_payload.items()
+                }
+            for stream_name, attr in (
+                ("dom", result.enable_dom),
+                ("ticker", result.enable_ticker),
+                ("bars", result.enable_bars),
+            ):
+                if attr is None:
+                    entry = normalized_features.get(stream_name)
+                    if isinstance(entry, Mapping):
+                        enabled = entry.get("enabled")
+                        if isinstance(enabled, bool):
+                            toggles[stream_name] = enabled
+                    elif isinstance(entry, bool):
+                        toggles[stream_name] = entry
+                    continue
+                toggles[stream_name] = bool(attr)
+                entry = normalized_features.get(stream_name)
+                if isinstance(entry, Mapping):
+                    cloned_entry = dict(entry)
+                else:
+                    cloned_entry = {}
+                cloned_entry["enabled"] = bool(attr)
+                normalized_features[stream_name] = cloned_entry
+
+            active = any(toggles.values())
+            return normalized_features, active
+
+        normalized_features, has_active_stream = _extract_toggles()
+
         if subscription_id:
-            self._subscription_cache.pop(subscription_id, None)
+            if has_active_stream:
+                cache_entry = self._subscription_cache.setdefault(subscription_id, {})
+                if normalized_features:
+                    cache_entry["features"] = normalized_features
+            else:
+                self._subscription_cache.pop(subscription_id, None)
         elif result.symbol:
-            for key in [
+            matching_keys = [
                 cache_key
                 for cache_key, entry in self._subscription_cache.items()
                 if entry.get("symbol") == result.symbol
-            ]:
-                self._subscription_cache.pop(key, None)
+            ]
+            if has_active_stream:
+                for cache_key in matching_keys:
+                    cache_entry = self._subscription_cache.setdefault(cache_key, {})
+                    if normalized_features:
+                        cache_entry["features"] = normalized_features
+            else:
+                for cache_key in matching_keys:
+                    self._subscription_cache.pop(cache_key, None)
         return result
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
@@ -3532,21 +3615,16 @@ class MarketDataServiceClient:
         if isinstance(subscription_id, str):
             normalized_subscription_id = subscription_id.strip() or None
 
-        raw_latest_ticker = data.pop("latest_ticker", None)
-        raw_latest_dom = data.pop("latest_dom", None)
-        raw_latest_bar = data.pop("latest_bar", None)
-        raw_historical = data.pop("historical_bars", None)
-
-        snapshot_payload = data.get("snapshots") or data.get("snapshot")
+        snapshot_payload = data.get("snapshots")
         snapshots = self._build_snapshots_block(
             snapshot_payload,
             subscription_id=normalized_subscription_id,
             symbol_hint=symbol_hint,
             sec_type_hint=sec_type_hint,
-            latest_bar=raw_latest_bar,
-            latest_dom=raw_latest_dom,
-            latest_ticker=raw_latest_ticker,
-            historical=raw_historical,
+            latest_bar=None,
+            latest_dom=None,
+            latest_ticker=None,
+            historical=None,
         )
         data["snapshots"] = snapshots
         data.pop("snapshot", None)
