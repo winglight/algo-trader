@@ -596,6 +596,7 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
             enable_dom=False,
             enable_ticker=True,
             enable_bars=True,
+            source="api",
         )
     )
 
