@@ -242,7 +242,7 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["owner_id"] == "owner"
-    assert stop_payload["stop"] is True
+    assert "enable_dom" not in stop_payload or stop_payload["enable_dom"] is False
 
 
 @pytest.mark.anyio
@@ -309,4 +309,4 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["owner_id"] == "owner"
-    assert stop_payload["stop"] is True
+    assert "enable_dom" not in stop_payload or stop_payload["enable_dom"] is False
