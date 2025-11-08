@@ -717,7 +717,20 @@ def test_subscription_routes_use_stub_service(
         payload = response.json()
         subscription_id = payload["subscription_id"]
         assert subscription_id in stub_service.configs
-        assert payload["historical_bars"][0]["open"] == 100.0
+        snapshots = payload.get("snapshots") or {}
+        bars_payload: list[dict[str, Any]] | None = None
+        if isinstance(snapshots, Mapping):
+            history_entry = snapshots.get("historical")
+            if isinstance(history_entry, Mapping):
+                candidate_bars = history_entry.get("bars")
+                if isinstance(candidate_bars, list) and candidate_bars:
+                    bars_payload = [dict(bar) for bar in candidate_bars if isinstance(bar, Mapping)]
+        if bars_payload is None:
+            legacy_bars = payload.get("historical_bars")
+            if isinstance(legacy_bars, list) and legacy_bars:
+                bars_payload = [dict(bar) for bar in legacy_bars if isinstance(bar, Mapping)]
+        assert bars_payload is not None and bars_payload
+        assert bars_payload[0]["open"] == 100.0
         assert payload["status"] == "created"
 
         listing = client.get("/market/subscription")
