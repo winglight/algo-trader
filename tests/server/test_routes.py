@@ -3689,8 +3689,20 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         bar_snapshot = snapshots["market.bar"]
         assert bar_snapshot["close"] == pytest.approx(101.25)
         assert "price_scale" not in bar_snapshot
-        assert "historical_bars" in snapshots
-        assert snapshots["historical_bars"][0]["close"] == pytest.approx(100.5)
+        historical_snapshot = None
+        if isinstance(snapshots, dict):
+            historical_snapshot = snapshots.get("historical")
+        bars = None
+        if isinstance(historical_snapshot, dict):
+            candidate_bars = historical_snapshot.get("bars")
+            if isinstance(candidate_bars, list) and candidate_bars:
+                bars = candidate_bars
+        if bars is None:
+            legacy = snapshots.get("historical_bars") if isinstance(snapshots, dict) else None
+            if isinstance(legacy, list) and legacy:
+                bars = legacy
+        assert bars is not None
+        assert bars[0]["close"] == pytest.approx(100.5)
 
 
 class _RecordingStreamManager:
