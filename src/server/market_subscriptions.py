@@ -318,6 +318,38 @@ def _aggregate_owner_states(
     return dom_required, ticker_required, bars_required
 
 
+def _normalize_snapshot_key(key: str) -> str:
+    mapping = {
+        "latest_dom": "dom",
+        "latest_ticker": "ticker",
+        "latest_bar": "bars",
+        "bar": "bars",
+        "historical_bars": "historical",
+    }
+    return mapping.get(key, key)
+
+
+def _clone_snapshot_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _clone_snapshot_value(val) for key, val in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_clone_snapshot_value(item) for item in value]
+    return value
+
+
+def _normalize_snapshot_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    for key, value in payload.items():
+        if value is None:
+            continue
+        normalized[_normalize_snapshot_key(key)] = _clone_snapshot_value(value)
+    return normalized
+
+
+def _clone_snapshot_map(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _clone_snapshot_value(value) for key, value in payload.items()}
+
+
 @dataclass(slots=True)
 class SubscriptionRecord:
     """State associated with an active downstream subscription."""
@@ -336,10 +368,7 @@ class SubscriptionRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
     owners: dict[str, OwnerStreamState] = field(default_factory=dict)
-    latest_dom: Mapping[str, Any] | None = None
-    latest_ticker: Mapping[str, Any] | None = None
-    latest_bar: Mapping[str, Any] | None = None
-    historical_bars: Sequence[Mapping[str, Any]] | None = None
+    snapshots: dict[str, Any] = field(default_factory=dict)
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the record for acknowledgements."""
@@ -816,14 +845,7 @@ class MarketSubscriptionCoordinator:
             if record is None:
                 return None
             clone = replace(record)
-            if record.latest_dom is not None:
-                clone.latest_dom = dict(record.latest_dom)
-            if record.latest_ticker is not None:
-                clone.latest_ticker = dict(record.latest_ticker)
-            if record.latest_bar is not None:
-                clone.latest_bar = dict(record.latest_bar)
-            if record.historical_bars is not None:
-                clone.historical_bars = [dict(item) for item in record.historical_bars]
+            clone.snapshots = _clone_snapshot_map(record.snapshots)
             return clone
 
     def _register_client_topics(
@@ -869,18 +891,16 @@ class MarketSubscriptionCoordinator:
         record: SubscriptionRecord,
         requested_features: set[str],
     ) -> dict[str, Any]:
-        snapshots: dict[str, Any] = {feature: None for feature in requested_features}
-        if "dom" in requested_features and record.latest_dom is not None:
-            snapshots["dom"] = dict(record.latest_dom)
-        if "ticker" in requested_features and record.latest_ticker is not None:
-            snapshots["ticker"] = dict(record.latest_ticker)
+        snapshots: dict[str, Any] = {}
+        for feature in requested_features:
+            entry = record.snapshots.get(feature)
+            snapshots[feature] = (
+                _clone_snapshot_value(entry) if entry is not None else None
+            )
         if "bars" in requested_features:
-            if record.latest_bar is not None:
-                snapshots["bars"] = dict(record.latest_bar)
-            if record.historical_bars is not None:
-                snapshots["historical_bars"] = [
-                    dict(item) for item in record.historical_bars
-                ]
+            historical = record.snapshots.get("historical")
+            if historical is not None:
+                snapshots["historical"] = _clone_snapshot_value(historical)
         return snapshots
 
     async def _fetch_missing_snapshots(
@@ -893,13 +913,28 @@ class MarketSubscriptionCoordinator:
         try:
             if "dom" in missing_features:
                 dom = await self._client.fetch_latest_dom(subscription_id)
-                results["dom"] = dom.model_dump()
+                dom_payload = dom.model_dump()
+                dom_metadata = dom_payload.pop("metadata", None)
+                entry: dict[str, Any] = {"payload": dom_payload}
+                if isinstance(dom_metadata, Mapping):
+                    entry["metadata"] = dict(dom_metadata)
+                results["dom"] = entry
             if "ticker" in missing_features:
                 ticker = await self._client.fetch_latest_ticker(subscription_id)
-                results["ticker"] = ticker.model_dump()
+                ticker_payload = ticker.model_dump()
+                ticker_metadata = ticker_payload.pop("metadata", None)
+                entry = {"payload": ticker_payload}
+                if isinstance(ticker_metadata, Mapping):
+                    entry["metadata"] = dict(ticker_metadata)
+                results["ticker"] = entry
             if "bars" in missing_features:
                 bar = await self._client.fetch_latest_bar(subscription_id)
-                results["bars"] = bar.model_dump()
+                bar_payload = bar.model_dump()
+                bar_metadata = bar_payload.pop("metadata", None)
+                entry = {"payload": bar_payload}
+                if isinstance(bar_metadata, Mapping):
+                    entry["metadata"] = dict(bar_metadata)
+                results["bars"] = entry
         except MarketDataServiceError as exc:
             LOGGER.debug(
                 "Failed to fetch snapshot for subscription %s: %s",
@@ -913,26 +948,38 @@ class MarketSubscriptionCoordinator:
         record: SubscriptionRecord,
         response: MarketDataSubscriptionResponse,
     ) -> None:
-        if response.latest_dom is not None:
-            record.latest_dom = dict(response.latest_dom)
-        if response.latest_ticker is not None:
-            record.latest_ticker = dict(response.latest_ticker)
-        if response.latest_bar is not None:
-            record.latest_bar = dict(response.latest_bar)
-        if response.historical_bars:
-            record.historical_bars = [dict(item) for item in response.historical_bars]
+        snapshot_payload: dict[str, Any] = {}
+        try:
+            raw_snapshots = response.snapshots.model_dump(
+                mode="python", exclude_none=True
+            )
+        except Exception:  # pragma: no cover - defensive against serialization bugs
+            raw_snapshots = {}
+        snapshot_payload.update(_normalize_snapshot_payload(raw_snapshots))
+        if response.latest_dom is not None and "dom" not in snapshot_payload:
+            snapshot_payload["dom"] = {"payload": dict(response.latest_dom)}
+        if response.latest_ticker is not None and "ticker" not in snapshot_payload:
+            snapshot_payload["ticker"] = {"payload": dict(response.latest_ticker)}
+        if response.latest_bar is not None and "bars" not in snapshot_payload:
+            snapshot_payload["bars"] = {"payload": dict(response.latest_bar)}
+        if response.historical_bars and "historical" not in snapshot_payload:
+            snapshot_payload["historical"] = {
+                "bars": [dict(item) for item in response.historical_bars]
+            }
+        if snapshot_payload:
+            self._update_record_snapshots(record, snapshot_payload)
 
     def _update_record_snapshots(
         self,
         record: SubscriptionRecord,
         snapshots: Mapping[str, Any],
     ) -> None:
-        if "dom" in snapshots:
-            record.latest_dom = dict(snapshots["dom"])
-        if "ticker" in snapshots:
-            record.latest_ticker = dict(snapshots["ticker"])
-        if "bars" in snapshots:
-            record.latest_bar = dict(snapshots["bars"])
+        if not isinstance(snapshots, Mapping):
+            return
+        normalized = _normalize_snapshot_payload(snapshots)
+        if not normalized:
+            return
+        record.snapshots.update(normalized)
 
     def _find_template_for_symbol(
         self, symbol: str
