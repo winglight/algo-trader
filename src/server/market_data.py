@@ -1139,16 +1139,42 @@ class MarketDataSymbolState(BaseModel):
 
 
 class MarketDataSnapshotEntry(BaseModel):
-    """Normalized snapshot entry returned by the market data service."""
+    """Normalized real-time snapshot entry returned by the market data service."""
 
     model_config = ConfigDict(extra="allow")
 
-    payload: dict[str, Any] | None = Field(
-        None, description="Latest payload for the associated stream"
+    stream: str | None = Field(
+        None, description="Canonical stream identifier associated with the snapshot"
+    )
+    status: str | None = Field(None, description="Status reported by the downstream service")
+    reason: str | None = Field(
+        None, description="Optional reason supplied when ``status`` is not successful"
+    )
+    subscription_id: str | None = Field(
+        None, description="Subscription identifier echoed by the downstream service"
+    )
+    symbol: str | None = Field(None, description="Symbol identifier resolved for the snapshot")
+    timestamp: datetime | None = Field(
+        None, description="Timestamp associated with the source payload"
+    )
+    received_at: datetime | None = Field(
+        None, description="Timestamp when the service processed the snapshot"
+    )
+    owner_id: str | None = Field(None, description="Logical owner attributed to the snapshot")
+    source: str | None = Field(None, description="Source component publishing the snapshot")
+    payload: Any = Field(
+        None, description="Latest payload published for the associated stream"
     )
     metadata: dict[str, Any] | None = Field(
         None,
         description="Additional metadata describing the snapshot payload",
+    )
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags advertised for the stream snapshot"
+    )
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Additional attachments associated with the snapshot entry",
     )
 
     @model_validator(mode="before")
@@ -1157,18 +1183,130 @@ class MarketDataSnapshotEntry(BaseModel):
         if isinstance(value, cls):  # pragma: no cover - defensive fast path
             return value
         if isinstance(value, Mapping):
-            if "payload" in value or "metadata" in value:
-                data = dict(value)
-            else:
-                data = {"payload": dict(value)}
-            payload = data.get("payload")
-            if isinstance(payload, Mapping):
-                data["payload"] = dict(payload)
+            data = dict(value)
+
             metadata = data.get("metadata")
             if isinstance(metadata, Mapping):
                 data["metadata"] = dict(metadata)
+
+            features = data.get("features")
+            if isinstance(features, Mapping):
+                data["features"] = {
+                    key: dict(val) if isinstance(val, Mapping) else val
+                    for key, val in features.items()
+                }
+
+            attachments_value = data.get("attachments")
+            attachments: list[dict[str, Any]] = []
+            if isinstance(attachments_value, Mapping):
+                attachments.append(dict(attachments_value))
+            elif isinstance(attachments_value, Sequence) and not isinstance(
+                attachments_value, (str, bytes, bytearray)
+            ):
+                for item in attachments_value:
+                    if isinstance(item, Mapping):
+                        attachments.append(dict(item))
+                    elif item is not None:
+                        attachments.append({"value": item})
+            elif attachments_value is not None:
+                attachments.append({"value": attachments_value})
+            if attachments:
+                data["attachments"] = attachments
+            elif "attachments" in data:
+                data.pop("attachments")
+
+            payload = data.get("payload", _SENTINEL)
+            if payload is not _SENTINEL:
+                normalized_payload: Any = payload
+                if isinstance(payload, Mapping):
+                    normalized_payload = {
+                        key: dict(val) if isinstance(val, Mapping) else val
+                        for key, val in payload.items()
+                    }
+                elif isinstance(payload, Sequence) and not isinstance(
+                    payload, (str, bytes, bytearray)
+                ):
+                    normalized_payload = [
+                        dict(item) if isinstance(item, Mapping) else item for item in payload
+                    ]
+                data["payload"] = normalized_payload
+            else:
+                recognized = {
+                    "stream",
+                    "status",
+                    "reason",
+                    "subscription_id",
+                    "subscription",
+                    "subscription_state",
+                    "symbol",
+                    "timestamp",
+                    "received_at",
+                    "owner_id",
+                    "source",
+                    "features",
+                    "attachments",
+                    "metadata",
+                    "capabilities",
+                }
+                payload_mapping: dict[str, Any] = {}
+                for key in list(data.keys()):
+                    if key in recognized:
+                        continue
+                    payload_mapping[key] = data.pop(key)
+                if payload_mapping:
+                    data["payload"] = {
+                        key: dict(val) if isinstance(val, Mapping) else val
+                        for key, val in payload_mapping.items()
+                    }
+
+            for field in ("timestamp", "received_at"):
+                raw_value = data.get(field)
+                if isinstance(raw_value, datetime):
+                    if raw_value.tzinfo is None:
+                        data[field] = raw_value.replace(tzinfo=timezone.utc)
+                    continue
+                if isinstance(raw_value, str):
+                    parsed = _parse_timestamp(raw_value)
+                    if parsed is not None:
+                        data[field] = parsed
+                    else:
+                        data.pop(field, None)
+
+            stream_value = data.get("stream")
+            if isinstance(stream_value, str):
+                stripped = stream_value.strip()
+                data["stream"] = stripped or None
+
+            status_value = data.get("status")
+            if isinstance(status_value, str):
+                data["status"] = status_value.strip() or None
+
+            reason_value = data.get("reason")
+            if isinstance(reason_value, str):
+                data["reason"] = reason_value.strip() or None
+
+            subscription_id = data.get("subscription_id")
+            if isinstance(subscription_id, str):
+                data["subscription_id"] = subscription_id.strip() or None
+
+            symbol_value = data.get("symbol")
+            if isinstance(symbol_value, str):
+                data["symbol"] = symbol_value.strip() or None
+
+            owner_value = data.get("owner_id")
+            if isinstance(owner_value, str):
+                data["owner_id"] = owner_value.strip() or None
+
+            source_value = data.get("source")
+            if isinstance(source_value, str):
+                data["source"] = source_value.strip() or None
+
             return data
-        return value
+        if value is None:
+            return {}
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            return {"payload": [item for item in value]}
+        return {"payload": value}
 
 
 class MarketDataSnapshotHistoricalEntry(BaseModel):
@@ -1176,6 +1314,22 @@ class MarketDataSnapshotHistoricalEntry(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    stream: str | None = Field(
+        None, description="Canonical stream identifier associated with the snapshot"
+    )
+    status: str | None = Field(None, description="Status reported by the downstream service")
+    reason: str | None = Field(
+        None, description="Optional reason supplied when ``status`` is not successful"
+    )
+    subscription_id: str | None = Field(
+        None, description="Subscription identifier echoed by the downstream service"
+    )
+    symbol: str | None = Field(None, description="Symbol identifier resolved for the snapshot")
+    received_at: datetime | None = Field(
+        None, description="Timestamp when the service processed the snapshot"
+    )
+    owner_id: str | None = Field(None, description="Logical owner attributed to the snapshot")
+    source: str | None = Field(None, description="Source component publishing the snapshot")
     bars: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Historical bar snapshots returned during bootstrap",
@@ -1183,6 +1337,13 @@ class MarketDataSnapshotHistoricalEntry(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None,
         description="Additional metadata describing the historical payload",
+    )
+    features: dict[str, Any] | None = Field(
+        None, description="Feature flags advertised for the historical snapshot"
+    )
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Additional attachments associated with the snapshot entry",
     )
 
     @model_validator(mode="before")
@@ -1202,6 +1363,36 @@ class MarketDataSnapshotHistoricalEntry(BaseModel):
             return {"bars": bars}
         if isinstance(value, Mapping):
             data = dict(value)
+            metadata = data.get("metadata")
+            if isinstance(metadata, Mapping):
+                data["metadata"] = dict(metadata)
+
+            features = data.get("features")
+            if isinstance(features, Mapping):
+                data["features"] = {
+                    key: dict(val) if isinstance(val, Mapping) else val
+                    for key, val in features.items()
+                }
+
+            attachments_value = data.get("attachments")
+            attachments: list[dict[str, Any]] = []
+            if isinstance(attachments_value, Mapping):
+                attachments.append(dict(attachments_value))
+            elif isinstance(attachments_value, Sequence) and not isinstance(
+                attachments_value, (str, bytes, bytearray)
+            ):
+                for item in attachments_value:
+                    if isinstance(item, Mapping):
+                        attachments.append(dict(item))
+                    elif item is not None:
+                        attachments.append({"value": item})
+            elif attachments_value is not None:
+                attachments.append({"value": attachments_value})
+            if attachments:
+                data["attachments"] = attachments
+            elif "attachments" in data:
+                data.pop("attachments")
+
             payload = data.get("payload")
             if isinstance(payload, Sequence) and not isinstance(
                 payload, (str, bytes, bytearray)
@@ -1214,6 +1405,7 @@ class MarketDataSnapshotHistoricalEntry(BaseModel):
                         payload_bars.append(item)
                 data.setdefault("bars", payload_bars)
                 data.pop("payload", None)
+
             bars_obj = data.get("bars")
             if isinstance(bars_obj, Sequence) and not isinstance(
                 bars_obj, (str, bytes, bytearray)
@@ -1221,9 +1413,49 @@ class MarketDataSnapshotHistoricalEntry(BaseModel):
                 data["bars"] = [
                     dict(item) if isinstance(item, Mapping) else item for item in bars_obj
                 ]
-            metadata = data.get("metadata")
-            if isinstance(metadata, Mapping):
-                data["metadata"] = dict(metadata)
+
+            for field in ("received_at",):
+                raw_value = data.get(field)
+                if isinstance(raw_value, datetime):
+                    if raw_value.tzinfo is None:
+                        data[field] = raw_value.replace(tzinfo=timezone.utc)
+                    continue
+                if isinstance(raw_value, str):
+                    parsed = _parse_timestamp(raw_value)
+                    if parsed is not None:
+                        data[field] = parsed
+                    else:
+                        data.pop(field, None)
+
+            stream_value = data.get("stream")
+            if isinstance(stream_value, str):
+                stripped = stream_value.strip()
+                data["stream"] = stripped or None
+
+            status_value = data.get("status")
+            if isinstance(status_value, str):
+                data["status"] = status_value.strip() or None
+
+            reason_value = data.get("reason")
+            if isinstance(reason_value, str):
+                data["reason"] = reason_value.strip() or None
+
+            subscription_id = data.get("subscription_id")
+            if isinstance(subscription_id, str):
+                data["subscription_id"] = subscription_id.strip() or None
+
+            symbol_value = data.get("symbol")
+            if isinstance(symbol_value, str):
+                data["symbol"] = symbol_value.strip() or None
+
+            owner_value = data.get("owner_id")
+            if isinstance(owner_value, str):
+                data["owner_id"] = owner_value.strip() or None
+
+            source_value = data.get("source")
+            if isinstance(source_value, str):
+                data["source"] = source_value.strip() or None
+
             return data
         return value
 
@@ -1585,6 +1817,63 @@ class MarketDataSubscriptionSubscriber(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None, description="Merged metadata collected for the subscriber"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_payload(cls, value: Any) -> Any:
+        if isinstance(value, cls):  # pragma: no cover - defensive fast path
+            return value
+        if isinstance(value, Mapping):
+            data = dict(value)
+            metadata = data.get("metadata")
+            if isinstance(metadata, Mapping):
+                data["metadata"] = dict(metadata)
+            features = data.get("features")
+            if isinstance(features, Mapping):
+                data["features"] = {
+                    key: dict(val) if isinstance(val, Mapping) else val
+                    for key, val in features.items()
+                }
+            attachments_value = data.get("attachments")
+            attachments: list[dict[str, Any]] = []
+            if isinstance(attachments_value, Mapping):
+                attachments.append(dict(attachments_value))
+            elif isinstance(attachments_value, Sequence) and not isinstance(
+                attachments_value, (str, bytes, bytearray)
+            ):
+                for item in attachments_value:
+                    if isinstance(item, Mapping):
+                        attachments.append(dict(item))
+                    elif item is not None:
+                        attachments.append({"value": item})
+            elif attachments_value is not None:
+                attachments.append({"value": attachments_value})
+            if attachments:
+                data["attachments"] = attachments
+            elif "attachments" in data:
+                data.pop("attachments")
+
+            subscribed_at_value = data.get("subscribed_at")
+            if isinstance(subscribed_at_value, datetime):
+                if subscribed_at_value.tzinfo is None:
+                    data["subscribed_at"] = subscribed_at_value.replace(
+                        tzinfo=timezone.utc
+                    )
+            elif isinstance(subscribed_at_value, str):
+                parsed = _parse_timestamp(subscribed_at_value)
+                if parsed is not None:
+                    data["subscribed_at"] = parsed
+                else:
+                    data.pop("subscribed_at", None)
+
+            for key in ("stream", "owner_id", "source", "name"):
+                value_obj = data.get(key)
+                if isinstance(value_obj, str):
+                    stripped = value_obj.strip()
+                    data[key] = stripped or None
+
+            return data
+        return value
 
 
 class MarketDataSubscriptionConfig(BaseModel):
@@ -2359,12 +2648,40 @@ class MarketDataServiceClient:
                     entry_metadata = dict(metadata_obj)
                 if "payload" in candidate:
                     payload = candidate.pop("payload")
-                    additional = {
-                        key: self._clone_snapshot_structure(val)
-                        for key, val in candidate.items()
-                    }
                 else:
-                    payload = dict(candidate)
+                    recognized = {
+                        "stream",
+                        "status",
+                        "reason",
+                        "subscription_id",
+                        "subscription",
+                        "subscription_state",
+                        "symbol",
+                        "timestamp",
+                        "received_at",
+                        "owner_id",
+                        "source",
+                        "features",
+                        "attachments",
+                        "metadata",
+                        "capabilities",
+                    }
+                    payload_fields: dict[str, Any] = {}
+                    for key in list(candidate.keys()):
+                        if key in recognized:
+                            continue
+                        payload_fields[key] = candidate.pop(key)
+                    if payload_fields:
+                        payload = {
+                            key: self._clone_snapshot_structure(val)
+                            for key, val in payload_fields.items()
+                        }
+                    else:
+                        payload = None
+                additional = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in candidate.items()
+                }
             payload_kind = "bar" if kind == "bars" else kind
             if isinstance(payload, Mapping):
                 payload = self._normalize_snapshot_payload(
@@ -2387,6 +2704,7 @@ class MarketDataServiceClient:
                 entry["metadata"] = entry_metadata
             for key, val in additional.items():
                 entry[key] = val
+            entry.setdefault("stream", kind)
             return entry or None
 
         def _prepare_historical(value: Any) -> dict[str, Any] | None:
@@ -2405,8 +2723,34 @@ class MarketDataServiceClient:
                 elif "payload" in candidate:
                     bars_source = candidate.pop("payload")
                 else:
-                    bars_source = dict(candidate)
-                    candidate.clear()
+                    recognized = {
+                        "stream",
+                        "status",
+                        "reason",
+                        "subscription_id",
+                        "subscription",
+                        "subscription_state",
+                        "symbol",
+                        "received_at",
+                        "owner_id",
+                        "source",
+                        "features",
+                        "attachments",
+                        "metadata",
+                        "capabilities",
+                    }
+                    payload_fields: dict[str, Any] = {}
+                    for key in list(candidate.keys()):
+                        if key in recognized:
+                            continue
+                        payload_fields[key] = candidate.pop(key)
+                    if payload_fields:
+                        bars_source = [
+                            self._clone_snapshot_structure(val)
+                            for val in payload_fields.values()
+                        ]
+                    else:
+                        bars_source = None
                 additional = {
                     key: self._clone_snapshot_structure(val)
                     for key, val in candidate.items()
@@ -2444,6 +2788,7 @@ class MarketDataServiceClient:
                 entry["metadata"] = entry_metadata
             for key, val in additional.items():
                 entry[key] = val
+            entry.setdefault("stream", "historical")
             return entry or None
 
         if isinstance(snapshot, Mapping):
