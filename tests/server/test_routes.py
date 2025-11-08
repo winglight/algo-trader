@@ -2067,6 +2067,7 @@ def test_active_market_subscriptions_merge_account_service(
     assert entry["subscription_id"] == "md-1"
     assert sorted(entry.get("sources") or []) == ["account-service", "market-data-service"]
     assert entry["metadata"]["symbol"] == "ES"
+    assert entry.get("owner_count") == 2
     subscribers = {
         subscriber["owner_id"]: subscriber
         for subscriber in entry.get("subscribers", [])
@@ -2077,6 +2078,18 @@ def test_active_market_subscriptions_merge_account_service(
     assert "strategy-service" in subscribers
     assert subscribers["strategy-service"]["stream"] == "ticker"
     assert sorted(entry.get("owners") or []) == ["account-service", "strategy-service"]
+    streams = {
+        stream.get("stream_type"): stream for stream in entry.get("streams", [])
+    }
+    assert "ticker" in streams
+    ticker_stream = streams["ticker"]
+    assert ticker_stream.get("enabled") is True
+    assert ticker_stream.get("owner_count") == 2
+    ticker_subscribers = ticker_stream.get("subscribers") or []
+    assert sorted(sub.get("owner_id") for sub in ticker_subscribers) == [
+        "account-service",
+        "strategy-service",
+    ]
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:
