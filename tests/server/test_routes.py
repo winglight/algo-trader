@@ -351,54 +351,73 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
 
 
 def _build_market_transport() -> httpx.MockTransport:
+    historical_bars_payload = [
+        {
+            "timestamp": HISTORICAL_START.isoformat(),
+            "open": 200.0,
+            "high": 202.0,
+            "low": 199.0,
+            "close": 201.0,
+            "volume": 10.0,
+        }
+    ]
+    latest_bar_payload = {
+        "subscription_id": "ES",
+        "symbol": "ES",
+        "timestamp": HISTORICAL_END.isoformat(),
+        "open": 101.0,
+        "high": 101.6,
+        "low": 100.8,
+        "close": 101.25,
+        "volume": 15.0,
+        "metadata": {"price_multiplier": 0.5},
+    }
+    latest_dom_payload = {
+        "subscription_id": "ES",
+        "symbol": "ES",
+        "timestamp": HISTORICAL_END.isoformat(),
+        "depth": 1,
+        "bids": [
+            {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
+        ],
+        "asks": [
+            {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
+        ],
+        "metadata": {"price_multiplier": 0.5},
+    }
+    latest_ticker_payload = {
+        "subscription_id": "ES",
+        "symbol": "ES",
+        "timestamp": HISTORICAL_END.isoformat(),
+        "last": 101.3,
+        "bid": 101.0,
+        "ask": 101.6,
+        "mid_price": 101.3,
+        "spread": 0.6,
+        "volume": 25.0,
+        "metadata": {"price_multiplier": 0.5},
+    }
     subscription_start_payload = {
         "subscription_id": "ES",
         "status": "created",
-        "historical_bars": [
-            {
-                "timestamp": HISTORICAL_START.isoformat(),
-                "open": 200.0,
-                "high": 202.0,
-                "low": 199.0,
-                "close": 201.0,
-                "volume": 10.0,
-            }
-        ],
-        "latest_bar": {
-            "subscription_id": "ES",
+        "historical_bars": historical_bars_payload,
+        "latest_bar": latest_bar_payload,
+        "latest_dom": latest_dom_payload,
+        "latest_ticker": latest_ticker_payload,
+        "symbol_state": {
             "symbol": "ES",
-            "timestamp": HISTORICAL_END.isoformat(),
-            "open": 101.0,
-            "high": 101.6,
-            "low": 100.8,
-            "close": 101.25,
-            "volume": 15.0,
-            "metadata": {"price_multiplier": 0.5},
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "currency": "USD",
+            "local_symbol": "ESM4",
+            "simplified": "ESM4",
         },
-        "latest_dom": {
-            "subscription_id": "ES",
-            "symbol": "ES",
-            "timestamp": HISTORICAL_END.isoformat(),
-            "depth": 1,
-            "bids": [
-                {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
-            ],
-            "asks": [
-                {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
-            ],
-            "metadata": {"price_multiplier": 0.5},
-        },
-        "latest_ticker": {
-            "subscription_id": "ES",
-            "symbol": "ES",
-            "timestamp": HISTORICAL_END.isoformat(),
-            "last": 101.3,
-            "bid": 101.0,
-            "ask": 101.6,
-            "mid_price": 101.3,
-            "spread": 0.6,
-            "volume": 25.0,
-            "metadata": {"price_multiplier": 0.5},
+        "stop_allowed": True,
+        "snapshot": {
+            "historical_bars": historical_bars_payload,
+            "latest_bar": latest_bar_payload,
+            "latest_dom": latest_dom_payload,
+            "latest_ticker": latest_ticker_payload,
         },
     }
 
@@ -641,10 +660,14 @@ async def test_market_data_client_subscription_methods() -> None:
     start_request = MarketDataSubscriptionStartRequest(symbol="ES", enable_bars=False)
     start_response = await client.start_subscription(start_request)
     assert start_response.subscription_id == "ES"
+    assert start_response.symbol_state is not None
+    assert start_response.symbol_state.symbol == "ES"
+    assert start_response.symbol_state.simplified == "ES"
 
     subscriptions = await client.list_subscriptions()
     assert len(subscriptions) == 1
     assert subscriptions[0].symbol == "ES"
+    assert subscriptions[0].stop_allowed is True
 
     ticker = await client.fetch_latest_ticker("ES")
     assert ticker.last == pytest.approx(100.5)
@@ -1785,6 +1808,11 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         subscription_id = start_payload["subscription_id"]
         assert subscription_id == "ES"
         assert start_payload["historical_bars"]
+        assert start_payload["stop_allowed"] is True
+        assert start_payload["symbol_state"]["simplified"] == "ESM4"
+        snapshot = start_payload["snapshot"]
+        assert snapshot["latest_bar"]["close"] == pytest.approx(101.25)
+        assert snapshot["latest_ticker"]["mid_price"] == pytest.approx(101.3)
 
         listing = market_app.get(f"{base}/subscription", headers=headers)
         assert listing.status_code == 200
