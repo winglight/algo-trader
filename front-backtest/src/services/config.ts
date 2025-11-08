@@ -134,22 +134,11 @@ const inferLocalBackendBaseUrl = (): string => {
   if (typeof window === 'undefined' || !window.location) {
     return '';
   }
-  const { protocol, hostname, port, origin } = window.location;
-  if (
-    (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') &&
-    (port === '5173' || port === '4173')
-  ) {
-    const preferredProtocol = protocol === 'https:' ? 'https:' : 'http:';
-    return `${preferredProtocol}//${hostname}:8000`;
-  }
-  if (origin) {
-    return origin;
-  }
-  const defaultPort =
-    !port || (protocol === 'http:' && port === '80') || (protocol === 'https:' && port === '443')
-      ? ''
-      : `:${port}`;
-  return `${protocol}//${hostname}${defaultPort}`;
+  const { protocol, hostname } = window.location;
+  // 始终默认使用回测服务端口（8108），避免落回到前端自身的 Origin
+  const preferredProtocol = protocol === 'https:' ? 'https:' : 'http:';
+  const defaultBacktestPort = (metaEnv.VITE_DEFAULT_BACKTEST_PORT ?? '8108').trim() || '8108';
+  return `${preferredProtocol}//${hostname}:${defaultBacktestPort}`;
 };
 
 const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -295,16 +284,14 @@ export const getApiBaseUrl = (): string => {
 
 export const resolveApiUrl = (path: string): string => {
   const configured = resolveConfiguredApiBaseUrl();
-  const fromConfigured = buildApiUrlFromConfiguredBase(configured, ensureLeadingSlash(path));
+  const normalizedPath = ensureLeadingSlash(path);
+  const fromConfigured = buildApiUrlFromConfiguredBase(configured, normalizedPath);
   if (fromConfigured) {
     return fromConfigured;
   }
-  const fromOrigin = buildApiUrlFromOrigin(path);
-  if (fromOrigin) {
-    return fromOrigin;
-  }
+  // 不再使用 window.origin，统一回落到回测服务默认地址（8108）
   const base = inferLocalBackendBaseUrl();
-  return joinPath(base, ensureLeadingSlash(path));
+  return joinPath(base, normalizedPath);
 };
 
 export const resolveRequestUrl = (path: string): string => {

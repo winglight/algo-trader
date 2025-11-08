@@ -8,6 +8,7 @@ from importlib.util import find_spec
 from typing import Any, Callable
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.engine import create_session_factory as build_session_factory
@@ -181,6 +182,15 @@ def create_app(
     app.add_middleware(
         RequestIdMiddleware,
         header_name=resolved_settings.request_id_header,
+    )
+    # 启用 CORS：允许来自任意来源的跨域请求（开发环境友好）。
+    # 如需收紧范围，可在后续扩展 settings 增加 allow_origins 配置。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=False,
     )
     # AuthMiddleware removed: backtest service endpoints are now publicly accessible
 
