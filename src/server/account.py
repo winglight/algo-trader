@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import logging
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -116,7 +116,7 @@ class AccountMarketSubscriptionRecord(BaseModel):
     owner_id: str | None = Field(
         None, description="Owner identifier used when provisioning the stream"
     )
-    streams: list[str] = Field(
+    streams: Sequence[str | Mapping[str, Any]] | Mapping[str, Any] = Field(
         default_factory=list,
         description="Collection of requested downstream stream types",
     )
