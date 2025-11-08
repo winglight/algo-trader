@@ -1768,7 +1768,7 @@ class MarketDataSubscriptionResponse(BaseModel):
 
 
 class MarketDataSubscriptionStopRequest(BaseModel):
-    """Request payload for cancelling a streaming subscription."""
+    """Request payload for cancelling or reconfiguring a subscription."""
 
     subscription_id: str | None = Field(
         None, min_length=1, description="Subscription identifier"
@@ -1781,17 +1781,17 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     owner_id: str | None = Field(
         None, min_length=1, description="Logical owner releasing the subscription"
     )
-    stop_dom: bool | None = Field(
-        None, description="Disable the depth-of-market stream for the target"
+    enable_dom: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable DOM streaming, ``True`` to keep it active",
     )
-    stop_ticker: bool | None = Field(
-        None, description="Disable the ticker stream for the target"
+    enable_ticker: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable ticker streaming, ``True`` to keep it active",
     )
-    stop_bars: bool | None = Field(
-        None, description="Disable the bar stream for the target"
-    )
-    stop: bool | None = Field(
-        None, description="Whether to fully stop the subscription",
+    enable_bars: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable bar streaming, ``True`` to keep it active",
     )
 
     @model_validator(mode="after")
@@ -1808,35 +1808,6 @@ class MarketDataSubscriptionStopRequest(BaseModel):
             raise ValueError(
                 "Either subscription_id or symbol must be provided in stop requests"
             )
-
-        stop_value = self.stop
-        toggles = {
-            "stop_dom": self.stop_dom,
-            "stop_ticker": self.stop_ticker,
-            "stop_bars": self.stop_bars,
-        }
-        provided_toggles = [name for name, value in toggles.items() if value is not None]
-        if subscription_id and stop_value is None and not provided_toggles:
-            self.stop = True
-            stop_value = True
-        if symbol:
-            if stop_value is None:
-                self.stop = False
-                stop_value = False
-            missing = [name for name, value in toggles.items() if value is None]
-            if missing:
-                joined = ", ".join(sorted(missing))
-                raise ValueError(
-                    f"{joined} must be supplied when cancelling by symbol"
-                )
-            if stop_value is False and not any(toggles.values()):
-                raise ValueError(
-                    "At least one stop toggle must be true when cancelling by symbol"
-                )
-        if stop_value is False and not any(value is True for value in toggles.values()):
-            raise ValueError(
-                "At least one stop toggle must be true when stop is explicitly false"
-            )
         return self
 
     def to_payload(self) -> dict[str, Any]:
@@ -1844,25 +1815,31 @@ class MarketDataSubscriptionStopRequest(BaseModel):
 
 
 class MarketDataSubscriptionStopResponse(BaseModel):
-    """Response returned when cancelling a subscription."""
+    """Response returned when cancelling or reconfiguring a subscription."""
+
+    model_config = ConfigDict(extra="allow")
 
     subscription_id: str | None = Field(
-        None, description="Cancelled subscription identifier"
+        None, description="Subscription identifier acknowledged by the service"
     )
     symbol: str | None = Field(
-        None, description="Canonical symbol selector acknowledged by the service"
+        None, description="Canonical symbol associated with the subscription"
     )
-    stop_dom: bool | None = Field(
-        None, description="Whether the depth-of-market stream was disabled"
+    status: str | None = Field(
+        None, description="Disposition returned by the downstream service"
     )
-    stop_ticker: bool | None = Field(
-        None, description="Whether the ticker stream was disabled"
+    enable_dom: bool | None = Field(
+        None, description="Indicates whether DOM streaming remains enabled"
     )
-    stop_bars: bool | None = Field(
-        None, description="Whether the bar stream was disabled"
+    enable_ticker: bool | None = Field(
+        None, description="Indicates whether ticker streaming remains enabled"
     )
-    stop: bool | None = Field(
-        None, description="Indicates whether the subscription was fully stopped",
+    enable_bars: bool | None = Field(
+        None, description="Indicates whether bar streaming remains enabled"
+    )
+    features: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Feature toggles reported after processing the stop request",
     )
 
     @model_validator(mode="after")
@@ -1873,6 +1850,13 @@ class MarketDataSubscriptionStopResponse(BaseModel):
             raise ValueError(
                 "Stop responses must include either a subscription_id or symbol"
             )
+        if not isinstance(self.features, Mapping):
+            self.features = {}
+        else:
+            self.features = {
+                key: dict(val) if isinstance(val, Mapping) else val
+                for key, val in self.features.items()
+            }
         return self
 
 
@@ -2412,7 +2396,6 @@ class MarketDataServiceClient:
             request_model = MarketDataSubscriptionStopRequest(
                 subscription_id=subscription,
                 owner_id=owner_id,
-                stop=True,
             )
         body = request_model.to_payload()
         response = await self._request(
@@ -2422,15 +2405,66 @@ class MarketDataServiceClient:
         )
         result = MarketDataSubscriptionStopResponse.model_validate(response)
         subscription_id = result.subscription_id
+
+        def _extract_toggles() -> tuple[dict[str, Any], bool]:
+            normalized_features: dict[str, Any] = {}
+            toggles: dict[str, bool] = {}
+
+            features_payload = result.features
+            if isinstance(features_payload, Mapping):
+                normalized_features = {
+                    key: self._clone_snapshot_structure(val)
+                    for key, val in features_payload.items()
+                }
+            for stream_name, attr in (
+                ("dom", result.enable_dom),
+                ("ticker", result.enable_ticker),
+                ("bars", result.enable_bars),
+            ):
+                if attr is None:
+                    entry = normalized_features.get(stream_name)
+                    if isinstance(entry, Mapping):
+                        enabled = entry.get("enabled")
+                        if isinstance(enabled, bool):
+                            toggles[stream_name] = enabled
+                    elif isinstance(entry, bool):
+                        toggles[stream_name] = entry
+                    continue
+                toggles[stream_name] = bool(attr)
+                entry = normalized_features.get(stream_name)
+                if isinstance(entry, Mapping):
+                    cloned_entry = dict(entry)
+                else:
+                    cloned_entry = {}
+                cloned_entry["enabled"] = bool(attr)
+                normalized_features[stream_name] = cloned_entry
+
+            active = any(toggles.values())
+            return normalized_features, active
+
+        normalized_features, has_active_stream = _extract_toggles()
+
         if subscription_id:
-            self._subscription_cache.pop(subscription_id, None)
+            if has_active_stream:
+                cache_entry = self._subscription_cache.setdefault(subscription_id, {})
+                if normalized_features:
+                    cache_entry["features"] = normalized_features
+            else:
+                self._subscription_cache.pop(subscription_id, None)
         elif result.symbol:
-            for key in [
+            matching_keys = [
                 cache_key
                 for cache_key, entry in self._subscription_cache.items()
                 if entry.get("symbol") == result.symbol
-            ]:
-                self._subscription_cache.pop(key, None)
+            ]
+            if has_active_stream:
+                for cache_key in matching_keys:
+                    cache_entry = self._subscription_cache.setdefault(cache_key, {})
+                    if normalized_features:
+                        cache_entry["features"] = normalized_features
+            else:
+                for cache_key in matching_keys:
+                    self._subscription_cache.pop(cache_key, None)
         return result
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:

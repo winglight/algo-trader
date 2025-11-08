@@ -762,7 +762,6 @@ class MarketDataSubscriptionBootstrapper:
         stop_request = MarketDataSubscriptionStopRequest(
             subscription_id=restore_record.subscription_id,
             owner_id=owner_id,
-            stop=True,
         )
 
         async def _stop() -> _T:

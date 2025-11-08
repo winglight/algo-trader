@@ -919,7 +919,6 @@ class MarketSubscriptionCoordinator:
                 request = MarketDataSubscriptionStopRequest(
                     subscription_id=subscription_id,
                     owner_id=owner_id,
-                    stop=True,
                 )
                 await self._client.stop_subscription(request)
                 LOGGER.info(
