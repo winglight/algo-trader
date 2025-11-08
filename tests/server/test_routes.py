@@ -651,7 +651,11 @@ async def test_market_data_client_subscription_methods() -> None:
     transport = httpx.MockTransport(handler)
     client = MarketDataServiceClient("http://market", transport=transport)
 
-    start_request = MarketDataSubscriptionStartRequest(symbol="ES", enable_bars=False)
+    start_request = MarketDataSubscriptionStartRequest(
+        symbol="ES",
+        enable_bars=False,
+        source="api",
+    )
     start_response = await client.start_subscription(start_request)
     assert start_response.subscription_id == "ES"
     assert start_response.symbol_state is not None
@@ -690,7 +694,13 @@ async def test_market_data_client_subscription_methods() -> None:
     assert "price_scale" not in dom_dump
     assert "price_scale_source" not in dom_dump
 
-    stop_request = MarketDataSubscriptionStopRequest(subscription_id="ES")
+    stop_request = MarketDataSubscriptionStopRequest(
+        subscription_id="ES",
+        source="api",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=False,
+    )
     stop_response = await client.stop_subscription(stop_request)
     assert stop_response.subscription_id == "ES"
     assert stop_response.status == "stopped"
@@ -708,11 +718,13 @@ async def test_market_data_client_subscription_methods() -> None:
             {
                 "subscription_id": "sub-id",
                 "symbol": "ES",
+                "source": "api",
+                "enable_dom": False,
             },
             "mutually exclusive",
         ),
         (
-            {},
+            {"source": "api", "enable_dom": False},
             "Either subscription_id or symbol must be provided",
         ),
     ],
@@ -727,6 +739,7 @@ def test_market_data_stop_request_symbol_payload() -> None:
     request = MarketDataSubscriptionStopRequest(
         symbol="ES",
         owner_id="owner",
+        source="api",
         enable_dom=False,
         enable_ticker=True,
         enable_bars=False,
@@ -735,6 +748,7 @@ def test_market_data_stop_request_symbol_payload() -> None:
     assert payload == {
         "symbol": "ES",
         "owner_id": "owner",
+        "source": "api",
         "enable_dom": False,
         "enable_ticker": True,
         "enable_bars": False,
@@ -788,7 +802,11 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
     transport = httpx.MockTransport(handler)
     client = MarketDataServiceClient("http://market", transport=transport)
 
-    start_request = MarketDataSubscriptionStartRequest(symbol="MNQ", enable_dom=False)
+    start_request = MarketDataSubscriptionStartRequest(
+        symbol="MNQ",
+        enable_dom=False,
+        source="api",
+    )
     await client.start_subscription(start_request)
 
     ticker = await client.fetch_latest_ticker("MNQ")
@@ -866,7 +884,11 @@ async def test_market_data_client_handles_no_data_snapshots() -> None:
     transport = httpx.MockTransport(handler)
     client = MarketDataServiceClient("http://market", transport=transport)
 
-    start_request = MarketDataSubscriptionStartRequest(symbol="ES", enable_bars=False)
+    start_request = MarketDataSubscriptionStartRequest(
+        symbol="ES",
+        enable_bars=False,
+        source="api",
+    )
     await client.start_subscription(start_request)
 
     ticker = await client.fetch_latest_ticker("ES")
