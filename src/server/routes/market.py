@@ -365,6 +365,58 @@ async def list_active_market_subscriptions(
         elif payload is not None:
             target[normalized] = payload
 
+    def _prepare_account_stream_entry(
+        value: Any, *, stream_hint: str | None = None
+    ) -> dict[str, Any] | None:
+        mapping_candidate: Mapping[str, Any] | None = None
+        if isinstance(value, Mapping):
+            mapping_candidate = value
+        elif stream_hint is not None and isinstance(value, Mapping):  # pragma: no cover
+            mapping_candidate = value
+        entry: dict[str, Any]
+        if mapping_candidate is not None:
+            entry = {key: mapping_candidate[key] for key in mapping_candidate}
+            stream_value: Any = None
+            for key in ("stream_type", "stream", "name", "type"):
+                candidate = entry.get(key)
+                if isinstance(candidate, str):
+                    stream_value = candidate
+                    break
+            if stream_value is None and stream_hint:
+                stream_value = stream_hint
+            normalized = (
+                _normalize_stream_name(stream_value)
+                if isinstance(stream_value, str)
+                else None
+            )
+            if not normalized:
+                return None
+            entry["stream_type"] = normalized
+            return entry
+        if isinstance(value, str):
+            normalized = _normalize_stream_name(value)
+            if not normalized:
+                return None
+            return {"stream_type": normalized}
+        if stream_hint:
+            normalized = _normalize_stream_name(stream_hint)
+            if not normalized:
+                return None
+            return {"stream_type": normalized}
+        return None
+
+    def _merge_metadata_payload(
+        *payloads: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        merged: dict[str, Any] = {}
+        for payload in payloads:
+            if not isinstance(payload, Mapping):
+                continue
+            for key, value in payload.items():
+                if key not in merged:
+                    merged[key] = value
+        return merged or None
+
     for config in configs:
         timeframe: str | None = (
             config.timeframe.strip() if isinstance(config.timeframe, str) else None
@@ -541,14 +593,6 @@ async def list_active_market_subscriptions(
             )
 
     for record in account_items:
-        streams = [
-            _normalize_stream_name(stream)
-            for stream in record.streams
-            if isinstance(stream, str)
-            and _normalize_stream_name(stream) is not None
-        ]
-        if not streams:
-            streams = ["ticker"]
         subscription_key = record.subscription_id or record.symbol or ""
         if not subscription_key:
             subscription_key = (
@@ -564,6 +608,16 @@ async def list_active_market_subscriptions(
         tf_candidate = sanitized_metadata.get("timeframe")
         if isinstance(tf_candidate, str) and tf_candidate.strip():
             timeframe_hint = tf_candidate.strip()
+        account_source = (
+            record.source
+            or sanitized_metadata.get("source")
+            or "account-service"
+        )
+        subscriber_metadata_base = {
+            key: value
+            for key, value in sanitized_metadata.items()
+            if key not in {"source", "sec_type"}
+        }
 
         if summary is None:
             summary = ActiveMarketSubscriptionSummary(
@@ -571,13 +625,11 @@ async def list_active_market_subscriptions(
                 symbol=summary_symbol,
                 sec_type=sanitized_metadata.get("sec_type"),
                 timeframe=timeframe_hint,
-                enable_dom=True if "dom" in streams else None,
-                enable_ticker=True if "ticker" in streams else None,
-                enable_bars=True
-                if any(entry in {"bar", "bars"} for entry in streams)
-                else None,
+                enable_dom=None,
+                enable_ticker=None,
+                enable_bars=None,
                 metadata=sanitized_metadata or None,
-                sources=["account-service"],
+                sources=[account_source],
             )
             summary_map[subscription_key] = summary
             subscription_order.append(subscription_key)
@@ -596,37 +648,199 @@ async def list_active_market_subscriptions(
                 summary.sec_type = sanitized_metadata.get("sec_type")
             if summary.timeframe is None and timeframe_hint:
                 summary.timeframe = timeframe_hint
-            if "account-service" not in summary.sources:
-                summary.sources.append("account-service")
+            if account_source and account_source not in summary.sources:
+                summary.sources.append(account_source)
 
-        for stream_name in streams:
-            stream_type = stream_name
-            if stream_type not in {"dom", "ticker", "bars"}:
+        raw_stream_spec = record.streams
+        account_stream_entries: list[dict[str, Any]] = []
+        if isinstance(raw_stream_spec, Mapping):
+            for key, value in raw_stream_spec.items():
+                entry = _prepare_account_stream_entry(value, stream_hint=str(key))
+                if entry:
+                    account_stream_entries.append(entry)
+        elif isinstance(raw_stream_spec, Sequence) and not isinstance(
+            raw_stream_spec, (str, bytes, bytearray)
+        ):
+            for item in raw_stream_spec:
+                entry = _prepare_account_stream_entry(item)
+                if entry:
+                    account_stream_entries.append(entry)
+        else:
+            entry = _prepare_account_stream_entry(raw_stream_spec)
+            if entry:
+                account_stream_entries.append(entry)
+
+        if not account_stream_entries:
+            account_stream_entries.append({"stream_type": "ticker"})
+
+        for entry in account_stream_entries:
+            stream_type = entry.get("stream_type")
+            if not isinstance(stream_type, str):
                 continue
-            stream_blocks.setdefault(stream_type, {})
-            if summary.enable_dom is None and stream_type == "dom":
-                summary.enable_dom = True
-            if summary.enable_ticker is None and stream_type == "ticker":
-                summary.enable_ticker = True
-            if summary.enable_bars is None and stream_type == "bars":
-                summary.enable_bars = True
-            if record.owner_id:
-                subscriber_metadata = dict(sanitized_metadata)
-                subscriber_metadata.pop("source", None)
-                subscriber_metadata.pop("sec_type", None)
-                candidate = MarketDataSubscriptionSubscriber(
-                    stream=stream_type,
-                    owner_id=record.owner_id,
-                    source="account-service",
-                    metadata=subscriber_metadata or None,
-                )
-                if not any(
-                    existing.owner_id == candidate.owner_id
-                    and existing.source == candidate.source
-                    and existing.stream == candidate.stream
-                    for existing in summary.subscribers
+            normalized_stream = _normalize_stream_name(stream_type)
+            if not normalized_stream:
+                continue
+            stream_type = normalized_stream
+            stream_block = stream_blocks.setdefault(stream_type, {})
+
+            owner_count_value = entry.get("owner_count")
+            if isinstance(owner_count_value, (int, float)) and not isinstance(
+                owner_count_value, bool
+            ):
+                parsed_owner_count = int(owner_count_value)
+                existing_owner_count = stream_block.get("owner_count")
+                if not isinstance(existing_owner_count, int) or (
+                    parsed_owner_count > existing_owner_count
                 ):
-                    summary.subscribers.append(candidate)
+                    stream_block["owner_count"] = parsed_owner_count
+
+            total_refs_value = entry.get("total_references")
+            if isinstance(total_refs_value, (int, float)) and not isinstance(
+                total_refs_value, bool
+            ):
+                parsed_refs = int(total_refs_value)
+                if parsed_refs >= 0:
+                    stream_block["total_references"] = parsed_refs
+
+            enabled_value = entry.get("enabled")
+            if isinstance(enabled_value, bool):
+                stream_block["enabled"] = enabled_value
+            elif isinstance(enabled_value, (int, float)) and not isinstance(
+                enabled_value, bool
+            ):
+                stream_block["enabled"] = bool(enabled_value)
+
+            entry_request_id = entry.get("request_id")
+            if isinstance(entry_request_id, str):
+                request_normalized = entry_request_id.strip()
+                if request_normalized:
+                    stream_block["request_id"] = request_normalized
+
+            entry_metadata = entry.get("metadata")
+            if isinstance(entry_metadata, Mapping):
+                existing_metadata = stream_block.get("metadata")
+                merged_metadata = _merge_metadata_payload(
+                    existing_metadata if isinstance(existing_metadata, Mapping) else None,
+                    entry_metadata,
+                )
+                if merged_metadata is not None:
+                    stream_block["metadata"] = merged_metadata
+                if timeframe_hint is None:
+                    tf_candidate = entry_metadata.get("timeframe")
+                    if isinstance(tf_candidate, str) and tf_candidate.strip():
+                        timeframe_hint = tf_candidate.strip()
+
+            entry_features = entry.get("features")
+            if isinstance(entry_features, Mapping):
+                _merge_feature_entry(feature_snapshot, stream_type, entry_features)
+
+            if isinstance(entry, Mapping):
+                extra_features = entry.get("feature")
+                if isinstance(extra_features, Mapping):  # pragma: no cover - backward compat
+                    _merge_feature_entry(feature_snapshot, stream_type, extra_features)
+
+            raw_subscribers = entry.get("subscribers") if isinstance(entry, Mapping) else None
+            subscriber_candidates: list[Any] = []
+            if isinstance(raw_subscribers, Mapping):
+                subscriber_candidates.append(raw_subscribers)
+            elif isinstance(raw_subscribers, Sequence) and not isinstance(
+                raw_subscribers, (str, bytes, bytearray)
+            ):
+                for candidate in raw_subscribers:
+                    if isinstance(candidate, (Mapping, str)):
+                        subscriber_candidates.append(candidate)
+
+            entry_owner_id = entry.get("owner_id") if isinstance(entry, Mapping) else None
+            if isinstance(entry_owner_id, str):
+                entry_owner_id = entry_owner_id.strip() or None
+            default_owner_id = entry_owner_id or (
+                record.owner_id.strip() if isinstance(record.owner_id, str) else None
+            )
+
+            entry_source = entry.get("source") if isinstance(entry, Mapping) else None
+            if isinstance(entry_source, str):
+                entry_source = entry_source.strip() or None
+            default_source = entry_source or account_source
+
+            if not subscriber_candidates and default_owner_id:
+                default_metadata = _merge_metadata_payload(
+                    subscriber_metadata_base,
+                    entry_metadata if isinstance(entry_metadata, Mapping) else None,
+                )
+                payload: dict[str, Any] = {
+                    "stream": stream_type,
+                    "owner_id": default_owner_id,
+                    "source": default_source,
+                }
+                if default_metadata:
+                    payload["metadata"] = default_metadata
+                subscriber_candidates.append(payload)
+
+            stream_owner_ids: set[str] = set()
+            for candidate in subscriber_candidates:
+                if isinstance(candidate, Mapping):
+                    candidate_payload = {key: candidate[key] for key in candidate}
+                elif isinstance(candidate, str):
+                    candidate_payload = {"owner_id": candidate}
+                else:
+                    continue
+                candidate_payload.setdefault("stream", stream_type)
+                candidate_payload.setdefault("source", default_source)
+                if not candidate_payload.get("owner_id") and default_owner_id:
+                    candidate_payload["owner_id"] = default_owner_id
+                owner_value = candidate_payload.get("owner_id")
+                if isinstance(owner_value, str):
+                    owner_value = owner_value.strip()
+                    candidate_payload["owner_id"] = owner_value or None
+                metadata_payload = candidate_payload.get("metadata")
+                merged_metadata = _merge_metadata_payload(
+                    subscriber_metadata_base,
+                    entry_metadata if isinstance(entry_metadata, Mapping) else None,
+                    metadata_payload if isinstance(metadata_payload, Mapping) else None,
+                )
+                if merged_metadata is not None:
+                    candidate_payload["metadata"] = merged_metadata
+                else:
+                    candidate_payload.pop("metadata", None)
+                try:
+                    subscriber_model = MarketDataSubscriptionSubscriber.model_validate(
+                        candidate_payload
+                    )
+                except Exception:
+                    continue
+                existing = next(
+                    (
+                        sub
+                        for sub in summary.subscribers
+                        if sub.owner_id == subscriber_model.owner_id
+                        and sub.source == subscriber_model.source
+                        and _normalize_stream_name(sub.stream or "")
+                        == _normalize_stream_name(subscriber_model.stream or "")
+                    ),
+                    None,
+                )
+                if existing is None:
+                    summary.subscribers.append(subscriber_model)
+                    current_model = subscriber_model
+                else:
+                    current_model = existing
+                if current_model.owner_id:
+                    stream_owner_ids.add(current_model.owner_id)
+                if timeframe_hint is None and isinstance(
+                    current_model.metadata, Mapping
+                ):
+                    tf_candidate = current_model.metadata.get("timeframe")
+                    if isinstance(tf_candidate, str) and tf_candidate.strip():
+                        timeframe_hint = tf_candidate.strip()
+            if stream_owner_ids:
+                existing_owner_count = stream_block.get("owner_count")
+                if not isinstance(existing_owner_count, int) or (
+                    len(stream_owner_ids) > existing_owner_count
+                ):
+                    stream_block["owner_count"] = len(stream_owner_ids)
+
+        if summary.timeframe is None and timeframe_hint:
+            summary.timeframe = timeframe_hint
 
     stream_priority = ("dom", "ticker", "bars")
 
@@ -741,8 +955,13 @@ async def list_active_market_subscriptions(
                 for subscriber in stream_subscribers
                 if subscriber.owner_id
             }
-            if block_owner_count is None and stream_owner_ids:
-                block_owner_count = len(stream_owner_ids)
+            if stream_owner_ids:
+                unique_owner_count = len(stream_owner_ids)
+                if (
+                    block_owner_count is None
+                    or unique_owner_count > block_owner_count
+                ):
+                    block_owner_count = unique_owner_count
             enabled_flag: bool | None
             enabled_value = block.get("enabled") if isinstance(block, Mapping) else None
             if isinstance(enabled_value, bool):
@@ -776,6 +995,23 @@ async def list_active_market_subscriptions(
                     features=features_payload,
                 )
             )
+
+        stream_summary_map = {entry.stream_type: entry for entry in stream_summaries}
+        for stream_name, attr in (
+            ("dom", "enable_dom"),
+            ("ticker", "enable_ticker"),
+            ("bars", "enable_bars"),
+        ):
+            stream_entry = stream_summary_map.get(stream_name)
+            if stream_entry is None:
+                continue
+            if stream_entry.enabled is not None:
+                setattr(summary, attr, bool(stream_entry.enabled))
+            elif getattr(summary, attr) is None and (
+                (stream_entry.owner_count or 0) > 0
+                or (stream_entry.subscribers or [])
+            ):
+                setattr(summary, attr, True)
 
         summary.streams = stream_summaries
         summary.features = features_map or None
