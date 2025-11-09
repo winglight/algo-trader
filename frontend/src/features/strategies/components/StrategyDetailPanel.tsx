@@ -37,7 +37,8 @@ import {
   saveScannerSchedule,
   saveScannerProfile,
   saveScannerChildConfig,
-  resyncStrategySubscription
+  resyncStrategySubscription,
+  runScannerChildStrategies
 } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
@@ -1811,6 +1812,12 @@ function StrategyDetailPanel({
   const scannerChildError = useAppSelector((state) =>
     scannerStrategyId ? state.strategies.scannerChildError[scannerStrategyId] : undefined
   );
+  const scannerChildRunStatusMap = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerChildRunStatus[scannerStrategyId] ?? {} : {}
+  );
+  const scannerChildRunErrorMap = useAppSelector((state) =>
+    scannerStrategyId ? state.strategies.scannerChildRunError[scannerStrategyId] ?? {} : {}
+  );
   const templates = useAppSelector((state) => state.strategies.templates);
   const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
 
@@ -3292,6 +3299,106 @@ function StrategyDetailPanel({
     handleRefreshRuntime();
   }, [dispatch, strategy?.id, handleRefreshRuntime]);
 
+  const handleRunChildStrategies = useCallback(
+    async (symbols: string[]) => {
+      if (!scannerStrategyId) {
+        throw new Error('缺少策略 ID，无法启动子策略');
+      }
+      const filteredSymbols = symbols
+        .map((symbol) => (typeof symbol === 'string' ? symbol.trim().toUpperCase() : ''))
+        .filter((symbol) => Boolean(symbol));
+      if (!filteredSymbols.length) {
+        throw new Error('请选择至少一个标的后再运行子策略');
+      }
+      try {
+        await dispatch(
+          runScannerChildStrategies({
+            strategyId: scannerStrategyId,
+            symbols: filteredSymbols,
+            metadata: {
+              trigger: 'manual-ui',
+              parent_strategy_id: scannerStrategyId,
+              requested_at: new Date().toISOString()
+            }
+          })
+        ).unwrap();
+        dispatch(
+          addToast({
+            message: `已请求启动 ${filteredSymbols.length} 个子策略`,
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+      } catch (error) {
+        const message =
+          typeof error === 'string'
+            ? error
+            : error instanceof Error
+              ? error.message
+              : '运行子策略失败';
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw error instanceof Error ? error : new Error(message);
+      }
+    },
+    [dispatch, scannerStrategyId]
+  );
+
+  const handleRetryChildSubscription = useCallback(
+    async (_symbol: string | null) => {
+      if (!strategyKey) {
+        throw new Error('缺少策略 ID，无法重试订阅');
+      }
+      try {
+        const result = await dispatch(
+          resyncStrategySubscription({ strategyId: strategyKey })
+        ).unwrap();
+        const strategyName = strategy?.name ?? '策略';
+        if (result.refreshed) {
+          dispatch(
+            addToast({
+              message: result.message ?? `${strategyName}订阅已重新同步`,
+              variant: 'success',
+              preventDuplicates: true
+            })
+          );
+        } else {
+          const message =
+            result.message ?? `${strategyName}订阅状态未更新，请稍后重试`;
+          dispatch(
+            addToast({
+              message,
+              variant: 'error',
+              preventDuplicates: true
+            })
+          );
+        }
+      } catch (error) {
+        const strategyName = strategy?.name ?? '策略';
+        const message =
+          typeof error === 'string'
+            ? error
+            : error instanceof Error && error.message
+              ? error.message
+              : `${strategyName}订阅重新同步失败`;
+        dispatch(
+          addToast({
+            message,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        throw error instanceof Error ? error : new Error(message);
+      }
+    },
+    [dispatch, strategyKey, strategy?.name]
+  );
+
   const handleToggleScannerStreaming = useCallback(
     (next: boolean) => {
       if (!strategy?.id) {
@@ -4543,6 +4650,9 @@ function StrategyDetailPanel({
                   profileError={scannerProfileError}
                   childStatus={scannerChildStatus}
                   childError={scannerChildError}
+                  childRunStatusMap={scannerChildRunStatusMap}
+                  childRunErrorMap={scannerChildRunErrorMap}
+                  onRunChildStrategies={handleRunChildStrategies}
                   onSaveSchedule={handleSaveScannerSchedule}
                   onSaveProfile={handleSaveScannerProfile}
                   onSaveChildConfig={handleSaveScannerChildConfig}
@@ -5409,6 +5519,8 @@ function StrategyDetailPanel({
             error={scannerChildrenError}
             onRefresh={refreshScannerChildren}
             onSubmitOverrides={handleSubmitScannerOverrides}
+            streaming={scannerStreaming}
+            onRetrySubscription={handleRetryChildSubscription}
           />
         ) : null}
 

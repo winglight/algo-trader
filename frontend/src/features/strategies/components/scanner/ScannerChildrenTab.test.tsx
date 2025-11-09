@@ -1,6 +1,6 @@
 import React from 'react';
 import { JSDOM } from 'jsdom';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ScannerChildrenTab from './ScannerChildrenTab';
 import type {
@@ -48,7 +48,7 @@ const baseRuntime: ScannerRuntimeViewModel = {
   scheduleInterval: '15m',
   scheduleTimezone: 'America/New_York',
   refreshedAt: '2024-06-14T10:06:30.000Z',
-  metadata: { note: '手动执行后记录' },
+  metadata: { note: '手动执行后记录', streaming: true },
   overrides: ['TSLA', 'NVDA']
 };
 
@@ -66,7 +66,7 @@ const baseChild: ScannerChildViewModel = {
   originModule: 'strategies.breakout_alpha',
   originPath: '/app/strategies/breakout_alpha.py',
   parentStrategyId: 'parent-1',
-  metrics: { sharpe: 1.2 },
+  metrics: { sharpe: 1.2, is_receiving_data: false },
   startedAt: '2024-06-14T09:00:00.000Z',
   updatedAt: '2024-06-14T10:05:00.000Z'
 };
@@ -98,6 +98,8 @@ const createProps = (
   error: null,
   onRefresh: async () => undefined,
   onSubmitOverrides: async () => undefined,
+  streaming: true,
+  onRetrySubscription: async () => undefined,
   ...overrides
 });
 
@@ -105,6 +107,7 @@ const createProps = (
   const user = userEvent.setup({ document: window.document });
   const refreshCalls: number[] = [];
   const toggleSubmissions: string[][] = [];
+  const retryCalls: Array<string | null> = [];
 
   const { container } = render(
     <ScannerChildrenTab
@@ -114,6 +117,9 @@ const createProps = (
         },
         onSubmitOverrides: async (symbols) => {
           toggleSubmissions.push(symbols);
+        },
+        onRetrySubscription: async (symbol) => {
+          retryCalls.push(symbol ?? null);
         }
       })}
     />
@@ -123,6 +129,7 @@ const createProps = (
     assert(screen.getByText('运行概览'), 'should render overview section header');
     assert(screen.getByText('Mean Reversion Scanner'), 'should render strategy name in overview');
     assert(screen.getByText('ID：parent-1'), 'should render strategy identifier');
+    assert(screen.getByText('Streaming 已开启'), 'should render streaming badge');
     assert(screen.getByText('运行中'), 'should render formatted runtime status');
     assert(screen.getByText('原因：手动触发'), 'should render trigger reason when present');
     assert(screen.getByText('候选数量'), 'should render candidate label');
@@ -149,6 +156,7 @@ const createProps = (
     assert(childScope.getByText('strategies/breakout_alpha.py'), 'should render child origin path');
     assert(childScope.getByText('TSLA'), 'should render child symbol');
     assert(childScope.getByText('运行中'), 'should render child status translation');
+    assert(childScope.getByText('数据中断'), 'should render data feed status');
     assert(
       childScope.getByText((text) => /1,234\.56/.test(text) || /1234\.56/.test(text)),
       'should render formatted child pnl'
@@ -157,6 +165,14 @@ const createProps = (
       childScope.getByText((text) => /18/.test(text)),
       'should render child trade count'
     );
+    assert(childScope.getByText('1h 0m'), 'should render runtime duration');
+
+    const retryButton = childScope.getByRole('button', { name: '重试订阅' });
+    await user.click(retryButton);
+    await waitFor(() => {
+      assert(retryCalls.length === 1, 'retry handler should be invoked after clicking retry');
+    });
+    assert(retryCalls[0] === 'TSLA', 'retry handler should receive the child symbol');
 
     baseRuntime.overrides.forEach((symbol) => {
       assert(screen.getByText(symbol), 'should render override chip');
