@@ -285,6 +285,10 @@ class ScannerSubscriptionSpec:
         }
         for key, value in self.filters.items():
             payload[key] = value
+        if self.filters:
+            payload["filters"] = dict(self.filters)
+        if self.options:
+            payload["options"] = dict(self.options)
         return payload
 
     @classmethod
