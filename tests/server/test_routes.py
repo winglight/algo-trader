@@ -1904,6 +1904,8 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert listing.status_code == 200
         listing_payload = listing.json()
         assert listing_payload[0]["symbol"] == "ES"
+        symbol_metadata = listing_payload[0].get("symbol_metadata") or {}
+        assert symbol_metadata.get("simplified") in {"ESM4", "ES"}
         listing_streams = {
             (lambda stream: "bars" if stream == "bar" else stream)(
                 (subscriber.get("stream") or "").split(".")[-1]
@@ -1911,6 +1913,21 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
             for subscriber in listing_payload[0]["subscribers"]
         }
         assert listing_streams == {"ticker", "dom", "bars"}
+        assert {
+            sub.get("stream", "").split(".")[-1]
+            for sub in listing_payload[0]["dom_subscribers"]
+        } == {"dom"}
+        assert {
+            sub.get("stream", "").split(".")[-1]
+            for sub in listing_payload[0]["ticker_subscribers"]
+        } == {"ticker"}
+        assert {
+            ("bars" if stream == "bar" else stream)
+            for stream in (
+                sub.get("stream", "").split(".")[-1]
+                for sub in listing_payload[0]["bar_subscribers"]
+            )
+        } == {"bars"}
 
         ticker = market_app.get(
             f"{base}/ticker/latest",
