@@ -64,6 +64,7 @@ class _StubBootstrapper:
             subscription_id=subscription_id,
             attempts=1,
             enabled_streams=stream_set,
+            symbol_state={"symbol": symbol},
         )
 
     async def release_subscription(
@@ -99,6 +100,13 @@ async def test_redis_dom_service_dispatches_snapshots():
                 "bids": [{"price": 100.0, "size": 5.0}],
                 "asks": [{"price": 100.25, "size": 3.0}],
                 "metadata": {"source": "test"},
+                "dom_subscribers": [
+                    {
+                        "owner_id": "strategy-dom",
+                        "source": "strategy-dom",
+                        "stream": "dom",
+                    }
+                ],
             }
         ]
     )
@@ -119,6 +127,11 @@ async def test_redis_dom_service_dispatches_snapshots():
     service.register_listener(_listener)
     await service.start()
     await service.start_symbol(DomSymbolConfig(symbol="ES"))
+
+    async with service._lock:
+        state = service._symbols.get("ES")
+    assert state is not None
+    assert state.symbol_state == {"symbol": "ES"}
 
     await asyncio.sleep(0.1)
     assert snapshots, "Expected DOM snapshot to be dispatched"
