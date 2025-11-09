@@ -117,6 +117,10 @@ class SubscriptionRequest(BaseModel):
         None,
         description="Logical source identifier folded into metadata for downstream tracking",
     )
+    def resolve_owner_context(self) -> tuple[str | None, str | None, dict[str, Any] | None]:
+        """Return normalized owner/source metadata for downstream calls."""
+
+        return _resolve_owner_context(self.owner_id, self.source, self.metadata)
 
 
 class SubscriptionSubscriber(BaseModel):
@@ -194,16 +198,27 @@ def _parse_owner_token(token: str | None) -> tuple[str | None, str | None, str |
     return _normalise_string(token), None, None
 
 
-def _merge_request_metadata(
-    metadata: Mapping[str, Any] | None, source: str | None
-) -> dict[str, Any] | None:
+def _resolve_owner_context(
+    owner_id: str | None,
+    source: str | None,
+    metadata: Mapping[str, Any] | None,
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
     merged: dict[str, Any] = {}
     if isinstance(metadata, Mapping):
         merged.update(dict(metadata))
-    source_value = _normalise_string(source)
+
+    owner_value = _normalise_string(owner_id)
+    if owner_value:
+        merged.setdefault("owner_id", owner_value)
+
+    metadata_source = _normalise_string(merged.get("source"))
+    source_value = _normalise_string(source) or metadata_source or owner_value
     if source_value:
-        merged.setdefault("source", source_value)
-    return merged or None
+        merged["source"] = source_value
+    else:
+        merged.pop("source", None)
+
+    return owner_value, source_value, merged or None
 
 
 def _extract_true_streams(
@@ -322,6 +337,23 @@ async def _locate_snapshot(
     return None
 
 
+async def _fetch_subscription_status(
+    service: MarketDataService,
+    *,
+    subscription_id: str,
+    symbol: str,
+) -> SubscriptionStatus:
+    snapshot = await _locate_snapshot(
+        service, subscription_id=subscription_id, symbol=symbol
+    )
+    if snapshot is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail="Subscription not found after provisioning",
+        )
+    return _snapshot_to_status(snapshot)
+
+
 def _normalise_subscription_coordinates(
     symbol: str,
     sec_type: str | None,
@@ -411,7 +443,7 @@ async def start_subscription(
     symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
         payload.symbol, payload.sec_type, payload.exchange
     )
-    metadata = _merge_request_metadata(payload.metadata, payload.source)
+    owner_id, source, metadata = payload.resolve_owner_context()
     subscription_id_hint = payload.subscription_id
     last_result: SubscriptionUpsertResult | None = None
 
@@ -424,7 +456,7 @@ async def start_subscription(
             payload=payload,
             metadata=metadata,
         )
-        owner_token = _compose_owner_token(payload.owner_id, payload.source, stream)
+        owner_token = _compose_owner_token(owner_id, source, stream)
         try:
             last_result = await service.upsert_subscription(
                 config,
@@ -459,21 +491,12 @@ async def start_subscription(
             detail="Subscription request did not create any streams",
         )
 
-    snapshot = await _locate_snapshot(
-        service, subscription_id=last_result.subscription_id, symbol=symbol_key
-    )
-    if snapshot is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail="Subscription not found after provisioning",
-        )
-    status_payload = _snapshot_to_status(snapshot)
-    historical_bars = await service.get_historical_bars(
-        last_result.subscription_id
+    status_payload = await _fetch_subscription_status(
+        service,
+        subscription_id=last_result.subscription_id,
+        symbol=symbol_key,
     )
     status_payload.status = last_result.status
-    if historical_bars is not None:
-        status_payload.historical_bars = historical_bars
     return status_payload
 
 
