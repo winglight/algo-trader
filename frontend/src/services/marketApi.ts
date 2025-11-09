@@ -882,12 +882,26 @@ export const listActiveSubscriptions = async (
   ): MarketSubscriptionStreamSubscriberPayload[] =>
     subscribers.filter((subscriber) => subscriber.stream === streamType);
 
+  const resolveSubscribersKey = (
+    streamType: 'dom' | 'ticker' | 'bars'
+  ): 'dom_subscribers' | 'ticker_subscribers' | 'bar_subscribers' => {
+    switch (streamType) {
+      case 'dom':
+        return 'dom_subscribers';
+      case 'ticker':
+        return 'ticker_subscribers';
+      case 'bars':
+      default:
+        return 'bar_subscribers';
+    }
+  };
+
   const collectStreamSubscribers = (
     item: ActiveSubscriptionResponseItem,
     streamType: 'dom' | 'ticker' | 'bars'
   ): MarketSubscriptionStreamSubscriberPayload[] => {
     const direct = parseSubscriberCollection(
-      item[`${streamType}_subscribers` as const],
+      item[resolveSubscribersKey(streamType)],
       streamType
     );
     if (direct.length > 0) {

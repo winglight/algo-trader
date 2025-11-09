@@ -197,7 +197,6 @@ const deriveChildStatus = (
   return null;
 };
 
-const mapChildViewModel = (child: ScannerChildRuntime): ScannerChildViewModel => {
 const resolveIntervalMetrics = (
   metrics: Record<string, unknown> | null,
   interval: string | null | undefined
