@@ -7,23 +7,29 @@ from types import ModuleType
 from typing import Any
 
 __all__ = [
+    "BRRStrategy",
     "BuyTheDipStrategy",
     "CandleSubscriptionStrategy",
     "DOMSubscriptionStrategy",
+    "FiveMinuteMomentumStrategy",
     "OpeningRangeBreakoutStrategy",
     "PredictiveStrategy",
     "TestDom1",
 ]
 
 
+
 _MODULE_MAP = {
+    "BRRStrategy": "src.strategies.brr_strategy",
     "BuyTheDipStrategy": "src.strategies.buy_the_dip",
     "CandleSubscriptionStrategy": "src.strategies.candle",
     "DOMSubscriptionStrategy": "src.strategies.dom",
+    "FiveMinuteMomentumStrategy": "src.strategies.five_minute_momentum",
     "OpeningRangeBreakoutStrategy": "src.strategies.orb_fvg",
     "PredictiveStrategy": "src.strategies.predictive_strategy",
     "TestDom1": "src.strategies.test_dom_1",
 }
+
 
 
 def __getattr__(name: str) -> Any:  # pragma: no cover - exercised indirectly
