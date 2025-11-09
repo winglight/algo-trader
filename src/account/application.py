@@ -421,16 +421,11 @@ def create_app(
             with suppress(Exception):  # pragma: no cover - defensive logging
                 market_data_helper.set_base_url_resolver(endpoint.resolve)
 
-        throttles: dict[str, float] = {}
-        if settings.market_data_ticker_throttle_seconds is not None:
-            throttles["ticker"] = settings.market_data_ticker_throttle_seconds
-
         account_service.configure_market_data_helper(
             market_data_helper,
             owner_id=settings.market_data_owner_id,
-            throttles=throttles or None,
-            channels={"ticker": ticker_channel_base} if ticker_channel_base else None,
             channel_prefix=channel_prefix_value or None,
+            ticker_channel=ticker_channel_base,
         )
 
         if market_data_helper is not None:

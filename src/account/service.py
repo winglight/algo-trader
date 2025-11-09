@@ -64,6 +64,30 @@ def _serialise_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | 
     return payload or None
 
 
+def _clone_mapping(value: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if value is None:
+        return None
+    try:
+        return dict(value)
+    except Exception:
+        return None
+
+
+def _clone_subscriber_list(
+    value: Sequence[Mapping[str, Any]] | None,
+) -> tuple[Mapping[str, Any], ...]:
+    if not value:
+        return tuple()
+    cloned: list[Mapping[str, Any]] = []
+    for entry in value:
+        if isinstance(entry, Mapping):
+            try:
+                cloned.append(dict(entry))
+            except Exception:
+                continue
+    return tuple(cloned)
+
+
 @dataclass(slots=True)
 class _MarketDataSubscriptionRecord:
     """Lightweight snapshot of the account service market data request state."""
@@ -74,9 +98,14 @@ class _MarketDataSubscriptionRecord:
     streams: tuple[str, ...]
     metadata: Mapping[str, Any] | None
     requested_at: datetime
+    symbol_state: Mapping[str, Any] | None = None
+    subscribers: tuple[Mapping[str, Any], ...] = tuple()
+    dom_subscribers: tuple[Mapping[str, Any], ...] = tuple()
+    ticker_subscribers: tuple[Mapping[str, Any], ...] = tuple()
+    bar_subscribers: tuple[Mapping[str, Any], ...] = tuple()
 
     def to_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "symbol": self.symbol,
             "subscription_id": self.subscription_id,
             "owner_id": self.owner_id,
@@ -85,6 +114,19 @@ class _MarketDataSubscriptionRecord:
             "requested_at": self.requested_at.isoformat(),
             "source": "account-service",
         }
+        if self.symbol_state is not None:
+            payload["symbol_state"] = dict(self.symbol_state)
+        if self.subscribers:
+            payload["subscribers"] = [dict(item) for item in self.subscribers]
+        if self.dom_subscribers:
+            payload["dom_subscribers"] = [dict(item) for item in self.dom_subscribers]
+        if self.ticker_subscribers:
+            payload["ticker_subscribers"] = [
+                dict(item) for item in self.ticker_subscribers
+            ]
+        if self.bar_subscribers:
+            payload["bar_subscribers"] = [dict(item) for item in self.bar_subscribers]
+        return payload
 
 
 def _now() -> datetime:
@@ -413,8 +455,6 @@ class AccountDataService:
         self._last_refresh_warning: str | None = None
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
-        self._market_data_throttles: dict[str, float] = {}
-        self._market_data_channels: dict[str, str] = {}
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
 
         prefix = settings.redis_channel_prefix or ""
@@ -446,50 +486,30 @@ class AccountDataService:
         helper: MarketDataSubscriptionBootstrapper | None,
         *,
         owner_id: str | None = None,
-        throttles: Mapping[str, float | None] | None = None,
-        channels: Mapping[str, str] | None = None,
         channel_prefix: str | None = None,
+        ticker_channel: str | None = None,
     ) -> None:
         """Configure the bootstrapper used to ensure market data streams."""
 
         self._market_data_helper = helper
         self._market_data_owner_id = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else None
 
-        throttle_map: dict[str, float] = {}
-        if throttles:
-            for key, value in throttles.items():
-                if value is None:
-                    continue
-                try:
-                    throttle_map[str(key)] = float(value)
-                except (TypeError, ValueError):
-                    continue
-        self._market_data_throttles = throttle_map
-
-        channel_map: dict[str, str] = {}
-        if channels:
-            for key, value in channels.items():
-                if not key or value is None:
-                    continue
-                text = str(value).strip()
-                if not text:
-                    continue
-                channel_map[str(key)] = text
-        self._market_data_channels = channel_map
-        ticker_channel = channel_map.get("ticker")
-        if ticker_channel:
-            prefix = (
-                channel_prefix.strip()
-                if isinstance(channel_prefix, str)
-                else None
-            )
+        prefix = channel_prefix.strip() if isinstance(channel_prefix, str) else None
+        ticker_value = ticker_channel.strip() if isinstance(ticker_channel, str) else None
+        if ticker_value:
             if prefix:
-                if ticker_channel.startswith(prefix):
-                    self._ticker_channel_prefix = ticker_channel
+                if ticker_value.startswith(prefix):
+                    self._ticker_channel_prefix = ticker_value
                 else:
-                    self._ticker_channel_prefix = f"{prefix}{ticker_channel}"
+                    self._ticker_channel_prefix = f"{prefix}{ticker_value}"
             else:
-                self._ticker_channel_prefix = ticker_channel
+                self._ticker_channel_prefix = ticker_value
+        elif prefix:
+            base_channel = self._settings.market_data_ticker_channel or "market.ticker"
+            if base_channel.startswith(prefix):
+                self._ticker_channel_prefix = base_channel
+            else:
+                self._ticker_channel_prefix = f"{prefix}{base_channel}"
 
         if helper is None or self._market_data_owner_id is None:
             self._market_data_subscriptions.clear()
@@ -1022,6 +1042,11 @@ class AccountDataService:
                         streams=record.streams,
                         metadata=record.metadata,
                         requested_at=_now(),
+                        symbol_state=record.symbol_state,
+                        subscribers=record.subscribers,
+                        dom_subscribers=record.dom_subscribers,
+                        ticker_subscribers=record.ticker_subscribers,
+                        bar_subscribers=record.bar_subscribers,
                     )
                     snapshot[key] = updated_record
             self._market_data_subscriptions = snapshot
@@ -1032,8 +1057,6 @@ class AccountDataService:
         new_symbols = desired - current
         removed_symbols = current - desired
 
-        throttles = dict(self._market_data_throttles)
-        channels = self._market_data_channels or None
         stream_keys: tuple[str, ...] = ("ticker",)
 
         metadata_by_symbol: dict[str, dict[str, Any]] = {}
@@ -1055,6 +1078,11 @@ class AccountDataService:
                     streams=record.streams or tuple(stream_keys),
                     metadata=dict(metadata),
                     requested_at=_now(),
+                    symbol_state=record.symbol_state,
+                    subscribers=record.subscribers,
+                    dom_subscribers=record.dom_subscribers,
+                    ticker_subscribers=record.ticker_subscribers,
+                    bar_subscribers=record.bar_subscribers,
                 )
 
         for key in sorted(new_symbols):
@@ -1069,11 +1097,8 @@ class AccountDataService:
                     owner,
                     key,
                     None,
-                    throttles,
-                    source=owner,
+                    source="account-service",
                     streams=stream_keys,
-                    channels=channels,
-                    metadata=metadata,
                 )
             except Exception:
                 LOGGER.exception(
@@ -1106,6 +1131,19 @@ class AccountDataService:
                 streams=tuple(stream_keys),
                 metadata=dict(metadata),
                 requested_at=_now(),
+                symbol_state=_clone_mapping(getattr(result, "symbol_state", None)),
+                subscribers=_clone_subscriber_list(
+                    getattr(result, "subscribers", None)
+                ),
+                dom_subscribers=_clone_subscriber_list(
+                    getattr(result, "dom_subscribers", None)
+                ),
+                ticker_subscribers=_clone_subscriber_list(
+                    getattr(result, "ticker_subscribers", None)
+                ),
+                bar_subscribers=_clone_subscriber_list(
+                    getattr(result, "bar_subscribers", None)
+                ),
             )
 
         for key in sorted(removed_symbols):
@@ -1114,10 +1152,8 @@ class AccountDataService:
                     owner,
                     key,
                     None,
-                    source=owner,
-                    streams=frozenset(),
-                    throttles=throttles,
-                    channels=channels,
+                    source="account-service",
+                    streams=stream_keys,
                 )
             except Exception:
                 LOGGER.exception(
