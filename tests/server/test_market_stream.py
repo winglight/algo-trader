@@ -205,6 +205,51 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
 
 
 @pytest.mark.anyio("asyncio")
+async def test_stream_manager_fetches_initial_streams_when_missing(
+    ensure_asyncio_backend: None,
+) -> None:
+    hub = DummyHub()
+    coordinator = DummyCoordinator()
+    client = DummyClient()
+    manager = MarketSubscriptionStreamManager(
+        hub,
+        coordinator,
+        client,
+        poll_interval=0.1,
+    )
+
+    record = SubscriptionRecord(
+        subscription_id="ES-1M",
+        symbol="ES",
+        timeframe="1m",
+        enable_dom=True,
+        enable_ticker=False,
+        enable_bars=False,
+        sec_type=None,
+        exchange=None,
+        currency=None,
+        local_symbol=None,
+    )
+    details = SubscriptionDetails(
+        record=record,
+        topics={"market.dom-ES"},
+        streams={},
+        topic_map={"market.dom-ES": "market.dom"},
+    )
+
+    await manager.register_subscription("client-initial", details)
+
+    assert client.calls[("dom", "ES-1M")] >= 1
+    assert "ES-1M" in coordinator.streams
+    assert (
+        coordinator.streams["ES-1M"]["dom"]["payload"]["subscription_id"] == "ES-1M"
+    )
+
+    await manager.stop_streams(["ES-1M"])
+    await asyncio.sleep(0.01)
+
+
+@pytest.mark.anyio("asyncio")
 async def test_stream_manager_stops_when_topics_removed(
     ensure_asyncio_backend: None,
 ) -> None:
