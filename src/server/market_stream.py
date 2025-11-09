@@ -1,4 +1,4 @@
-"""Background streaming of market data snapshots for WebSocket clients."""
+"""Background streaming of market data streams for WebSocket clients."""
 
 from __future__ import annotations
 
@@ -152,7 +152,7 @@ class MarketSubscriptionStreamManager:
                 record.subscription_id
             )
 
-            dom_entry = details.snapshots.get("dom")
+            dom_entry = details.streams.get("dom")
             if isinstance(dom_entry, Mapping):
                 dom_payload = dom_entry.get("payload")
                 if isinstance(dom_payload, Mapping):
@@ -163,7 +163,7 @@ class MarketSubscriptionStreamManager:
                     }
                 handle.last_dom = snapshot
                 handle.last_depth = dict(snapshot)
-            ticker_entry = details.snapshots.get("ticker")
+            ticker_entry = details.streams.get("ticker")
             if isinstance(ticker_entry, Mapping):
                 ticker_payload = ticker_entry.get("payload")
                 if isinstance(ticker_payload, Mapping):
@@ -174,7 +174,7 @@ class MarketSubscriptionStreamManager:
                         for key, value in ticker_entry.items()
                         if key != "metadata"
                     }
-            bar_entry = details.snapshots.get("bars")
+            bar_entry = details.streams.get("bars")
             if isinstance(bar_entry, Mapping):
                 bar_payload = bar_entry.get("payload")
                 if isinstance(bar_payload, Mapping):
@@ -284,7 +284,7 @@ class MarketSubscriptionStreamManager:
                 if topic_groups is None:
                     return
                 updates: list[tuple[str, Mapping[str, Any]]] = []
-                snapshots: dict[str, Mapping[str, Any]] = {}
+                streams: dict[str, Mapping[str, Any]] = {}
                 error: Exception | None = None
                 start = loop.time()
                 try:
@@ -303,7 +303,7 @@ class MarketSubscriptionStreamManager:
                         entry: dict[str, Any] = {"payload": dom_entry_payload}
                         if isinstance(dom_metadata, Mapping):
                             entry["metadata"] = dict(dom_metadata)
-                        snapshots["dom"] = entry
+                        streams["dom"] = entry
                     if fetch_ticker:
                         ticker_snapshot = await self._client.fetch_latest_ticker(
                             handle.subscription_id
@@ -316,7 +316,7 @@ class MarketSubscriptionStreamManager:
                         entry = {"payload": ticker_entry_payload}
                         if isinstance(ticker_metadata, Mapping):
                             entry["metadata"] = dict(ticker_metadata)
-                        snapshots["ticker"] = entry
+                        streams["ticker"] = entry
                     if fetch_bar:
                         bar_snapshot = await self._client.fetch_latest_bar(
                             handle.subscription_id
@@ -329,7 +329,7 @@ class MarketSubscriptionStreamManager:
                         entry = {"payload": bar_entry_payload}
                         if isinstance(bar_metadata, Mapping):
                             entry["metadata"] = dict(bar_metadata)
-                        snapshots["bars"] = entry
+                        streams["bars"] = entry
                 except MarketDataServiceError as exc:
                     error = exc
                     LOGGER.debug(
@@ -349,7 +349,7 @@ class MarketSubscriptionStreamManager:
                     applied = await self._commit_updates(
                         handle.subscription_id,
                         updates,
-                        snapshots,
+                        streams,
                         topic_groups,
                         symbol,
                         timeframe,
@@ -416,7 +416,7 @@ class MarketSubscriptionStreamManager:
         self,
         subscription_id: str,
         updates: list[tuple[str, Mapping[str, Any]]],
-        snapshots: Mapping[str, Mapping[str, Any]],
+        streams: Mapping[str, Mapping[str, Any]],
         topic_groups: Mapping[str, set[str]],
         symbol: str,
         timeframe: str | None,
@@ -464,8 +464,8 @@ class MarketSubscriptionStreamManager:
         if not broadcasts:
             return False
 
-        if snapshots:
-            await self._coordinator.update_snapshots(subscription_id, snapshots)
+        if streams:
+            await self._coordinator.update_streams(subscription_id, streams)
 
         for event, payload in broadcasts:
             enriched = dict(payload)
