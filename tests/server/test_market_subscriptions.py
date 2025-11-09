@@ -139,12 +139,29 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                 )
                 for stream in ("dom", "ticker", "bars")
             }
+
+            def _stream_subscribers(stream_key: str) -> list[dict[str, str]]:
+                return [
+                    {"owner_id": owner_id, "source": owner_id}
+                    for owner_id, streams in owner_streams.items()
+                    if stream_key in streams
+                ]
+
+            aggregated_subscribers = [
+                {"owner_id": owner_id, "source": owner_id}
+                for owner_id in owner_streams.keys()
+            ]
             response_payload = {
                 "subscription_id": "ES",
                 "symbol": "ES",
                 "enable_dom": aggregated["dom"],
                 "enable_ticker": aggregated["ticker"],
                 "enable_bars": aggregated["bars"],
+                "subscribers": aggregated_subscribers,
+                "dom_subscribers": _stream_subscribers("dom"),
+                "ticker_subscribers": _stream_subscribers("ticker"),
+                "bar_subscribers": _stream_subscribers("bars"),
+                "status": "updated" if any(aggregated.values()) else "stopped",
             }
             stop_responses.append(response_payload)
             return httpx.Response(
@@ -326,9 +343,15 @@ async def test_subscription_reference_count_and_cancellation() -> None:
                 202,
                 json={
                     "subscription_id": body.get("subscription_id", "ES"),
+                    "symbol": body.get("symbol", "ES"),
                     "enable_dom": False,
                     "enable_ticker": False,
                     "enable_bars": False,
+                    "subscribers": [],
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
+                    "status": "stopped",
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -435,6 +458,11 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
                     "enable_dom": False,
                     "enable_ticker": False,
                     "enable_bars": False,
+                    "subscribers": [],
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
+                    "status": "stopped",
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -564,6 +592,11 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
                     "enable_dom": False,
                     "enable_ticker": False,
                     "enable_bars": False,
+                    "subscribers": [],
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
+                    "status": "stopped",
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -689,7 +722,21 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
             )
         if path == "/market/subscription/stop":
             calls["stop"] += 1
-            return httpx.Response(202, json={"subscription_id": "ES"})
+            return httpx.Response(
+                202,
+                json={
+                    "subscription_id": "ES",
+                    "symbol": "ES",
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
+                    "subscribers": [],
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
+                    "status": "stopped",
+                },
+            )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)
@@ -937,26 +984,24 @@ async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
 
     stop_payload = {
         "subscription_id": "AAPL",
+        "symbol": "AAPL",
         "enable_dom": False,
         "enable_ticker": True,
         "enable_bars": False,
         "subscribers": [
             {
-                "stream": "ticker",
                 "owner_id": "alpha",
                 "source": "api",
-                "reference_count": 2,
             }
         ],
         "ticker_subscribers": [
             {
-                "stream": "ticker",
                 "owner_id": "alpha",
                 "source": "api",
-                "reference_count": 2,
             }
         ],
         "stop_allowed": True,
+        "status": "updated",
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -995,9 +1040,9 @@ async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
     assert cache_entry["enable_dom"] is False
     assert cache_entry["enable_ticker"] is True
     assert cache_entry["enable_bars"] is False
-    assert cache_entry["subscribers"][0]["stream"] == "bars"
-    assert cache_entry["subscribers"][0]["reference_count"] == 1
-    assert not cache_entry["ticker_subscribers"]
+    assert cache_entry["subscribers"][0]["owner_id"] == "alpha"
+    assert cache_entry["subscribers"][0]["source"] == "api"
+    assert cache_entry["ticker_subscribers"][0]["owner_id"] == "alpha"
     assert "streams" not in cache_entry
     assert "features" not in cache_entry
     assert "active_streams" not in cache_entry
@@ -1026,12 +1071,16 @@ async def test_stop_subscription_removes_cache_without_stream_snapshot() -> None
     )
 
     stop_payload = {
-        "status": "stopped",
+        "subscription_id": "AAPL",
         "symbol": "AAPL",
         "enable_dom": False,
         "enable_ticker": False,
         "enable_bars": False,
         "subscribers": [],
+        "dom_subscribers": [],
+        "ticker_subscribers": [],
+        "bar_subscribers": [],
+        "status": "stopped",
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
