@@ -770,6 +770,48 @@ class _OwnerAttachment:
             subscribed_at=self.subscribed_at,
         )
 
+    @property
+    def active_features(self) -> frozenset[str]:
+        """Return a frozenset of enabled features for the attachment."""
+
+        features: list[str] = []
+        if self.enable_dom:
+            features.append("dom")
+        if self.enable_ticker:
+            features.append("ticker")
+        if self.enable_bars:
+            features.append("bars")
+        return frozenset(features)
+
+    @property
+    def has_active_features(self) -> bool:
+        return bool(self.enable_dom or self.enable_ticker or self.enable_bars)
+
+    def disable_features(self, streams: Iterable[str]) -> bool:
+        """Disable the specified feature streams on this attachment.
+
+        Returns ``True`` when any feature flag was flipped to ``False``.
+        """
+
+        updated = False
+        if not streams:
+            return updated
+        for stream in streams:
+            raw_value = _normalise_string(stream)
+            if raw_value is None:
+                continue
+            normalised = raw_value.lower()
+            if normalised == "dom" and self.enable_dom:
+                self.enable_dom = False
+                updated = True
+            elif normalised == "ticker" and self.enable_ticker:
+                self.enable_ticker = False
+                updated = True
+            elif normalised == "bars" and self.enable_bars:
+                self.enable_bars = False
+                updated = True
+        return updated
+
 
 @dataclass(slots=True)
 class SubscriptionFeatureState:
@@ -842,6 +884,58 @@ class SubscriptionFeatureState:
         if attachment.enable_bars and self.bars > 0:
             self.bars -= 1
         return attachment
+
+    def disable_streams(
+        self,
+        streams: Iterable[str],
+        *,
+        source: str | None = None,
+    ) -> bool:
+        """Disable feature flags on an attachment without removing it entirely."""
+
+        if not self._references:
+            return False
+
+        normalised_streams = {
+            token.lower()
+            for token in (_normalise_string(stream) or "" for stream in streams)
+            if token
+        }
+        features = {key for key in ("dom", "ticker", "bars") if key in normalised_streams}
+        if not features:
+            return False
+
+        target_index: int | None = None
+        if source is None:
+            target_index = len(self._references) - 1
+        else:
+            target_source = _normalise_string(source)
+            if not target_source:
+                return False
+            for index in range(len(self._references) - 1, -1, -1):
+                candidate = self._references[index]
+                if _normalise_string(candidate.source) == target_source:
+                    target_index = index
+                    break
+            if target_index is None:
+                return False
+
+        attachment = self._references[target_index]
+        before_features = attachment.active_features
+        if not attachment.disable_features(features):
+            return False
+
+        if "dom" in before_features and not attachment.enable_dom and self.dom > 0:
+            self.dom -= 1
+        if "ticker" in before_features and not attachment.enable_ticker and self.ticker > 0:
+            self.ticker -= 1
+        if "bars" in before_features and not attachment.enable_bars and self.bars > 0:
+            self.bars -= 1
+
+        if not attachment.has_active_features:
+            self._references.pop(target_index)
+
+        return True
 
     def extend(self, other: "SubscriptionFeatureState") -> None:
         for reference in other._references:
