@@ -14,12 +14,13 @@ from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 from .market_data import (
     MarketDataServiceClient,
     MarketDataServiceError,
+    MarketDataServiceResponseError,
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
     MarketDataSubscriptionSubscriber,
-    MarketDataServiceResponseError,
+    MarketDataSymbolState,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -248,6 +249,45 @@ def _normalize_subscribers(subscribers: Iterable[Any]) -> list[dict[str, Any]]:
     return normalized
 
 
+def _infer_stream_enabled(
+    *,
+    declared: bool | None,
+    stream_metadata: Mapping[str, Any] | None,
+    subscribers: Sequence[Mapping[str, Any]] | None,
+) -> bool:
+    if stream_metadata and isinstance(stream_metadata.get("enabled"), bool):
+        return bool(stream_metadata.get("enabled"))
+    if subscribers:
+        return True
+    if isinstance(declared, bool):
+        return declared
+    return False
+
+
+def _apply_symbol_state(
+    record: SubscriptionRecord,
+    symbol_state: MarketDataSymbolState | None,
+    template: MarketDataSubscriptionConfig | None,
+) -> None:
+    record.symbol_state = symbol_state or getattr(template, "symbol_state", None)
+    if record.symbol_state is not None:
+        record.sec_type = record.symbol_state.sec_type or record.sec_type
+        record.exchange = record.symbol_state.exchange or record.exchange
+        record.currency = record.symbol_state.currency or record.currency
+        record.local_symbol = record.symbol_state.local_symbol or record.local_symbol
+    elif template is not None:
+        record.sec_type = _get_optional_field(template, "sec_type") or record.sec_type
+        record.exchange = (
+            _get_optional_field(template, "exchange") or record.exchange
+        )
+        record.currency = (
+            _get_optional_field(template, "currency") or record.currency
+        )
+        record.local_symbol = (
+            _get_optional_field(template, "local_symbol") or record.local_symbol
+        )
+
+
 def _extract_subscriber_entries(
     subscribers: Iterable[Any] | None,
 ) -> list[dict[str, Any]]:
@@ -415,6 +455,7 @@ class SubscriptionRecord:
     exchange: str | None
     currency: str | None
     local_symbol: str | None
+    symbol_state: MarketDataSymbolState | None = None
     started_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
@@ -544,6 +585,35 @@ class MarketSubscriptionCoordinator:
                 symbol = (config.symbol or "").strip()
                 if not symbol:
                     continue
+                streams_metadata = {}
+                if isinstance(config.streams, Mapping):
+                    streams_metadata = {
+                        key: value
+                        for key, value in config.streams.items()
+                        if isinstance(key, str) and isinstance(value, Mapping)
+                    }
+                dom_enabled = _infer_stream_enabled(
+                    declared=getattr(config, "enable_dom", None),
+                    stream_metadata=streams_metadata.get("dom"),
+                    subscribers=config.dom_subscribers,
+                )
+                ticker_enabled = _infer_stream_enabled(
+                    declared=getattr(config, "enable_ticker", None),
+                    stream_metadata=streams_metadata.get("ticker"),
+                    subscribers=config.ticker_subscribers,
+                )
+                bars_enabled = _infer_stream_enabled(
+                    declared=getattr(config, "enable_bars", None),
+                    stream_metadata=streams_metadata.get("bars"),
+                    subscribers=config.bar_subscribers,
+                )
+                config = config.model_copy(
+                    update={
+                        "enable_dom": dom_enabled,
+                        "enable_ticker": ticker_enabled,
+                        "enable_bars": bars_enabled,
+                    }
+                )
                 key = symbol.upper()
                 existing = self._templates.get(key)
                 if existing is None:
@@ -582,19 +652,42 @@ class MarketSubscriptionCoordinator:
             for topic in normalized_topics
             if (feature := _TOPIC_FEATURE.get(topic)) is not None
         }
+        requested_dom = "dom" in requested_features
+        requested_ticker = "ticker" in requested_features
+        requested_bars = "bars" in requested_features
 
         owner_id = self._owner_id(client_id)
         update_response: MarketDataSubscriptionResponse | None = None
         created = False
         async with self._lock:
             record = self._records.get(key)
+            template = self._find_template_for_symbol(symbol)
             if record is None:
-                template = self._find_template_for_symbol(symbol)
                 metadata = self._build_metadata(template, timeframe)
                 request = MarketDataSubscriptionStartRequest(
                     owner_id=owner_id,
                     source=owner_id,
                     symbol=symbol,
+                    enable_dom=requested_dom,
+                    enable_ticker=requested_ticker,
+                    enable_bars=requested_bars,
+                    metadata=metadata or None,
+                )
+                update_response = await self._client.start_subscription(request)
+                owner_state = OwnerStreamState()
+                owner_state.add_reference(
+                    enable_dom=requested_dom,
+                    enable_ticker=requested_ticker,
+                    enable_bars=requested_bars,
+                    metadata=metadata,
+                )
+                record = SubscriptionRecord(
+                    subscription_id=update_response.subscription_id,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    enable_dom=requested_dom,
+                    enable_ticker=requested_ticker,
+                    enable_bars=requested_bars,
                     sec_type=_get_optional_field(template, "sec_type")
                     or self._get_default_field(symbol, "sec_type"),
                     exchange=_get_optional_field(template, "exchange")
@@ -603,38 +696,17 @@ class MarketSubscriptionCoordinator:
                     or self._get_default_field(symbol, "currency"),
                     local_symbol=_get_optional_field(template, "local_symbol")
                     or self._get_default_field(symbol, "local_symbol"),
-                    enable_dom="dom" in requested_features,
-                    enable_ticker="ticker" in requested_features,
-                    enable_bars="bars" in requested_features,
-                    dom_throttle_seconds=_DOM_THROTTLE_SECONDS,
-                    ticker_throttle_seconds=_TICKER_THROTTLE_SECONDS,
-                    bar_throttle_seconds=_BAR_THROTTLE_SECONDS,
-                    metadata=metadata or None,
-                )
-                update_response = await self._client.start_subscription(request)
-                owner_state = OwnerStreamState()
-                owner_state.add_reference(
-                    enable_dom=request.enable_dom,
-                    enable_ticker=request.enable_ticker,
-                    enable_bars=request.enable_bars,
-                    metadata=metadata,
-                )
-                record = SubscriptionRecord(
-                    subscription_id=update_response.subscription_id,
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    enable_dom=request.enable_dom,
-                    enable_ticker=request.enable_ticker,
-                    enable_bars=request.enable_bars,
-                    sec_type=request.sec_type,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    local_symbol=request.local_symbol,
                     started_at=datetime.now(timezone.utc),
                     metadata=dict(metadata),
                     ref_count=0,
                     owners={owner_id: owner_state},
                 )
+                (
+                    record.enable_dom,
+                    record.enable_ticker,
+                    record.enable_bars,
+                ) = _aggregate_owner_states(record.owners)
+                _apply_symbol_state(record, update_response.symbol_state, template)
                 self._records[key] = record
                 self._subscription_index[record.subscription_id] = key
                 created = True
@@ -643,9 +715,6 @@ class MarketSubscriptionCoordinator:
                 metadata = dict(record.metadata)
                 if timeframe and metadata.get("timeframe") != timeframe:
                     metadata["timeframe"] = timeframe
-                requested_dom = "dom" in requested_features
-                requested_ticker = "ticker" in requested_features
-                requested_bars = "bars" in requested_features
                 new_dom = record.enable_dom or requested_dom
                 new_ticker = record.enable_ticker or requested_ticker
                 new_bars = record.enable_bars or requested_bars
@@ -665,16 +734,9 @@ class MarketSubscriptionCoordinator:
                         owner_id=owner_id,
                         source=owner_id,
                         symbol=record.symbol,
-                        sec_type=record.sec_type,
-                        exchange=record.exchange,
-                        currency=record.currency,
-                        local_symbol=record.local_symbol,
                         enable_dom=new_dom,
                         enable_ticker=new_ticker,
                         enable_bars=new_bars,
-                        dom_throttle_seconds=_DOM_THROTTLE_SECONDS,
-                        ticker_throttle_seconds=_TICKER_THROTTLE_SECONDS,
-                        bar_throttle_seconds=_BAR_THROTTLE_SECONDS,
                         metadata=metadata or None,
                     )
                     update_response = await self._client.start_subscription(request)
@@ -696,6 +758,8 @@ class MarketSubscriptionCoordinator:
                     record.enable_ticker,
                     record.enable_bars,
                 ) = _aggregate_owner_states(record.owners)
+                if update_response is not None:
+                    _apply_symbol_state(record, update_response.symbol_state, template)
 
             self._register_client_topics(client_id, key, canonical_topics)
             record.ref_count += self._register_client_key(client_id, key)
@@ -1054,6 +1118,7 @@ class MarketSubscriptionCoordinator:
                 enable_dom=record.dom_stream_enabled,
                 enable_ticker=record.ticker_stream_enabled,
                 enable_bars=record.bar_stream_enabled,
+                symbol_state=record.symbol_state,
                 metadata=dict(record.metadata),
                 subscribers=[
                     _normalize_subscriber_entry(entry) for entry in record.subscribers
