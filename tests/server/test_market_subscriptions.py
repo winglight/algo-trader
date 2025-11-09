@@ -78,28 +78,16 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                 ticker_entries.append(ticker_entry)
                 subscriber_entries.append(dict(ticker_entry))
                 stream_payload["ticker"] = {
-                    "payload": {
-                        "subscription_id": "ES",
-                        "symbol": "ES",
-                        "timestamp": "2024-01-01T00:00:00+00:00",
-                        "last": 100.5,
-                    }
+                    "enabled": True,
+                    "subscribers": [dict(ticker_entry)],
                 }
             if bar_enabled:
                 bar_entry = _build_subscriber("market.bar")
                 bar_entries.append(bar_entry)
                 subscriber_entries.append(dict(bar_entry))
                 stream_payload["bars"] = {
-                    "payload": {
-                        "subscription_id": "ES",
-                        "symbol": "ES",
-                        "timestamp": "2024-01-01T00:00:00+00:00",
-                        "open": 100.0,
-                        "high": 101.0,
-                        "low": 99.5,
-                        "close": 100.5,
-                        "volume": 10.0,
-                    }
+                    "enabled": True,
+                    "subscribers": [dict(bar_entry)],
                 }
             if not subscriber_entries:
                 subscriber_entries.append(_build_subscriber("market.ticker"))
@@ -262,12 +250,14 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
                     symbol=symbol,
                     streams={
                         "ticker": {
-                            "payload": {
-                                "subscription_id": subscription_id,
-                                "symbol": symbol,
-                                "timestamp": "2024-01-01T00:00:00+00:00",
-                                "last": 100.0,
-                            }
+                            "enabled": True,
+                            "subscribers": [
+                                {
+                                    "stream": "market.ticker",
+                                    "owner_id": payload.get("owner_id", "unknown"),
+                                    "source": "websocket",
+                                }
+                            ],
                         }
                     },
                     subscribers=[
@@ -414,7 +404,7 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
         topics=["market.dom-MNQ", "market.ticker-MNQ", "market.bar-MNQ"],
     )
     assert details is not None
-    assert details.streams == {}
+    assert set(details.streams) == {"dom", "ticker", "bars"}
     assert details.topics == {
         "market.dom-MNQ",
         "market.ticker-MNQ",
@@ -564,38 +554,38 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
                     symbol="AAPL",
                     streams={
                         "ticker": {
-                            "payload": {
-                                "subscription_id": "AAPL",
-                                "symbol": "MNQ",
-                                "sec_type": "FUT",
-                                "last": 123.45,
-                            }
+                            "enabled": True,
+                            "subscribers": [
+                                {
+                                    "stream": "market.ticker",
+                                    "owner_id": "fixture",
+                                    "metadata": {
+                                        "subscription_id": "AAPL",
+                                        "symbol": "MNQ",
+                                        "sec_type": "FUT",
+                                        "last": 123.45,
+                                    },
+                                }
+                            ],
                         },
                         "bars": {
-                            "payload": {
-                                "subscription_id": "AAPL",
-                                "symbol": "MNQ",
-                                "sec_type": "FUT",
-                                "open": 120.0,
-                                "high": 125.0,
-                                "low": 119.5,
-                                "close": 124.5,
-                                "volume": 1000.0,
-                            }
-                        },
-                        "historical": {
-                            "bars": [
+                            "enabled": True,
+                            "subscribers": [
                                 {
-                                    "subscription_id": "AAPL",
-                                    "symbol": "MNQ",
-                                    "sec_type": "FUT",
-                                    "open": 110.0,
-                                    "high": 115.0,
-                                    "low": 109.5,
-                                    "close": 114.5,
-                                    "volume": 900.0,
+                                    "stream": "market.bar",
+                                    "owner_id": "fixture",
+                                    "metadata": {
+                                        "subscription_id": "AAPL",
+                                        "symbol": "MNQ",
+                                        "sec_type": "FUT",
+                                        "open": 120.0,
+                                        "high": 125.0,
+                                        "low": 119.5,
+                                        "close": 124.5,
+                                        "volume": 1000.0,
+                                    },
                                 }
-                            ]
+                            ],
                         },
                     },
                     subscribers=[],
@@ -626,24 +616,20 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
 
     ticker_entry = streams.get("ticker")
     assert isinstance(ticker_entry, Mapping)
-    ticker_payload = ticker_entry.get("payload") or {}
-    assert ticker_payload["symbol"] == "AAPL"
-    assert ticker_payload["sec_type"] == "STK"
+    ticker_subscribers = ticker_entry.get("subscribers") or []
+    assert ticker_subscribers
+    ticker_metadata = ticker_subscribers[0].get("metadata") or {}
+    assert ticker_metadata["symbol"] == "AAPL"
+    assert ticker_metadata["sec_type"] == "STK"
 
     bar_entry = streams.get("bars")
     assert isinstance(bar_entry, Mapping)
-    bar_payload = bar_entry.get("payload") or {}
-    assert bar_payload["symbol"] == "AAPL"
-    assert bar_payload["sec_type"] == "STK"
-
-    historical_entry = streams.get("historical")
-    assert isinstance(historical_entry, Mapping)
-    historical_bars = historical_entry.get("bars")
-    assert isinstance(historical_bars, list) and historical_bars
-    first_bar = historical_bars[0]
-    assert first_bar["symbol"] == "AAPL"
-    assert first_bar["sec_type"] == "STK"
-    assert "subscription_id" not in first_bar
+    bar_subscribers = bar_entry.get("subscribers") or []
+    assert bar_subscribers
+    bar_metadata = bar_subscribers[0].get("metadata") or {}
+    assert bar_metadata["symbol"] == "AAPL"
+    assert bar_metadata["sec_type"] == "STK"
+    assert "historical_bars" not in bar_entry
     assert response.symbol_state is not None
     assert response.symbol_state.symbol == "AAPL"
     assert response.symbol_state.simplified == "AAPL"
@@ -801,9 +787,15 @@ async def test_stop_subscription_removes_cache_without_stream_snapshot() -> None
         symbol="AAPL",
         streams={
             "ticker": {
-                "stream": "ticker",
-                "status": {"active": True},
-                "payload": {"symbol": "AAPL", "last": 118.0},
+                "enabled": True,
+                "subscribers": [
+                    {
+                        "stream": "market.ticker",
+                        "owner_id": "fixture",
+                        "source": "websocket",
+                        "metadata": {"symbol": "AAPL", "last": 118.0},
+                    }
+                ],
             }
         },
     )

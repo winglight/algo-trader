@@ -1,12 +1,10 @@
 """Test factories for market data subscription payloads."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 from src.server.market_data import (
-    MarketDataSnapshotEntry,
-    MarketDataSnapshotHistoricalEntry,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionSubscriber,
     MarketDataSymbolState,
@@ -34,69 +32,38 @@ def build_subscription_streams_payload(
     timestamp: datetime | None = None,
     historical_timestamp: datetime | None = None,
 ) -> dict[str, Any]:
-    """Return a dictionary mimicking the downstream stream payload."""
+    """Return a simplified stream state payload matching the new schema."""
 
-    base_timestamp = timestamp or datetime(2024, 6, 1, tzinfo=timezone.utc)
-    bar_payload = {
-        "subscription_id": subscription_id,
-        "symbol": symbol,
-        "timestamp": base_timestamp.isoformat(),
-        "open": 101.0,
-        "high": 101.6,
-        "low": 100.8,
-        "close": 101.25,
-        "volume": 15.0,
-    }
-    dom_payload = {
-        "subscription_id": subscription_id,
-        "symbol": symbol,
-        "timestamp": base_timestamp.isoformat(),
-        "depth": 1,
-        "bids": [
-            {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
-        ],
-        "asks": [
-            {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
-        ],
-    }
-    ticker_payload = {
-        "subscription_id": subscription_id,
-        "symbol": symbol,
-        "timestamp": base_timestamp.isoformat(),
-        "last": 101.3,
-        "bid": 101.0,
-        "ask": 101.6,
-        "mid_price": 101.3,
-        "spread": 0.6,
-        "volume": 25.0,
-    }
+    del include_historical, timestamp, historical_timestamp  # Unused compatibility args
 
-    streams: dict[str, Any] = {
-        "bars": {"payload": bar_payload, "metadata": {"price_multiplier": price_multiplier}},
-        "dom": {"payload": dom_payload, "metadata": {"price_multiplier": price_multiplier}},
-        "ticker": {
-            "payload": ticker_payload,
-            "metadata": {"price_multiplier": price_multiplier},
-        },
-    }
-
-    if include_historical:
-        history_timestamp = historical_timestamp or base_timestamp
-        streams["historical"] = {
-            "bars": [
-                {
-                    "timestamp": history_timestamp.isoformat(),
-                    "open": 200.0,
-                    "high": 202.0,
-                    "low": 199.0,
-                    "close": 201.0,
-                    "volume": 10.0,
-                }
-            ],
-            "metadata": {"price_multiplier": price_multiplier},
+    def _subscriber(stream: str, owner_suffix: str) -> dict[str, Any]:
+        canonical_stream = stream if stream.startswith("market.") else f"market.{stream}"
+        return {
+            "stream": canonical_stream,
+            "owner_id": f"bootstrap:{owner_suffix}",
+            "source": "bootstrap",
+            "reference_count": 1,
+            "metadata": {
+                "subscription_id": subscription_id,
+                "symbol": symbol,
+                "price_multiplier": price_multiplier,
+            },
         }
 
-    return streams
+    return {
+        "dom": {
+            "enabled": True,
+            "subscribers": [_subscriber("market.dom", "dom")],
+        },
+        "ticker": {
+            "enabled": True,
+            "subscribers": [_subscriber("market.ticker", "ticker")],
+        },
+        "bars": {
+            "enabled": True,
+            "subscribers": [_subscriber("market.bar", "bars")],
+        },
+    }
 
 
 def build_subscription_start_payload(
@@ -232,20 +199,51 @@ def build_subscription_response(
     historical_bars: Iterable[Mapping[str, Any]] | None = None,
     subscribers: Sequence[Mapping[str, Any]] | None = None,
     symbol_state: Mapping[str, Any] | None = None,
+
 ) -> MarketDataSubscriptionResponse:
     """Construct a ``MarketDataSubscriptionResponse`` for strategy/risk tests."""
 
+    def _subscriber(stream: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        canonical_stream = stream if stream.startswith("market.") else f"market.{stream}"
+        entry = {
+            "stream": canonical_stream,
+            "owner_id": f"fixture:{canonical_stream}",
+            "source": "fixture",
+            "reference_count": 1,
+        }
+        if payload:
+            entry["metadata"] = dict(payload)
+        return entry
+
     streams: dict[str, Any] = {}
-    if ticker is not None:
-        streams["ticker"] = MarketDataSnapshotEntry(payload=dict(ticker)).model_dump()
     if dom is not None:
-        streams["dom"] = MarketDataSnapshotEntry(payload=dict(dom)).model_dump()
+        streams["dom"] = {
+            "enabled": True,
+            "subscribers": [_subscriber("market.dom", dom)],
+        }
+    if ticker is not None:
+        streams["ticker"] = {
+            "enabled": True,
+            "subscribers": [_subscriber("market.ticker", ticker)],
+        }
     if bars is not None:
-        streams["bars"] = MarketDataSnapshotEntry(payload=dict(bars)).model_dump()
-    if historical_bars is not None:
-        streams["historical"] = MarketDataSnapshotHistoricalEntry(
-            bars=[dict(item) for item in historical_bars]
-        ).model_dump()
+        entry_metadata = dict(bars)
+        if historical_bars is not None:
+            entry_metadata["historical_bars"] = [dict(item) for item in historical_bars]
+        streams["bars"] = {
+            "enabled": True,
+            "subscribers": [_subscriber("market.bar", entry_metadata)],
+        }
+    elif historical_bars is not None:
+        streams["bars"] = {
+            "enabled": True,
+            "subscribers": [
+                _subscriber(
+                    "market.bar",
+                    {"historical_bars": [dict(item) for item in historical_bars]},
+                )
+            ],
+        }
 
     subscriber_entries = [
         MarketDataSubscriptionSubscriber.model_validate(entry)
