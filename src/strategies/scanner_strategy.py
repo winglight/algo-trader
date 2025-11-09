@@ -56,6 +56,7 @@ class GenericScannerStrategy(BaseScannerStrategy):
     scanner_filters: Mapping[str, Any] | None = None
     scanner_options: Mapping[str, Any] | None = None
     scanner_spec: ScannerSubscriptionSpec | Mapping[str, Any] | None = None
+    scanner_tag_filters: Mapping[str, Any] | None = None
 
     schedule: ScannerScheduleConfig | Mapping[str, Any] | None = None
     child_strategy_type: str | None = None
@@ -96,6 +97,7 @@ class GenericScannerStrategy(BaseScannerStrategy):
         self._refresh_parameter_metadata()
 
         object.__setattr__(self, "scanner_schedule", schedule.describe())
+        object.__setattr__(self, "scanner_tag_filters", dict(spec.filters))
         object.__setattr__(self, "scanner_profile", self.scanner_profile_payload())
 
     # ------------------------------------------------------------------
@@ -126,6 +128,7 @@ class GenericScannerStrategy(BaseScannerStrategy):
             return None
         spec = self._apply_scanner_spec(profile)
         self._refresh_filter_metadata(spec)
+        object.__setattr__(self, "scanner_tag_filters", dict(spec.filters))
         object.__setattr__(self, "scanner_profile", self.scanner_profile_payload())
         return spec
 
@@ -148,7 +151,11 @@ class GenericScannerStrategy(BaseScannerStrategy):
 
         spec = getattr(self, "scanner_spec", None)
         if isinstance(spec, ScannerSubscriptionSpec):
-            return spec.to_ib_payload()
+            payload = spec.to_ib_payload()
+            payload["filters"] = dict(spec.filters)
+            if spec.options:
+                payload["options"] = dict(spec.options)
+            return payload
         if isinstance(spec, Mapping):
             return dict(spec)
         to_payload = getattr(spec, "to_ib_payload", None)

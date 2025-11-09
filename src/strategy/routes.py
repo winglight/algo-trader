@@ -772,6 +772,10 @@ class ScannerProfileUpdatePayload(BaseModel):
         default=None,
         description="Optional filter overrides applied to the scanner request",
     )
+    tag_filters: dict[str, Any] | None = Field(
+        default=None,
+        description="Explicit tag filter mapping persisted alongside the profile",
+    )
 
 
 class ScannerScheduleUpdatePayload(BaseModel):
@@ -902,6 +906,9 @@ def _serialize_strategy_config(
         else None,
         "scanner_filter_definitions": dict(config.scanner_filter_definitions)
         if config.scanner_filter_definitions is not None
+        else None,
+        "scanner_tag_filters": dict(config.scanner_tag_filters)
+        if config.scanner_tag_filters is not None
         else None,
         "child_strategy_type": config.child_strategy_type,
         "child_parameters": dict(config.child_parameters),
@@ -1261,13 +1268,57 @@ def _extract_scanner_filter_values(
     strategy: BaseStrategy | None, config: StrategyConfigModel
 ) -> dict[str, Any]:
     if strategy is not None:
+        runtime_filters = getattr(strategy, "scanner_tag_filters", None)
+        if isinstance(runtime_filters, Mapping):
+            resolved = {str(key): value for key, value in runtime_filters.items()}
+            if resolved:
+                return resolved
         values = _filters_from_spec(getattr(strategy, "scanner_spec", None))
         if values:
             return values
+    if isinstance(config.scanner_tag_filters, Mapping):
+        tag_filters = {str(key): value for key, value in config.scanner_tag_filters.items()}
+        if tag_filters:
+            return tag_filters
     values = _filters_from_profile(config.scanner_profile)
     if values:
         return values
     return {}
+
+
+def _manual_scan_metadata(
+    strategy: BaseStrategy | None, config: StrategyConfigModel | None
+) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    filters_map: dict[str, Any] = {}
+    if strategy is not None:
+        runtime_filters = getattr(strategy, "scanner_tag_filters", None)
+        if isinstance(runtime_filters, Mapping):
+            filters_map.update({str(key): value for key, value in runtime_filters.items()})
+        else:
+            filters_map.update(_filters_from_spec(getattr(strategy, "scanner_spec", None)))
+    if not filters_map and config is not None:
+        if isinstance(config.scanner_tag_filters, Mapping):
+            filters_map.update({str(key): value for key, value in config.scanner_tag_filters.items()})
+        elif config.scanner_profile:
+            filters_map.update(_filters_from_profile(config.scanner_profile))
+    if filters_map:
+        metadata["filters"] = [
+            {"name": name, "value": filters_map[name]} for name in sorted(filters_map)
+        ]
+    selection_limit: int | None = None
+    if strategy is not None:
+        raw_limit = getattr(strategy, "selection_limit", None)
+        try:
+            if raw_limit is not None:
+                selection_limit = int(raw_limit)
+        except (TypeError, ValueError):
+            selection_limit = None
+    if selection_limit is None and config is not None:
+        selection_limit = config.selection_limit
+    if selection_limit is not None:
+        metadata["selection_limit"] = int(selection_limit)
+    return metadata
 
 
 def _resolve_scanner_filter_definitions(
@@ -2930,11 +2981,25 @@ async def update_scanner_profile(
             except Exception:  # pragma: no cover - defensive profile extraction
                 base_profile = {}
 
+    base_tag_filters: dict[str, Any] = {}
+    if record.scanner_tag_filters:
+        base_tag_filters.update({str(key): value for key, value in record.scanner_tag_filters.items()})
+    elif strategy is not None:
+        runtime_tags = getattr(strategy, "scanner_tag_filters", None)
+        if isinstance(runtime_tags, Mapping):
+            for key, value in runtime_tags.items():
+                base_tag_filters.setdefault(str(key), value)
+    if base_tag_filters:
+        filters = dict(base_profile.get("filters") or {})
+        filters.update(base_tag_filters)
+        base_profile["filters"] = filters
+
     updates = payload.model_dump(exclude_unset=True)
     extra_updates = getattr(payload, "model_extra", None) or {}
     for key, value in extra_updates.items():
         updates.setdefault(key, value)
     filters_update = updates.pop("filters", None)
+    tag_filters_update = updates.pop("tag_filters", None)
     for key in list(updates.keys()):
         if updates[key] is None:
             updates.pop(key, None)
@@ -2948,6 +3013,18 @@ async def update_scanner_profile(
         filters = dict(base_profile.get("filters") or {})
         filters.update(dict(filters_update))
         base_profile["filters"] = filters
+        base_tag_filters.update({str(key): value for key, value in filters.items()})
+    if tag_filters_update is not None:
+        if not isinstance(tag_filters_update, Mapping):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="tag_filters must be provided as a mapping",
+            )
+        base_tag_filters.update({str(key): value for key, value in tag_filters_update.items()})
+    if base_tag_filters:
+        filters = dict(base_profile.get("filters") or {})
+        filters.update(base_tag_filters)
+        base_profile["filters"] = filters
 
     try:
         subscription = ScannerSubscriptionSpec.from_mapping(base_profile)
@@ -2955,6 +3032,9 @@ async def update_scanner_profile(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     profile_payload = subscription.to_ib_payload()
+    filter_payload = {str(key): value for key, value in subscription.filters.items()}
+    if filter_payload:
+        profile_payload.setdefault("filters", dict(filter_payload))
 
     if strategy is not None:
         try:
@@ -2964,17 +3044,27 @@ async def update_scanner_profile(
                 "Failed to apply updated scanner profile to runtime strategy",
                 exc_info=True,
             )
+        try:
+            setattr(strategy, "scanner_tag_filters", dict(filter_payload))
+        except Exception:  # pragma: no cover - defensive bridge
+            LOGGER.debug(
+                "Failed to update scanner_tag_filters on runtime strategy",
+                exc_info=True,
+            )
 
     updated_record = record
     if repository is not None:
         config = record.to_config()
         config.scanner_profile = profile_payload
+        config.scanner_tag_filters = dict(filter_payload)
         updated_record = await repository.save(config)
 
     response: dict[str, Any] = {
         "message": f"Scanner profile updated for strategy '{record.name}'",
         "profile": profile_payload,
     }
+    if filter_payload:
+        response["tag_filters"] = dict(filter_payload)
     if repository is not None:
         response["config"] = _serialize_strategy_config(updated_record.to_config(), registry)
     return response
@@ -3003,6 +3093,7 @@ async def get_strategy_runtime(
         )
 
     if refresh and strategy is not None:
+        config_model = record.to_config()
         run_scan_callable = getattr(strategy, "run_scan", None)
         scanner_spec = getattr(strategy, "scanner_spec", None)
         is_active = bool(getattr(strategy, "active", False))
@@ -3043,6 +3134,7 @@ async def get_strategy_runtime(
             return True
 
         manual_scan_dispatched = False
+        manual_metadata = _manual_scan_metadata(strategy, config_model)
         if can_trigger_scan:
             scheduler = getattr(request.app.state, "scanner_scheduler", None)
             if scheduler is None:
@@ -3054,6 +3146,27 @@ async def get_strategy_runtime(
                         scheduler = shared_dependencies.get("scanner_scheduler")
 
             if scheduler is not None and hasattr(scheduler, "run_now"):
+                def _apply_manual_metadata(target_id: str) -> None:
+                    if not manual_metadata:
+                        return
+                    try:
+                        setter = getattr(scheduler, "set_metadata", None)
+                        if callable(setter):
+                            setter(target_id, dict(manual_metadata))
+                            return
+                    except Exception:  # pragma: no cover - defensive bridge
+                        LOGGER.debug(
+                            "Failed to invoke set_metadata on scanner scheduler", exc_info=True
+                        )
+                    metadata_store = getattr(scheduler, "_metadata", None)
+                    if isinstance(metadata_store, dict):
+                        try:
+                            metadata_store[target_id] = dict(manual_metadata)
+                        except Exception:  # pragma: no cover - defensive bridge
+                            LOGGER.debug(
+                                "Failed to assign manual metadata on scanner scheduler", exc_info=True
+                            )
+
                 def _candidate_keys() -> Iterable[str]:
                     seen: set[str] = set()
                     raw_candidates: list[Any] = [
@@ -3086,6 +3199,7 @@ async def get_strategy_runtime(
 
                 for candidate in _candidate_keys():
                     try:
+                        _apply_manual_metadata(candidate)
                         awaitable = scheduler.run_now(candidate, reason="manual")
                     except KeyError:
                         continue
@@ -3106,7 +3220,10 @@ async def get_strategy_runtime(
 
             if not manual_scan_dispatched and callable(run_scan_callable):
                 try:
-                    awaitable = run_scan_callable(reason="manual")
+                    kwargs = {"reason": "manual"}
+                    if manual_metadata:
+                        kwargs["metadata"] = dict(manual_metadata)
+                    awaitable = run_scan_callable(**kwargs)
                 except Exception:
                     LOGGER.exception(
                         "Failed to initiate manual scanner refresh via run_scan for strategy '%s'",

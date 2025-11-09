@@ -12,6 +12,7 @@ from src.strategy.scanner.models import (
     ScannerSelection,
     ScannerSubscriptionSpec,
 )
+from src.strategy.routes import _manual_scan_metadata
 
 if TYPE_CHECKING:
     from typing import Iterable
@@ -31,6 +32,7 @@ class FakeChildController:
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
         self.calls: list[list[ScannerSelection]] = []
+        self.metadata: list[dict[str, Any] | None] = []
 
     async def sync_children(
         self,
@@ -39,6 +41,7 @@ class FakeChildController:
         metadata: dict[str, Any] | None = None,
     ) -> None:
         self.calls.append(list(selections))
+        self.metadata.append(dict(metadata) if metadata is not None else None)
         if self.fail:
             raise RuntimeError("boom")
 
@@ -103,6 +106,7 @@ class StrategyHarness:
     _sync_children = _SCANNER_MODULE.ScannerStrategy._sync_children
     _strategy_identifier = _SCANNER_MODULE.ScannerStrategy._strategy_identifier
     _publish_snapshot = _SCANNER_MODULE.ScannerStrategy._publish_snapshot
+    _current_time_iso = staticmethod(_SCANNER_MODULE.ScannerStrategy._current_time_iso)
 
     def __init__(
         self,
@@ -227,3 +231,37 @@ async def test_run_scan_records_error_when_child_sync_fails() -> None:
     assert snapshot["trigger_reason"] == "failure"
     assert snapshot["last_error"].startswith("child sync failed")
     assert [entry["symbol"] for entry in snapshot["selections"]] == ["AAPL", "MSFT"]
+
+
+@pytest.mark.asyncio
+async def test_manual_scan_metadata_includes_tag_filters() -> None:
+    selections = [
+        ScannerSelection(symbol="AAPL", rank=1, score=1.0),
+        ScannerSelection(symbol="MSFT", rank=2, score=2.0),
+    ]
+    strategy = build_strategy(selection_limit=2)
+    strategy.scanner_tag_filters = {"volumeAbove": 750_000, "priceAbove": 3.5}
+    client = FakeScannerClient(selections)
+    controller = FakeChildController()
+    performance = FakePerformanceService()
+    scheduler = FakeScheduler()
+    strategy.set_dependencies(
+        ib_scanner_client=client,
+        child_controller=controller,
+        performance_service=performance,
+        scanner_scheduler=scheduler,
+    )
+
+    metadata = _manual_scan_metadata(strategy, None)
+    assert metadata["selection_limit"] == 2
+    names = [entry["name"] for entry in metadata["filters"]]
+    assert set(names) == {"priceAbove", "volumeAbove"}
+
+    await strategy.run_scan(reason="manual", metadata=metadata)
+
+    assert controller.metadata
+    recorded = controller.metadata[-1]
+    assert recorded == metadata
+    assert len(performance.snapshots) == 1
+    snapshot = performance.snapshots[0][1]["scanner"]
+    assert snapshot["metadata"]["filters"] == metadata["filters"]

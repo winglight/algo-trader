@@ -148,6 +148,12 @@ class IBScannerClient:
             await asyncio.sleep(min(interval, remaining))
 
     # ------------------------------------------------------------------
+    def _parse_scanner_parameters(self, xml_payload: str) -> dict[str, Any]:
+        """Parse scanner metadata payloads into structured filter definitions."""
+
+        return parse_scanner_metadata_xml(xml_payload, logger=self._logger)
+
+    # ------------------------------------------------------------------
     async def close(self) -> None:
         """Disconnect the underlying IB client if it is connected."""
 
@@ -841,93 +847,93 @@ def parse_scanner_metadata_xml(xml_payload: str, *, logger: logging.Logger | Non
 
         return definition
 
-        def find_attribute(
-            element: ElementTree.Element, *names: str
-        ) -> str | None:
-            if not names:
-                return None
-            lower_names = {name.lower() for name in names}
-            for attr_name, attr_value in element.attrib.items():
-                if attr_name.lower() in lower_names:
-                    text = str(attr_value).strip()
-                    if text:
-                        return text
+    def find_attribute(
+        element: ElementTree.Element, *names: str
+    ) -> str | None:
+        if not names:
             return None
+        lower_names = {name.lower() for name in names}
+        for attr_name, attr_value in element.attrib.items():
+            if attr_name.lower() in lower_names:
+                text = str(attr_value).strip()
+                if text:
+                    return text
+        return None
 
-        for node in root.iter():
-            tag = normalise_tag(node.tag).lower()
-            if tag == "instrument":
-                append_unique(
-                    instruments,
-                    find_text(
-                        node,
-                        "name",
-                        "type",
-                        "value",
-                        "sectype",
-                        "securitytype",
-                        "id",
-                    )
-                    or find_attribute(
-                        node,
-                        "name",
-                        "type",
-                        "value",
-                        "sectype",
-                        "securitytype",
-                        "id",
-                    )
-                    or (node.text or ""),
+    for node in root.iter():
+        tag = normalise_tag(node.tag).lower()
+        if tag == "instrument":
+            append_unique(
+                instruments,
+                find_text(
+                    node,
+                    "name",
+                    "type",
+                    "value",
+                    "sectype",
+                    "securitytype",
+                    "id",
                 )
-                continue
-            if tag == "location":
-                append_unique(
-                    locations,
-                    find_text(
-                        node,
-                        "code",
-                        "locationcode",
-                        "id",
-                        "value",
-                        "name",
-                    )
-                    or find_attribute(
-                        node,
-                        "code",
-                        "locationcode",
-                        "id",
-                        "value",
-                        "name",
-                    )
-                    or (node.text or ""),
+                or find_attribute(
+                    node,
+                    "name",
+                    "type",
+                    "value",
+                    "sectype",
+                    "securitytype",
+                    "id",
                 )
-                continue
-            if tag in {"scantype", "scancode"}:
-                append_unique(
-                    scan_codes,
-                    find_text(
-                        node,
-                        "scancode",
-                        "code",
-                        "name",
-                        "id",
-                        "value",
-                    )
-                    or find_attribute(
-                        node,
-                        "scancode",
-                        "code",
-                        "name",
-                        "id",
-                        "value",
-                    )
-                    or (node.text or ""),
+                or (node.text or ""),
+            )
+            continue
+        if tag == "location":
+            append_unique(
+                locations,
+                find_text(
+                    node,
+                    "code",
+                    "locationcode",
+                    "id",
+                    "value",
+                    "name",
                 )
-                continue
-            if tag in {"filter", "abstractfield"}:
-                definition = parse_filter(node)
-                if definition is not None:
-                    filter_definitions.append(definition)
+                or find_attribute(
+                    node,
+                    "code",
+                    "locationcode",
+                    "id",
+                    "value",
+                    "name",
+                )
+                or (node.text or ""),
+            )
+            continue
+        if tag in {"scantype", "scancode"}:
+            append_unique(
+                scan_codes,
+                find_text(
+                    node,
+                    "scancode",
+                    "code",
+                    "name",
+                    "id",
+                    "value",
+                )
+                or find_attribute(
+                    node,
+                    "scancode",
+                    "code",
+                    "name",
+                    "id",
+                    "value",
+                )
+                or (node.text or ""),
+            )
+            continue
+        if tag in {"filter", "abstractfield"}:
+            definition = parse_filter(node)
+            if definition is not None:
+                filter_definitions.append(definition)
 
     instruments.sort()
     locations.sort()

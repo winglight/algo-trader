@@ -180,3 +180,43 @@ async def test_child_controller_syncs_children_and_publishes_events() -> None:
     parent_payload, published_contexts = publisher.calls[0]
     assert parent_payload["id"] == parent.identifier
     assert {ctx.key for ctx in published_contexts} == {"parent-001::AAPL", "parent-001::MSFT"}
+
+
+@pytest.mark.asyncio
+async def test_child_parameter_placeholders_are_replaced() -> None:
+    manager = StubStrategyManager()
+    registry = StubStrategyRegistry()
+    runner = StubStrategyRunner()
+
+    controller = ChildStrategyController(
+        strategy_manager=manager,
+        strategy_registry=registry,
+        strategy_runner=runner,
+        max_children=3,
+    )
+
+    parent = ParentStrategy(
+        name="scanner-parent",
+        identifier="parent-123",
+        child_parameters={
+            "symbol": "{symbol}",
+            "subscribe_id": "{symbol}",
+            "custom": "{SYMBOL}",
+            "ticker": "ignored",
+            "keep": "constant",
+        },
+        child_strategy_type="scanner-child",
+        selection_limit=3,
+        max_children=3,
+    )
+
+    selection = ScannerSelection(symbol="amzn", rank=1, score=1.0)
+    await controller.sync_children(parent, [selection])
+
+    child = manager.get("parent-123::AMZN")
+    applied = child.applied[-1]
+    assert applied["symbol"] == "AMZN"
+    assert applied["subscribe_id"] == "AMZN"
+    assert applied["custom"] == "AMZN"
+    assert applied["ticker"] == "AMZN"
+    assert applied["keep"] == "constant"
