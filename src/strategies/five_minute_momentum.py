@@ -1,0 +1,606 @@
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Deque, Dict, List, Mapping, Optional
+
+from src.common.market_data import MinuteBarAggregator
+
+from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
+from .candle import CandleSubscriptionStrategy
+from .indicator_utils import EmaTracker, RsiTracker, coerce_float, parse_timestamp
+from .templates import StrategyTemplate
+
+
+@dataclass
+class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
+    """Trend-following strategy combining H1 bias with 5m triggers."""
+
+    name: str = "5m Momentum Trend Following"
+    strategy_type: str = "five_minute_momentum"
+    description: str = (
+        "基于1分钟数据聚合多周期，利用EMA顺序与RSI确认趋势后，在5分钟图上寻找动能K线顺势入场"
+    )
+    symbol: str = "BTCUSDT"
+    interval: str = "1m"
+    history_limit: int = 6000
+    default_quantity: int = 1
+    cooldown_seconds: float = 300.0
+    rsi_period: int = 14
+    rsi_long_threshold: float = 55.0
+    rsi_short_threshold: float = 45.0
+    ema_touch_lookback: int = 3
+    ema_touch_tolerance: float = 0.0015
+    momentum_body_ratio: float = 0.6
+    momentum_push_threshold: float = 0.001
+    stop_buffer_pct: float = 0.0008
+    risk_reward_ratio: float = 2.0
+    bias_tolerance: float = 0.0005
+    min_hourly_bars: int = 10
+    min_five_bars: int = 40
+
+    _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
+    _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    _ema_5m: Dict[int, EmaTracker] = field(default_factory=dict, init=False, repr=False)
+    _ema_1h: Dict[int, EmaTracker] = field(default_factory=dict, init=False, repr=False)
+    _hourly_bias_value: Optional[str] = field(default=None, init=False, repr=False)
+    _hourly_ema_values: Dict[int, Optional[float]] = field(default_factory=dict, init=False, repr=False)
+    _five_ema_values: Dict[int, Optional[float]] = field(default_factory=dict, init=False, repr=False)
+    _rsi_5m: RsiTracker = field(init=False, repr=False)
+    _candles_since_touch_long: Optional[int] = field(default=None, init=False, repr=False)
+    _candles_since_touch_short: Optional[int] = field(default=None, init=False, repr=False)
+    _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
+    _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
+    summary_points: List[str] = field(default_factory=list, init=False)
+    file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.default_quantity = max(1, int(self.default_quantity))
+        self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
+        self.rsi_period = max(2, int(self.rsi_period))
+        self.rsi_long_threshold = float(self.rsi_long_threshold)
+        self.rsi_short_threshold = float(self.rsi_short_threshold)
+        self.ema_touch_lookback = max(1, int(self.ema_touch_lookback))
+        self.ema_touch_tolerance = max(0.0, float(self.ema_touch_tolerance))
+        self.momentum_body_ratio = max(0.0, min(1.0, float(self.momentum_body_ratio)))
+        self.momentum_push_threshold = max(0.0, float(self.momentum_push_threshold))
+        self.stop_buffer_pct = max(0.0, float(self.stop_buffer_pct))
+        self.risk_reward_ratio = max(0.0, float(self.risk_reward_ratio))
+        self.bias_tolerance = max(0.0, float(self.bias_tolerance))
+        self.min_hourly_bars = max(1, int(self.min_hourly_bars))
+        self.min_five_bars = max(1, int(self.min_five_bars))
+        self.summary_points = [
+            "自适应将1分钟原始数据聚合为5分钟和1小时K线",
+            "以1小时EMA偏向筛选多空方向，并在5分钟EMA顺序与RSI共振时寻找动能K线",
+            "自动计算EMA/结构止损与1:2盈亏比目标并结合冷却时间控制频率",
+        ]
+        self.file_path = "src/strategies/five_minute_momentum.py"
+        self._setup_state()
+        self._register_parameters()
+
+    def _setup_state(self) -> None:
+        symbol = (self.symbol or "").upper()
+        self._aggregators = {
+            "5m": MinuteBarAggregator("5m", symbol=symbol, interval_label="5m"),
+            "1h": MinuteBarAggregator("1h", symbol=symbol, interval_label="1h"),
+        }
+        self._history = {"5m": deque(maxlen=600), "1h": deque(maxlen=600)}
+        self._ema_5m = {period: EmaTracker(period) for period in (21, 50, 200)}
+        self._ema_1h = {period: EmaTracker(period) for period in (21, 50, 200)}
+        self._hourly_ema_values = {period: None for period in (21, 50, 200)}
+        self._five_ema_values = {period: None for period in (21, 50, 200)}
+        self._rsi_5m = RsiTracker(self.rsi_period)
+        self._hourly_bias_value = None
+        self._candles_since_touch_long = None
+        self._candles_since_touch_short = None
+        self._last_signal_monotonic = 0.0
+        self._last_signal_bar = None
+
+    def _register_parameters(self) -> None:
+        symbol_default = (self.symbol or "").upper()
+        definitions: Dict[str, Dict[str, Any]] = {
+            "symbol": {
+                "type": "str",
+                "default": symbol_default,
+                "label": "Symbol",
+                "allow_null": True,
+            },
+            "default_quantity": {
+                "type": "int",
+                "default": self.default_quantity,
+                "min": 1,
+                "max": 100,
+                "label": "Order Quantity",
+            },
+            "cooldown_seconds": {
+                "type": "float",
+                "default": self.cooldown_seconds,
+                "min": 0.0,
+                "max": 3600.0,
+                "label": "Signal Cooldown (s)",
+                "step": 5.0,
+            },
+            "rsi_period": {
+                "type": "int",
+                "default": self.rsi_period,
+                "min": 5,
+                "max": 50,
+                "label": "RSI Period",
+            },
+            "rsi_long_threshold": {
+                "type": "float",
+                "default": self.rsi_long_threshold,
+                "min": 45.0,
+                "max": 70.0,
+                "step": 0.5,
+                "label": "RSI Long Threshold",
+            },
+            "rsi_short_threshold": {
+                "type": "float",
+                "default": self.rsi_short_threshold,
+                "min": 30.0,
+                "max": 55.0,
+                "step": 0.5,
+                "label": "RSI Short Threshold",
+            },
+            "ema_touch_lookback": {
+                "type": "int",
+                "default": self.ema_touch_lookback,
+                "min": 1,
+                "max": 6,
+                "label": "EMA Touch Lookback (bars)",
+            },
+            "ema_touch_tolerance": {
+                "type": "float",
+                "default": self.ema_touch_tolerance,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "EMA Touch Tolerance",
+            },
+            "momentum_body_ratio": {
+                "type": "float",
+                "default": self.momentum_body_ratio,
+                "min": 0.2,
+                "max": 0.9,
+                "step": 0.05,
+                "label": "Momentum Body Ratio",
+            },
+            "momentum_push_threshold": {
+                "type": "float",
+                "default": self.momentum_push_threshold,
+                "min": 0.0005,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Close vs EMA Push Threshold",
+            },
+            "stop_buffer_pct": {
+                "type": "float",
+                "default": self.stop_buffer_pct,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Stop Buffer (%)",
+            },
+            "risk_reward_ratio": {
+                "type": "float",
+                "default": self.risk_reward_ratio,
+                "min": 0.5,
+                "max": 5.0,
+                "step": 0.1,
+                "label": "Risk Reward Ratio",
+            },
+            "bias_tolerance": {
+                "type": "float",
+                "default": self.bias_tolerance,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Hourly Bias Tolerance",
+            },
+        }
+        self.set_parameter_definitions(definitions)
+
+    def on_candle(self, candle: Mapping[str, Any]) -> None:
+        normalized = self._coerce_source_candle(candle)
+        if normalized is None:
+            return
+        closed = self._update_aggregations(normalized)
+        for hourly in closed.get("1h", []):
+            self._process_hourly(hourly)
+        for five in closed.get("5m", []):
+            self._process_five_minute(five)
+
+    def _coerce_source_candle(self, candle: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        try:
+            start = parse_timestamp(candle.get("start"))
+            end = parse_timestamp(candle.get("end"))
+        except Exception:
+            self.logger.debug("Failed to parse candle timestamps", extra={"symbol": self.symbol})
+            return None
+        open_price = coerce_float(candle.get("open"), default=float("nan"))
+        high_price = coerce_float(candle.get("high"), default=float("nan"))
+        low_price = coerce_float(candle.get("low"), default=float("nan"))
+        close_price = coerce_float(candle.get("close"), default=float("nan"))
+        volume = coerce_float(candle.get("volume"), default=0.0)
+        if not all(math.isfinite(value) for value in (open_price, high_price, low_price, close_price)):
+            return None
+        return {
+            "start": start,
+            "end": end,
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
+            "close": close_price,
+            "volume": volume,
+        }
+
+    def _update_aggregations(self, candle: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+        record = {
+            "timestamp": candle["end"],
+            "open": candle["open"],
+            "high": candle["high"],
+            "low": candle["low"],
+            "close": candle["close"],
+            "volume": candle["volume"],
+        }
+        closed: Dict[str, List[Dict[str, Any]]] = {}
+        for token, aggregator in self._aggregators.items():
+            buckets = aggregator.push(record, close_hint=True)
+            if not buckets:
+                continue
+            formatted: List[Dict[str, Any]] = []
+            for bucket in buckets:
+                formatted_bucket = self._format_bucket(bucket, token)
+                self._history[token].append(formatted_bucket)
+                formatted.append(formatted_bucket)
+            closed[token] = formatted
+        return closed
+
+    def _format_bucket(self, bucket: Mapping[str, Any], interval: str) -> Dict[str, Any]:
+        start = bucket.get("start")
+        if not isinstance(start, datetime):
+            start = parse_timestamp(start)
+        end = bucket.get("end")
+        if not isinstance(end, datetime):
+            end = parse_timestamp(end)
+        return {
+            "start": start,
+            "end": end,
+            "open": coerce_float(bucket.get("open")),
+            "high": coerce_float(bucket.get("high")),
+            "low": coerce_float(bucket.get("low")),
+            "close": coerce_float(bucket.get("close")),
+            "volume": coerce_float(bucket.get("volume")),
+            "interval": interval,
+        }
+
+    def _process_hourly(self, candle: Mapping[str, Any]) -> None:
+        close_price = candle["close"]
+        for period, tracker in self._ema_1h.items():
+            self._hourly_ema_values[period] = tracker.update(close_price)
+        if len(self._history.get("1h", [])) < self.min_hourly_bars:
+            self._hourly_bias_value = None
+            return
+        self._hourly_bias_value = self._derive_hourly_bias(close_price)
+
+    def _derive_hourly_bias(self, close_price: float) -> Optional[str]:
+        ema21 = self._hourly_ema_values.get(21)
+        ema50 = self._hourly_ema_values.get(50)
+        ema200 = self._hourly_ema_values.get(200)
+        if ema21 is None or ema50 is None:
+            return None
+        tolerance = abs(ema50) * self.bias_tolerance
+        if ema21 - ema50 > tolerance and close_price > ema50:
+            if ema200 is not None and ema50 < ema200:
+                return None
+            return "long"
+        if ema50 - ema21 > tolerance and close_price < ema50:
+            if ema200 is not None and ema50 > ema200:
+                return None
+            return "short"
+        return None
+
+    def _process_five_minute(self, candle: Mapping[str, Any]) -> None:
+        close_price = candle["close"]
+        for period, tracker in self._ema_5m.items():
+            self._five_ema_values[period] = tracker.update(close_price)
+        rsi_value = self._rsi_5m.update(close_price)
+        ema21 = self._five_ema_values.get(21)
+        ema50 = self._five_ema_values.get(50)
+        ema200 = self._five_ema_values.get(200)
+        if ema21 is None or ema50 is None or ema200 is None:
+            return
+        self._update_touch_counters(candle, ema21, ema50, ema200)
+        if len(self._history.get("5m", [])) < self.min_five_bars:
+            return
+        if self._hourly_bias_value == "long":
+            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value)
+        elif self._hourly_bias_value == "short":
+            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value)
+
+    def _update_touch_counters(
+        self,
+        candle: Mapping[str, Any],
+        ema21: float,
+        ema50: float,
+        ema200: float,
+    ) -> None:
+        tolerance = self.ema_touch_tolerance
+        low = candle["low"]
+        high = candle["high"]
+        touched_long = False
+        touched_short = False
+        for value in (ema21, ema50, ema200):
+            if value is None:
+                continue
+            if low <= value * (1 + tolerance):
+                touched_long = True
+            if high >= value * (1 - tolerance):
+                touched_short = True
+        if touched_long:
+            self._candles_since_touch_long = 0
+        elif self._candles_since_touch_long is not None:
+            self._candles_since_touch_long += 1
+            if self._candles_since_touch_long > self.ema_touch_lookback:
+                self._candles_since_touch_long = None
+        if touched_short:
+            self._candles_since_touch_short = 0
+        elif self._candles_since_touch_short is not None:
+            self._candles_since_touch_short += 1
+            if self._candles_since_touch_short > self.ema_touch_lookback:
+                self._candles_since_touch_short = None
+
+    def _evaluate_long(
+        self,
+        candle: Mapping[str, Any],
+        ema21: float,
+        ema50: float,
+        ema200: float,
+        rsi_value: Optional[float],
+    ) -> None:
+        if self._candles_since_touch_long is None:
+            return
+        if rsi_value is None or rsi_value < self.rsi_long_threshold:
+            return
+        if not (ema21 > ema50 > ema200):
+            return
+        body = candle["close"] - candle["open"]
+        if body <= 0:
+            return
+        range_size = candle["high"] - candle["low"]
+        if range_size <= 0:
+            return
+        body_ratio = body / range_size
+        if body_ratio < self.momentum_body_ratio:
+            return
+        push = (candle["close"] - ema21) / ema21 if ema21 else 0.0
+        if push < self.momentum_push_threshold:
+            return
+        if not self._check_cooldown():
+            return
+        stop_price = self._compute_long_stop(candle, ema21, ema50, ema200)
+        if stop_price is None:
+            return
+        entry_price = candle["close"]
+        risk = entry_price - stop_price
+        if risk <= 0:
+            return
+        take_profit = (
+            entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
+        )
+        metrics = {
+            "ema21": ema21,
+            "ema50": ema50,
+            "ema200": ema200,
+            "rsi": rsi_value,
+            "body_ratio": body_ratio,
+            "push": push,
+        }
+        self._submit_order(
+            side="BUY",
+            entry=entry_price,
+            stop=stop_price,
+            target=take_profit,
+            candle=candle,
+            reason="five_minute_momentum_long",
+            metrics=metrics,
+            extra_tags={"hourly_bias": self._hourly_bias_value or "neutral"},
+        )
+
+    def _evaluate_short(
+        self,
+        candle: Mapping[str, Any],
+        ema21: float,
+        ema50: float,
+        ema200: float,
+        rsi_value: Optional[float],
+    ) -> None:
+        if self._candles_since_touch_short is None:
+            return
+        if rsi_value is None or rsi_value > self.rsi_short_threshold:
+            return
+        if not (ema21 < ema50 < ema200):
+            return
+        body = candle["close"] - candle["open"]
+        if body >= 0:
+            return
+        range_size = candle["high"] - candle["low"]
+        if range_size <= 0:
+            return
+        body_ratio = abs(body) / range_size
+        if body_ratio < self.momentum_body_ratio:
+            return
+        push = (ema21 - candle["close"]) / abs(ema21) if ema21 else 0.0
+        if push < self.momentum_push_threshold:
+            return
+        if not self._check_cooldown():
+            return
+        stop_price = self._compute_short_stop(candle, ema21, ema50, ema200)
+        if stop_price is None:
+            return
+        entry_price = candle["close"]
+        risk = stop_price - entry_price
+        if risk <= 0:
+            return
+        take_profit = (
+            entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
+        )
+        metrics = {
+            "ema21": ema21,
+            "ema50": ema50,
+            "ema200": ema200,
+            "rsi": rsi_value,
+            "body_ratio": body_ratio,
+            "push": push,
+        }
+        self._submit_order(
+            side="SELL",
+            entry=entry_price,
+            stop=stop_price,
+            target=take_profit,
+            candle=candle,
+            reason="five_minute_momentum_short",
+            metrics=metrics,
+            extra_tags={"hourly_bias": self._hourly_bias_value or "neutral"},
+        )
+
+    def _check_cooldown(self) -> bool:
+        if self.cooldown_seconds <= 0:
+            return True
+        now = time.monotonic()
+        if now - self._last_signal_monotonic < self.cooldown_seconds:
+            return False
+        return True
+
+    def _compute_long_stop(
+        self, candle: Mapping[str, Any], ema21: float, ema50: float, ema200: float
+    ) -> Optional[float]:
+        buffer = candle["close"] * self.stop_buffer_pct
+        anchors = [candle["low"]]
+        for value in (ema21, ema50, ema200):
+            if value is not None:
+                anchors.append(value)
+        stop = min(anchors) - buffer
+        return stop if stop > 0 else None
+
+    def _compute_short_stop(
+        self, candle: Mapping[str, Any], ema21: float, ema50: float, ema200: float
+    ) -> Optional[float]:
+        buffer = candle["close"] * self.stop_buffer_pct
+        anchors = [candle["high"]]
+        for value in (ema21, ema50, ema200):
+            if value is not None:
+                anchors.append(value)
+        stop = max(anchors) + buffer
+        return stop if stop > 0 else None
+
+    def _submit_order(
+        self,
+        *,
+        side: str,
+        entry: float,
+        stop: Optional[float],
+        target: Optional[float],
+        candle: Mapping[str, Any],
+        reason: str,
+        metrics: Mapping[str, Optional[float]],
+        extra_tags: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        risk_manager = getattr(self, "risk_manager", None)
+        if risk_manager is not None:
+            checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
+            if callable(checker):
+                try:
+                    ok, reason_text = checker()
+                except Exception:
+                    self.logger.exception("Risk manager check failed")
+                    return
+                if not ok:
+                    message = "Risk breaker blocked order"
+                    if reason_text:
+                        message = f"{message}: {reason_text}"
+                    self.logger.warning(
+                        message,
+                        extra={
+                            "event": "strategy.signal.risk_blocked",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": side,
+                        },
+                    )
+                    return
+        quantity = self._determine_quantity(entry)
+        if quantity <= 0:
+            return
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        metadata: Dict[str, Any] = {
+            "entry_price": float(entry),
+            "interval_end": candle["end"].isoformat(),
+        }
+        if stop is not None and stop > 0:
+            metadata["stop_loss"] = float(stop)
+        if target is not None and target > 0:
+            metadata["take_profit"] = float(target)
+        for key, value in metrics.items():
+            if value is None:
+                continue
+            metadata[key] = float(value)
+        if extra_tags:
+            for key, value in extra_tags.items():
+                metadata[key] = value
+        order_payload = {
+            "side": side,
+            "quantity": float(quantity),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": reason,
+            "metadata": metadata,
+        }
+        if not self.queue_order(order_payload):
+            self.logger.warning(
+                "Failed to queue five-minute momentum order",
+                extra={
+                    "event": "strategy.order.queue_failed",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": side,
+                    "quantity": quantity,
+                },
+            )
+            return
+        self._last_signal_monotonic = time.monotonic()
+        self._last_signal_bar = candle["end"]
+        log_extra = {
+            "event": "strategy.order.signal",
+            "strategy": self.name,
+            "symbol": self.symbol,
+            "side": side,
+            "quantity": float(quantity),
+            "entry_price": float(entry),
+        }
+        if stop is not None and stop > 0:
+            log_extra["stop_loss"] = float(stop)
+        if target is not None and target > 0:
+            log_extra["take_profit"] = float(target)
+        self.logger.info("Five-minute momentum order queued", extra=log_extra)
+
+    def _determine_quantity(self, price: float) -> int:
+        return max(1, int(self.default_quantity))
+
+    def _resolve_instrument(self, symbol: str) -> tuple[str, str]:
+        base = (symbol or "").upper()
+        if base in DEFAULT_INSTRUMENT_DETAILS:
+            details = DEFAULT_INSTRUMENT_DETAILS[base]
+            return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        for key, details in DEFAULT_INSTRUMENT_DETAILS.items():
+            if base.startswith(key):
+                return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        return "SMART", "STK"
+

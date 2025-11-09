@@ -143,6 +143,10 @@ class SubscriptionStatus(BaseModel):
     status: str | None = Field(
         None, description="Provisioning status for the most recent request"
     )
+    subscribers: list[SubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="All subscribers currently attached to the subscription",
+    )
     dom_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the DOM stream",
@@ -159,18 +163,6 @@ class SubscriptionStatus(BaseModel):
         default=None,
         description="Historical bar snapshots associated with the subscription",
     )
-
-
-class SubscriptionStopStatus(BaseModel):
-    """Response payload for subscription stop operations."""
-
-    subscription_id: str = Field(..., description="Canonical subscription identifier")
-    symbol: str = Field(..., description="Instrument symbol")
-    enable_dom: bool = Field(False, description="Whether DOM streaming remains enabled")
-    enable_ticker: bool = Field(
-        False, description="Whether ticker streaming remains enabled"
-    )
-    enable_bars: bool = Field(False, description="Whether bar streaming remains enabled")
 
 
 _STREAM_KEYS = ("dom", "ticker", "bars")
@@ -261,9 +253,11 @@ def _extract_false_streams(
 
 def _extract_snapshot_subscribers(
     snapshot: ActiveSubscriptionSnapshot,
-) -> dict[str, list[SubscriptionSubscriber]]:
+) -> tuple[dict[str, list[SubscriptionSubscriber]], list[SubscriptionSubscriber]]:
     streams = snapshot.streams or {}
     result: dict[str, list[SubscriptionSubscriber]] = {key: [] for key in _STREAM_KEYS}
+    aggregated: list[SubscriptionSubscriber] = []
+    aggregated_seen: set[tuple[str, str]] = set()
     for stream_key in _STREAM_KEYS:
         stream_payload = streams.get(stream_key)
         if not isinstance(stream_payload, Mapping):
@@ -311,41 +305,31 @@ def _extract_snapshot_subscribers(
             if key in seen:
                 continue
             seen.add(key)
-            result[stream_key].append(
-                SubscriptionSubscriber(owner_id=resolved_owner, source=resolved_source)
+            subscriber = SubscriptionSubscriber(
+                owner_id=resolved_owner, source=resolved_source
             )
+            result[stream_key].append(subscriber)
+            if key not in aggregated_seen:
+                aggregated_seen.add(key)
+                aggregated.append(subscriber)
         result[stream_key].sort(key=lambda item: (item.source, item.owner_id))
-    return result
+    aggregated.sort(key=lambda item: (item.source, item.owner_id))
+    return result, aggregated
 
 
 def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionStatus:
     config = snapshot.config
-    subscriber_map = _extract_snapshot_subscribers(snapshot)
+    subscriber_map, aggregated_subscribers = _extract_snapshot_subscribers(snapshot)
     return SubscriptionStatus(
         subscription_id=config.subscription_id,
         symbol=config.symbol,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
         enable_bars=bool(getattr(config, "enable_bars", False)),
+        subscribers=aggregated_subscribers,
         dom_subscribers=subscriber_map.get("dom", []),
         ticker_subscribers=subscriber_map.get("ticker", []),
         bar_subscribers=subscriber_map.get("bars", []),
-    )
-
-
-def _snapshot_to_stop_status(
-    snapshot: ActiveSubscriptionSnapshot,
-    *,
-    fallback_symbol: str | None = None,
-) -> SubscriptionStopStatus:
-    config = snapshot.config
-    symbol_value = config.symbol or fallback_symbol or config.subscription_id
-    return SubscriptionStopStatus(
-        subscription_id=config.subscription_id,
-        symbol=symbol_value,
-        enable_dom=bool(getattr(config, "enable_dom", False)),
-        enable_ticker=bool(getattr(config, "enable_ticker", False)),
-        enable_bars=bool(getattr(config, "enable_bars", False)),
     )
 
 
@@ -532,13 +516,13 @@ async def start_subscription(
 
 @router.post(
     "/subscription/stop",
-    response_model=SubscriptionStopStatus,
+    response_model=SubscriptionStatus,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def stop_subscription(
     payload: SubscriptionStopRequest,
     service: MarketDataService = Depends(_get_service),
-) -> SubscriptionStopStatus:
+) -> SubscriptionStatus:
     disabled_streams = _extract_false_streams(
         payload.enable_dom, payload.enable_ticker, payload.enable_bars
     )
@@ -653,17 +637,21 @@ async def stop_subscription(
             or (resolved_config.symbol if resolved_config else None)
             or subscription_id
         )
-        return SubscriptionStopStatus(
+        return SubscriptionStatus(
             subscription_id=subscription_id,
             symbol=fallback_symbol,
             enable_dom=False,
             enable_ticker=False,
             enable_bars=False,
+            subscribers=[],
+            dom_subscribers=[],
+            ticker_subscribers=[],
+            bar_subscribers=[],
+            status="stopped",
         )
-    return _snapshot_to_stop_status(
-        snapshot,
-        fallback_symbol=symbol_value or (resolved_config.symbol if resolved_config else None),
-    )
+    status_payload = _snapshot_to_status(snapshot)
+    status_payload.status = "updated"
+    return status_payload
 
 
 @router.get("/subscription", response_model=list[SubscriptionStatus])
