@@ -3661,6 +3661,28 @@ class MarketDataServiceClient:
         else:
             data.pop("payload", None)
 
+        subscribers_value = data.get("subscribers")
+        if isinstance(subscribers_value, Sequence) and not isinstance(
+            subscribers_value, (str, bytes, bytearray)
+        ):
+            normalized_subscribers: list[Any] = []
+            for subscriber in subscribers_value:
+                if isinstance(subscriber, Mapping):
+                    subscriber_data = dict(subscriber)
+                    metadata = subscriber_data.get("metadata")
+                    metadata_payload = (
+                        dict(metadata) if isinstance(metadata, Mapping) else {}
+                    )
+                    if symbol_hint:
+                        metadata_payload["symbol"] = symbol_hint
+                    if sec_type_hint:
+                        metadata_payload["sec_type"] = sec_type_hint
+                    subscriber_data["metadata"] = metadata_payload
+                    normalized_subscribers.append(subscriber_data)
+                else:
+                    normalized_subscribers.append(subscriber)
+            data["subscribers"] = normalized_subscribers
+
         data.pop("stream_key", None)
         data.pop("stream_type", None)
 
