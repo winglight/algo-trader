@@ -352,6 +352,140 @@ const assertHelpPopoverBehavior = async (
   }
 })();
 
+(async () => {
+  const user = userEvent.setup({ document: window.document });
+  const runCalls: string[][] = [];
+
+  const { container } = renderWithStore(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt="2024-06-14T10:05:00.000Z"
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      childRunStatusMap={{}}
+      childRunErrorMap={{}}
+      templates={baseTemplates}
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onRunChildStrategies={async (symbols) => {
+        runCalls.push(symbols);
+      }}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+    const runSelectedButton = view.getByRole('button', { name: '运行所选子策略' }) as HTMLButtonElement;
+    assert(runSelectedButton.disabled, 'run selected button should be disabled with no selections');
+
+    const checkbox = view.getByRole('checkbox', { name: 'AAPL' });
+    await user.click(checkbox);
+    await waitFor(() => {
+      assert(!runSelectedButton.disabled, 'run selected button should enable when a symbol is selected');
+    });
+
+    await user.click(runSelectedButton);
+    await waitFor(() => {
+      assert(runCalls.length === 1, 'running selected symbols should invoke the handler');
+    });
+    assert(
+      runCalls[0]?.length === 1 && runCalls[0]?.[0] === 'AAPL',
+      'run handler should receive the selected symbol in uppercase'
+    );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+(async () => {
+  const user = userEvent.setup({ document: window.document });
+
+  const { container } = renderWithStore(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      childRunStatusMap={{ AAPL: 'loading' }}
+      childRunErrorMap={{}}
+      templates={baseTemplates}
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onRunChildStrategies={async () => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+    const runSelectedButton = view.getByRole('button', { name: '运行所选子策略' }) as HTMLButtonElement;
+    const checkbox = view.getByRole('checkbox', { name: 'AAPL' });
+    await user.click(checkbox);
+    await waitFor(() => {
+      assert(runSelectedButton.disabled, 'run selected button should remain disabled when selection is pending');
+      assert(runSelectedButton.textContent === '运行中…', 'run selected button should indicate pending state');
+    });
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
+(async () => {
+  const { container } = renderWithStore(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt={null}
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      childRunStatusMap={{ AAPL: 'failed' }}
+      childRunErrorMap={{ AAPL: '子策略触发失败' }}
+      templates={baseTemplates}
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onRunChildStrategies={async () => {}}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+    assert(
+      view.getByText('子策略触发失败'),
+      'should render child run error message when provided'
+    );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
 await (async () => {
   const user = userEvent.setup({ document: window.document });
   let resolveSchedule: ((payload: ScannerScheduleUpdatePayload) => void) | null = null;
