@@ -10,6 +10,7 @@ from src.server.market_data import (
     MarketDataServiceClient,
     MarketDataServiceResponseError,
     MarketDataSubscriptionStartRequest,
+    MarketDataSubscriptionStopRequest,
 )
 from src.server.market_subscriptions import (
     MarketSubscriptionCoordinator,
@@ -619,5 +620,218 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
     assert response.symbol_state.symbol == "AAPL"
     assert response.symbol_state.simplified == "AAPL"
     assert response.stop_allowed is True
+
+    await client.aclose()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_start_subscription_caches_stream_activity_metadata() -> None:
+    streams_payload = {
+        "ticker": {
+            "stream": "ticker",
+            "status": {"active": True},
+            "payload": {"symbol": "AAPL", "last": 125.0},
+        },
+        "bars": {
+            "stream": "bars",
+            "payload": {"symbol": "AAPL", "close": 124.0},
+        },
+    }
+    subscribers = [
+        {
+            "stream": "bars",
+            "owner_id": "alpha",
+            "source": "api",
+            "reference_count": 1,
+        }
+    ]
+    features = {"dom": {"enabled": True}}
+
+    start_payload = build_subscription_start_payload(
+        subscription_id="AAPL",
+        symbol="AAPL",
+        streams=streams_payload,
+        subscribers=subscribers,
+    )
+    start_payload["features"] = features
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/market/subscription/start":
+            return httpx.Response(200, json=start_payload)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    await client.start_subscription(
+        MarketDataSubscriptionStartRequest(
+            symbol="AAPL",
+            enable_dom=True,
+            enable_ticker=True,
+            enable_bars=True,
+            source="api",
+        )
+    )
+
+    # Mutate the original payload to ensure cached values are independent copies.
+    streams_payload["ticker"]["status"]["active"] = False
+    features["dom"]["enabled"] = False
+
+    cache_entry = client._subscription_cache["AAPL"]
+    assert cache_entry["streams"]["ticker"]["status"]["active"] is True
+    assert cache_entry["features"]["dom"]["enabled"] is True
+    assert cache_entry["subscribers"] == subscribers
+    assert cache_entry["stop_allowed"] is True
+    assert cache_entry["symbol"] == "AAPL"
+    assert cache_entry["active_streams"] == ["bars", "dom", "ticker"]
+
+    await client.aclose()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
+    start_streams = {
+        "ticker": {
+            "stream": "ticker",
+            "status": {"active": True},
+            "payload": {"symbol": "AAPL", "last": 120.5},
+        },
+        "bars": {
+            "stream": "bars",
+            "payload": {"symbol": "AAPL", "close": 119.8},
+        },
+    }
+    start_payload = build_subscription_start_payload(
+        subscription_id="AAPL",
+        symbol="AAPL",
+        streams=start_streams,
+        subscribers=[
+            {
+                "stream": "bars",
+                "owner_id": "alpha",
+                "source": "api",
+                "reference_count": 1,
+            }
+        ],
+    )
+
+    stop_streams = {
+        "ticker": {"stream": "ticker", "status": {"active": True}},
+        "bars": {"stream": "bars", "status": {"active": False}},
+    }
+    stop_payload = {
+        "subscription_id": "AAPL",
+        "streams": stop_streams,
+        "features": {"ticker": {"enabled": True}, "bars": {"enabled": False}},
+        "subscribers": [
+            {
+                "stream": "ticker",
+                "owner_id": "alpha",
+                "source": "api",
+                "reference_count": 2,
+            }
+        ],
+        "stop_allowed": True,
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/market/subscription/start":
+            return httpx.Response(200, json=start_payload)
+        if request.url.path == "/market/subscription/stop":
+            return httpx.Response(200, json=stop_payload)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    await client.start_subscription(
+        MarketDataSubscriptionStartRequest(
+            symbol="AAPL",
+            enable_dom=True,
+            enable_ticker=True,
+            enable_bars=True,
+            source="api",
+        )
+    )
+
+    await client.stop_subscription(
+        MarketDataSubscriptionStopRequest(
+            subscription_id="AAPL",
+            source="api",
+            enable_dom=False,
+            enable_ticker=True,
+            enable_bars=False,
+        )
+    )
+
+    stop_streams["ticker"]["status"]["active"] = False
+
+    cache_entry = client._subscription_cache["AAPL"]
+    assert cache_entry["streams"]["ticker"]["status"]["active"] is True
+    assert cache_entry["features"]["bars"]["enabled"] is False
+    subscribers_entry = cache_entry["subscribers"]
+    assert isinstance(subscribers_entry, list) and subscribers_entry
+    first_subscriber = subscribers_entry[0]
+    assert first_subscriber["stream"] == "ticker"
+    assert first_subscriber["owner_id"] == "alpha"
+    assert first_subscriber["source"] == "api"
+    assert first_subscriber.get("reference_count") == 2
+    assert cache_entry["active_streams"] == ["ticker"]
+
+    await client.aclose()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_stop_subscription_removes_cache_without_stream_snapshot() -> None:
+    start_payload = build_subscription_start_payload(
+        subscription_id="AAPL",
+        symbol="AAPL",
+        streams={
+            "ticker": {
+                "stream": "ticker",
+                "status": {"active": True},
+                "payload": {"symbol": "AAPL", "last": 118.0},
+            }
+        },
+    )
+
+    stop_payload = {
+        "status": "stopped",
+        "symbol": "AAPL",
+        "enable_dom": False,
+        "enable_ticker": False,
+        "enable_bars": False,
+        "subscribers": [],
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/market/subscription/start":
+            return httpx.Response(200, json=start_payload)
+        if request.url.path == "/market/subscription/stop":
+            return httpx.Response(200, json=stop_payload)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    await client.start_subscription(
+        MarketDataSubscriptionStartRequest(
+            symbol="AAPL",
+            enable_ticker=True,
+            source="api",
+        )
+    )
+    assert "AAPL" in client._subscription_cache
+
+    await client.stop_subscription(
+        MarketDataSubscriptionStopRequest(
+            subscription_id="AAPL",
+            source="api",
+            enable_dom=False,
+            enable_ticker=False,
+        )
+    )
+
+    assert "AAPL" not in client._subscription_cache
 
     await client.aclose()
