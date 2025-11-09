@@ -29,6 +29,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     calls: dict[str, int] = defaultdict(int)
     start_payloads: list[dict[str, Any]] = []
     stop_payloads: list[dict[str, Any]] = []
+    stop_responses: list[dict[str, Any]] = []
+    owner_streams: dict[str, set[str]] = defaultdict(set)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -58,6 +60,10 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             calls["start"] += 1
             payload = json.loads(request.content.decode())
             start_payloads.append(payload)
+            owner = payload.get("owner_id")
+            source = payload.get("source")
+            assert owner, "owner_id must be provided"
+            assert source, "source must be provided"
             ticker_enabled = bool(payload.get("enable_ticker"))
             bar_enabled = bool(payload.get("enable_bars"))
             stream_payload: dict[str, Any] = {}
@@ -75,6 +81,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                 }
 
             if ticker_enabled:
+                if "ticker" not in owner_streams[owner]:
+                    owner_streams[owner].add("ticker")
                 ticker_entry = _build_subscriber("market.ticker")
                 ticker_entries.append(ticker_entry)
                 subscriber_entries.append(dict(ticker_entry))
@@ -83,6 +91,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     "subscribers": [dict(ticker_entry)],
                 }
             if bar_enabled:
+                if "bars" not in owner_streams[owner]:
+                    owner_streams[owner].add("bars")
                 bar_entry = _build_subscriber("market.bar")
                 bar_entries.append(bar_entry)
                 subscriber_entries.append(dict(bar_entry))
@@ -111,19 +121,34 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
             stop_payloads.append(body)
+            owner = body.get("owner_id")
+            source = body.get("source")
+            assert owner, "owner_id is required for stop"
+            assert source, "source is required for stop"
+            owned_streams = owner_streams.get(owner)
+            if owned_streams:
+                for stream_key in ("dom", "ticker", "bars"):
+                    if body.get(f"enable_{stream_key}") is False and stream_key in owned_streams:
+                        owned_streams.discard(stream_key)
+                if not owned_streams:
+                    owner_streams.pop(owner, None)
+            aggregated = {
+                stream: any(
+                    stream in streams for streams in owner_streams.values()
+                )
+                for stream in ("dom", "ticker", "bars")
+            }
+            response_payload = {
+                "subscription_id": "ES",
+                "symbol": "ES",
+                "enable_dom": aggregated["dom"],
+                "enable_ticker": aggregated["ticker"],
+                "enable_bars": aggregated["bars"],
+            }
+            stop_responses.append(response_payload)
             return httpx.Response(
                 202,
-                json={
-                    "subscription_id": "ES",
-                    "symbol": "ES",
-                    "status": "stopped",
-                    "enable_dom": False,
-                    "enable_ticker": False,
-                    "enable_bars": False,
-                    "dom_subscribers": [],
-                    "ticker_subscribers": [],
-                    "bar_subscribers": [],
-                },
+                json=response_payload,
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
@@ -226,11 +251,17 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert stop_payloads[0]["enable_dom"] is False
     assert stop_payloads[0]["enable_ticker"] is False
     assert stop_payloads[0]["enable_bars"] is False
+    assert stop_payloads[0]["source"] == "ws:client-a"
     assert stop_payloads[1]["owner_id"] == "ws:client-b"
     assert stop_payloads[1]["subscription_id"] == "ES"
     assert stop_payloads[1]["enable_dom"] is False
     assert stop_payloads[1]["enable_ticker"] is False
     assert stop_payloads[1]["enable_bars"] is False
+    assert stop_payloads[1]["source"] == "ws:client-b"
+    assert stop_responses[0]["enable_ticker"] is True
+    assert stop_responses[0]["enable_bars"] is True
+    assert stop_responses[1]["enable_ticker"] is False
+    assert stop_responses[1]["enable_bars"] is False
 
     await client.aclose()
 
@@ -280,7 +311,18 @@ async def test_unsubscribe_retains_other_symbol_topics() -> None:
             calls["stop"] += 1
             payload = json.loads(request.content.decode())
             stopped.append(payload["subscription_id"])
-            return httpx.Response(202, json={"subscription_id": payload["subscription_id"]})
+            assert payload["owner_id"].startswith("ws:"), "owner_id should be namespaced"
+            assert payload["source"] == payload["owner_id"]
+            return httpx.Response(
+                202,
+                json={
+                    "subscription_id": payload["subscription_id"],
+                    "symbol": payload.get("symbol"),
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
+                },
+            )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)
@@ -397,7 +439,19 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
             )
         if path == "/market/subscription/stop":
             calls["stop"] += 1
-            return httpx.Response(202, json={"subscription_id": "MNQ"})
+            body = json.loads(request.content.decode())
+            assert body["subscription_id"] == "MNQ"
+            assert body["source"] == body["owner_id"]
+            return httpx.Response(
+                202,
+                json={
+                    "subscription_id": "MNQ",
+                    "symbol": body.get("symbol", "MNQ"),
+                    "enable_dom": False,
+                    "enable_ticker": False,
+                    "enable_bars": False,
+                },
+            )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)
