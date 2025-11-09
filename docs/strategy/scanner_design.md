@@ -1,220 +1,86 @@
-| 项目 | 状态 | 负责人 | 备注 |
-| --- | --- | --- | --- |
-| 后端架构与配置扩展 | 进行中 | TBD | 包含资源初始化、配置项落地 |
-| Scanner 调度与执行模块 | 进行中 | TBD | 完成调度器、IB 接口封装与测试 |
-| 子策略编排与指标归集 | 进行中 | TBD | 实现父子映射、指标归属逻辑 |
-| 前端子策略监控标签页 | 进行中 | TBD | 展示子策略状态与 Scanner 结果 |
-| 前端 Summary 标签页调整 | 进行中 | TBD | 差异化 K 线、DOM、Scanner 参数表单 |
-
-# Scanner Strategy Architecture & UI Design
+# Scanner Strategy Architecture & UI Design（2024 Q4 更新）
 
 ## 1. 概述
-Scanner 策略被设计为一种编排型父策略，通过独立的调度器周期性触发 IB 异步扫描，筛选出 1–3 个符号并为其启动同模板的子策略实例。父策略本身不直接下单，而是统一维护配置、指标与风控归属。本文档给出后端模块划分、运行流程、接口契约以及配套的前端页面改造，开发人员可按此实现与验证。
+Scanner 策略在最新迭代中采用“可配置父策略 + 元数据驱动扫描 + 每 Symbol 子实例”三段式架构：
+
+1. `GenericScannerStrategy` 作为统一模板，所有扫描型策略都继承该基类或其派生类完成个性化参数覆盖。【F:src/strategies/scanner_strategy.py†L43-L154】
+2. `IBScannerClient` 支持异步拉取并缓存 IB 官方扫描元数据，前端通过 `/strategy/scanner/metadata` 接口构建动态过滤器表单，彻底摆脱硬编码枚举。【F:src/strategy/scanner/engine.py†L68-L211】【F:src/strategy/routes.py†L300-L360】
+3. `ChildStrategyController` 以 Symbol 为单位维护子实例生命周期，并通过 `StrategyHierarchy`、`metrics_owner_id` 将所有成交指标回写到父策略，实现真正的父子策略编排。【F:src/strategy/scanner/controller.py†L52-L195】【F:src/strategy/scanner/hierarchy.py†L40-L142】
+
+下文分别说明后端模块、数据契约、UI 表单与操作流程，帮助研发和运营团队理解新的基线能力。
 
 ## 2. 后端架构
 ### 2.1 配置与资源初始化
-- **`src/strategy/config/settings.py`**
-  - `StrategyServiceSettings` 保留 `scanner_defaults: ScannerDefaults`（包含 `max_children`, `scan_code`, `location_code`, `instrument`, `selection_limit` 等）等运行参数，并通过共享环境变量解析 Market Data 相关配置。
-  - `.env.example` 与 `config/strategy_service.yaml` 仅保留 `STRATEGY_SCANNER_MAX_CHILDREN` 等 Scanner 字段，IB 连接参数由根目录 `.env` 中的共享 `IB_GATEWAY_*` 配置统一管理。
+- **统一配置入口**：`StrategyServiceSettings` 在 `src/strategy_service/config.py` 中暴露 `scanner_defaults`、`scanner_metadata_cache_path` 等字段，结合根目录 `.env`/`config/strategy_service.env.example` 中的 `STRATEGY_SCANNER_*` 环境变量完成默认值加载。【F:src/strategy_service/config.py†L63-L134】【F:config/strategy_service.env.example†L1-L74】
+- **资源注入**：`StrategyServiceResources.initialise()` 会创建 `ib_scanner_client`、`scanner_scheduler`、`child_controller`、`strategy_hierarchy` 等依赖，并在 FastAPI 生命周期钩子内启动/销毁，所有组件通过 `shared_dependencies` 暴露给运行中的策略与 API。【F:src/strategy/resources.py†L2093-L2338】
+- **扫描元数据缓存**：当无法实时访问 IB Gateway 时，服务会优先读取磁盘快照或 `config/scanner_metadata.xml` 后备文件，保证前端依旧能获得完整枚举列表。【F:src/strategy/scanner/engine.py†L211-L485】【F:src/strategy/scanner/metadata_fallback.py†L18-L335】
 
-- **`src/strategy/services/resources.py`**
-  - `StrategyServiceResources.initialise()` 创建并注入：
-    - `ib_scanner_client: IBScannerClient`（若检测到共享 IB 配置与 Market Data 辅助组件）
-    - `scanner_scheduler: ScannerScheduler`
-    - `child_controller: ChildStrategyController`
-    - `strategy_hierarchy: StrategyHierarchy`
-  - 生命周期钩子在 `application.create_app()` 中启动 / 关闭调度器与可用的扫描器客户端。
+### 2.2 通用模板：GenericScannerStrategy
+`GenericScannerStrategy` 将 Scanner 策略的配置拆分为三类：
+- **扫描订阅**：支持直接传入 `ScannerSubscriptionSpec` 或任意映射，内部通过 `ScannerSubscriptionSpec.from_mapping()` 归一化后写入 `scanner_profile` 与 `scanner_tag_filters`，同时同步过滤器元数据供 UI 使用。【F:src/strategy/scanner/models.py†L25-L211】【F:src/strategies/scanner_strategy.py†L69-L138】
+- **执行调度**：`ScannerScheduleConfig` 同样支持映射入参，`describe()` 结果会保存在 `scanner_schedule` 字段，供运行时与前端渲染。【F:src/strategy/scanner/models.py†L214-L356】【F:src/strategies/scanner_strategy.py†L86-L138】
+- **子策略控制**：`child_strategy_type`、`child_parameters`、`max_children`、`selection_limit` 等参数在 `__post_init__` 中统一校验，若 `selection_limit` 超过 `max_children` 会被自动截断，避免出现悬挂实例。【F:src/strategies/scanner_strategy.py†L100-L138】
 
-- **共享依赖注入**：`StrategyServiceResources.shared_dependencies` 增加 `scanner_scheduler`, `ib_scanner_client`, `child_controller`, `strategy_hierarchy`，以便 `ScannerStrategy` 与其他组件访问。
+策略模板可通过覆写 `default_*` 方法提供自定义默认值或摘要说明；派生类（如 `HighDemandLowSupplyScannerStrategy`）无需关心底层同步逻辑即可快速上线新扫描策略。【F:src/strategies/scanner_strategy.py†L360-L420】
 
-### 2.2 模型与调度模块（`src/strategy/scanner/`）
-- `models.py`
-  - `ScannerScheduleConfig`: 周期类型（`hourly` / `daily` / `weekly` / `monthly`）、触发时间、时区、偏移策略（小时/日频有效）。
-  - `ScannerSubscriptionSpec`: 对应 IB `ScannerSubscription` 字段以及扩展过滤（例如最小成交量、合约类型）。
-  - `ScannerSelection`: 记录符号、排名、附加指标（涨幅、成交量、合约 ID 等）。
+### 2.3 元数据驱动的过滤器
+- **后端元数据来源**：`IBScannerClient.fetch_scanner_metadata()` 先尝试使用内存/磁盘缓存，再调用 IB 接口；若失败则回退至本地 XML/JSON。返回 payload 包含 `instruments`、`locations`、`scanCodes` 与结构化 `filterDefinitions`，并附带 `tag` 标记以便 UI 映射。【F:src/strategy/scanner/engine.py†L173-L483】
+- **API 暴露**：`GET /strategy/scanner/metadata` 会将缓存与实时数据合并输出，并在缺失过滤器定义时自动补齐 fallback。前端与自动化脚本均应通过该接口获取合法枚举，而非手工维护列表。【F:src/strategy/routes.py†L300-L360】
+- **运行期回写**：`ScannerStrategy` 每次 `run_scan()` 都会把 `ScannerSubscriptionSpec.filters` 与筛选结果写入运行快照，形成 `scanner_tag_filters` → `StrategyRuntimeSnapshot.scanner.selections` 的完整链路，方便 UI 标签组件直接消费。【F:src/strategy/scanner/strategy.py†L70-L159】
 
-- `scheduler.py`
-  - `ScannerScheduler`（基于 `asyncio`）：
-    - `register(strategy_id: str, schedule: ScannerScheduleConfig, *, metadata)`
-    - `unregister(strategy_id: str)`
-    - `run_now(strategy_id: str)`（立即触发一次扫描）
-  - 内部维护 `Dict[str, asyncio.Task]`，到点后通过事件总线 `event_dispatcher.send('scanner.tick', strategy_id=...)` 触发父策略。
+### 2.4 每 Symbol 子策略执行流
+`ChildStrategyController` 在拿到扫描结果后，会在互斥锁保护下完成以下步骤：
+1. 规范化 Symbol 并执行去重/限额，忽略无效或占位符结果。【F:src/strategy/scanner/controller.py†L90-L144】
+2. 通过 `parent_id::SYMBOL` 生成子策略标识，计算差异并关闭多余实例；新实例会携带 `scanner_selection` 元数据启动，以便后续排障。【F:src/strategy/scanner/controller.py†L146-L215】
+3. 调用 `StrategyHierarchy.map_child()` 记录父子映射，并把来源标签写入层级上下文，从而让 `StrategyOrderExecutor` 与 `StrategyRiskManager` 能够正确继承父策略指标与风控参数。【F:src/strategy/scanner/controller.py†L206-L419】【F:src/strategy/scanner/hierarchy.py†L40-L194】
 
-- `engine.py`
-  - `IBScannerClient`：封装 `ib_async.IB`。
-    - `async fetch_once(spec: ScannerSubscriptionSpec) -> list[ScannerSelection]`
-      - 调用 `reqScannerParameters`/`reqScannerData` 并转换为域模型。
-    - `async stream(spec, handler)`：支持 60 秒 streaming，回调 `handler(selections: list[ScannerSelection])`。
-  - 内部处理连接异常、重试与 IB 限速。
+`ScannerStrategy.run_scan()` 会在完成子策略同步后，通过事件桥接模块广播更新并刷新运行快照，使得前端能即时看到活跃实例与最新候选列表。【F:src/strategy/scanner/strategy.py†L133-L206】
 
-### 2.3 策略实现（`src/strategy/scanner/strategy.py`）
-- `ScannerStrategy(BaseStrategy)` 参数：
-  - `scanner_spec: ScannerSubscriptionSpec`
-  - `schedule: ScannerScheduleConfig`
-  - `child_strategy_type: str`
-  - `child_parameters: dict[str, Any]`
-  - `max_children: int`
-  - `selection_limit: int`
-  - `run_on_start: bool`
-- 生命周期：
-  - `on_start` 注册调度任务，`run_on_start` 为真时立刻扫描。
-  - `on_stop` 取消调度并托管子策略回收。
-  - `on_market_event` 处理：
-    - `scanner.tick` → 调用 `run_scan()`。
-    - `child.metrics` / `child.error` → 更新快照。
-  - `run_scan()`：
-    1. 调用 `IBScannerClient.fetch_once`。
-    2. 选取前 `selection_limit` 个符号。
-    3. `child_controller.sync_children(...)` 同步子策略运行。
-    4. 通过 `StrategyPerformanceService.publish_runtime_snapshot()` 写入父策略快照（包括候选列表、上次扫描时间、触发原因）。
-  - `generate_orders()` 返回空列表，保持父策略不直接报单。
+### 2.5 数据持久化与接口
+- **配置模型**：`StrategyConfigModel` 保存 `scanner_profile`、`scanner_schedule` 与子策略参数，供重启后恢复；运行时快照中的 `scanner` 字段记录最近扫描状态、候选、错误信息以及活跃子策略摘要。【F:src/strategy/models.py†L412-L612】
+- **REST 接口**：
+  - `GET /strategies/{id}/scanner/summary`：返回父策略配置、过滤器定义、最近运行结果与候选清单。
+  - `PATCH /strategies/{id}/scanner/profile` 与 `PATCH /strategies/{id}/scanner/schedule`：在不重建实例的情况下更新扫描参数与调度节奏。
+  - `POST /strategies/{id}/children`：以 Symbol 列表覆盖自动选择，触发即时子策略同步。
+  - `POST /strategies/{id}/run-scan`（策略运行中可选）：复用调度事件立即执行一次扫描。
+ 这些端点均在 `src/strategy/routes.py` 中定义，并透传至 `ScannerStrategy` 及控制器层。【F:src/strategy/routes.py†L1800-L2105】
 
-### 2.4 子策略控制与指标归属
-- `controller.py`
-  - `ChildStrategyController`：
-    - `sync_children(parent: StrategyReference, selections: list[ScannerSelection])`
-    - 根据符号生成 `runner_id = f"{parent.identifier}::{symbol}"`。
-    - 若实例存在则调用 `StrategyRunner.update_parameters(...)`；否则：
-      1. `StrategyRegistry.create_instance(child_strategy_type, overrides)`。
-      2. `StrategyManager.register_instance(...)`。
-      3. `StrategyRunner.start_strategy(..., ignore_schedule=True)`。
-    - 超出 `max_children` 的旧实例通过 `StrategyRunner.stop_strategy(child_id, reason='scanner-rebalance')` 关闭。
+### 2.6 执行时序
+1. 服务启动 → `StrategyServiceResources` 初始化扫描相关依赖并预热元数据缓存。
+2. 策略启用 → `ScannerStrategy.on_start()` 注册调度任务，若 `run_on_start=True` 则立即触发一次扫描。
+3. 调度触发 → `ScannerScheduler` 发布 `scanner.tick` 事件，父策略执行 `run_scan()`，同步子策略并刷新快照。
+4. 子策略运行 → 通过 `metrics_owner_id` 将成交、PnL、告警写回父策略，WebSocket 频道同步 `scanner_children`、`scanner_results` 事件。
+5. 策略停用 → 取消调度、回收子实例，移除层级关系，确保无孤儿进程。【F:src/strategy/scanner/scheduler.py†L56-L215】【F:src/strategy/scanner/strategy.py†L133-L206】
 
-- `hierarchy.py`
-  - `StrategyHierarchy`：维护父子映射、标的元数据，提供：
-    - `register_parent(parent_id, *, metrics_owner_id)`
-    - `map_child(parent_id, child_id, symbol, metadata)`
-    - `resolve_owner(strategy_id) -> StrategyOwnerContext`
-    - `remove_child(child_id)` / `remove_parent(parent_id)`
+## 3. 前端交互设计
+### 3.1 Summary 标签页：调度、过滤器与标签
+`ScannerSummarySection` 使用 `loadScannerMetadata()` thunk 拉取后端元数据，并将其与运行快照内的 `scannerFilterDefinitions` 合并，动态生成下拉选项与结构化过滤器行。所有输入都映射到 `ScannerProfileUpdatePayload` 与 `ScannerScheduleUpdatePayload`，提交后由 Redux Thunk 调用对应的 PATCH 接口。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L1-L220】【F:frontend/src/store/thunks/strategies.ts†L235-L516】
 
-- 指标归属与风控：
-  - `StrategyOrderExecutor._build_submission()` 增加 `metrics_owner_id`（父策略 ID）。
-  - `orders/events.py` 中 `OrdersEventBridge` 根据 `metrics_owner_id` 将成交、PnL 写入父策略。
-  - `StrategyRiskManager` 在注册子策略时读取父策略风控继承策略（可选：同步父策略阈值或保持独立）。
+关键交互：
+1. **调度卡片**：允许选择频率、触发时间、时区、偏移或工作日，表单校验逻辑封装在 `ScannerSummaryFormUtils` 中，确保不同频率下仅显示合法字段。【F:frontend/src/features/strategies/components/scanner/ScannerSummaryFormUtils.ts†L1-L210】
+2. **扫描过滤器卡片**：元数据定义带有 `tag` 信息，UI 会在选择器旁展示标签列表，并把已选条件回写到 `scanner_tag_filters` 中，方便运营快速识别策略标签。
+3. **子策略模板卡片**：`buildChildParametersFromTemplate()` 可读取模板默认参数，帮助运营在 UI 上完成参数覆写与最大子策略数配置。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L200-L360】
 
-### 2.5 数据持久化与 API
-- **数据模型**
-  - `StrategyConfigModel` 扩展字段：
-    - `scanner_profile: ScannerSubscriptionSpec`
-    - `scanner_schedule: ScannerScheduleConfig`
-    - `child_strategy_type: str`
-    - `child_parameters: dict`
-    - `max_children: int`
-    - `selection_limit: int`
-  - `StrategyRuntimeSnapshot` 增加 `scanner: ScannerRuntimeState`：`last_run`, `last_error`, `selections: list[ScannerSelection]`, `active_children: list[ChildRuntimeLite]`。
+### 3.2 子策略标签页：候选、实例与手动覆盖
+`ScannerChildrenTab` 展示最近扫描结果、活跃子策略清单以及手动覆盖表单：
+- 运行区块会显示批量运行按钮与状态徽章，勾选候选 Symbol 后可直接触发 `onRunChildStrategies`。
+- 子策略表格结合运行时快照与 WebSocket 事件渲染实时指标，失败订阅会提供一键重试按钮。【F:frontend/src/features/strategies/components/scanner/ScannerChildrenTab.tsx†L1-L520】
+- 手动覆盖面板支持逗号/空格分隔的 Symbol 列表，提交后展示标签式回显，所有输入最终落地到 `POST /strategies/{id}/children`。
 
-- **REST API（`src/strategy/api/routes.py`）**
-  - `GET /strategies/{id}/children`: 返回当前子策略列表、状态、PnL 摘要。
-  - `POST /strategies/{id}/children`: 允许手动指定子策略符号列表（覆盖扫描结果）。
-  - `GET /strategies/{id}/scanner/summary`: 返回 scanner 配置、最近 10 次扫描结果、运行时统计。
-  - `PATCH /strategies/{id}/scanner/profile`: 更新扫描参数与调度。
-  - 现有 `GET /strategies/{id}` 响应中嵌入 `scanner` 快照便于前端显示。
+### 3.3 标签与扫描流程操作指引
+下图汇总了 UI 中配置标签、运行扫描与启动子策略的关键步骤，可直接嵌入到培训或 Runbook 中：
 
-- **WebSocket / 事件桥接**
-  - 在策略运行态广播频道中加入 `scanner_children` 和 `scanner_results` 事件，实时推送子策略增删与筛选列表。
+![Scanner 标签配置与运行流程](images/scanner_tag_configuration.svg)
 
-### 2.6 运行流程
-1. 服务启动 → `StrategyServiceResources` 初始化调度器、（可选的）IB 客户端与控制器。
-2. 启动 Scanner 策略 → `on_start` 注册周期任务。
-3. 调度到期 → 事件 `scanner.tick` → `ScannerStrategy.run_scan()`：
-   - 拉取 IB Scanner 数据 → 选取前 N 个符号 → 同步子策略运行。
-   - 更新父策略运行快照与事件日志。
-4. 子策略下单 → `StrategyOrderExecutor` 附加 `metrics_owner_id` → `OrdersEventBridge` 将成交写入父策略统计。
-5. 停止 Scanner → 调度器取消任务 + 控制器回收所有子策略。
+操作步骤：
+1. **配置标签与调度**：在 Summary 标签页打开“扫描调度”卡片，选择频率/时区并点击“编辑标签”弹窗，勾选对应的策略标签（如动量、价值），保存后后端会在 `scanner_tag_filters` 中同步记录。【F:src/strategies/scanner_strategy.py†L129-L138】
+2. **选择过滤器并保存配置**：利用元数据下拉框选择 `instrument`/`location`/`scanCode`，在过滤器表单中添加结构化条件（涨跌幅、成交量等），确认后点击“保存扫描配置”，触发 `onSaveProfile` thunk 并刷新运行快照。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L220-L420】
+3. **运行扫描与批量启动子策略**：切换到“子策略”页签，点击“运行扫描”或勾选候选后使用“批量启动子策略”，前端会调用 `ScannerScheduler.run_now` 对应的 API，并在成功后更新候选表与活跃实例。所有新实例都会带着来源标签在 `StrategyHierarchy` 中注册，方便后续追踪。【F:src/strategy/scanner/strategy.py†L133-L206】【F:src/strategy/scanner/controller.py†L206-L419】
 
-## 3. 前端设计
-### 3.1 策略详情弹窗：子策略监控标签页
-目标：在现有 `StrategyDetailPanel` 弹窗中新增“子策略”页签，展示父策略扫描结果与子策略运行状态，并支持手动指定子策略列表。
-
-**组件调整**
-- **`frontend/src/features/strategies/components/StrategyDetailPanel.tsx`**
-  - `DetailTab` 枚举增加 `'children'`。
-  - 在 Tab 导航中插入“子策略”选项，仅当 `strategy?.strategyType === 'scanner'` 时显示。
-  - 通过新 hook `useScannerChildren(strategyId)` 拉取数据（详见下文 store 设计）。
-  - 渲染 `ScannerChildrenTab` 子组件。
-
-- **新组件** `frontend/src/features/strategies/components/scanner/ScannerChildrenTab.tsx`
-  - 接收属性：`children: ScannerChildViewModel[]`, `selections: ScannerSelectionViewModel[]`, `loading`, `error`, `onSubmitOverrides(list: string[])`。
-  - UI 分区：
-    1. **运行概览**：上次扫描时间、调度周期、父策略标识。
-    2. **筛选结果（前 10 名）**：表格列包含排名、Symbol、涨跌幅、成交量、额外指标。
-    3. **活跃子策略**：表格列包含子策略名称、源码文件（`originFile`）、Symbol、状态、实时 PnL、Trades 次数、启动时间。
-    4. **手动指定面板**：多选输入（`TagInput` 或 `Select`）用于提交覆盖符号列表。
-  - 支持 loading skeleton 与空状态。
-
-- **样式文件** `frontend/src/features/strategies/components/scanner/ScannerChildrenTab.module.css`：布局（两列表格 + 控制面板）、响应式处理。
-
-**Store 与类型**
-- **类型** (`frontend/src/features/dashboard/types.ts` & `frontend/src/types/strategies.ts`)
-  - 新增 `ScannerChildRuntime`, `ScannerRuntimeSnapshot`, `ScannerSelectionLite`。
-- **Slice** (`frontend/src/store/slices/strategiesSlice.ts`)
-  - 状态：
-    ```ts
-    scannerChildren: Record<string, ScannerChildrenState>;
-    scannerSelections: Record<string, ScannerSelectionState>;
-    ```
-  - 处理 `loadScannerChildren.fulfilled` / `loadScannerSelections.fulfilled`。
-- **Thunks** (`frontend/src/store/thunks/strategies.ts`)
-  - `loadScannerChildren(strategyId)` → 调用 `GET /strategies/{id}/children`。
-  - `loadScannerSelections(strategyId)` → 调用 `GET /strategies/{id}/scanner/summary`。
-  - `submitScannerOverrides({ strategyId, symbols })` → `POST /strategies/{id}/children`。
-- **Hooks**
-  - `frontend/src/features/strategies/hooks/useScannerChildren.ts`：封装加载、轮询（可复用 `useEffect` + `setInterval` 每 15s 刷新）。
-
-### 3.2 K 线策略 Summary 表单差异化
-当前 K 线策略沿用 DOM Summary 字段，需根据 K 线策略参数（如时间框、K 线周期）定制：
-- **`StrategyDetailPanel.tsx`**
-  - 基于 `detail?.strategyType` 判定 `dom` / `kline` / `scanner`：
-    - 对于 `kline`：
-      - Summary 面板使用 `KlineSummarySection` 子组件，字段包括 `primarySymbol`, `interval`, `lookback`, `data_source`。
-      - 移除 DOM 特有字段（如 `dom_depth`, `dom_endpoint`）。
-  - 新增 `KlineSummarySection` 组件文件 `frontend/src/features/strategies/components/kline/KlineSummarySection.tsx` 与样式。
-- **Store**
-  - `strategiesSlice` 的 Summary 状态拆分 `domSummary`, `klineSummary`，结构化保存 K 线专属字段。
-  - `loadStrategyDetail` thunk 根据 `strategyType` 解析不同字段。
-
-### 3.3 Scanner Summary 标签页
-Scanner 策略的 Summary 与 DOM/K 线不同：
-- `DetailTab` 中保留 `summary`，但在渲染时若 `strategyType === 'scanner'`，调用新组件 `ScannerSummarySection`。
-- **`frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx`**
-  - 展示：
-    - Scanner 调度（周期、触发时间、时区）。
-    - IB 订阅参数（`instrument`, `locationCode`, `scanCode`, 自定义过滤器）。
-    - 子策略模板与最大数量。
-    - 最近三次扫描的概览（最优 symbol、触发状态、备注）。
-    - 运行控制：`Run Scan` 按钮、`Toggle streaming`。
-  - 通过 props 获取 `strategy`, `scannerConfig`, `runtimeSnapshot`。
-- **API 数据**：复用 `GET /strategies/{id}/scanner/summary`。
-- **样式文件**：`ScannerSummarySection.module.css`。
-
-### 3.4 交互与校验
-- 子策略覆盖提交后展示 Toast，前端更新本地状态并等待轮询刷新。
-- Summary 表单编辑遵循父策略周期条件：仅当父策略状态为 `stopped` 或 `paused` 时允许修改；否则输入框禁用。
-- 针对 Streaming 模式在 UI 中提示：开启后 60s 自动停止（与后端 `ib.cancelScannerSubscription` 对齐）。
-
-## 4. 测试与验证
-### 4.1 后端
-- **单元测试**
-  - `tests/strategy/scanner/test_scheduler.py`: 验证 `ScannerScheduler` 计算下一次运行时间与事件派发。
-  - `tests/strategy/scanner/test_engine.py`: 使用 `FakeIB` 模拟 `reqScannerData`/`reqScannerSubscription`。
-  - `tests/strategy/scanner/test_controller.py`: 覆盖子策略增删、超额淘汰、父子映射。
-- **集成测试**
-  - `tests/strategy/scanner/test_runtime_flow.py`: 搭建父策略 → 执行扫描 → 子策略下单 → 指标归属。
-
-### 4.2 前端
-- **组件测试**
-  - `frontend/src/features/strategies/components/scanner/ScannerChildrenTab.test.tsx`：覆盖加载、空状态、手动提交。
-  - `frontend/src/features/strategies/components/scanner/ScannerSummarySection.test.tsx`：确保渲染与按钮交互。
-  - `frontend/src/features/strategies/components/kline/KlineSummarySection.test.tsx`：验证 K 线字段映射。
-- **集成测试**
-  - 更新 `StrategyDetailPanel.integration.test.tsx` 覆盖新 Tab 切换与数据加载。
-- **E2E**（Playwright）
-  - 新增场景：启动 Scanner 策略 → 查看子策略页签 → 手动指定符号 → 验证提示与刷新。
-
-## 5. 部署与运维建议
-- 在部署配置中确保 IB 网关凭据安全存储并可热更新。
-- 监控新增的 `scanner` 指标：调度成功率、API 延迟、子策略回收耗时。
-- 若启用 streaming 模式，应在日志与告警中记录订阅持续时间与取消原因。
+## 4. 测试与监控建议
+- **单元测试**：`tests/strategy/scanner/test_scanner_strategy_template.py` 覆盖模板参数归一化；`test_controller.py`/`test_scheduler.py` 验证子策略同步与调度节奏。【F:tests/strategy/scanner/test_scanner_strategy_template.py†L1-L134】
+- **前端测试**：`ScannerSummarySection.test.tsx` 确保元数据合并与按钮交互正确；`ScannerChildrenTab.test.tsx` 验证覆盖提交流程与状态提示。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.test.tsx†L593-L1310】【F:frontend/src/features/strategies/components/scanner/ScannerChildrenTab.tsx†L1-L520】
+- **运行监控**：建议跟踪 `scanner.tick` 成功率、`run_scan` 耗时、`ChildStrategyController` 增删实例次数以及 WebSocket 推送失败率，必要时结合 `StrategyPerformanceService` 的运行快照进行告警。
 
 ---
-该设计覆盖后端模块、数据契约与前端页面改造，可指导完整实现与测试工作。
+本设计文档自 2024 Q4 起覆盖通用模板、元数据驱动表单与子策略执行流，后续扩展（如多数据源扫描、标签自动化）可继续在该架构上演进。

@@ -1,175 +1,118 @@
-# Scanner 策略使用指南
+# Scanner 策略使用指南（Generic Scanner 版）
 
-本文档说明如何在算法交易平台中创建、配置并运行基于 Interactive Brokers 扫描器的父子策略。内容涵盖后端环境准备、策略模板编写、接口调用以及前端控制面板的操作流程。
+本文档面向需要落地 IB 扫描父策略的研发与运营团队，按照最新的通用模板、元数据驱动过滤器以及每 Symbol 子策略执行流整理完整操作流程。
 
 ## 步骤一：准备运行环境
+1. **加载统一配置**：复制根目录 `.env.example` 为 `.env`，并根据部署环境补齐 Redis、数据库、消息队列等基础依赖。扫描相关默认值（最大子策略数、调度频率、缓存路径等）位于 `config/strategy_service.env.example`，可通过 `STRATEGY_SCANNER_*` 环境变量覆盖。【F:.env.example†L1-L80】【F:config/strategy_service.env.example†L1-L74】
+2. **确认服务设置**：`StrategyServiceSettings` 在启动时会解析 `scanner_defaults`、`scanner_metadata_cache_path` 等字段，决定 `GenericScannerStrategy` 的初始行为及元数据快照位置。若希望在离线模式下使用固定枚举，可提前准备 `config/scanner_metadata.xml`，服务会自动读取作为 fallback。【F:src/strategy_service/config.py†L63-L134】【F:src/strategy/scanner/metadata_fallback.py†L18-L335】
+3. **初始化共享资源**：运行 `uvicorn src.strategy_service.application:create_app --factory` 时，`StrategyServiceResources.initialise()` 会构建 `ib_scanner_client`、`scanner_scheduler`、`child_controller` 与 `strategy_hierarchy`，并通过 `shared_dependencies` 注入给策略实例与 REST API。如缺少任一依赖，Scanner 策略将无法注册调度或同步子实例。【F:src/strategy/resources.py†L2093-L2338】【F:src/strategy/scanner/scheduler.py†L56-L215】
+4. **预热扫描元数据**：服务启动后会调用 `IBScannerClient.fetch_scanner_metadata()` 生成本地缓存，前端或脚本可通过 `GET /strategy/scanner/metadata` 获取完整枚举。如果网关暂不可用，API 会自动回退到磁盘快照，保障 UI 不中断。【F:src/strategy/scanner/engine.py†L173-L483】【F:src/strategy/routes.py†L300-L360】
 
-1. **复制环境变量模版并确认共享配置。** 在项目根目录下复制 `.env.example` 为 `.env`，并按照部署要求调整 Redis、数据库与（如仍需）`IB_GATEWAY_*` 字段。Scanner 默认参数（最大子策略数量、扫描代码、市场范围与激活阈值）依旧在 `config/strategy_service.env.example` 中提供，可在部署时覆盖 `STRATEGY_SCANNER_*` 相关字段以匹配运行需求。【F:.env.example†L27-L34】【F:config/strategy_service.env.example†L1-L72】
-
-2. **确认策略服务配置项。** `StrategyServiceSettings` 定义了 `scanner_defaults`、`scanner_children_channel`、`scanner_results_channel` 等运行所需字段，服务启动时会加载这些默认值。若需要修改默认扫描参数或事件频道，可在 `.env` 中覆盖对应环境变量，或通过 `config/strategy_service.yml` 提供自定义值。【F:src/strategy_service/config.py†L73-L134】【F:docs/strategy/scanner_design.md†L14-L32】
-
-   自 2024 年 4 月起，`StrategyServiceSettings` 额外暴露 `scanner_metadata_cache_path`。该文件路径用于持久化 IB 扫描器的枚举元数据，当 Gateway 暂不可用或服务重启时，前端仍可依赖缓存中完整的过滤条件列表（如 `percentChangeAbove`、`floatSharesBelow` 等）。默认值指向 `~/.cache/algo-trader/scanner_metadata.json`，可通过 `STRATEGY_SCANNER_METADATA_CACHE_PATH` 覆盖。【F:src/strategy_service/config.py†L73-L102】【F:config/strategy_service.env.example†L63-L74】
-
-   如果无法直接连接 IB Gateway，也可以将离线抓取的 `reqScannerParameters()` XML 复制到 `config/scanner_metadata.xml`。服务会在加载 fallback 元数据时自动解析该文件并暴露全部过滤字段，无需手工维护 JSON。保存后重启服务即可生效。【F:src/strategy/scanner/metadata_fallback.py†L18-L120】
-
-3. **初始化共享依赖。** 当调用 `StrategyServiceResources.initialise()` 时，框架会根据上一步的配置实例化 `IBScannerClient`（若检测到共享 `IB_GATEWAY_*` 变量与市场数据协同组件）、`ScannerScheduler`、`ChildStrategyController` 与 `StrategyHierarchy`，并把它们注入到 `shared_dependencies` 中，供运行时策略与 API 访问。若缺少这些组件，Scanner 策略无法注册调度任务或同步子策略。【F:src/strategy/resources.py†L1045-L1151】【F:docs/strategy/scanner_design.md†L22-L31】
-
-4. **启动 FastAPI 服务。** 通过 `uvicorn` 工厂模式运行 `create_app`，即可加载上文配置并完成资源初始化：
-   ```bash
-   uvicorn src.strategy_service.application:create_app --factory --reload
-   ```
-   `create_app` 会在生命周期回调中完成数据库、Redis、服务发现、调度器和扫描器客户端的启动，并将运行状态写入应用状态。请确保 Redis、数据库与 Market Data 服务均已就绪（如仍依赖 IB Gateway，也需保证其在线），否则初始化会提前失败。【F:src/strategy_service/application.py†L295-L420】
-
-## 步骤二：编写 Scanner 策略模板
-
-1. **继承 `ScannerStrategy`。** 在 `src/strategies/` 下创建新的模板文件（例如 `momentum_scanner.py`），定义继承自 `ScannerStrategy` 的数据类，并为扫描配置、调度频率、子策略模板和风控阈值设定默认值。该模板会被策略发现器自动注册，只要 `strategy_type` 字段非空。【F:src/strategy/discovery.py†L16-L61】【F:src/strategy/scanner/strategy.py†L77-L140】
-
-2. **示例模板：**
+## 步骤二：编写扫描策略模板
+1. **继承通用模板**：在 `src/strategies/` 下创建新文件，继承 `GenericScannerStrategy` 并覆写默认属性或 `default_*` 方法，即可快速搭建新的扫描策略。模板注册依旧由 `StrategyRegistry` 自动完成，无需额外显式声明。【F:src/strategies/scanner_strategy.py†L43-L154】【F:src/strategy/registry.py†L50-L220】
+2. **示例模板**：
    ```python
    from dataclasses import dataclass, field
    from typing import Any
 
    from src.strategy.scanner.models import ScannerScheduleConfig, ScannerSubscriptionSpec
-   from src.strategy.scanner.strategy import ScannerStrategy
+   from src.strategies.scanner_strategy import GenericScannerStrategy
 
    @dataclass(slots=True, kw_only=True)
-   class MomentumScannerStrategy(ScannerStrategy):
+   class MomentumScannerStrategy(GenericScannerStrategy):
        strategy_type: str = "momentum_scanner"
        name: str = "US Momentum Scanner"
-       description: str = "按日筛选美股涨幅领先标的，并自动启动动量子策略。"
+       description: str = "每日筛选动量领先标的并批量启动子策略"
+
        scanner_spec: ScannerSubscriptionSpec = field(
            default_factory=lambda: ScannerSubscriptionSpec(
                instrument="STK",
                location_code="STK.US.MAJOR",
                scan_code="TOP_PERC_GAIN",
-               number_of_rows=25,
-               filters={"marketCapAbove": 5_000_000_000, "priceAbove": 10},
+               number_of_rows=40,
+               filters={
+                   "marketCapAbove": 5_000_000_000,
+                   "volumeAbove": 2_000_000,
+                   "percentChangeAbove": 2.0,
+               },
            )
        )
+
        schedule: ScannerScheduleConfig = field(
            default_factory=lambda: ScannerScheduleConfig(
                frequency="daily",
                time_of_day="13:35:00",
                timezone="America/New_York",
-               weekdays=[0, 1, 2, 3, 4],
+               weekdays=(0, 1, 2, 3, 4),
            )
        )
-       child_strategy_type: str = "momentum_child"
+
+       child_strategy_type: str = "dom_momentum_child"
        child_parameters: dict[str, Any] = field(
-           default_factory=lambda: {"risk_limit": 5000, "take_profit_bps": 120}
+           default_factory=lambda: {
+               "risk_limit": 7_500,
+               "take_profit_bps": 120,
+               "cooldown_seconds": 10,
+           }
        )
-       max_children: int = 3
+
+       max_children: int = 4
        selection_limit: int = 3
        run_on_start: bool = True
-
-       def __post_init__(self) -> None:
-           super().__post_init__()
-           self.set_parameter_definitions(
-               {
-                   "selection_limit": {"type": "int", "min": 1, "max": 10, "label": "启用子策略数"},
-                   "max_children": {"type": "int", "min": 1, "max": 10, "label": "最大子策略数"},
-                   "run_on_start": {"type": "bool", "label": "启动时立即扫描"},
-               }
-           )
    ```
-   - `scanner_spec` 和 `schedule` 会在父类 `__post_init__` 中被强制转换为模型实例，若字段缺失会抛出 `StrategyError`，请确保默认值合法。【F:src/strategy/scanner/strategy.py†L106-L132】
-   - `selection_limit` 必须不超过 `max_children`，超出时父类会自动截断并写入警告日志。【F:src/strategy/scanner/strategy.py†L122-L132】
-   - `set_parameter_definitions` 允许前端在“编辑策略”弹窗中修改关键阈值；未注册的参数在 `apply_parameter_updates` 时会被拒绝。【F:src/strategy/base.py†L155-L204】
+   - `GenericScannerStrategy.__post_init__` 会确保 `selection_limit <= max_children`，并将过滤器同步到 `scanner_tag_filters`，方便 UI 直接显示当前标签。【F:src/strategies/scanner_strategy.py†L100-L138】
+   - 若需要提供额外的摘要说明或默认标签，可覆写 `default_summary_points()` 或 `default_scanner_filters()`，无需重写调度/同步逻辑。【F:src/strategies/scanner_strategy.py†L360-L420】
 
-3. **准备子策略模板。** `child_strategy_type` 应对应已存在的策略模板，否则 `ChildStrategyController.sync_children` 在创建子实例时会抛出“模板不存在”错误。该控制器会复用 `StrategyRegistry` 生成子策略、调用 `StrategyRunner` 启动，并在超出 `max_children` 时自动回收旧实例。【F:src/strategy/scanner/controller.py†L34-L118】【F:docs/strategy/scanner_design.md†L74-L85】
-
-4. **记录模板元数据。** 若需要在 UI 中展示文件路径或描述，可在模板类上设置 `file_path`、`summary_points` 等属性，`StrategyEditorModal` 会读取策略文件元信息并填充表单。【F:frontend/src/components/modals/StrategyEditorModal.tsx†L200-L280】
+3. **复用子策略模板**：`ChildStrategyController` 会基于 `child_strategy_type` 和扫描结果中的 Symbol 构造 `parent::SYMBOL` 标识并启动子策略；确保目标模板已在 `StrategyRegistry` 中注册，否则会记录警告并跳过该 Symbol。【F:src/strategy/scanner/controller.py†L146-L215】
 
 ## 步骤三：通过 API 注册与配置策略
-
-1. **列出可用模板。** 启动服务后，调用 `GET /strategies/templates` 可验证新模板是否被发现（返回的 `id` 即 `strategy_type`）。
-
-2. **创建策略实例。** 向 `POST /strategies` 发送如下 payload（字段定义见 `StrategyCreatePayload`）：
+1. **列出模板**：`GET /strategies/templates` 可验证新的 `strategy_type` 是否就绪。返回数据会包含摘要、默认参数和所属文件路径。
+2. **创建实例**：向 `POST /strategies` 提交如下载荷：
    ```json
    {
      "strategy_id": "momentum-scanner-001",
      "strategy_type": "momentum_scanner",
      "title": "US Momentum Scanner",
-     "description": "每日扫描涨幅领先标的，自动派生动量子策略",
-     "symbol": "SPY",
+     "description": "每日扫描涨幅领先标的并启动 DOM 子策略",
      "enabled": true,
      "parameters": {
        "selection_limit": 3,
-       "max_children": 3,
+       "max_children": 4,
        "run_on_start": true
      },
      "auto_start": false
    }
    ```
-   创建接口会实例化模板、注册到运行器并持久化配置；策略参数会调用 `apply_parameter_updates` 校验后写回实例。【F:src/strategy/routes.py†L278-L360】【F:src/strategy/routes.py†L1490-L1540】
+   创建成功后，策略会出现在列表中，并保留模板定义的扫描订阅与调度配置。【F:src/strategy/routes.py†L278-L360】
+3. **更新扫描配置**：
+   - `PATCH /strategies/{id}/scanner/profile` 支持直接提交由 UI 构建的元数据 payload；服务端会通过 `ScannerSubscriptionSpec.from_mapping()` 归一化，并写回运行快照。
+   - `PATCH /strategies/{id}/scanner/schedule` 用于调整频率、时间或偏移，不会触发策略重建。
+4. **手动覆盖候选**：`POST /strategies/{id}/children` 可带上排序后的 Symbol 列表（以及可选备注），立即同步子策略实例。`ChildStrategyController` 会自动关闭超额实例并更新 `StrategyHierarchy` 映射。【F:src/strategy/routes.py†L1899-L2065】【F:src/strategy/scanner/controller.py†L206-L419】
+5. **即时触发扫描**：在策略运行状态下调用 `POST /strategies/{id}/run-scan`（或内部直接调用 `ScannerScheduler.run_now`）可立即执行一次扫描并刷新运行快照，无需等待下一个调度周期。【F:src/strategy/scanner/scheduler.py†L118-L205】
 
-3. **更新扫描订阅。** 若需要覆盖模板中的扫描参数，可调用 `PATCH /strategies/{id}/scanner/profile`，示例：
-   ```bash
-   curl -X PATCH "http://localhost:8104/strategies/42/scanner/profile" \
-        -H "Authorization: Bearer <token>" \
-        -H "Content-Type: application/json" \
-        -d '{
-              "instrument": "STK",
-              "location_code": "SMART",
-              "scan_code": "TOP_PERC_GAIN",
-              "number_of_rows": 30,
-              "filters": {"marketCapAbove": 10000000000, "volumeAbove": 2000000}
-            }'
-   ```
-   后端会把补丁合并到现有配置，重新构造 `ScannerSubscriptionSpec` 并更新数据库记录；若策略已在内存中运行，也会立即替换 `scanner_spec`。【F:src/strategy/routes.py†L2000-L2079】
+## 步骤四：启动、运行与排障
+1. **启动策略**：`POST /strategies/{id}/start` 将注册调度并在 `run_on_start=True` 时立即执行首次扫描；运行快照会通过 `StrategyPerformanceService` 推送给前端与监控系统。【F:src/strategy/scanner/strategy.py†L133-L206】
+2. **监控依赖**：若日志出现 `scanner_scheduler dependency is not configured` 或 `ib_scanner_client dependency is not configured`，表示资源未正确注入，需重新检查配置或服务状态。【F:src/strategy/scanner/strategy.py†L70-L159】
+3. **查看运行快照**：`GET /strategies/{id}/scanner/summary` 返回最近一次扫描时间、候选列表、错误信息、子策略快照以及过滤器定义，便于前端或外部系统渲染。【F:src/strategy/routes.py†L1965-L2105】
+4. **错误排查**：`ChildStrategyController` 会在日志中记录被跳过的占位符 Symbol、实例注册失败或运行器异常，可结合 `StrategyHierarchy.children_of()` 校验父子映射。【F:src/strategy/scanner/controller.py†L90-L215】
 
-4. **手动同步子策略或覆盖符号。** 调用 `POST /strategies/{id}/children`，传入按优先级排序的候选列表即可覆盖当前自动挑选的结果：
-   ```json
-   {
-     "selections": [
-       {"symbol": "TSLA", "rank": 1},
-       {"symbol": "NVDA", "rank": 2},
-       {"symbol": "AAPL", "rank": 3}
-     ],
-     "metadata": {"note": "盘前手动干预"}
-   }
-   ```
-   控制器会调用 `ChildStrategyController.sync_children`，对比现有实例并执行增删改；返回值包含当前活跃子策略及继承的元数据。【F:src/strategy/routes.py†L1899-L1962】【F:src/strategy/scanner/controller.py†L34-L118】
+## 步骤五：前端操作与标签配置
+1. **打开 Summary 标签页**：选中目标策略后进入详情弹窗，`ScannerSummarySection` 会自动请求元数据并渲染三个卡片（调度、扫描配置、子策略模板）。表单校验逻辑由 `ScannerSummaryFormUtils` 执行，确保频率、时区和过滤器输入合法。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L1-L360】【F:frontend/src/features/strategies/components/scanner/ScannerSummaryFormUtils.ts†L1-L210】
+2. **配置标签与过滤器**：点击“编辑标签”或直接调整过滤器组合框，UI 会根据 `/strategy/scanner/metadata` 返回的 `filterDefinitions` 提供候选项。保存成功后，Redux Store 会更新 `scannerMetadata` 状态并在 Summary 卡片上显示最新标签。【F:frontend/src/store/thunks/strategies.ts†L235-L516】
+3. **运行扫描与批量启动子策略**：切换到“子策略”页签，`ScannerChildrenTab` 会展示最新候选、活跃实例和手动覆盖面板。可先点击“运行扫描”刷新候选，再勾选若干 Symbol 使用“批量启动子策略”。子策略表格中的状态提示来自运行时快照与 WebSocket 推送。【F:frontend/src/features/strategies/components/scanner/ScannerChildrenTab.tsx†L1-L520】
+4. **参考操作截图**：
 
-5. **查询运行结果。** 使用 `GET /strategies/{id}/scanner/summary` 或 `GET /strategies/{id}/runtime` 获取最新扫描快照，其中包含状态、触发原因、候选列表和错误信息，方便在 UI 或监控系统中展示。【F:src/strategy/routes.py†L1965-L2099】
+   ![UI 中配置标签、运行扫描与启动子策略的流程示意](images/scanner_tag_configuration.svg)
 
-6. **触发调度。** Scanner 策略在 `on_start` 内注册调度任务，调度器会按照 `ScannerScheduleConfig` 计算下一次执行时间并发布 `scanner.tick` 事件。若需要即时执行，可直接在后端调用 `ScannerScheduler.run_now(strategy_id)`，该接口会复用相同的事件流。【F:src/strategy/scanner/strategy.py†L142-L218】【F:src/strategy/scanner/scheduler.py†L56-L155】【F:docs/strategy/scanner_design.md†L118-L125】
-
-## 步骤四：启动并监控策略
-
-1. **手动启动。** 创建完成后，通过 `POST /strategies/{id}/start` 进入运行状态。`ScannerStrategy` 会在启动时把运行快照标记为 `running`，并在每次扫描后向 `StrategyPerformanceService` 推送更新，用于前端轮询或 WebSocket 推送。【F:src/strategy/scanner/strategy.py†L142-L314】
-
-2. **诊断依赖缺失。** 如果日志出现 `scanner_scheduler dependency is not configured` 或 `ib_scanner_client dependency is not configured`，表示 `StrategyServiceResources` 未成功注入依赖。请确认环境变量、Market Data 服务（以及可选的 IB Gateway）状态是否正确，然后重启服务。【F:src/strategy/scanner/strategy.py†L142-L254】【F:src/strategy/resources.py†L1045-L1151】
-
-3. **运行期错误与重试。** 扫描失败或子策略同步异常会记录在运行快照的 `last_error` 字段，并保留触发原因、时间戳及成功的候选数量，便于后续分析。【F:src/strategy/scanner/strategy.py†L256-L314】
-
-## 步骤五：前端操作流程
-
-1. **新建策略。** 在“策略管理”页面点击“新建策略”，`StrategyEditorModal` 会加载模板与源文件元数据：
-   - 选择 `momentum_scanner` 模板后，表单会自动填充描述、默认参数和调度窗口；
-   - 若模板定义了可编辑参数（例如 `selection_limit`、`run_on_start`），这些字段会出现在“参数”列表中；
-   - 保存后，前端调用 `createStrategy` thunk，将输入转换成 `POST /strategies` 请求。【F:frontend/src/pages/StrategiesPage.tsx†L1-L144】【F:frontend/src/components/modals/StrategyEditorModal.tsx†L1-L200】【F:frontend/src/store/thunks/strategies.ts†L481-L515】
-
-2. **查看 Scanner Summary。** 在策略详情面板的 `summary` 标签页，若检测到 `strategyType === 'scanner'`，会渲染 `ScannerSummarySection`：
-   - “Scanner 调度”区域展示执行频率、时间、时区与工作日；频率下拉提供“每小时/每天/每周/每月”四个选项，对应后端的 `hourly`/`daily`/`weekly`/`monthly`，并会根据选择自动隐藏不适用字段（偏移仅对小时/日频开放，周频显示工作日勾选，月频要求填写月度日）。时区列表使用 `UTC±HH:00` 标签映射合法 IANA 标识，偏移字段仅接受整数值；
-   - “扫描订阅参数”显示订阅配置与附加过滤条件；
-   - “子策略模板”列出模板标识、最大子策略数与阈值；
-   - “最新扫描”提供状态、触发原因、候选数量，并包含 “Run Scan” 与 “Start/Stop Streaming” 控制按钮。点击 `Run Scan` 会请求最新运行快照，Streaming 开启后会显示提示，60 秒后自动结束。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L10-L424】【F:docs/strategy/scanner_design.md†L178-L189】
-
-3. **管理子策略。** 切换到“子策略”页签后，`ScannerChildrenTab` 会展示：
-   - 最新扫描结果（前端从 `GET /strategies/{id}/scanner/summary` 获取，按排名排序）；
-   - 活跃子策略列表，包含策略名、Symbol、状态、实时 PnL、交易次数与更新时间；
-   - “手动覆盖子策略”表单，可输入逗号或空格分隔的符号列表并提交，前端会调用 `submitScannerOverrides`，最终触发 `POST /strategies/{id}/children`。【F:frontend/src/features/strategies/components/scanner/ScannerChildrenTab.tsx†L260-L329】【F:frontend/src/store/thunks/strategies.ts†L235-L316】【F:docs/strategy/scanner_design.md†L127-L163】
-
-4. **轮询与提示。** 前端 thunk 会在缺少 Token 时抛出本地错误，避免发送未授权请求；提交成功后展示 Toast，并等待下一次轮询刷新。Streaming 状态和手动覆盖列表均保存在 Redux store 的 `scannerSelections`、`scannerChildren` 切片中。【F:frontend/src/store/thunks/strategies.ts†L235-L315】【F:frontend/src/store/slices/strategiesSlice.ts†L557-L708】
+   - **步骤 A**：在 Summary 标签页设置频率、时区并勾选标签，保存后等待后端将 `scanner_tag_filters` 写入运行快照。【F:src/strategies/scanner_strategy.py†L129-L138】
+   - **步骤 B**：调整过滤器参数并点击“保存扫描配置”，触发 `onSaveProfile` thunk。若后端校验成功，新的过滤器列表会立即更新到 UI。【F:frontend/src/features/strategies/components/scanner/ScannerSummarySection.tsx†L220-L420】
+   - **步骤 C**：转到子策略页签执行“运行扫描”与“批量启动子策略”，新实例会附带来源标签通过 `StrategyHierarchy.map_child()` 追踪，便于后续排查。【F:src/strategy/scanner/controller.py†L206-L419】
 
 ## 常见问题排查
-
 | 症状 | 可能原因 | 解决方案 |
 | --- | --- | --- |
-| `ScannerScheduler` 未触发扫描 | 调度器未注册或未注入事件分发器 | 检查 `StrategyServiceResources.create_runner()` 是否调用 `_configure_scheduler_dispatcher`，确认 Runner 已设置为共享依赖。【F:src/strategy/resources.py†L1045-L1107】 |
-| `POST /strategies/{id}/children` 返回 400 | 目标策略未继承 `ScannerStrategy` 或 payload 缺少 `symbol` | 核对策略模板的 `strategy_type`，并确保覆盖列表提供合法的 symbol 与 rank。【F:src/strategy/routes.py†L1899-L1956】 |
-| 前端 “Run Scan” 按钮灰显 | 策略未处于 `running` 状态或尚未选择策略 | 通过启动 API 启动策略，或在列表中选中目标策略后重试。【F:frontend/src/features/strategies/components/StrategyDetailPanel.tsx†L2940-L2996】 |
-| 子策略未继承父策略指标 | 未注册 `StrategyHierarchy` 或 `metrics_owner_id` | 确认资源初始化时已创建层级结构，必要时检查 `StrategyOrderExecutor` 是否附带父策略 ID。【F:docs/strategy/scanner_design.md†L74-L96】 |
+| `GET /strategy/scanner/metadata` 返回 503 | `ib_scanner_client` 未初始化或 IB Gateway 离线 | 检查环境变量与 Gateway 状态，必要时提供离线 XML/JSON 作为 fallback。【F:src/strategy/scanner/engine.py†L173-L483】 |
+| 子策略没有继承父策略指标 | 未正确注册 `StrategyHierarchy` 或缺少 `metrics_owner_id` | 确认 `StrategyServiceResources` 注入完成并检查运行日志中的层级注册信息。【F:src/strategy/scanner/controller.py†L206-L419】 |
+| UI 不显示过滤器枚举 | 元数据缓存为空或浏览器请求失败 | 查看前端 `loadScannerMetadata` thunk 日志；如后端缺少枚举，请确认缓存文件或 IB Gateway 是否可访问。【F:frontend/src/store/thunks/strategies.ts†L235-L516】 |
 
-通过以上步骤，即可完整地搭建并运行 Scanner 策略：从环境准备、模板定义，到接口调试与前端监控，形成闭环的父子策略执行流程。
+按照以上步骤，即可完成 Scanner 策略从模板定义、配置下发到前端操作的完整闭环，并利用标签与元数据驱动的表单提供更灵活的筛选体验。
