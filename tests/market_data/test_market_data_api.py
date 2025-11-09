@@ -79,6 +79,18 @@ class StubMarketDataService:
         return owner or "__default__", stream or "unknown", source or "default"
 
     @staticmethod
+    def _sources_match(candidate: str | None, requested: str | None) -> bool:
+        if not requested:
+            return True
+        if candidate == requested:
+            return True
+        if candidate and candidate.startswith("stub:"):
+            suffix = candidate.split("stub:", 1)[-1]
+            if suffix == requested:
+                return True
+        return False
+
+    @staticmethod
     def _feature_map(config: MarketDataSubscription) -> dict[str, bool]:
         return {
             "dom": bool(config.enable_dom),
@@ -104,10 +116,12 @@ class StubMarketDataService:
         owner_id: str | None = None,
     ) -> SubscriptionUpsertResult:
         metadata_snapshot = dict(config.metadata) if config.metadata else None
+        stream_token = self._resolve_stream(config)
+        feature_snapshot = self._feature_map(config)
         self.upsert_invocations.append(
             {
                 "subscription_id": config.subscription_id,
-                "stream": self._resolve_stream(config),
+                "stream": stream_token,
                 "enable_dom": bool(config.enable_dom),
                 "enable_ticker": bool(config.enable_ticker),
                 "enable_bars": bool(config.enable_bars),
@@ -136,7 +150,7 @@ class StubMarketDataService:
 
         owner_token = owner_id or f"__default__::{self._resolve_stream(config)}::default"
         owner, stream, source = self._parse_owner(owner_token)
-        features = self._feature_map(config)
+        features = feature_snapshot
         resolved_source = source if source not in {"default", ""} else f"stub:{owner}"
         attachment = {
             "owner_token": owner_token,
@@ -196,11 +210,33 @@ class StubMarketDataService:
                     f"subscription {subscription_id} not found"
                 )
         if owner_states is not None:
+            normalized_source = source.strip() if isinstance(source, str) else None
             entries = owner_states.get(owner_token, [])
+            owner_name = None
+            if owner_token and owner_token != owner_id:
+                owner_name, _, _ = self._parse_owner(owner_token)
+            else:
+                owner_name = self._parse_owner(owner_token)[0]
+            if not entries and owner_id:
+                search_owner = owner_name or owner_id
+                for candidate_token, candidate_entries in owner_states.items():
+                    if not candidate_entries:
+                        continue
+                    candidate_owner = candidate_entries[0].get("owner_id")
+                    if candidate_owner != search_owner:
+                        continue
+                    if normalized_source:
+                        if not any(
+                            self._sources_match(entry.get("source"), normalized_source)
+                            for entry in candidate_entries
+                        ):
+                            continue
+                    entries = candidate_entries
+                    owner_token = candidate_token
+                    break
             if entries:
                 removed_any = False
                 if requested_streams:
-                    normalized_source = source.strip() if isinstance(source, str) else None
                     for stream_token in requested_streams:
                         for index in range(len(entries) - 1, -1, -1):
                             candidate = entries[index]
@@ -208,7 +244,9 @@ class StubMarketDataService:
                             if candidate_stream != stream_token:
                                 continue
                             candidate_source = candidate.get("source")
-                            if normalized_source and candidate_source != normalized_source:
+                            if normalized_source and not self._sources_match(
+                                candidate_source, normalized_source
+                            ):
                                 continue
                             entries.pop(index)
                             removed_any = True
@@ -238,6 +276,20 @@ class StubMarketDataService:
                     owner_states.pop(owner_token, None)
         if owner_states:
             self._owner_attachments[subscription_id] = owner_states
+            config = self.configs.get(subscription_id)
+            if config is not None:
+                enable_dom = False
+                enable_ticker = False
+                enable_bars = False
+                for attachments in owner_states.values():
+                    for attachment in attachments:
+                        features = attachment.get("features", {})
+                        enable_dom = enable_dom or bool(features.get("dom"))
+                        enable_ticker = enable_ticker or bool(features.get("ticker"))
+                        enable_bars = enable_bars or bool(features.get("bars"))
+                config.enable_dom = enable_dom
+                config.enable_ticker = enable_ticker
+                config.enable_bars = enable_bars
         else:
             self._owner_attachments.pop(subscription_id, None)
         if subscription_id not in self.configs:
@@ -949,24 +1001,56 @@ def test_subscription_routes_use_stub_service(
         assert latest_bar.status_code == 200
         assert latest_bar.json()["close"] == 100.5
 
-        stop = client.post(
+        stop_ticker_payload = {
+            "subscription_id": subscription_id,
+            "symbol": "ES",
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "enable_dom": True,
+            "enable_bars": True,
+            "enable_ticker": False,
+            "owner_id": "test-owner",
+            "source": "test-owner",
+        }
+
+        stop_ticker = client.post(
             "/market/subscription/stop",
-            json={
-                "subscription_id": subscription_id,
-                "symbol": "ES",
-                "sec_type": "FUT",
-                "exchange": "CME",
-                "enable_bars": False,
-                "enable_ticker": False,
-                "owner_id": "test-owner",
-                "source": "test-owner",
-            },
+            json=stop_ticker_payload,
         )
-        assert stop.status_code == 202
-        stop_payload = stop.json()
+        assert stop_ticker.status_code == 202
+        ticker_stop_payload = stop_ticker.json()
+        assert ticker_stop_payload["subscription_id"] == subscription_id
+        assert ticker_stop_payload["enable_ticker"] is False
+        assert ticker_stop_payload["enable_bars"] is True
+        assert ticker_stop_payload["enable_dom"] is False
+
+        stop_bars_payload = dict(stop_ticker_payload)
+        stop_bars_payload.update(enable_bars=False)
+
+        stop_bars = client.post(
+            "/market/subscription/stop",
+            json=stop_bars_payload,
+        )
+        assert stop_bars.status_code == 202
+        stop_payload = stop_bars.json()
         assert stop_payload["subscription_id"] == subscription_id
         assert stop_payload["enable_bars"] is False
         assert stop_payload["enable_ticker"] is False
+        assert stop_payload["enable_dom"] is False
+        assert set(stop_payload) == {
+            "subscription_id",
+            "symbol",
+            "enable_dom",
+            "enable_ticker",
+            "enable_bars",
+        }
+
+        repeat_stop = client.post(
+            "/market/subscription/stop",
+            json=stop_bars_payload,
+        )
+        assert repeat_stop.status_code == status.HTTP_404_NOT_FOUND
+        assert repeat_stop.json()["detail"] == "没有订阅，无法取消"
 
         missing = client.get(
             "/market/bar/latest",
