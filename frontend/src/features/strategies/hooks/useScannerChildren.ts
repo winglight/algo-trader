@@ -198,8 +198,38 @@ const deriveChildStatus = (
 };
 
 const mapChildViewModel = (child: ScannerChildRuntime): ScannerChildViewModel => {
+const resolveIntervalMetrics = (
+  metrics: Record<string, unknown> | null,
+  interval: string | null | undefined
+): Record<string, unknown> | null => {
+  if (!metrics || !interval) {
+    return metrics;
+  }
+  const intervalsCandidate =
+    toRecordOrNull((metrics as Record<string, unknown>).intervals) ??
+    toRecordOrNull((metrics as Record<string, unknown>).by_interval) ??
+    toRecordOrNull((metrics as Record<string, unknown>).interval_metrics);
+  if (!intervalsCandidate) {
+    return metrics;
+  }
+  const normalizedKey = interval.toLowerCase();
+  const direct = intervalsCandidate[interval] ?? intervalsCandidate[normalizedKey];
+  if (toRecordOrNull(direct)) {
+    return {
+      ...metrics,
+      ...(direct as Record<string, unknown>)
+    };
+  }
+  return metrics;
+};
+
+const mapChildViewModel = (
+  child: ScannerChildRuntime,
+  options: { interval?: string | null } = {}
+): ScannerChildViewModel => {
   const metadata = toRecordOrNull((child as { metadata?: unknown }).metadata);
-  const metrics = toRecordOrNull(child.metrics) ?? metadata ?? null;
+  const baseMetrics = toRecordOrNull(child.metrics) ?? metadata ?? null;
+  const metrics = resolveIntervalMetrics(baseMetrics, options.interval);
   const status = deriveChildStatus(child.status, metadata);
   const name = pickFirstString(child.name, child.symbol, child.id) ?? child.id;
   const pnl = pickFirstNumber(child.pnl, child.realized_pnl, child.unrealized_pnl, metrics?.pnl);
@@ -387,7 +417,8 @@ export function useScannerChildren(
 
   const children = useMemo<ScannerChildViewModel[]>(() => {
     const items = childrenEntry?.items ?? [];
-    const mapped = items.map(mapChildViewModel);
+    const interval = runtime?.scheduleInterval ?? null;
+    const mapped = items.map((child) => mapChildViewModel(child, { interval }));
     mapped.sort((a, b) => {
       if (a.updatedAt && b.updatedAt) {
         return a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : 0;
@@ -401,7 +432,7 @@ export function useScannerChildren(
       return a.name.localeCompare(b.name);
     });
     return mapped;
-  }, [childrenEntry?.items]);
+  }, [childrenEntry?.items, runtime?.scheduleInterval]);
 
   const selections = useMemo<ScannerSelectionViewModel[]>(() => {
     const items = selectionsEntry?.selections ?? [];
