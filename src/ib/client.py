@@ -14,7 +14,7 @@ from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar, Generic
 
 from concurrent.futures import ThreadPoolExecutor
 from ib_async import IB, Order
@@ -38,6 +38,30 @@ from ..orders.trade_update import TradeUpdate
 
 T = TypeVar("T")
 CallRunner = Callable[[Callable[[IB], T], IB], Awaitable[T]]
+
+
+@dataclass(slots=True)
+class _AsyncIteratorWithReqId(Generic[T]):
+    """Lightweight wrapper for async generators carrying IB request metadata.
+
+    Provides `__aiter__`, `__anext__`, and `aclose`, and exposes a `req_id` attribute
+    that downstream consumers can read. This avoids setting attributes directly on
+    async generator objects, which is not supported in Python.
+    """
+
+    _iter: AsyncIterator[T]
+    req_id: int | None = None
+
+    def __aiter__(self) -> "_AsyncIteratorWithReqId[T]":
+        return self
+
+    async def __anext__(self) -> T:
+        return await self._iter.__anext__()
+
+    async def aclose(self) -> None:
+        close = getattr(self._iter, "aclose", None)
+        if callable(close):
+            await close()
 
 
 _EXECUTOR_THREAD_STATE = threading.local()
@@ -975,9 +999,7 @@ class IBAsyncClient:
 
                     await self._run_with_ib_async(_cancel)
 
-        stream = iterator()
-        setattr(stream, "req_id", getattr(bars, "reqId", None))
-        return stream
+        return _AsyncIteratorWithReqId(iterator(), getattr(bars, "reqId", None))
 
     async def stream_market_depth(
         self,
@@ -1166,9 +1188,7 @@ class IBAsyncClient:
 
                 await self._run_with_ib(_cancel_depth)
 
-        stream = iterator()
-        setattr(stream, "req_id", getattr(ticker, "reqId", None))
-        return stream
+        return _AsyncIteratorWithReqId(iterator(), getattr(ticker, "reqId", None))
 
     async def stream_real_time_price(
         self,
@@ -1246,9 +1266,7 @@ class IBAsyncClient:
                     lambda client: _cancel_market_data(client, ticker, contract)
                 )
 
-        stream = iterator()
-        setattr(stream, "req_id", getattr(ticker, "reqId", None))
-        return stream
+        return _AsyncIteratorWithReqId(iterator(), getattr(ticker, "reqId", None))
 
     async def stream_tick_by_tick_data(
         self,
