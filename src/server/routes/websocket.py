@@ -14,20 +14,13 @@ from collections.abc import Mapping, Sequence
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketState
 
-from ..pricing import PriceNormalizer
-from ..websocket import (
-    WebSocketHub,
-    _ensure_market_payload_normalized,
-)
+from ..websocket import WebSocketHub
 from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
 from ..market_stream import MarketSubscriptionStreamManager
 from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
-
-_PRICE_NORMALIZER = PriceNormalizer()
-
 
 @router.websocket("/ws")
 async def websocket_legacy(websocket: WebSocket) -> None:
@@ -289,201 +282,50 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         payload["timeframe"] = record.timeframe
     if record.metadata:
         payload["metadata"] = dict(record.metadata)
-    canonical_streams: Mapping[str, Any] = {}
-    if details.streams:
-        payload["streams"] = _json_safe(details.streams)
-        if isinstance(details.streams, Mapping):
-            canonical_streams = details.streams
-    if record.subscribers:
-        payload["subscribers"] = [
-            _json_safe(entry) for entry in record.subscribers
-        ]
+    subscribers = record.subscribers
+    if subscribers:
+        payload["subscribers"] = [_json_safe(entry) for entry in subscribers]
 
-    def _prepare_stream(stream_key: str) -> dict[str, Any] | None:
-        stream_entry = canonical_streams.get(stream_key)
-        if stream_entry is None:
-            return None
-        metadata: dict[str, Any] = {}
-        payload_value: Any
-        if isinstance(stream_entry, Mapping):
-            payload_value = stream_entry.get("payload")
-            if isinstance(payload_value, Mapping):
-                prepared_payload: Any = dict(payload_value)
-            elif payload_value is not None:
-                prepared_payload = payload_value
-            else:
-                prepared_payload = {
-                    key: stream_entry[key] for key in stream_entry.keys() if key != "metadata"
-                }
-            entry_metadata = stream_entry.get("metadata")
-            if isinstance(entry_metadata, Mapping):
-                metadata.update(entry_metadata)
-        else:
-            prepared_payload = stream_entry
-        if not isinstance(prepared_payload, Mapping):
-            return None
-        prepared = dict(prepared_payload)
-        raw_metadata = prepared.get("metadata")
-        if isinstance(raw_metadata, Mapping):
-            metadata.update(raw_metadata)
-        if isinstance(record.metadata, Mapping):
-            metadata.update(record.metadata)
-        if metadata:
-            prepared["metadata"] = metadata
-        else:
-            prepared.pop("metadata", None)
-        identity_fields: dict[str, Any] = {
-            "symbol": record.symbol,
-            "sec_type": record.sec_type,
-            "subscription_id": record.subscription_id,
-            "timeframe": record.timeframe,
+    stream_entries: dict[str, Any] = {}
+    for stream_name, enabled, collection in (
+        ("dom", record.dom_stream_enabled, record.dom_subscribers),
+        ("ticker", record.ticker_stream_enabled, record.ticker_subscribers),
+        ("bars", record.bar_stream_enabled, record.bar_subscribers),
+    ):
+        stream_payload: dict[str, Any] = {"enabled": bool(enabled)}
+        if collection:
+            stream_payload["subscribers"] = [
+                _json_safe(entry) for entry in collection
+            ]
+        stream_entries[stream_name] = stream_payload
+    if stream_entries:
+        payload["streams"] = stream_entries
+
+    topics = sorted(details.topics) if details.topics else sorted(details.topic_map)
+    payload["topics"] = topics
+
+    def _canonical_stream(base_topic: str) -> str | None:
+        mapping = {
+            "market.dom": "dom",
+            "market.depth": "dom",
+            "market.ticker": "ticker",
+            "market.bar": "bars",
         }
-        for key, value in identity_fields.items():
-            if value is not None:
-                prepared.setdefault(key, value)
-        return prepared
-
-    base_streams: dict[str, Any] = {}
-
-    dom_stream = _prepare_stream("dom")
-    if dom_stream is not None:
-        base_streams["market.dom"] = _ensure_market_payload_normalized(
-            "market.dom",
-            dom_stream,
-        )
-        base_streams["market.depth"] = _ensure_market_payload_normalized(
-            "market.depth",
-            dom_stream,
-        )
-
-    ticker_stream = _prepare_stream("ticker")
-    if ticker_stream is not None:
-        base_streams["market.ticker"] = _ensure_market_payload_normalized(
-            "market.ticker",
-            ticker_stream,
-        )
-
-    bar_stream = _prepare_stream("bars")
-    if bar_stream is not None:
-        base_streams["market.bar"] = _ensure_market_payload_normalized(
-            "market.bar",
-            bar_stream,
-        )
-        bar_payload = base_streams.get("market.bar")
-        if isinstance(bar_payload, Mapping):
-            bar_metadata = bar_payload.get("metadata")
-        else:
-            bar_metadata = record.metadata
-    else:
-        bar_metadata = record.metadata
-
-    def _normalize_history_bars(
-        entries: Sequence[Any],
-        *,
-        symbol: str | None,
-        sec_type: str | None,
-        metadata: Mapping[str, Any] | None,
-    ) -> list[Any]:
-        context = _PRICE_NORMALIZER.resolve(symbol, sec_type, metadata)
-        normalized_entries: list[Any] = []
-        for item in entries:
-            if not isinstance(item, Mapping):
-                normalized_entries.append(item)
-                continue
-            scaled = dict(item)
-            for field in ("open", "high", "low", "close", "wap", "last"):
-                if field not in scaled:
-                    continue
-                value = context.apply(scaled.get(field))
-                if value is not None:
-                    scaled[field] = value
-            normalized_entries.append(scaled)
-        return normalized_entries
-
-    history = canonical_streams.get("historical") or canonical_streams.get("historical_bars")
-    history_stream: Any | None = None
-    if history is not None:
-        history_metadata: dict[str, Any] = {}
-        if isinstance(record.metadata, Mapping):
-            history_metadata.update(record.metadata)
-        if isinstance(bar_metadata, Mapping):
-            history_metadata.update(bar_metadata)
-        if isinstance(history, Mapping):
-            entry_metadata = history.get("metadata")
-            if isinstance(entry_metadata, Mapping):
-                history_metadata.update(entry_metadata)
-            history_bars = history.get("bars")
-        else:
-            history_bars = history
-        history_payload = {
-            "bars": history_bars if history_bars is not None else history,
-            "metadata": history_metadata,
-            "subscription_id": record.subscription_id,
-        }
-        if record.symbol:
-            history_payload["symbol"] = record.symbol
-        if record.sec_type:
-            history_payload["sec_type"] = record.sec_type
-        if record.timeframe is not None:
-            history_payload["timeframe"] = record.timeframe
-        normalized_history = _ensure_market_payload_normalized(
-            "market.bar",
-            history_payload,
-        )
-        if isinstance(normalized_history, Mapping):
-            normalized_history = dict(normalized_history)
-            if record.symbol:
-                normalized_history["symbol"] = record.symbol
-            if record.sec_type:
-                normalized_history["sec_type"] = record.sec_type
-            normalized_history["subscription_id"] = record.subscription_id
-            if record.timeframe is not None:
-                normalized_history["timeframe"] = record.timeframe
-            bars = normalized_history.get("bars")
-            if isinstance(bars, Sequence):
-                symbol = (
-                    base_streams.get("market.bar", {}).get("symbol")
-                    if isinstance(base_streams.get("market.bar"), Mapping)
-                    else record.symbol
-                )
-                sec_type = (
-                    base_streams.get("market.bar", {}).get("sec_type")
-                    if isinstance(base_streams.get("market.bar"), Mapping)
-                    else record.sec_type
-                )
-                history_stream = _normalize_history_bars(
-                    bars,
-                    symbol=symbol if isinstance(symbol, str) else record.symbol,
-                    sec_type=sec_type if isinstance(sec_type, str) else record.sec_type,
-                    metadata=history_metadata,
-                )
-            else:
-                history_stream = history
-        else:
-            history_stream = history
+        return mapping.get(base_topic)
 
     topic_streams: dict[str, Any] = {}
-    if details.topic_map:
-        for topic in sorted(details.topic_map):
-            base_topic = details.topic_map[topic]
-            stream_payload = base_streams.get(base_topic)
-            if stream_payload is None:
-                continue
-            topic_streams[topic] = stream_payload
-    if history_stream is not None:
-        topic_streams["historical_bars"] = history_stream
-
-    payload["topics"] = sorted(details.topics)
-
+    for topic in sorted(details.topic_map):
+        base_topic = details.topic_map[topic]
+        stream_type = _canonical_stream(base_topic)
+        if stream_type is None:
+            continue
+        stream_state = stream_entries.get(stream_type, {})
+        topic_streams[topic] = {
+            "stream_type": stream_type,
+            "enabled": stream_state.get("enabled", False),
+        }
     if topic_streams:
-        payload["topic_streams"] = _json_safe(topic_streams)
-        LOGGER.info(
-            "Including stream keys for subscription %s: %s",
-            record.subscription_id,
-            ", ".join(sorted(topic_streams.keys())),
-        )
-
-    return payload
+        payload["topic_streams"] = topic_streams
 
     return payload
 
