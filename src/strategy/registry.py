@@ -6,12 +6,15 @@ import logging
 
 from dataclasses import dataclass
 from datetime import datetime, time
-from typing import Any, Dict, Mapping, Type
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Type
 
 from pydantic import BaseModel, Field
 
 from .base import BaseStrategy, StrategyRegistrationError
 from .schedule import DEFAULT_TIMEZONE, StrategyRuntimeConfig, StrategySchedule
+
+if TYPE_CHECKING:  # pragma: no cover - import for typing only
+    from .scanner.models import ScannerScheduleConfig, ScannerSubscriptionSpec
 
 __all__ = [
     "StrategyTemplateInfo",
@@ -227,6 +230,56 @@ class StrategyRegistry:
             config.parameters = parameters
             if parameters:
                 strategy.apply_parameter_updates(parameters)
+
+        if config.scanner_profile:
+            from .scanner.models import ScannerSubscriptionSpec
+
+            apply_profile = getattr(strategy, "apply_scanner_profile", None)
+            if callable(apply_profile):
+                try:
+                    apply_profile(dict(config.scanner_profile))
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.warning(
+                        "Failed to apply scanner profile to %s", config.strategy_type, exc_info=True
+                    )
+            elif hasattr(strategy, "scanner_spec"):
+                try:
+                    spec = ScannerSubscriptionSpec.from_mapping(config.scanner_profile)
+                except (TypeError, ValueError):
+                    LOGGER.warning(
+                        "Invalid scanner profile for %s; skipping", config.strategy_type,
+                    )
+                else:
+                    setattr(strategy, "scanner_spec", spec)
+
+        if config.scanner_schedule:
+            from .scanner.models import ScannerScheduleConfig
+
+            try:
+                schedule_model = ScannerScheduleConfig.from_mapping(config.scanner_schedule)
+            except (TypeError, ValueError):
+                LOGGER.warning(
+                    "Invalid scanner schedule for %s; skipping", config.strategy_type,
+                )
+            else:
+                apply_schedule = getattr(strategy, "apply_scanner_schedule", None)
+                if callable(apply_schedule):
+                    try:
+                        apply_schedule(schedule_model)
+                    except Exception:  # pragma: no cover - defensive bridge
+                        LOGGER.warning(
+                            "Failed to apply scanner schedule to %s",
+                            config.strategy_type,
+                            exc_info=True,
+                        )
+                else:
+                    setattr(strategy, "schedule", schedule_model)
+                    try:
+                        describe = schedule_model.describe()
+                    except Exception:  # pragma: no cover - defensive bridge
+                        describe = None
+                    if describe is not None:
+                        setattr(strategy, "scanner_schedule", describe)
 
         return strategy
 
