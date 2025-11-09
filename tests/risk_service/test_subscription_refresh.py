@@ -16,7 +16,11 @@ class SlowBootstrapper:
     def __init__(self) -> None:
         self.ensure_called = asyncio.Event()
         self._resume = asyncio.Event()
-        self.metadata_calls: list[dict] = []
+        self.sources: list[str] = []
+        self.throttle_args: list[object] = []
+        self.stream_sets: list[frozenset[str]] = []
+        self.release_sources: list[str] = []
+        self.release_streams: list[frozenset[str]] = []
 
     async def ensure_subscription(
         self,
@@ -27,16 +31,22 @@ class SlowBootstrapper:
         *,
         source,
         streams,
+        channels=None,
         metadata=None,
     ) -> SubscriptionEnsureResult:
         self.ensure_called.set()
-        self.metadata_calls.append(dict(metadata or {}))
+        self.sources.append(source)
+        self.throttle_args.append(throttles)
+        self.stream_sets.append(frozenset(streams))
         await self._resume.wait()
         return SubscriptionEnsureResult(
             success=True,
             subscription_id=f"{symbol}:{timeframe or 'none'}",
             attempts=1,
             enabled_streams=frozenset(streams),
+            symbol_state={"symbol": symbol, "source": source},
+            subscribers=[{"owner_id": source, "streams": sorted(streams)}],
+            ticker_subscribers=[{"owner_id": source}],
         )
 
     async def release_subscription(
@@ -48,13 +58,18 @@ class SlowBootstrapper:
         source,
         streams=None,
         throttles=None,
+        channels=None,
         metadata=None,
     ) -> SubscriptionReleaseResult:
+        self.release_sources.append(source)
+        self.release_streams.append(frozenset(streams or []))
         return SubscriptionReleaseResult(
             success=True,
             subscription_id=None,
             attempts=1,
             enabled_streams=frozenset(streams or []),
+            symbol_state={"symbol": symbol, "source": source},
+            subscribers=[{"owner_id": source}],
         )
 
     def resume(self) -> None:
@@ -64,7 +79,9 @@ class SlowBootstrapper:
 class FailingBootstrapper:
     def __init__(self) -> None:
         self.ensure_calls = 0
-        self.metadata_calls: list[dict] = []
+        self.sources: list[str] = []
+        self.throttle_args: list[object] = []
+        self.stream_sets: list[frozenset[str]] = []
 
     async def ensure_subscription(
         self,
@@ -75,10 +92,13 @@ class FailingBootstrapper:
         *,
         source,
         streams,
+        channels=None,
         metadata=None,
     ) -> SubscriptionEnsureResult:
         self.ensure_calls += 1
-        self.metadata_calls.append(dict(metadata or {}))
+        self.sources.append(source)
+        self.throttle_args.append(throttles)
+        self.stream_sets.append(frozenset(streams))
         raise MarketDataServiceUnavailable("service unavailable")
 
     async def release_subscription(
@@ -90,6 +110,7 @@ class FailingBootstrapper:
         source,
         streams=None,
         throttles=None,
+        channels=None,
         metadata=None,
     ) -> SubscriptionReleaseResult:
         return SubscriptionReleaseResult(
@@ -112,22 +133,24 @@ async def test_rule_update_does_not_wait_for_slow_subscription():
     result = await asyncio.wait_for(service.upsert_rule(rule), timeout=0.1)
     assert result.id == "slow"
     await asyncio.wait_for(helper.ensure_called.wait(), timeout=0.1)
-    assert helper.metadata_calls
-    metadata = helper.metadata_calls[0]
-    stream_block = None
-    for key in ("bar", "bars", "ticker", "dom"):
-        candidate = metadata.get(key)
-        if isinstance(candidate, dict):
-            stream_block = candidate
-            break
-    assert isinstance(stream_block, dict)
-    subscribers = stream_block.get("subscribers")
-    assert isinstance(subscribers, list) and subscribers
-    first_subscriber = subscribers[0]
-    assert first_subscriber.get("rules") == ["slow"]
-    assert first_subscriber.get("metadata", {}).get("rules") == "slow"
-    assert stream_block.get("name") == "Risk Service Rules"
-    assert stream_block.get("timestamp")
+    assert helper.sources == ["risk-service"]
+    assert helper.throttle_args == [None]
+    assert helper.stream_sets
+    assert helper.stream_sets[0] == frozenset({"ticker"})
+
+    helper.resume()
+
+    def _has_subscription() -> bool:
+        entry = service._active_rule_subscriptions.get(("ES", None))
+        return bool(entry and entry.rule_ids)
+
+    await asyncio.wait_for(_wait_for_condition(_has_subscription), timeout=0.5)
+    entry = service._active_rule_subscriptions.get(("ES", None))
+    assert entry is not None
+    assert entry.rule_ids == {"slow"}
+    assert entry.symbol_state == {"symbol": "ES", "source": "risk-service"}
+    assert entry.subscribers and entry.subscribers[0]["owner_id"] == "risk-service"
+    assert entry.ticker_subscribers and entry.ticker_subscribers[0]["owner_id"] == "risk-service"
 
     await service.shutdown()
 
@@ -150,18 +173,9 @@ async def test_rule_update_suppresses_service_unavailable_error_and_retries():
 
     await asyncio.wait_for(_wait_for_condition(_failure_recorded), timeout=0.5)
     assert helper.ensure_calls >= 1
-    assert helper.metadata_calls
-    first_call = helper.metadata_calls[0]
-    stream_block = None
-    for key in ("bar", "bars", "ticker", "dom"):
-        candidate = first_call.get(key)
-        if isinstance(candidate, dict):
-            stream_block = candidate
-            break
-    assert isinstance(stream_block, dict)
-    subscribers = stream_block.get("subscribers")
-    assert isinstance(subscribers, list) and subscribers
-    assert subscribers[0].get("metadata", {}).get("rules") == "fail"
+    assert helper.sources and helper.sources[0] == "risk-service"
+    assert helper.throttle_args and helper.throttle_args[0] is None
+    assert helper.stream_sets and helper.stream_sets[0] == frozenset({"ticker"})
     refresh_task = service._subscription_refresh_task
     assert refresh_task is not None and not refresh_task.done()
 
