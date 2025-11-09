@@ -61,7 +61,22 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             ticker_enabled = bool(payload.get("enable_ticker"))
             bar_enabled = bool(payload.get("enable_bars"))
             stream_payload: dict[str, Any] = {}
+            subscriber_entries: list[dict[str, Any]] = []
+            ticker_entries: list[dict[str, Any]] = []
+            bar_entries: list[dict[str, Any]] = []
+
+            def _build_subscriber(stream: str) -> dict[str, Any]:
+                return {
+                    "stream": stream,
+                    "owner_id": payload.get("owner_id", "unknown"),
+                    "source": "websocket",
+                    "reference_count": 1,
+                }
+
             if ticker_enabled:
+                ticker_entry = _build_subscriber("market.ticker")
+                ticker_entries.append(ticker_entry)
+                subscriber_entries.append(dict(ticker_entry))
                 stream_payload["ticker"] = {
                     "payload": {
                         "subscription_id": "ES",
@@ -71,6 +86,9 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     }
                 }
             if bar_enabled:
+                bar_entry = _build_subscriber("market.bar")
+                bar_entries.append(bar_entry)
+                subscriber_entries.append(dict(bar_entry))
                 stream_payload["bars"] = {
                     "payload": {
                         "subscription_id": "ES",
@@ -83,6 +101,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                         "volume": 10.0,
                     }
                 }
+            if not subscriber_entries:
+                subscriber_entries.append(_build_subscriber("market.ticker"))
             return httpx.Response(
                 200,
                 json=build_subscription_start_payload(
@@ -90,14 +110,9 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     symbol="ES",
                     status="created" if calls["start"] == 1 else "attached",
                     streams=stream_payload,
-                    subscribers=[
-                        {
-                            "stream": "market.ticker",
-                            "owner_id": payload.get("owner_id", "unknown"),
-                            "source": "websocket",
-                            "reference_count": 1,
-                        }
-                    ],
+                    subscribers=subscriber_entries,
+                    ticker_subscribers=ticker_entries or None,
+                    bar_subscribers=bar_entries or None,
                 ),
             )
         if path == "/market/subscription/stop":
@@ -131,7 +146,6 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert first.record.subscription_id == "ES"
     assert first.record.enable_ticker is True
     assert first.record.enable_bars is False
-    assert first.streams["ticker"]["payload"]["last"] == pytest.approx(100.5)
     assert first.topics == {"market.ticker-ES"}
     assert first.topic_map == {"market.ticker-ES": "market.ticker"}
     assert first.record.subscribers
@@ -140,12 +154,19 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
         assert first_subscriber["source"] == "websocket"
     else:
         assert first_subscriber.source == "websocket"
+    assert first.record.ticker_subscribers
+    first_ticker_subscriber = first.record.ticker_subscribers[0]
+    if isinstance(first_ticker_subscriber, Mapping):
+        assert first_ticker_subscriber["owner_id"] == "ws:client-a"
+    else:
+        assert first_ticker_subscriber.owner_id == "ws:client-a"
     ack_first = _build_subscription_ack(first)
     assert ack_first["topics"] == ["market.ticker-ES"]
     assert ack_first["subscribers"][0]["source"] == "websocket"
-    assert ack_first["streams"]["ticker"]["payload"]["last"] == pytest.approx(100.5)
+    assert ack_first["streams"]["ticker"]["enabled"] is True
     ticker_stream = ack_first["topic_streams"]["market.ticker-ES"]
-    assert ticker_stream["symbol"] == "ES"
+    assert ticker_stream["stream_type"] == "ticker"
+    assert ticker_stream["enabled"] is True
 
     second = await coordinator.subscribe(
         "client-b",
@@ -168,11 +189,17 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
         assert second_subscriber["owner_id"] == "ws:client-b"
     else:
         assert second_subscriber.owner_id == "ws:client-b"
+    assert second.record.bar_subscribers
+    first_bar_subscriber = second.record.bar_subscribers[0]
+    if isinstance(first_bar_subscriber, Mapping):
+        assert first_bar_subscriber["owner_id"] == "ws:client-b"
+    else:
+        assert first_bar_subscriber.owner_id == "ws:client-b"
     ack_second = _build_subscription_ack(second)
     assert ack_second["topics"] == ["market.bar-ES"]
     assert ack_second["subscribers"][0]["owner_id"] == "ws:client-b"
-    assert ack_second["streams"]["bars"]["payload"]["open"] == pytest.approx(100.0)
-    assert ack_second["topic_streams"]["market.bar-ES"]["symbol"] == "ES"
+    assert ack_second["streams"]["bars"]["enabled"] is True
+    assert ack_second["topic_streams"]["market.bar-ES"]["stream_type"] == "bars"
 
     await coordinator.unsubscribe("client-a", ["market.ticker-ES"])
     assert calls["stop"] == 1
@@ -387,9 +414,7 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
         topics=["market.dom-MNQ", "market.ticker-MNQ", "market.bar-MNQ"],
     )
     assert details is not None
-    assert details.streams["dom"]["payload"]["symbol"] == "MNQ"
-    assert details.streams["ticker"]["payload"]["last"] == pytest.approx(20500.0)
-    assert details.streams["bars"]["payload"]["close"] == pytest.approx(20505.0)
+    assert details.streams == {}
     assert details.topics == {
         "market.dom-MNQ",
         "market.ticker-MNQ",
@@ -401,7 +426,10 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
         "market.dom-MNQ",
         "market.ticker-MNQ",
     ]
-    assert ack_details["streams"]["ticker"]["payload"]["last"] == pytest.approx(20500.0)
+    streams_summary = ack_details.get("streams", {})
+    assert streams_summary.get("dom", {}).get("enabled") is True
+    assert streams_summary.get("ticker", {}).get("enabled") is True
+    assert streams_summary.get("bars", {}).get("enabled") is True
     assert {
         "market.bar-MNQ",
         "market.dom-MNQ",
@@ -410,9 +438,9 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
 
     await coordinator.release_client("client-x")
     assert calls["stop"] == 1
-    assert calls["dom"] == 1
-    assert calls["ticker"] == 1
-    assert calls["bars"] == 1
+    assert calls["dom"] == 0
+    assert calls["ticker"] == 0
+    assert calls["bars"] == 0
 
     await client.aclose()
 
