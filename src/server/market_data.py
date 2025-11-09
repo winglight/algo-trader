@@ -2518,6 +2518,28 @@ class MarketDataServiceClient:
         )
         result = MarketDataSubscriptionStopResponse.model_validate(response)
 
+        # If the service returns updated subscriber collections as extras,
+        # capture them and use them to refresh the cache entry.
+        subscribers: list[dict[str, Any]] | None = None
+        dom_subscribers: list[dict[str, Any]] | None = None
+        ticker_subscribers: list[dict[str, Any]] | None = None
+        bar_subscribers: list[dict[str, Any]] | None = None
+
+        if isinstance(response, Mapping):
+            raw_subs = response.get("subscribers")
+            raw_dom_subs = response.get("dom_subscribers")
+            raw_ticker_subs = response.get("ticker_subscribers")
+            raw_bar_subs = response.get("bar_subscribers")
+
+            if raw_subs is not None:
+                subscribers = self._normalize_subscribers(raw_subs)
+            if raw_dom_subs is not None:
+                dom_subscribers = self._normalize_subscribers(raw_dom_subs)
+            if raw_ticker_subs is not None:
+                ticker_subscribers = self._normalize_subscribers(raw_ticker_subs)
+            if raw_bar_subs is not None:
+                bar_subscribers = self._normalize_subscribers(raw_bar_subs)
+
         subscription_id = self._select_first_non_empty(
             [
                 result.subscription_id,
@@ -2543,6 +2565,10 @@ class MarketDataServiceClient:
                 enable_ticker=result.enable_ticker,
                 enable_bars=result.enable_bars,
                 fallback_enable=fallback_enable,
+                subscribers=subscribers,
+                dom_subscribers=dom_subscribers,
+                ticker_subscribers=ticker_subscribers,
+                bar_subscribers=bar_subscribers,
             )
             entry.pop("streams", None)
             entry.pop("features", None)
@@ -3744,6 +3770,10 @@ class MarketDataServiceClient:
                 if key not in data and key in merged:
                     data[key] = merged[key]
 
+            # Propagate status from nested subscription block if present
+            if "status" not in data and "status" in merged:
+                data["status"] = merged["status"]
+
             block_streams = merged.get("streams")
             if block_streams is not None and "streams" not in data:
                 data["streams"] = block_streams
@@ -3865,5 +3895,17 @@ class MarketDataServiceClient:
 
         if not isinstance(data.get("stop_allowed"), bool):
             data["stop_allowed"] = True
+
+        # Ensure status is present and normalized. If missing, infer from request.
+        status_value = data.get("status")
+        if isinstance(status_value, str):
+            stripped = status_value.strip()
+            data["status"] = stripped or None
+        if not isinstance(data.get("status"), str) or not data["status"]:
+            req_sub_id = request_mapping.get("subscription_id")
+            if isinstance(req_sub_id, str) and req_sub_id.strip():
+                data["status"] = "attached"
+            else:
+                data["status"] = "created"
 
         return data
