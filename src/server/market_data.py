@@ -1754,7 +1754,7 @@ class MarketDataSubscriptionStopRequest(BaseModel):
 class MarketDataSubscriptionStopResponse(BaseModel):
     """Response returned when cancelling or reconfiguring a subscription."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     subscription_id: str | None = Field(
         None, description="Subscription identifier acknowledged by the service"
@@ -1762,51 +1762,14 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     symbol: str | None = Field(
         None, description="Canonical symbol associated with the subscription"
     )
-    status: str | None = Field(
-        None, description="Disposition returned by the downstream service"
+    enable_dom: bool = Field(
+        False, description="Whether DOM streaming remains enabled"
     )
-    symbol_state: MarketDataSymbolState | None = Field(
-        None, description="Resolved symbol metadata for the acknowledged subscription"
+    enable_ticker: bool = Field(
+        False, description="Whether ticker streaming remains enabled"
     )
-    enable_dom: bool | None = Field(
-        None, description="Indicates whether DOM streaming remains enabled"
-    )
-    enable_ticker: bool | None = Field(
-        None, description="Indicates whether ticker streaming remains enabled"
-    )
-    enable_bars: bool | None = Field(
-        None, description="Indicates whether bar streaming remains enabled"
-    )
-    streams: dict[str, Any] | None = Field(
-        None,
-        description="Normalized stream metadata keyed by canonical stream identifiers",
-    )
-    features: dict[str, Any] | None = Field(
-        None,
-        description="Feature toggles returned by the downstream service",
-    )
-    metadata: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Top level metadata describing the subscription after the stop request",
-    )
-    subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers currently attached to the subscription",
-    )
-    dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers remaining on the DOM stream",
-    )
-    ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers remaining on the ticker stream",
-    )
-    bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Subscribers remaining on the bar stream",
-    )
-    stop_allowed: bool | None = Field(
-        None, description="Whether further stop operations are currently permitted",
+    enable_bars: bool = Field(
+        False, description="Whether bar streaming remains enabled"
     )
 
     @classmethod
@@ -1815,141 +1778,17 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     ) -> "MarketDataSubscriptionStopResponse":
         if isinstance(obj, Mapping):
             data = dict(obj)
-
-            def _normalize_stream_key(value: Any) -> str | None:
-                if not isinstance(value, str):
-                    return None
-                token = value.strip().lower()
-                if not token:
-                    return None
-                mapping = {
-                    "latest_ticker": "ticker",
-                    "ticker": "ticker",
-                    "tickers": "ticker",
-                    "market.ticker": "ticker",
-                    "market_ticker": "ticker",
-                    "latest_dom": "dom",
-                    "dom": "dom",
-                    "orderbook": "dom",
-                    "market.dom": "dom",
-                    "market_dom": "dom",
-                    "book": "dom",
-                    "latest_bar": "bars",
-                    "bar": "bars",
-                    "bars": "bars",
-                    "market.bar": "bars",
-                    "market.bars": "bars",
-                }
-                return mapping.get(token, token)
-
-            streams_value = data.get("streams")
-            if isinstance(streams_value, Mapping):
-                data["streams"] = {
-                    _normalize_stream_key(key) or key: (
-                        dict(val) if isinstance(val, Mapping) else val
-                    )
-                    for key, val in streams_value.items()
-                }
-            elif isinstance(streams_value, Sequence) and not isinstance(
-                streams_value, (str, bytes, bytearray)
-            ):
-                normalized_streams: dict[str, Any] = {}
-                for entry in streams_value:
-                    if isinstance(entry, Mapping):
-                        stream_id = (
-                            entry.get("stream")
-                            or entry.get("stream_key")
-                            or entry.get("stream_type")
-                        )
-                        normalized_key = _normalize_stream_key(stream_id)
-                        if not normalized_key:
-                            continue
-                        normalized_streams[normalized_key] = dict(entry)
-                data["streams"] = normalized_streams or None
-            elif streams_value is not None:
-                data["streams"] = {"value": streams_value}
-
-            metadata_value = data.get("metadata")
-            if isinstance(metadata_value, Mapping):
-                data["metadata"] = dict(metadata_value)
-            elif metadata_value is None:
-                data["metadata"] = {}
-
-            features_value = data.get("features")
-            if isinstance(features_value, Mapping):
-                data["features"] = {
-                    key: dict(val) if isinstance(val, Mapping) else val
-                    for key, val in features_value.items()
-                }
-            elif features_value is None:
-                data["features"] = {}
-
-            def _normalize_subscriber_collection(value: Any) -> list[Any]:
-                if isinstance(value, MarketDataSubscriptionSubscriber):
-                    return [value.model_dump()]
-                if isinstance(value, Mapping):
-                    return [dict(value)]
-                if isinstance(value, Sequence) and not isinstance(
-                    value, (str, bytes, bytearray)
-                ):
-                    normalized: list[Any] = []
-                    for item in value:
-                        if isinstance(item, MarketDataSubscriptionSubscriber):
-                            normalized.append(item.model_dump())
-                        elif isinstance(item, Mapping):
-                            normalized.append(dict(item))
-                        else:
-                            normalized.append(item)
-                    return normalized
+            for key in ("enable_dom", "enable_ticker", "enable_bars"):
+                value = data.get(key)
+                if isinstance(value, bool):
+                    continue
                 if value is None:
-                    return []
-                return [value]
-
-            subscribers_value = _normalize_subscriber_collection(data.get("subscribers"))
-            data["subscribers"] = subscribers_value
-
-            dom_subscribers = _normalize_subscriber_collection(data.get("dom_subscribers"))
-            ticker_subscribers = _normalize_subscriber_collection(
-                data.get("ticker_subscribers")
-            )
-            bar_subscribers = _normalize_subscriber_collection(data.get("bar_subscribers"))
-
-            def _filter_by_stream(
-                items: Sequence[Any], stream: str
-            ) -> list[dict[str, Any]]:
-                filtered: list[dict[str, Any]] = []
-                for entry in items:
-                    source: Mapping[str, Any] | None = None
-                    if isinstance(entry, Mapping):
-                        source = entry
-                    elif isinstance(entry, MarketDataSubscriptionSubscriber):
-                        source = entry.model_dump()
-                    if source is None:
-                        continue
-                    stream_value = source.get("stream")
-                    if isinstance(stream_value, str) and stream_value.strip().lower() == stream:
-                        filtered.append(dict(source))
-                return filtered
-
-            if not dom_subscribers and subscribers_value:
-                dom_subscribers = _filter_by_stream(subscribers_value, "dom")
-            if not ticker_subscribers and subscribers_value:
-                ticker_subscribers = _filter_by_stream(subscribers_value, "ticker")
-            if not bar_subscribers and subscribers_value:
-                bar_subscribers = _filter_by_stream(subscribers_value, "bars")
-
-            if not subscribers_value:
-                combined_subscribers = (
-                    list(dom_subscribers)
-                    + list(ticker_subscribers)
-                    + list(bar_subscribers)
-                )
-                data["subscribers"] = combined_subscribers
-
-            data["dom_subscribers"] = dom_subscribers
-            data["ticker_subscribers"] = ticker_subscribers
-            data["bar_subscribers"] = bar_subscribers
-
+                    data[key] = False
+                elif isinstance(value, (int, float)):
+                    data[key] = bool(value)
+                elif isinstance(value, str):
+                    token = value.strip().lower()
+                    data[key] = token in {"1", "true", "yes", "enabled"}
             obj = data
         return super().model_validate(obj, *args, **kwargs)
 
@@ -2698,18 +2537,12 @@ class MarketDataServiceClient:
             entry = self._update_subscription_cache_entry(
                 subscription_key,
                 symbol=result.symbol,
-                symbol_state=result.symbol_state,
                 fallback_symbol=fallback_symbol,
                 fallback_sec_type=fallback_sec_type,
                 enable_dom=result.enable_dom,
                 enable_ticker=result.enable_ticker,
                 enable_bars=result.enable_bars,
                 fallback_enable=fallback_enable,
-                subscribers=result.subscribers,
-                dom_subscribers=result.dom_subscribers,
-                ticker_subscribers=result.ticker_subscribers,
-                bar_subscribers=result.bar_subscribers,
-                stop_allowed=result.stop_allowed,
             )
             entry.pop("streams", None)
             entry.pop("features", None)

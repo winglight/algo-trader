@@ -161,6 +161,18 @@ class SubscriptionStatus(BaseModel):
     )
 
 
+class SubscriptionStopStatus(BaseModel):
+    """Response payload for subscription stop operations."""
+
+    subscription_id: str = Field(..., description="Canonical subscription identifier")
+    symbol: str = Field(..., description="Instrument symbol")
+    enable_dom: bool = Field(False, description="Whether DOM streaming remains enabled")
+    enable_ticker: bool = Field(
+        False, description="Whether ticker streaming remains enabled"
+    )
+    enable_bars: bool = Field(False, description="Whether bar streaming remains enabled")
+
+
 _STREAM_KEYS = ("dom", "ticker", "bars")
 
 
@@ -318,6 +330,22 @@ def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionSta
         dom_subscribers=subscriber_map.get("dom", []),
         ticker_subscribers=subscriber_map.get("ticker", []),
         bar_subscribers=subscriber_map.get("bars", []),
+    )
+
+
+def _snapshot_to_stop_status(
+    snapshot: ActiveSubscriptionSnapshot,
+    *,
+    fallback_symbol: str | None = None,
+) -> SubscriptionStopStatus:
+    config = snapshot.config
+    symbol_value = config.symbol or fallback_symbol or config.subscription_id
+    return SubscriptionStopStatus(
+        subscription_id=config.subscription_id,
+        symbol=symbol_value,
+        enable_dom=bool(getattr(config, "enable_dom", False)),
+        enable_ticker=bool(getattr(config, "enable_ticker", False)),
+        enable_bars=bool(getattr(config, "enable_bars", False)),
     )
 
 
@@ -504,13 +532,13 @@ async def start_subscription(
 
 @router.post(
     "/subscription/stop",
-    response_model=SubscriptionStatus,
+    response_model=SubscriptionStopStatus,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def stop_subscription(
     payload: SubscriptionStopRequest,
     service: MarketDataService = Depends(_get_service),
-) -> SubscriptionStatus:
+) -> SubscriptionStopStatus:
     disabled_streams = _extract_false_streams(
         payload.enable_dom, payload.enable_ticker, payload.enable_bars
     )
@@ -587,69 +615,55 @@ async def stop_subscription(
         exchange_value = resolved_config.exchange
         symbol_value = resolved_config.symbol
 
-    removals = 0
-    first_error: SubscriptionNotFoundError | None = None
-    error_context: dict[str, Any] | None = None
     assert subscription_id is not None  # for mypy
-    for stream in disabled_streams:
-        owner_token = _compose_owner_token(payload.owner_id, payload.source, stream)
-        try:
-            await service.remove_subscription(
-                subscription_id,
-                owner_id=owner_token,
-                streams=(stream,),
-                source=payload.source,
-            )
-        except SubscriptionNotFoundError as exc:
-            if first_error is None:
-                first_error = exc
-                error_context = {
-                    "subscription_id": subscription_id,
-                    "owner_id": payload.owner_id,
-                    "source": payload.source,
-                    "symbol": symbol_key,
-                    "sec_type": sec_type_value,
-                    "exchange": exchange_value,
-                    "currency": payload.currency,
-                    "local_symbol": payload.local_symbol,
-                    "stream": stream,
-                }
-            continue
-        removals += 1
-
-    if removals == 0:
-        if first_error is not None:
-            LOGGER.warning(
-                "Failed to stop subscription: %s (context=%s)",
-                first_error,
-                error_context,
-            )
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail=str(first_error)
-            ) from first_error
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, detail="subscription not found"
+    try:
+        await service.remove_subscription(
+            subscription_id,
+            owner_id=payload.owner_id,
+            streams=tuple(disabled_streams),
+            source=payload.source,
         )
+    except SubscriptionNotFoundError as exc:
+        error_context = {
+            "subscription_id": subscription_id,
+            "owner_id": payload.owner_id,
+            "source": payload.source,
+            "symbol": symbol_key,
+            "sec_type": sec_type_value,
+            "exchange": exchange_value,
+            "currency": payload.currency,
+            "local_symbol": payload.local_symbol,
+            "streams": disabled_streams,
+        }
+        LOGGER.warning(
+            "Failed to stop subscription: %s (context=%s)",
+            exc,
+            error_context,
+        )
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail="没有订阅，无法取消"
+        ) from exc
 
     snapshot = await _locate_snapshot(
         service, subscription_id=subscription_id, symbol=symbol_key
     )
     if snapshot is None:
-        if removals > 0:
-            fallback_symbol = symbol_value or subscription_id
-            return SubscriptionStatus(
-                subscription_id=subscription_id,
-                symbol=fallback_symbol,
-                enable_dom=False,
-                enable_ticker=False,
-                enable_bars=False,
-                status="detached",
-            )
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail="Subscription not found for symbol",
+        fallback_symbol = (
+            symbol_value
+            or (resolved_config.symbol if resolved_config else None)
+            or subscription_id
         )
-    return _snapshot_to_status(snapshot)
+        return SubscriptionStopStatus(
+            subscription_id=subscription_id,
+            symbol=fallback_symbol,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
+        )
+    return _snapshot_to_stop_status(
+        snapshot,
+        fallback_symbol=symbol_value or (resolved_config.symbol if resolved_config else None),
+    )
 
 
 @router.get("/subscription", response_model=list[SubscriptionStatus])
