@@ -2593,74 +2593,41 @@ class MarketDataServiceClient:
             "POST", "/market/subscription/start", json=body
         )
         normalized = self._normalize_subscription_response(response, request=body)
-        subscription_id = None
-        if isinstance(normalized, Mapping):
-            raw_id = normalized.get("subscription_id")
-            if isinstance(raw_id, str):
-                subscription_id = raw_id
-        if subscription_id and isinstance(normalized, Mapping):
-            symbol_hint = body.get("symbol") if isinstance(body, Mapping) else None
-            sec_type_hint = body.get("sec_type") if isinstance(body, Mapping) else None
-            entry = self._subscription_cache.setdefault(subscription_id, {})
-            if symbol_hint:
-                entry["symbol"] = symbol_hint
-            if sec_type_hint:
-                entry["sec_type"] = sec_type_hint
-            symbol_state = normalized.get("symbol_state")
-            if isinstance(symbol_state, Mapping):
-                cached_symbol = symbol_state.get("symbol")
-                cached_sec_type = symbol_state.get("sec_type")
-                if isinstance(cached_symbol, str) and cached_symbol:
-                    entry["symbol"] = cached_symbol
-                if isinstance(cached_sec_type, str) and cached_sec_type:
-                    entry["sec_type"] = cached_sec_type
-                entry["symbol_state"] = dict(symbol_state)
+        result = MarketDataSubscriptionResponse.model_validate(normalized)
 
-            raw_streams_payload = normalized.get("streams")
-            streams_payload = (
-                raw_streams_payload if isinstance(raw_streams_payload, Mapping) else None
+        request_mapping = dict(body) if isinstance(body, Mapping) else {}
+        subscription_id = self._select_first_non_empty(
+            [result.subscription_id, request_mapping.get("subscription_id")]
+        )
+
+        if subscription_id:
+            fallback_enable = {
+                "enable_dom": request_mapping.get("enable_dom"),
+                "enable_ticker": request_mapping.get("enable_ticker"),
+                "enable_bars": request_mapping.get("enable_bars"),
+            }
+            fallback_symbol = request_mapping.get("symbol")
+            fallback_sec_type = request_mapping.get("sec_type")
+            entry = self._update_subscription_cache_entry(
+                subscription_id,
+                symbol=result.symbol,
+                symbol_state=result.symbol_state,
+                fallback_symbol=fallback_symbol,
+                fallback_sec_type=fallback_sec_type,
+                enable_dom=result.enable_dom,
+                enable_ticker=result.enable_ticker,
+                enable_bars=result.enable_bars,
+                fallback_enable=fallback_enable,
+                subscribers=result.subscribers,
+                dom_subscribers=result.dom_subscribers,
+                ticker_subscribers=result.ticker_subscribers,
+                bar_subscribers=result.bar_subscribers,
+                stop_allowed=result.stop_allowed,
             )
-            if streams_payload is not None:
-                entry["streams"] = deepcopy(streams_payload)
-            else:
-                entry.pop("streams", None)
-
-            raw_features_payload = normalized.get("features")
-            features_payload = (
-                raw_features_payload if isinstance(raw_features_payload, Mapping) else None
-            )
-            if features_payload is not None:
-                entry["features"] = deepcopy(features_payload)
-            elif "features" in entry:
-                entry.pop("features", None)
-
-            subscribers_payload = normalized.get("subscribers")
-            serialized_subscribers, subscriber_streams = self._serialize_subscribers(
-                subscribers_payload
-            )
-            if subscribers_payload is not None:
-                entry["subscribers"] = serialized_subscribers
-            elif "subscribers" in entry:
-                entry.pop("subscribers", None)
-
-            active_streams = self._derive_active_streams(
-                streams_payload,
-                subscriber_streams=subscriber_streams,
-                feature_payload=features_payload if isinstance(features_payload, Mapping) else None,
-            )
-            if (
-                streams_payload is not None
-                or subscribers_payload is not None
-                or features_payload is not None
-            ):
-                entry["active_streams"] = sorted(active_streams)
-            elif "active_streams" in entry:
-                entry.pop("active_streams", None)
-
-            stop_allowed = normalized.get("stop_allowed")
-            if isinstance(stop_allowed, bool):
-                entry["stop_allowed"] = stop_allowed
-        return MarketDataSubscriptionResponse.model_validate(normalized)
+            entry.pop("streams", None)
+            entry.pop("features", None)
+            entry.pop("active_streams", None)
+        return result
 
     async def stop_subscription(
         self,
@@ -2713,87 +2680,58 @@ class MarketDataServiceClient:
             json=body,
         )
         result = MarketDataSubscriptionStopResponse.model_validate(response)
-        subscription_id = result.subscription_id
-        if not subscription_id:
-            request_subscription_id = request_model.subscription_id
-            if isinstance(request_subscription_id, str) and request_subscription_id.strip():
-                subscription_id = request_subscription_id
 
-        symbol_hint = result.symbol or request_model.symbol
-        streams_payload = (
-            result.streams if isinstance(result.streams, Mapping) else None
+        subscription_id = self._select_first_non_empty(
+            [
+                result.subscription_id,
+                request_model.subscription_id,
+            ]
         )
-        features_payload = (
-            result.features if isinstance(result.features, Mapping) else None
-        )
-        serialized_subscribers, subscriber_streams = self._serialize_subscribers(
-            result.subscribers
-        )
-        active_streams = self._derive_active_streams(
-            streams_payload,
-            subscriber_streams=subscriber_streams,
-            feature_payload=features_payload,
-        )
-        for stream_name, toggle in (
-            ("dom", result.enable_dom),
-            ("ticker", result.enable_ticker),
-            ("bars", result.enable_bars),
-        ):
-            if isinstance(toggle, bool):
-                if toggle:
-                    active_streams.add(stream_name)
-                else:
-                    active_streams.discard(stream_name)
 
-        has_active_stream = bool(active_streams)
+        fallback_enable = {
+            "enable_dom": request_model.enable_dom,
+            "enable_ticker": request_model.enable_ticker,
+            "enable_bars": request_model.enable_bars,
+        }
+        fallback_symbol = result.symbol or request_model.symbol
+        fallback_sec_type = request_model.sec_type
 
-        def _apply_updates(cache_entry: dict[str, Any]) -> None:
-            nonlocal symbol_hint
-            if symbol_hint:
-                cache_entry.setdefault("symbol", symbol_hint)
-            request_sec_type = request_model.sec_type
-            if request_sec_type and "sec_type" not in cache_entry:
-                cache_entry["sec_type"] = request_sec_type
-            if result.symbol_state is not None:
-                symbol_state_dump = result.symbol_state.model_dump()
-                cache_entry["symbol_state"] = symbol_state_dump
-                state_symbol = result.symbol_state.symbol
-                if state_symbol:
-                    cache_entry["symbol"] = state_symbol
-                    symbol_hint = state_symbol
-                state_sec_type = result.symbol_state.sec_type
-                if state_sec_type:
-                    cache_entry["sec_type"] = state_sec_type
-            if streams_payload is not None:
-                cache_entry["streams"] = deepcopy(streams_payload)
-            if features_payload is not None:
-                cache_entry["features"] = deepcopy(features_payload)
-            cache_entry["subscribers"] = serialized_subscribers
-            cache_entry["active_streams"] = sorted(active_streams)
-            if isinstance(result.stop_allowed, bool):
-                cache_entry["stop_allowed"] = result.stop_allowed
+        def _apply(subscription_key: str) -> None:
+            entry = self._update_subscription_cache_entry(
+                subscription_key,
+                symbol=result.symbol,
+                symbol_state=result.symbol_state,
+                fallback_symbol=fallback_symbol,
+                fallback_sec_type=fallback_sec_type,
+                enable_dom=result.enable_dom,
+                enable_ticker=result.enable_ticker,
+                enable_bars=result.enable_bars,
+                fallback_enable=fallback_enable,
+                subscribers=result.subscribers,
+                dom_subscribers=result.dom_subscribers,
+                ticker_subscribers=result.ticker_subscribers,
+                bar_subscribers=result.bar_subscribers,
+                stop_allowed=result.stop_allowed,
+            )
+            entry.pop("streams", None)
+            entry.pop("features", None)
+            entry.pop("active_streams", None)
+            if not self._should_retain_subscription_entry(entry):
+                self._subscription_cache.pop(subscription_key, None)
 
         if subscription_id:
-            if has_active_stream:
-                cache_entry = self._subscription_cache.setdefault(subscription_id, {})
-                _apply_updates(cache_entry)
-            else:
-                self._subscription_cache.pop(subscription_id, None)
+            _apply(subscription_id)
         else:
-            lookup_symbol = symbol_hint
-            if isinstance(lookup_symbol, str) and lookup_symbol:
+            lookup_symbol = self._select_first_non_empty([fallback_symbol])
+            if lookup_symbol:
                 matching_keys = [
                     cache_key
                     for cache_key, entry in self._subscription_cache.items()
-                    if entry.get("symbol") == lookup_symbol
+                    if self._select_first_non_empty([entry.get("symbol")])
+                    == lookup_symbol
                 ]
-                if has_active_stream:
-                    for cache_key in matching_keys:
-                        cache_entry = self._subscription_cache.setdefault(cache_key, {})
-                        _apply_updates(cache_entry)
-                else:
-                    for cache_key in matching_keys:
-                        self._subscription_cache.pop(cache_key, None)
+                for cache_key in matching_keys:
+                    _apply(cache_key)
         return result
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
@@ -2809,49 +2747,211 @@ class MarketDataServiceClient:
             for item in response
             if isinstance(item, Mapping)
         ]
+        rebuilt_cache: dict[str, dict[str, Any]] = {}
         for config in configs:
-            cache_entry = {
-                "symbol": config.symbol,
-                "sec_type": config.sec_type,
+            entry: dict[str, Any] = {}
+            fallback_enable = {
+                "enable_dom": config.enable_dom,
+                "enable_ticker": config.enable_ticker,
+                "enable_bars": config.enable_bars,
             }
-            if config.symbol_state and config.symbol_state.symbol:
-                cache_entry["symbol"] = config.symbol_state.symbol
-            if config.symbol_state and config.symbol_state.sec_type:
-                cache_entry["sec_type"] = config.symbol_state.sec_type
-            if config.symbol_state:
-                cache_entry["symbol_state"] = config.symbol_state.model_dump()
-            streams_payload = (
-                config.streams if isinstance(config.streams, Mapping) else None
+            self._populate_subscription_entry(
+                entry,
+                symbol=config.symbol,
+                sec_type=config.sec_type,
+                symbol_state=config.symbol_state,
+                fallback_symbol=config.symbol,
+                fallback_sec_type=config.sec_type,
+                enable_dom=config.enable_dom,
+                enable_ticker=config.enable_ticker,
+                enable_bars=config.enable_bars,
+                fallback_enable=fallback_enable,
+                subscribers=config.subscribers,
+                dom_subscribers=config.dom_subscribers,
+                ticker_subscribers=config.ticker_subscribers,
+                bar_subscribers=config.bar_subscribers,
+                stop_allowed=config.stop_allowed,
             )
-            if streams_payload is not None:
-                cache_entry["streams"] = deepcopy(streams_payload)
-
-            features_payload = config.features if isinstance(config.features, Mapping) else None
-            if features_payload is not None:
-                cache_entry["features"] = deepcopy(features_payload)
-
-            serialized_subscribers, subscriber_streams = self._serialize_subscribers(
-                config.subscribers
-            )
-            cache_entry["subscribers"] = serialized_subscribers
-
-            active_streams = self._derive_active_streams(
-                streams_payload,
-                subscriber_streams=subscriber_streams,
-                feature_payload=features_payload,
-            )
-            for stream_name, toggle in (
-                ("dom", config.enable_dom),
-                ("ticker", config.enable_ticker),
-                ("bars", config.enable_bars),
-            ):
-                if toggle:
-                    active_streams.add(stream_name)
-
-            cache_entry["active_streams"] = sorted(active_streams)
-            cache_entry["stop_allowed"] = config.stop_allowed
-            self._subscription_cache[config.subscription_id] = cache_entry
+            entry.pop("streams", None)
+            entry.pop("features", None)
+            entry.pop("active_streams", None)
+            rebuilt_cache[config.subscription_id] = entry
+        self._subscription_cache = rebuilt_cache
         return configs
+
+    def _update_subscription_cache_entry(
+        self,
+        subscription_id: str,
+        *,
+        symbol: str | None = None,
+        sec_type: str | None = None,
+        symbol_state: MarketDataSymbolState | Mapping[str, Any] | None = None,
+        fallback_symbol: str | None = None,
+        fallback_sec_type: str | None = None,
+        enable_dom: bool | None = None,
+        enable_ticker: bool | None = None,
+        enable_bars: bool | None = None,
+        fallback_enable: Mapping[str, Any] | None = None,
+        subscribers: Sequence[Any] | None = None,
+        dom_subscribers: Sequence[Any] | None = None,
+        ticker_subscribers: Sequence[Any] | None = None,
+        bar_subscribers: Sequence[Any] | None = None,
+        stop_allowed: bool | None = None,
+    ) -> dict[str, Any]:
+        entry = self._subscription_cache.setdefault(subscription_id, {})
+        self._populate_subscription_entry(
+            entry,
+            symbol=symbol,
+            sec_type=sec_type,
+            symbol_state=symbol_state,
+            fallback_symbol=fallback_symbol,
+            fallback_sec_type=fallback_sec_type,
+            enable_dom=enable_dom,
+            enable_ticker=enable_ticker,
+            enable_bars=enable_bars,
+            fallback_enable=fallback_enable,
+            subscribers=subscribers,
+            dom_subscribers=dom_subscribers,
+            ticker_subscribers=ticker_subscribers,
+            bar_subscribers=bar_subscribers,
+            stop_allowed=stop_allowed,
+        )
+        return entry
+
+    def _populate_subscription_entry(
+        self,
+        entry: dict[str, Any],
+        *,
+        symbol: str | None = None,
+        sec_type: str | None = None,
+        symbol_state: MarketDataSymbolState | Mapping[str, Any] | None = None,
+        fallback_symbol: str | None = None,
+        fallback_sec_type: str | None = None,
+        enable_dom: bool | None = None,
+        enable_ticker: bool | None = None,
+        enable_bars: bool | None = None,
+        fallback_enable: Mapping[str, Any] | None = None,
+        subscribers: Sequence[Any] | None = None,
+        dom_subscribers: Sequence[Any] | None = None,
+        ticker_subscribers: Sequence[Any] | None = None,
+        bar_subscribers: Sequence[Any] | None = None,
+        stop_allowed: bool | None = None,
+    ) -> None:
+        entry.pop("streams", None)
+        entry.pop("features", None)
+        entry.pop("active_streams", None)
+
+        state_mapping = self._clone_symbol_state(symbol_state)
+        if state_mapping is not None:
+            entry["symbol_state"] = state_mapping
+
+        symbol_candidate = self._select_first_non_empty(
+            [
+                symbol,
+                state_mapping.get("symbol") if isinstance(state_mapping, Mapping) else None,
+                fallback_symbol,
+                entry.get("symbol"),
+            ]
+        )
+        if symbol_candidate:
+            entry["symbol"] = symbol_candidate
+
+        sec_type_candidate = self._select_first_non_empty(
+            [
+                sec_type,
+                state_mapping.get("sec_type") if isinstance(state_mapping, Mapping) else None,
+                fallback_sec_type,
+                entry.get("sec_type"),
+            ]
+        )
+        if sec_type_candidate:
+            entry["sec_type"] = sec_type_candidate
+
+        fallback_enable = fallback_enable or {}
+
+        def _apply_flag(name: str, value: bool | None) -> None:
+            if isinstance(value, bool):
+                entry[name] = value
+                return
+            fallback_value = fallback_enable.get(name)
+            if isinstance(fallback_value, bool) and name not in entry:
+                entry[name] = fallback_value
+
+        _apply_flag("enable_dom", enable_dom)
+        _apply_flag("enable_ticker", enable_ticker)
+        _apply_flag("enable_bars", enable_bars)
+
+        if subscribers is not None:
+            entry["subscribers"] = self._clone_subscribers_collection(subscribers)
+        elif "subscribers" not in entry:
+            entry["subscribers"] = []
+
+        if dom_subscribers is not None:
+            entry["dom_subscribers"] = self._clone_subscribers_collection(dom_subscribers)
+        elif "dom_subscribers" not in entry:
+            entry["dom_subscribers"] = []
+
+        if ticker_subscribers is not None:
+            entry["ticker_subscribers"] = self._clone_subscribers_collection(
+                ticker_subscribers
+            )
+        elif "ticker_subscribers" not in entry:
+            entry["ticker_subscribers"] = []
+
+        if bar_subscribers is not None:
+            entry["bar_subscribers"] = self._clone_subscribers_collection(bar_subscribers)
+        elif "bar_subscribers" not in entry:
+            entry["bar_subscribers"] = []
+
+        if isinstance(stop_allowed, bool):
+            entry["stop_allowed"] = stop_allowed
+
+    @staticmethod
+    def _clone_subscribers_collection(collection: Sequence[Any] | None) -> list[dict[str, Any]]:
+        if not collection:
+            return []
+        cloned: list[dict[str, Any]] = []
+        for item in collection:
+            if isinstance(item, MarketDataSubscriptionSubscriber):
+                cloned.append(
+                    item.model_dump(mode="python", exclude_none=True, exclude_unset=True)
+                )
+            elif isinstance(item, Mapping):
+                cloned.append({k: v for k, v in item.items()})
+            else:
+                cloned.append({"value": item})
+        return cloned
+
+    @staticmethod
+    def _clone_symbol_state(
+        state: MarketDataSymbolState | Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if isinstance(state, MarketDataSymbolState):
+            return state.model_dump(mode="python", exclude_none=True, exclude_unset=True)
+        if isinstance(state, Mapping):
+            return {k: v for k, v in state.items()}
+        return None
+
+    @staticmethod
+    def _select_first_non_empty(values: Sequence[Any] | Iterable[Any]) -> str | None:
+        for value in values:
+            if isinstance(value, str):
+                candidate = value.strip()
+                if candidate:
+                    return candidate
+        return None
+
+    @staticmethod
+    def _should_retain_subscription_entry(entry: Mapping[str, Any]) -> bool:
+        for flag_name in ("enable_dom", "enable_ticker", "enable_bars"):
+            if entry.get(flag_name) is True:
+                return True
+        for key in ("dom_subscribers", "ticker_subscribers", "bar_subscribers", "subscribers"):
+            value = entry.get(key)
+            if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+                if value:
+                    return True
+        return False
 
     async def fetch_latest_bar(
         self, subscription_id: str, *, force_refresh: bool = False
@@ -3771,6 +3871,13 @@ class MarketDataServiceClient:
         subscription_block = data.get("subscription")
         if isinstance(subscription_block, Mapping):
             merged = dict(subscription_block)
+            identifier = merged.get("subscription_id") or merged.get("id")
+            if (
+                isinstance(identifier, str)
+                and identifier.strip()
+                and "subscription_id" not in data
+            ):
+                data["subscription_id"] = identifier
             for key in (
                 "subscription_id",
                 "symbol",
@@ -3796,9 +3903,27 @@ class MarketDataServiceClient:
             if block_subscribers is not None and "subscribers" not in data:
                 data["subscribers"] = block_subscribers
 
+            for key in ("dom_subscribers", "ticker_subscribers", "bar_subscribers"):
+                if key not in data and key in merged:
+                    data[key] = merged[key]
+
             block_features = merged.get("features")
             if isinstance(block_features, Mapping):
                 data["features"] = deepcopy(block_features)
+
+            block_enable = merged.get("enable")
+            if isinstance(block_enable, Mapping) and "enable" not in data:
+                data["enable"] = dict(block_enable)
+            for key, field_name in (
+                ("enable_dom", "enable_dom"),
+                ("enable_ticker", "enable_ticker"),
+                ("enable_bars", "enable_bars"),
+            ):
+                if field_name in data:
+                    continue
+                toggle_value = merged.get(key)
+                if isinstance(toggle_value, bool):
+                    data[field_name] = toggle_value
 
             data.pop("subscription", None)
 
@@ -3809,9 +3934,29 @@ class MarketDataServiceClient:
         symbol_hint = request_mapping.get("symbol")
         sec_type_hint = request_mapping.get("sec_type")
 
+        if isinstance(symbol_hint, str) and symbol_hint.strip():
+            data.setdefault("symbol", symbol_hint.strip())
+        if isinstance(sec_type_hint, str) and sec_type_hint.strip():
+            data.setdefault("sec_type", sec_type_hint.strip())
+
         normalized_subscription_id: str | None = None
         if isinstance(subscription_id, str):
             normalized_subscription_id = subscription_id.strip() or None
+
+        enable_block = data.get("enable")
+        if isinstance(enable_block, Mapping):
+            for key, field_name in (
+                ("dom", "enable_dom"),
+                ("ticker", "enable_ticker"),
+                ("bars", "enable_bars"),
+            ):
+                if field_name in data:
+                    continue
+                toggle = enable_block.get(key)
+                if isinstance(toggle, bool):
+                    data[field_name] = toggle
+                elif toggle is not None:
+                    data[field_name] = bool(toggle)
 
         stream_payload = data.get("streams")
         legacy_payload = data.pop("snapshots", None)
