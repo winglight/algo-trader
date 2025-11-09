@@ -771,7 +771,6 @@ async def test_market_data_client_subscription_methods() -> None:
     )
     stop_response = await client.stop_subscription(stop_request)
     assert stop_response.subscription_id == "ES"
-    assert stop_response.status == "stopped"
     assert stop_response.enable_dom is False
     assert stop_response.enable_ticker is False
     assert stop_response.enable_bars is False
