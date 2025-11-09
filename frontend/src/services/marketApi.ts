@@ -51,22 +51,21 @@ export interface MarketDataAvailabilityPayload {
 
 export interface MarketSubscriptionStartPayload {
   symbol: string;
-  secType?: string | null;
-  exchange?: string | null;
-  currency?: string | null;
-  primaryExchange?: string | null;
-  localSymbol?: string | null;
-  tradingClass?: string | null;
-  multiplier?: number | string | null;
-  contractMonth?: string | null;
-  lastTradeDateOrContractMonth?: string | null;
-  conId?: number | string | null;
-  contract?: Record<string, unknown> | null;
-  enable_dom?: boolean;
-  enable_ticker?: boolean;
-  enable_bars?: boolean;
-  metadata?: Record<string, unknown> | null;
+  enableDom?: boolean;
+  enableTicker?: boolean;
+  enableBars?: boolean;
   ownerId?: string | null;
+  source?: string | null;
+}
+
+export type MarketSubscriptionStreamType = 'dom' | 'ticker' | 'bars';
+
+export interface MarketSubscriptionStopPayload {
+  subscriptionId?: string | null;
+  symbol: string;
+  ownerId?: string | null;
+  source?: string | null;
+  streams?: MarketSubscriptionStreamType[];
 }
 
 export interface MarketSubscriptionSnapshotEntryPayload {
@@ -91,13 +90,34 @@ export interface MarketSubscriptionSnapshotsPayload {
   [key: string]: unknown;
 }
 
+export interface MarketSubscriptionSymbolStatePayload {
+  symbol: string;
+  simplified?: string | null;
+  source?: string | null;
+  status?: string | null;
+  secType?: string | null;
+  sec_type?: string | null;
+  exchange?: string | null;
+  currency?: string | null;
+  localSymbol?: string | null;
+  local_symbol?: string | null;
+  [key: string]: unknown;
+}
+
 export interface MarketSubscriptionResponsePayload {
   subscription_id: string;
   status: string;
+  symbol?: string | null;
+  symbol_state?: MarketSubscriptionSymbolStatePayload | null;
+  enable_dom?: boolean | null;
+  enable_ticker?: boolean | null;
+  enable_bars?: boolean | null;
   stop_allowed?: boolean;
-  symbol_state?: Record<string, unknown> | null;
   snapshots?: MarketSubscriptionSnapshotsPayload | null;
   subscribers?: Record<string, unknown>[] | null;
+  dom_subscribers?: Record<string, unknown>[] | null;
+  ticker_subscribers?: Record<string, unknown>[] | null;
+  bar_subscribers?: Record<string, unknown>[] | null;
   features?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
   streams?: Record<string, unknown> | null;
@@ -158,6 +178,18 @@ const coerceRecordArray = (value: unknown): Record<string, unknown>[] | null => 
     return null;
   }
   return value as Record<string, unknown>[];
+};
+
+const DEFAULT_MARKET_SUBSCRIPTION_SOURCE = 'frontend';
+
+const normalizeTrimmedString = (
+  value: string | null | undefined
+): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
 };
 
 const extractHistoricalBarsFromSubscription = (
@@ -252,157 +284,30 @@ export const startMarketSubscription = async (
   token: string,
   payload: MarketSubscriptionStartPayload
 ): Promise<MarketSubscriptionResponsePayload> => {
-  const normalizeString = (value: string | null | undefined): string | null => {
-    if (typeof value !== 'string') {
-      return null;
-    }
-    const trimmed = value.trim();
-    return trimmed ? trimmed : null;
-  };
-  const normalizeUpper = (value: string | null | undefined): string | null => {
-    const normalized = normalizeString(value);
-    return normalized ? normalized.toUpperCase() : null;
-  };
-  const normalizeMultiplier = (
-    value: number | string | null | undefined
-  ): number | string | null => {
-    if (typeof value === 'number') {
-      return Number.isFinite(value) ? value : null;
-    }
-    if (typeof value === 'string') {
-      const trimmed = value.trim();
-      if (!trimmed) {
-        return null;
-      }
-      const numeric = Number(trimmed);
-      if (!Number.isNaN(numeric)) {
-        return numeric;
-      }
-      return trimmed;
-    }
-    return null;
-  };
-  const normalizeExpiry = (value: string | null | undefined): string | null => {
-    const normalized = normalizeString(value);
-    if (!normalized) {
-      return null;
-    }
-    return normalized.replace(/\s+/g, '');
-  };
-  const normalizeConId = (value: number | string | null | undefined): number | string | null => {
-    if (typeof value === 'number') {
-      if (!Number.isFinite(value)) {
-        return null;
-      }
-      return Math.trunc(value);
-    }
-    if (typeof value === 'string') {
-      const trimmed = value.trim();
-      if (!trimmed) {
-        return null;
-      }
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed)) {
-        return Math.trunc(parsed);
-      }
-      return trimmed;
-    }
-    return null;
-  };
-
-  const normalizedSecType = normalizeUpper(payload.secType);
-  const normalizedExchange = normalizeUpper(payload.exchange);
-  const normalizedCurrency = normalizeUpper(payload.currency);
-  const normalizedPrimaryExchange = normalizeUpper(payload.primaryExchange);
-  const normalizedLocalSymbol = normalizeUpper(payload.localSymbol);
-  const normalizedTradingClass = normalizeUpper(payload.tradingClass);
-  const normalizedContractMonth = normalizeExpiry(payload.contractMonth);
-  const normalizedLastTradeDateOrContractMonth = normalizeExpiry(
-    payload.lastTradeDateOrContractMonth
-  );
-  const normalizedMultiplier = normalizeMultiplier(payload.multiplier);
-  const normalizedConId = normalizeConId(payload.conId);
-
-  const body: Record<string, unknown> = { symbol: payload.symbol };
-  if (payload.enable_dom !== undefined) {
-    body.enable_dom = payload.enable_dom;
-  }
-  if (payload.enable_ticker !== undefined) {
-    body.enable_ticker = payload.enable_ticker;
-  }
-  if (payload.enable_bars !== undefined) {
-    body.enable_bars = payload.enable_bars;
-  }
-  if (typeof payload.ownerId === 'string') {
-    const trimmed = payload.ownerId.trim();
-    if (trimmed) {
-      body.owner_id = trimmed;
-    }
-  }
-  if (normalizedSecType) {
-    body.sec_type = normalizedSecType;
-  }
-  if (normalizedExchange) {
-    body.exchange = normalizedExchange;
-  }
-  if (normalizedCurrency) {
-    body.currency = normalizedCurrency;
-  }
-  if (normalizedLocalSymbol) {
-    body.local_symbol = normalizedLocalSymbol;
-  }
-  if (normalizedPrimaryExchange) {
-    body.primary_exchange = normalizedPrimaryExchange;
-  }
-  if (payload.contract && typeof payload.contract === 'object') {
-    body.contract = JSON.parse(JSON.stringify(payload.contract));
+  const symbol = typeof payload.symbol === 'string' ? payload.symbol.trim() : '';
+  if (!symbol) {
+    throw new MarketApiError('订阅请求缺少合法的标的符号');
   }
 
-  const mergeMetadata = (
-    base: Record<string, unknown> | undefined,
-    additions: Record<string, unknown>
-  ): Record<string, unknown> => {
-    const next: Record<string, unknown> = { ...(base ?? {}) };
-    for (const [key, value] of Object.entries(additions)) {
-      if (value === undefined || value === null || value === '') {
-        continue;
-      }
-      next[key] = value;
-    }
-    return next;
+  const normalizeToggle = (value: boolean | undefined): boolean =>
+    value === undefined ? false : Boolean(value);
+
+  const ownerId = normalizeTrimmedString(payload.ownerId ?? null);
+  const source =
+    normalizeTrimmedString(payload.source ?? null) ?? DEFAULT_MARKET_SUBSCRIPTION_SOURCE;
+
+  const body: Record<string, unknown> = {
+    symbol,
+    enable_dom: normalizeToggle(payload.enableDom),
+    enable_ticker: normalizeToggle(payload.enableTicker),
+    enable_bars: normalizeToggle(payload.enableBars),
+    source
   };
 
-  let metadata = payload.metadata ? { ...payload.metadata } : undefined;
-  if (normalizedSecType === 'FUT') {
-    const futuresMetadata: Record<string, unknown> = {};
-    const expiry = normalizedLastTradeDateOrContractMonth ?? normalizedContractMonth;
-    if (expiry) {
-      futuresMetadata.lastTradeDateOrContractMonth = expiry;
-      if (!normalizedLastTradeDateOrContractMonth && normalizedContractMonth) {
-        futuresMetadata.contractMonth = normalizedContractMonth;
-      }
-    } else if (normalizedContractMonth) {
-      futuresMetadata.contractMonth = normalizedContractMonth;
-    }
-    if (normalizedTradingClass) {
-      futuresMetadata.tradingClass = normalizedTradingClass;
-    }
-    if (normalizedLocalSymbol) {
-      futuresMetadata.localSymbol = normalizedLocalSymbol;
-    }
-    if (normalizedMultiplier !== null) {
-      futuresMetadata.multiplier = normalizedMultiplier;
-    }
-    if (Object.keys(futuresMetadata).length > 0) {
-      metadata = mergeMetadata(metadata, futuresMetadata);
-    }
+  if (ownerId) {
+    body.owner_id = ownerId;
   }
-  if (normalizedConId !== null) {
-    metadata = mergeMetadata(metadata, { con_id: normalizedConId });
-  }
-  if (metadata && Object.keys(metadata).length > 0) {
-    body.metadata = metadata;
-  }
+
   return fetchJson<MarketSubscriptionResponsePayload>(
     '/market/subscription/start',
     token,
@@ -431,10 +336,9 @@ const ensureInitialMarketSubscription = (
     try {
       return await startMarketSubscription(token, {
         symbol: params.symbol,
-        enable_dom: true,
-        enable_ticker: true,
-        enable_bars: true,
-        metadata: params.timeframe ? { timeframe: params.timeframe } : undefined,
+        enableDom: true,
+        enableTicker: true,
+        enableBars: true,
         ownerId: params.ownerId ?? undefined
       });
     } catch (error) {
@@ -723,6 +627,7 @@ export interface MarketSubscriptionStreamSubscriberPayload {
   name?: string | null;
   subscribedAt?: string | null;
   features?: Record<string, boolean> | null;
+  stream?: string | null;
 }
 
 export interface MarketSubscriptionStreamPayload {
@@ -755,6 +660,8 @@ export interface ActiveSubscriptionSummaryPayload {
   sources?: string[] | null;
   streams: MarketSubscriptionStreamPayload[];
   features?: Record<string, unknown> | null;
+  symbolState?: MarketSubscriptionSymbolStatePayload | null;
+  stopAllowed?: boolean | null;
 }
 
 export interface StrategyMarketDataEventPayload {
@@ -789,17 +696,6 @@ interface ActiveSubscriptionResponseStreamItem {
   request_id?: string | number | null;
   features?: Record<string, unknown> | null;
 }
-
-const normalizeRequestId = (value: unknown): string | null => {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value);
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed ? trimmed : null;
-  }
-  return null;
-};
 
 const normalizeSubscribedAt = (value: unknown): string | null => {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -836,10 +732,16 @@ interface ActiveSubscriptionResponseItem {
   owner_count?: number | null;
   owners?: string[] | null;
   metadata?: Record<string, unknown> | null;
-  streams?: ActiveSubscriptionResponseStreamItem[] | null;
+  subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
+  dom_subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
+  ticker_subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
+  bar_subscribers?: ActiveSubscriptionResponseSubscriberItem[] | null;
   // Optional sources from backend; normalize below if present
   sources?: unknown[] | null;
   features?: Record<string, unknown> | null;
+  streams?: ActiveSubscriptionResponseStreamItem[] | null;
+  symbol_state?: Record<string, unknown> | null;
+  stop_allowed?: boolean | null;
 }
 
 export const listActiveSubscriptions = async (
@@ -853,185 +755,388 @@ export const listActiveSubscriptions = async (
   if (!Array.isArray(raw)) {
     return [];
   }
+
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-  const normalizeStreamType = (value: unknown): 'dom' | 'ticker' | 'bars' => {
+  const tryNormalizeStreamType = (
+    value: unknown
+  ): 'dom' | 'ticker' | 'bars' | null => {
     if (typeof value !== 'string') {
-      return 'dom';
+      return null;
     }
     const token = value.trim().toLowerCase();
     if (token === 'ticker' || token === 'bars') {
       return token;
     }
-    return 'dom';
+    if (token === 'dom' || token === 'depth' || token === 'orderbook') {
+      return 'dom';
+    }
+    return null;
   };
 
+  const normalizeStreamType = (value: unknown): 'dom' | 'ticker' | 'bars' =>
+    tryNormalizeStreamType(value) ?? 'dom';
+
   const toSubscriber = (
-    subscriber: ActiveSubscriptionResponseSubscriberItem
+    subscriber: unknown,
+    streamHint?: 'dom' | 'ticker' | 'bars'
   ): MarketSubscriptionStreamSubscriberPayload | null => {
-    const ownerId = typeof subscriber.owner_id === 'string'
-      ? subscriber.owner_id.trim()
-      : subscriber.owner_id != null
-        ? String(subscriber.owner_id)
-        : '';
-    if (!ownerId) {
+    if (!subscriber || typeof subscriber !== 'object') {
       return null;
     }
-    const referenceCount =
-      typeof subscriber.reference_count === 'number' && Number.isFinite(subscriber.reference_count)
-        ? subscriber.reference_count
-        : null;
-    const metadata = isRecord(subscriber.metadata) ? subscriber.metadata : null;
-    const source =
-      typeof subscriber.source === 'string' && subscriber.source.trim()
-        ? subscriber.source.trim()
+    const record = subscriber as Record<string, unknown>;
+    const ownerCandidate =
+      typeof record['owner_id'] === 'string'
+        ? record['owner_id'].trim()
+        : typeof record['ownerId'] === 'string'
+          ? record['ownerId'].trim()
+          : record['owner_id'] != null
+            ? String(record['owner_id'])
+            : record['ownerId'] != null
+              ? String(record['ownerId'])
+              : '';
+    if (!ownerCandidate) {
+      return null;
+    }
+    let referenceCount: number | null = null;
+    const referenceRaw =
+      record['reference_count'] ?? record['referenceCount'] ?? record['references'];
+    if (typeof referenceRaw === 'number' && Number.isFinite(referenceRaw)) {
+      referenceCount = referenceRaw;
+    } else if (typeof referenceRaw === 'string') {
+      const parsed = Number(referenceRaw);
+      if (!Number.isNaN(parsed)) {
+        referenceCount = parsed;
+      }
+    }
+    const metadataRaw = record['metadata'];
+    const metadata =
+      metadataRaw && typeof metadataRaw === 'object' && !Array.isArray(metadataRaw)
+        ? (metadataRaw as Record<string, unknown>)
         : undefined;
     const nameCandidate =
-      typeof subscriber.name === 'string' && subscriber.name.trim()
-        ? subscriber.name.trim()
-        : null;
-    const subscribedAt = normalizeSubscribedAt(subscriber.subscribed_at);
-    const features = isRecord(subscriber.features)
-      ? Object.entries(subscriber.features).reduce<Record<string, boolean>>(
-          (accumulator, [key, value]) => {
-            if (typeof key === 'string') {
-              accumulator[key] = Boolean(value);
-            }
-            return accumulator;
-          },
-          {}
-        )
-      : null;
-    const normalizedFeatures =
-      features && Object.keys(features).length > 0 ? features : null;
+      typeof record['name'] === 'string' && record['name'].trim()
+        ? record['name'].trim()
+        : undefined;
+    const subscribedAt = normalizeSubscribedAt(
+      record['subscribed_at'] ?? record['subscribedAt']
+    );
+    let source: string | undefined;
+    if (typeof record['source'] === 'string' && record['source'].trim()) {
+      source = record['source'].trim();
+    } else if (metadata && typeof metadata['source'] === 'string') {
+      const candidate = String(metadata['source']).trim();
+      source = candidate || undefined;
+    }
+    const featuresRaw = record['features'];
+    let features: Record<string, boolean> | null = null;
+    if (featuresRaw && typeof featuresRaw === 'object' && !Array.isArray(featuresRaw)) {
+      const normalized: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(featuresRaw)) {
+        if (typeof key === 'string') {
+          normalized[key] = Boolean(value);
+        }
+      }
+      features = Object.keys(normalized).length > 0 ? normalized : null;
+    }
+    let stream =
+      tryNormalizeStreamType(record['stream']) ??
+      tryNormalizeStreamType(record['stream_type']) ??
+      tryNormalizeStreamType(metadata?.['stream']) ??
+      streamHint ?? null;
+
+    if (!stream && streamHint) {
+      stream = streamHint;
+    }
+
     return {
-      ownerId,
+      ownerId: ownerCandidate,
       referenceCount,
-      metadata: metadata ?? undefined,
+      metadata,
       source,
-      name: nameCandidate,
+      name: nameCandidate ?? null,
       subscribedAt,
-      features: normalizedFeatures ?? undefined
+      features: features ?? undefined,
+      stream: stream ?? null
     };
   };
 
-  const toStream = (
-    item: ActiveSubscriptionResponseItem,
-    stream: ActiveSubscriptionResponseStreamItem
-  ): MarketSubscriptionStreamPayload => {
-    const subscriptionId = String(
-      stream.subscription_id ?? item.subscription_id ?? ''
-    );
-    const subscribersRaw = Array.isArray(stream.subscribers)
-      ? stream.subscribers
-      : [];
-    const subscribers = subscribersRaw
-      .map((entry) => toSubscriber(entry))
+  const parseSubscriberCollection = (
+    collection: unknown,
+    streamType?: 'dom' | 'ticker' | 'bars'
+  ): MarketSubscriptionStreamSubscriberPayload[] => {
+    if (!Array.isArray(collection)) {
+      return [];
+    }
+    return collection
+      .map((entry) => toSubscriber(entry, streamType))
       .filter(
         (entry): entry is MarketSubscriptionStreamSubscriberPayload => entry !== null
       );
-    const streamType = normalizeStreamType(stream.stream_type);
-    const ownerCount =
-      typeof stream.owner_count === 'number' && Number.isFinite(stream.owner_count)
-        ? stream.owner_count
-        : subscribers.length;
-    const totalReferences =
-      typeof stream.total_references === 'number' && Number.isFinite(stream.total_references)
-        ? stream.total_references
-        : null;
-    const metadata = isRecord(stream.metadata) ? stream.metadata : null;
-    const requestId = normalizeRequestId(stream.request_id);
-    const enabled =
-      typeof stream.enabled === 'boolean'
-        ? stream.enabled
-        : typeof stream.enabled === 'number' && Number.isFinite(stream.enabled)
-          ? Boolean(stream.enabled)
-          : null;
-    const features = isRecord(stream.features) ? stream.features : null;
-    return {
-      subscriptionId,
-      streamType,
-      enabled,
-      ownerCount,
-      totalReferences,
-      metadata: metadata ?? undefined,
-      subscribers,
-      requestId,
-      features: features ?? undefined
+  };
+
+  const filterSubscribersByStream = (
+    subscribers: MarketSubscriptionStreamSubscriberPayload[],
+    streamType: 'dom' | 'ticker' | 'bars'
+  ): MarketSubscriptionStreamSubscriberPayload[] =>
+    subscribers.filter((subscriber) => subscriber.stream === streamType);
+
+  const collectStreamSubscribers = (
+    item: ActiveSubscriptionResponseItem,
+    streamType: 'dom' | 'ticker' | 'bars'
+  ): MarketSubscriptionStreamSubscriberPayload[] => {
+    const direct = parseSubscriberCollection(
+      item[`${streamType}_subscribers` as const],
+      streamType
+    );
+    if (direct.length > 0) {
+      return direct;
+    }
+    const combined = parseSubscriberCollection(item.subscribers);
+    if (combined.length > 0) {
+      const filtered = filterSubscribersByStream(combined, streamType);
+      if (filtered.length > 0) {
+        return filtered;
+      }
+    }
+    const streamEntries = Array.isArray(item.streams) ? item.streams : [];
+    for (const entry of streamEntries) {
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+      const streamRecord = entry as ActiveSubscriptionResponseStreamItem;
+      const streamKey = normalizeStreamType(streamRecord.stream_type);
+      if (streamKey !== streamType) {
+        continue;
+      }
+      return parseSubscriberCollection(streamRecord.subscribers, streamType);
+    }
+    return [];
+  };
+
+  const parseSymbolState = (
+    value: unknown
+  ): MarketSubscriptionSymbolStatePayload | null => {
+    if (!isRecord(value)) {
+      return null;
+    }
+    const symbolRaw = value['symbol'];
+    if (typeof symbolRaw !== 'string' || !symbolRaw.trim()) {
+      return null;
+    }
+    const normalized: MarketSubscriptionSymbolStatePayload = {
+      symbol: symbolRaw.trim()
     };
+
+    const assignOptional = (
+      targetKey: keyof MarketSubscriptionSymbolStatePayload,
+      ...sourceKeys: string[]
+    ) => {
+      for (const key of sourceKeys) {
+        const candidate = value[key];
+        if (typeof candidate === 'string' && candidate.trim()) {
+          (normalized as Record<string, unknown>)[targetKey] = candidate.trim();
+          return;
+        }
+      }
+    };
+
+    assignOptional('simplified', 'simplified');
+    assignOptional('source', 'source');
+    assignOptional('status', 'status');
+    assignOptional('secType', 'secType', 'sec_type');
+    assignOptional('exchange', 'exchange');
+    assignOptional('currency', 'currency');
+    assignOptional('localSymbol', 'localSymbol', 'local_symbol');
+
+    for (const [key, rawValue] of Object.entries(value)) {
+      if (!(key in normalized)) {
+        (normalized as Record<string, unknown>)[key] = rawValue;
+      }
+    }
+
+    return normalized;
   };
 
   return raw.map((item) => {
-    const streamsRaw = Array.isArray(item.streams) ? item.streams : [];
-    const streams = streamsRaw.map((stream) => toStream(item, stream));
-    const uniqueOwners = new Set<string>();
+    const subscriptionId = String(item.subscription_id ?? '');
+    const symbol = String(item.symbol ?? '');
+    const domSubscribers = collectStreamSubscribers(item, 'dom');
+    const tickerSubscribers = collectStreamSubscribers(item, 'ticker');
+    const barSubscribers = collectStreamSubscribers(item, 'bars');
+    const streamDefinitions: Array<{
+      type: 'dom' | 'ticker' | 'bars';
+      subscribers: MarketSubscriptionStreamSubscriberPayload[];
+      flag: boolean | null | undefined;
+    }> = [
+      { type: 'dom', subscribers: domSubscribers, flag: item.enable_dom },
+      { type: 'ticker', subscribers: tickerSubscribers, flag: item.enable_ticker },
+      { type: 'bars', subscribers: barSubscribers, flag: item.enable_bars }
+    ];
+
+    const streams: MarketSubscriptionStreamPayload[] = streamDefinitions
+      .map(({ type, subscribers, flag }) => {
+        const ownerIds = new Set(subscribers.map((entry) => entry.ownerId));
+        let totalReferences: number | null = null;
+        let sum = 0;
+        for (const entry of subscribers) {
+          if (entry.referenceCount != null) {
+            sum += entry.referenceCount;
+          }
+        }
+        if (sum > 0) {
+          totalReferences = sum;
+        }
+        const enabled =
+          typeof flag === 'boolean'
+            ? flag
+            : subscribers.length > 0
+              ? true
+              : null;
+        return {
+          subscriptionId,
+          streamType: type,
+          enabled,
+          ownerCount: ownerIds.size,
+          totalReferences,
+          metadata: undefined,
+          subscribers,
+          requestId: null,
+          features: undefined
+        };
+      })
+      .filter(
+        (stream) =>
+          Boolean(stream.enabled) || stream.ownerCount > 0 || stream.subscribers.length > 0
+      );
+
+    const subscriberSources = new Set<string>();
+    const subscriberOwners = new Set<string>();
     for (const stream of streams) {
       for (const subscriber of stream.subscribers) {
-        uniqueOwners.add(subscriber.ownerId);
+        subscriberOwners.add(subscriber.ownerId);
+        if (subscriber.source && subscriber.source.trim()) {
+          subscriberSources.add(subscriber.source.trim());
+        }
       }
     }
+
     const sourcesRaw: unknown[] = Array.isArray(item.sources) ? item.sources : [];
-    const sources = sourcesRaw
-      .map((value: unknown) => (typeof value === 'string' ? value.trim() : ''))
-      .filter((value: string) => Boolean(value));
+    for (const value of sourcesRaw) {
+      if (typeof value === 'string' && value.trim()) {
+        subscriberSources.add(value.trim());
+      }
+    }
+
     const ownerList = Array.isArray(item.owners)
       ? item.owners
           .map((value) => String(value))
           .filter((value) => Boolean(value))
-      : Array.from(uniqueOwners);
+      : Array.from(subscriberOwners);
     const ownerCount =
       typeof item.owner_count === 'number' && Number.isFinite(item.owner_count)
         ? item.owner_count
-        : uniqueOwners.size;
+        : ownerList.length || subscriberOwners.size || null;
     const metadata = isRecord(item.metadata) ? item.metadata : null;
     const features = isRecord(item.features) ? item.features : null;
-    const enableDom =
-      item.enable_dom ??
-      (streams.some((stream) => stream.streamType === 'dom' && (stream.enabled || stream.ownerCount > 0))
-        ? true
-        : null);
+    const symbolState = parseSymbolState(item.symbol_state ?? null);
+
+    const resolveString = (
+      value: unknown,
+      fallback?: string | null
+    ): string | null => {
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed || null;
+      }
+      return fallback ?? null;
+    };
+
+    const secType =
+      resolveString(item.sec_type) ?? resolveString(symbolState?.secType);
+    const exchange =
+      resolveString(item.exchange) ?? resolveString(symbolState?.exchange);
+    const currency =
+      resolveString(item.currency) ?? resolveString(symbolState?.currency);
+    const localSymbol =
+      resolveString(item.local_symbol) ??
+      resolveString(symbolState?.localSymbol ?? symbolState?.local_symbol);
+
+    const enableDom = streams.find((stream) => stream.streamType === 'dom')?.enabled ?? null;
     const enableTicker =
-      item.enable_ticker ??
-      (streams.some((stream) => stream.streamType === 'ticker' && (stream.enabled || stream.ownerCount > 0))
-        ? true
-        : null);
-    const enableBars =
-      item.enable_bars ??
-      (streams.some((stream) => stream.streamType === 'bars' && (stream.enabled || stream.ownerCount > 0))
-        ? true
-        : null);
+      streams.find((stream) => stream.streamType === 'ticker')?.enabled ?? null;
+    const enableBars = streams.find((stream) => stream.streamType === 'bars')?.enabled ?? null;
+
+    const sourceList =
+      subscriberSources.size > 0 ? Array.from(subscriberSources) : ['market-data-service'];
+
     return {
-      subscriptionId: String(item.subscription_id ?? ''),
-      symbol: String(item.symbol ?? ''),
-      secType: item.sec_type ?? null,
-      exchange: item.exchange ?? null,
-      currency: item.currency ?? null,
-      localSymbol: item.local_symbol ?? null,
-      timeframe: item.timeframe ?? null,
+      subscriptionId,
+      symbol,
+      secType,
+      exchange,
+      currency,
+      localSymbol,
+      timeframe: resolveString(item.timeframe),
       enableDom,
       enableTicker,
       enableBars,
-      startedAt: item.started_at ?? null,
+      startedAt: resolveString(item.started_at),
       ownerCount,
       owners: ownerList.length > 0 ? ownerList : null,
       metadata: metadata ?? null,
-      sources: sources.length > 0 ? sources : null,
+      sources: sourceList,
       streams,
-      features: features ?? null
+      features: features ?? null,
+      symbolState,
+      stopAllowed:
+        typeof item.stop_allowed === 'boolean' ? item.stop_allowed : null
     };
   });
 };
 
 export const stopMarketSubscription = async (
   token: string,
-  subscriptionId: string,
-  ownerId?: string | null
+  payload: MarketSubscriptionStopPayload
 ): Promise<{ subscriptionId: string }> => {
-  const body: Record<string, unknown> = { subscription_id: subscriptionId };
-  if (ownerId && ownerId.trim()) {
+  const symbol = normalizeTrimmedString(payload.symbol);
+  if (!symbol) {
+    throw new MarketApiError('停止订阅请求缺少合法的标的符号');
+  }
+
+  const ownerId = normalizeTrimmedString(payload.ownerId ?? null);
+  const source =
+    normalizeTrimmedString(payload.source ?? null) ?? DEFAULT_MARKET_SUBSCRIPTION_SOURCE;
+
+  const selectedStreams = Array.isArray(payload.streams) && payload.streams.length > 0
+    ? Array.from(new Set(payload.streams))
+    : (['dom', 'ticker', 'bars'] as MarketSubscriptionStreamType[]);
+
+  const body: Record<string, unknown> = {
+    symbol,
+    source
+  };
+
+  const subscriptionId = normalizeTrimmedString(payload.subscriptionId ?? null);
+  if (subscriptionId) {
+    body.subscription_id = subscriptionId;
+  }
+
+  if (ownerId) {
     body.owner_id = ownerId;
   }
+
+  if (selectedStreams.includes('dom')) {
+    body.enable_dom = false;
+  }
+  if (selectedStreams.includes('ticker')) {
+    body.enable_ticker = false;
+  }
+  if (selectedStreams.includes('bars')) {
+    body.enable_bars = false;
+  }
+
   const raw = await fetchJson<{ subscription_id?: string }>(
     '/market/subscription/stop',
     token,
@@ -1040,5 +1145,8 @@ export const stopMarketSubscription = async (
       body: JSON.stringify(body)
     }
   );
-  return { subscriptionId: String(raw?.subscription_id ?? subscriptionId) };
+
+  const acknowledged = normalizeTrimmedString(raw?.subscription_id ?? null);
+  const fallback = subscriptionId ?? payload.subscriptionId ?? symbol;
+  return { subscriptionId: acknowledged ?? String(fallback) };
 };
