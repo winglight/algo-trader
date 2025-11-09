@@ -27,6 +27,25 @@ const normalise = (value: string): string => value.trim();
 
 const toLower = (value: string): string => normalise(value).toLowerCase();
 
+const formatDefinitionMeta = (definition: ScannerFilterDefinition): string | null => {
+  const parts: string[] = [];
+  const typeLabel = typeof definition.type === 'string' ? definition.type.trim() : '';
+  if (typeLabel) {
+    parts.push(typeLabel.toUpperCase());
+  }
+  const hasMin = typeof definition.min === 'number';
+  const hasMax = typeof definition.max === 'number';
+  if (hasMin || hasMax) {
+    const min = hasMin ? definition.min : '—';
+    const max = hasMax ? definition.max : '—';
+    parts.push(`范围 ${min} ~ ${max}`);
+  }
+  if (definition.required) {
+    parts.push('必填');
+  }
+  return parts.length ? parts.join(' · ') : null;
+};
+
 const matchesDefinition = (definition: ScannerFilterDefinition, query: string): boolean => {
   if (!query) {
     return false;
@@ -265,8 +284,12 @@ export default function FilterDefinitionSelector({
     if (!useCombobox) {
       return;
     }
+    const meetsThreshold = toLower(searchTerm).length >= MIN_QUERY_LENGTH;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
+      if (!meetsThreshold) {
+        return;
+      }
       setOpen(true);
       setHighlightIndex((index) => {
         if (filteredDefinitions.length === 0) {
@@ -279,7 +302,7 @@ export default function FilterDefinitionSelector({
     }
     if (event.key === 'ArrowUp') {
       event.preventDefault();
-      if (filteredDefinitions.length === 0) {
+      if (!meetsThreshold || filteredDefinitions.length === 0) {
         return;
       }
       setHighlightIndex((index) => {
@@ -315,7 +338,6 @@ export default function FilterDefinitionSelector({
     if (!useCombobox) {
       return;
     }
-    setOpen(true);
     const trimmed = normalise(raw);
     if (!trimmed) {
       onChange('');
@@ -323,6 +345,13 @@ export default function FilterDefinitionSelector({
       setHighlightIndex(-1);
       return;
     }
+    const meetsThreshold = toLower(raw).length >= MIN_QUERY_LENGTH;
+    if (!meetsThreshold) {
+      setOpen(false);
+      setHighlightIndex(-1);
+      return;
+    }
+    setOpen(true);
     const definition = findDefinition(trimmed);
     if (definition) {
       const label = displayLabel(definition);
@@ -356,7 +385,7 @@ export default function FilterDefinitionSelector({
   }
 
   const optionsToRender = filteredDefinitions;
-  const hasQuery = toLower(searchTerm).length >= MIN_QUERY_LENGTH;
+  const meetsThreshold = toLower(searchTerm).length >= MIN_QUERY_LENGTH;
 
   return (
     <div className={styles.comboboxContainer} ref={containerRef}>
@@ -389,6 +418,7 @@ export default function FilterDefinitionSelector({
           const label = displayLabel(definition);
           const optionId = `${listId}-option-${index}`;
           const highlighted = index === highlightIndex;
+          const meta = formatDefinitionMeta(definition);
           return (
             <li
               id={optionId}
@@ -399,16 +429,26 @@ export default function FilterDefinitionSelector({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => handleOptionSelect(definition)}
             >
-              <span className={styles.optionLabel}>{label}</span>
-              {definition.key !== label ? (
-                <span className={styles.optionHint}>{definition.key}</span>
-              ) : null}
+              <div className={styles.optionContent}>
+                <div className={styles.optionHeader}>
+                  <span className={styles.optionLabel}>{label}</span>
+                  {definition.key !== label ? (
+                    <span className={styles.optionHint}>{definition.key}</span>
+                  ) : null}
+                </div>
+                {meta ? <div className={styles.optionMeta}>{meta}</div> : null}
+                {definition.description ? (
+                  <div className={styles.optionDescription}>{definition.description}</div>
+                ) : null}
+              </div>
             </li>
           );
         })}
         {open && optionsToRender.length === 0 ? (
           <li className={styles.emptyState} role="option" aria-disabled>
-            {hasQuery ? '未找到匹配的过滤字段' : `输入至少 ${MIN_QUERY_LENGTH} 个字符检索过滤字段`}
+            {meetsThreshold
+              ? '未找到匹配的过滤字段'
+              : `输入至少 ${MIN_QUERY_LENGTH} 个字符检索过滤字段`}
           </li>
         ) : null}
       </ul>

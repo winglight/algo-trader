@@ -26,10 +26,7 @@
 }
 
 .optionItem {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
+  display: block;
   padding: 8px 12px;
   font-size: 0.8rem;
   color: var(--color-text-primary);
@@ -42,6 +39,19 @@
   background: rgba(37, 99, 235, 0.16);
 }
 
+.optionContent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.optionHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .optionLabel {
   font-weight: 500;
 }
@@ -49,6 +59,17 @@
 .optionHint {
   font-size: 0.72rem;
   color: var(--color-text-tertiary);
+}
+
+.optionMeta {
+  font-size: 0.72rem;
+  color: var(--color-text-secondary);
+}
+
+.optionDescription {
+  font-size: 0.72rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.35;
 }
 
 .emptyState {
