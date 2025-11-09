@@ -266,6 +266,13 @@ class BacktestService:
                 except asyncio.QueueFull:
                     LOGGER.debug("Dropping backtest update for %s due to slow subscriber", run_id)
 
+    async def broadcast_market_event(self, run_id: str, payload: Mapping[str, object]) -> None:
+        """Forward a market data payload to WebSocket subscribers."""
+
+        message = dict(payload)
+        message.setdefault("run_id", run_id)
+        await self._notify_subscribers(run_id, message)
+
     async def compute_metrics(
         self, run_id: str, *, periods: Sequence[str] | None = None
     ) -> Mapping[str, Mapping[str, object]]:

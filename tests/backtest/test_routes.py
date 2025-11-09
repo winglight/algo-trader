@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from typing import Mapping
 
 import httpx
 import pytest
@@ -28,6 +29,32 @@ class InMemoryStatePublisher:
 
     async def publish(self, run_id: str, payload: dict[str, object]) -> None:
         self.events.append((run_id, payload))
+
+
+class RecordingPubSubChannel:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, message: Mapping[str, object]) -> int:
+        self.messages.append((channel, dict(message)))
+        return 1
+
+
+class DummyDataLoader:
+    def __init__(self, bars: Mapping[str, list[dict[str, object]]]) -> None:
+        self._bars = {symbol: [dict(item) for item in records] for symbol, records in bars.items()}
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def load_klines(
+        self,
+        symbol: str,
+        *,
+        start: datetime,
+        end: datetime,
+        timeframe: str | None = None,
+    ) -> list[dict[str, object]]:
+        self.calls.append((symbol, timeframe))
+        return [dict(item) for item in self._bars.get(symbol, [])]
 
 
 class RecordingTaskRegistry(BacktestTaskRegistry):
@@ -79,6 +106,31 @@ async def app(tmp_path) -> "FastAPI":
         persistence_manager=persistence_manager,
     )
 
+    bar_timestamp = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    data_loader = DummyDataLoader(
+        {
+            "AAPL": [
+                {
+                    "timestamp": bar_timestamp,
+                    "open": 100.0,
+                    "high": 101.0,
+                    "low": 99.5,
+                    "close": 100.5,
+                    "volume": 10.0,
+                },
+                {
+                    "timestamp": bar_timestamp + timedelta(milliseconds=10),
+                    "open": 100.5,
+                    "high": 101.5,
+                    "low": 100.0,
+                    "close": 101.0,
+                    "volume": 12.0,
+                },
+            ]
+        }
+    )
+    pubsub = RecordingPubSubChannel()
+
     app = create_app(
         settings=settings,
         engine=engine,
@@ -92,6 +144,8 @@ async def app(tmp_path) -> "FastAPI":
         performance_service=performance_service,
         metrics_engine=metrics_engine,
         persistence_manager=persistence_manager,
+        pubsub_channel=pubsub,
+        data_loader=data_loader,
     )
 
     async with session_factory() as session:
@@ -268,3 +322,73 @@ async def test_iter_run_events_streams_updates(app) -> None:
 
     assert collected[0]["status"] == "pending"
     assert collected[1]["status"] == "running"
+
+
+@pytest.mark.anyio
+async def test_market_klines_endpoint_returns_data(app) -> None:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/backtests", json=_example_payload())
+        run_id = response.json()["run_id"]
+
+        bars = await client.get(
+            f"/api/backtests/{run_id}/market/klines",
+            params={"symbol": "AAPL"},
+        )
+
+    assert bars.status_code == 200
+    payload = bars.json()
+    assert payload["symbol"] == "AAPL"
+    assert payload["count"] == 2
+    assert payload["items"][0]["open"] == pytest.approx(100.0)
+    assert payload["items"][1]["close"] == pytest.approx(101.0)
+
+
+@pytest.mark.anyio
+async def test_market_subscription_endpoint_schedules_events(app) -> None:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/backtests", json=_example_payload())
+        run_id = response.json()["run_id"]
+
+        subscription = await client.post(
+            f"/api/backtests/{run_id}/market/subscriptions",
+            json={"symbols": ["AAPL"], "reset": True},
+        )
+
+    assert subscription.status_code == 200
+    body = subscription.json()
+    assert body["scheduled"] == 2
+    assert body["symbols"] == ["AAPL"]
+
+    manager = app.state.market_manager
+    assert manager is not None
+    assert "AAPL" in manager.get_symbols(run_id)
+
+
+@pytest.mark.anyio
+async def test_start_run_replays_market_data_and_publishes(app) -> None:
+    transport = httpx.ASGITransport(app=app)
+    channel = app.state.redis_channel
+    assert isinstance(channel, RecordingPubSubChannel)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/backtests", json=_example_payload())
+        run_id = response.json()["run_id"]
+
+        start_response = await client.post(f"/api/backtests/{run_id}/start")
+        assert start_response.status_code == 200
+
+        for _ in range(20):
+            detail = await client.get(f"/api/backtests/{run_id}")
+            if detail.json()["status"] == "completed":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("Backtest run did not complete")
+
+    assert channel.messages, "Expected market data to be published"
+    published_channel, payload = channel.messages[0]
+    assert published_channel.startswith(f"backtest.{run_id}.market.bar")
+    assert payload["symbol"] == "AAPL"
+    assert payload["data"]["close"] == pytest.approx(100.5)
