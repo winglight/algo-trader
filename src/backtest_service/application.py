@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +17,11 @@ from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
 from ..server.middleware import AuthMiddleware, RequestIdMiddleware
+from src.market_data.query import MarketDataQueryService
+from src.market_data.storage import HistoricalDataProvider
 from .metrics import BacktestPerformanceRepository, MetricsEngine
+from .data import DataLoader
+from .market import BacktestMarketManager
 from .persistence import PersistenceManager
 from .publisher import RedisRunStatePublisher, RunStatePublisher
 from .repository import RunRepository
@@ -26,6 +30,7 @@ from .settings import BacktestAppSettings
 from .state import RunStateMachine
 from .tasks import BacktestTaskRegistry
 from .routes import router, get_backtest_service_dependency
+from .models import RunRecord
 from src.strategy.metrics import InMemoryMetricsStore, StrategyPerformanceService
 
 if find_spec("src.shared.metrics") is not None:
@@ -56,6 +61,9 @@ def create_app(
     performance_service: StrategyPerformanceService | None = None,
     metrics_engine: MetricsEngine | None = None,
     persistence_manager: PersistenceManager | None = None,
+    pubsub_channel: PubSubChannel | None = None,
+    data_loader: DataLoader | None = None,
+    market_manager: BacktestMarketManager | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI application instance."""
 
@@ -123,12 +131,41 @@ def create_app(
         persistence_manager = PersistenceManager(resolved_settings.artifacts_root)
 
     internal_redis_manager = redis_manager
+    resolved_channel = pubsub_channel
     if state_publisher is None:
-        internal_redis_manager = redis_manager or RedisClientManager(redis_conf)
-        pubsub_channel = PubSubChannel(internal_redis_manager)
+        if internal_redis_manager is None:
+            internal_redis_manager = RedisClientManager(redis_conf)
+        if resolved_channel is None:
+            resolved_channel = PubSubChannel(internal_redis_manager)
         state_publisher = RedisRunStatePublisher(
-            pubsub_channel, prefix=resolved_settings.redis_channel_prefix
+            resolved_channel, prefix=resolved_settings.redis_channel_prefix
         )
+    elif resolved_channel is None and internal_redis_manager is not None:
+        resolved_channel = PubSubChannel(internal_redis_manager)
+
+    resolved_loader = data_loader
+    if resolved_loader is None:
+        try:
+            provider = HistoricalDataProvider()
+        except Exception:  # noqa: BLE001 - optional dependency failures
+            LOGGER.warning("Historical data provider unavailable", exc_info=True)
+            provider = None
+        if provider is not None:
+            query_service = MarketDataQueryService(provider)
+            resolved_loader = DataLoader(query_service)
+
+    resolved_market_manager = market_manager
+    if resolved_market_manager is None and resolved_loader is not None:
+        resolved_market_manager = BacktestMarketManager(
+            resolved_loader,
+            redis_channel=resolved_channel,
+        )
+
+    async def run_executor(record: RunRecord) -> None:
+        if resolved_market_manager is None:
+            LOGGER.info("Market replay is not configured for run %s", record.run_id)
+            return
+        await resolved_market_manager.replay_run(record.run_id, record.config)
 
     if service is None:
         service = BacktestService(
@@ -139,7 +176,19 @@ def create_app(
             metrics_engine=metrics_engine,
             persistence_manager=persistence_manager,
             observability=observability,
+            run_executor=run_executor,
         )
+    else:
+        setattr(service, "_run_executor", run_executor)
+
+    if resolved_market_manager is not None:
+        async def _websocket_broadcast(payload: Mapping[str, object]) -> None:
+            run_id = payload.get("run_id")
+            if run_id is None:
+                return
+            await service.broadcast_market_event(str(run_id), payload)
+
+        resolved_market_manager.set_websocket_broadcast(_websocket_broadcast)
 
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
@@ -170,12 +219,15 @@ def create_app(
     app.state.task_registry = task_registry
     app.state.observability = observability
     app.state.state_publisher = state_publisher
+    app.state.redis_channel = resolved_channel
     app.state.backtest_service = service
     app.state.performance_service = performance_service
     app.state.metrics_engine = metrics_engine
     app.state.metrics_store = metrics_store
     app.state.metrics_repository = performance_repository
     app.state.persistence_manager = persistence_manager
+    app.state.data_loader = resolved_loader
+    app.state.market_manager = resolved_market_manager
 
     app.dependency_overrides[get_backtest_service_dependency] = lambda: service
 
