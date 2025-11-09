@@ -282,8 +282,7 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     )
     assert ensure_result.success
     assert ensure_result.symbol_state and ensure_result.symbol_state.get("symbol") == "ES"
-    assert ensure_result.subscribers and ensure_result.subscribers[0]["owner_id"] == "owner"
-    assert ensure_result.subscribers[0]["stream"] == "dom"
+    assert ensure_result.subscribers == [{"owner_id": "owner", "source": "risk-service"}]
 
     release_result = await bootstrapper.release_subscription(
         "owner", "ES", None, source="risk-service", streams=frozenset()
@@ -355,8 +354,7 @@ async def test_release_subscription_restores_cache_on_failure() -> None:
     assert release_result.attempts == 2
     assert isinstance(release_result.error, MarketDataServiceUnavailable)
     assert release_result.enabled_streams == frozenset({"ticker"})
-    assert release_result.subscribers and release_result.subscribers[0]["owner_id"] == "owner"
-    assert release_result.subscribers[0]["stream"] == "ticker"
+    assert release_result.subscribers == [{"owner_id": "owner", "source": "risk-service"}]
     assert bootstrapper._subscriptions  # type: ignore[attr-defined]
 
 
