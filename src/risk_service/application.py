@@ -604,6 +604,13 @@ def create_app(
                             timeframe,
                             source=_MARKET_DATA_OWNER_ID,
                             streams=stream_keys,
+                            throttles=throttles,
+                            metadata={
+                                "owner_id": _MARKET_DATA_OWNER_ID,
+                                "origin": "risk-settings",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                            },
                         )
                     except MarketDataServiceUnavailable as exc:
                         risk_service.record_subscription_failure()

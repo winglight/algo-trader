@@ -462,6 +462,9 @@ class RiskService:
             rule_ids = desired[(symbol, timeframe)]
             key = (symbol, timeframe)
             try:
+                metadata_payload = self._build_subscription_metadata(
+                    symbol, timeframe, rule_ids, stream_keys
+                )
                 result = await helper.ensure_subscription(
                     owner_id,
                     symbol,
@@ -469,6 +472,8 @@ class RiskService:
                     None,
                     source=owner_id,
                     streams=stream_keys,
+                    throttles=throttles,
+                    metadata=metadata_payload,
                 )
             except MarketDataServiceUnavailable as exc:
                 self.record_subscription_failure()

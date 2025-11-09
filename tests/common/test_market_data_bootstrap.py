@@ -57,6 +57,7 @@ class StubMarketDataClient:
         *,
         owner_id=None,
         source=None,
+        symbol=None,
         disable_streams=True,
     ):  # pragma: no cover - behaviour driven
         index = min(self.stop_calls, len(self._stop_behaviour) - 1)
@@ -66,6 +67,8 @@ class StubMarketDataClient:
             payload = subscription.to_payload()
         else:
             payload = {"subscription_id": subscription}
+            if symbol is not None:
+                payload["symbol"] = symbol
             if owner_id is not None:
                 payload["owner_id"] = owner_id
             if source is not None:
@@ -295,6 +298,7 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload["subscription_id"] == "ES-sub"
+    assert stop_payload["symbol"] == "ES"
     assert stop_payload["owner_id"] == "owner"
     assert stop_payload["source"] == "risk-service"
     assert stop_payload["enable_dom"] is False
@@ -388,6 +392,8 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     assert release_result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
+    assert stop_payload["symbol"] == "ES"
+    assert stop_payload["owner_id"] == "owner"
     assert stop_payload["source"] == "risk-service"
 
 
@@ -437,6 +443,7 @@ async def test_release_subscription_disables_only_cancelled_streams() -> None:
     stop_payload = client.last_stop_payloads[-1]
     assert stop_payload == {
         "subscription_id": "ES-sub",
+        "symbol": "ES",
         "owner_id": "owner",
         "source": "risk-service",
         "enable_ticker": False,

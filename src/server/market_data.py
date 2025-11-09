@@ -1694,8 +1694,8 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     subscription_id: str | None = Field(
         None, min_length=1, description="Subscription identifier"
     )
-    symbol: str | None = Field(
-        None,
+    symbol: str = Field(
+        ...,
         min_length=1,
         description="Canonical symbol selector when stopping by instrument",
     )
@@ -1703,8 +1703,10 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     exchange: str | None = Field(None, description="Exchange override")
     currency: str | None = Field(None, description="Currency override")
     local_symbol: str | None = Field(None, description="Local symbol override")
-    owner_id: str | None = Field(
-        None, min_length=1, description="Logical owner releasing the subscription"
+    owner_id: str = Field(
+        ...,
+        min_length=1,
+        description="Logical owner releasing the subscription",
     )
     source: str = Field(..., min_length=1, description="Originator of the request")
     enable_dom: bool | None = Field(
@@ -1724,23 +1726,11 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     def _validate_payload(
         self,
     ) -> "MarketDataSubscriptionStopRequest":
-        subscription_id = self.subscription_id
-        symbol = self.symbol
-        if subscription_id and symbol:
-            raise ValueError(
-                "subscription_id and symbol are mutually exclusive in stop requests"
-            )
-        if not subscription_id and not symbol:
-            raise ValueError(
-                "Either subscription_id or symbol must be provided in stop requests"
-            )
-        if (
-            self.enable_dom is None
-            and self.enable_ticker is None
-            and self.enable_bars is None
+        if not any(
+            flag is False for flag in (self.enable_dom, self.enable_ticker, self.enable_bars)
         ):
             raise ValueError(
-                "At least one enable_* flag must be provided in stop requests"
+                "At least one enable_* flag must be set to False in stop requests"
             )
         return self
 
@@ -2635,6 +2625,7 @@ class MarketDataServiceClient:
         *,
         owner_id: str | None = None,
         source: str | None = None,
+        symbol: str | None = None,
         disable_streams: bool = True,
     ) -> MarketDataSubscriptionStopResponse:
         if isinstance(subscription, MarketDataSubscriptionStopRequest):
@@ -2656,14 +2647,21 @@ class MarketDataServiceClient:
                     "Conflicting source provided for stop subscription request"
                 )
         else:
-            effective_source = source or owner_id
-            if not effective_source:
+            effective_owner = owner_id
+            if not effective_owner:
                 raise ValueError(
-                    "source is required when stopping subscriptions by identifier"
+                    "owner_id is required when stopping subscriptions by identifier"
+                )
+            effective_source = source or effective_owner
+            effective_symbol = symbol
+            if not effective_symbol:
+                raise ValueError(
+                    "symbol is required when stopping subscriptions by identifier"
                 )
             payload: dict[str, Any] = {
                 "subscription_id": subscription,
-                "owner_id": owner_id,
+                "symbol": effective_symbol,
+                "owner_id": effective_owner,
                 "source": effective_source,
             }
             if disable_streams:

@@ -408,21 +408,23 @@ def _build_stream_config(
 
 class SubscriptionStopRequest(BaseModel):
     subscription_id: str | None = Field(None, min_length=1)
-    symbol: str | None = Field(None, min_length=1)
+    symbol: str = Field(..., min_length=1)
     sec_type: str | None = Field(None, description="Security type override")
     exchange: str | None = None
     currency: str | None = None
     local_symbol: str | None = None
-    owner_id: str | None = Field(None, min_length=1)
-    source: str | None = Field(None, min_length=1)
+    owner_id: str = Field(..., min_length=1)
+    source: str = Field(..., min_length=1)
     enable_dom: bool | None = None
     enable_ticker: bool | None = None
     enable_bars: bool | None = None
 
     @model_validator(mode="after")
-    def _ensure_identifier(self) -> "SubscriptionStopRequest":
-        if not self.subscription_id and not self.symbol:
-            raise ValueError("subscription_id or symbol must be provided")
+    def _ensure_stream_flags(self) -> "SubscriptionStopRequest":
+        if not any(flag is False for flag in (self.enable_dom, self.enable_ticker, self.enable_bars)):
+            raise ValueError(
+                "At least one enable_* flag must be set to False to stop a subscription"
+            )
         return self
 
 
@@ -513,7 +515,10 @@ async def stop_subscription(
         payload.enable_dom, payload.enable_ticker, payload.enable_bars
     )
     if not disabled_streams:
-        disabled_streams = list(_STREAM_KEYS)
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="At least one enable_* flag must be set to False to stop a subscription",
+        )
 
     subscription_id = payload.subscription_id
     resolved_config: MarketDataSubscription | None = None
