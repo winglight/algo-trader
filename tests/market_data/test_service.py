@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import count
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Mapping
 
 import pytest
 
@@ -916,14 +916,24 @@ async def test_subscription_metadata_tracks_distinct_owners(
 
     handle = service._subscriptions[alpha_subscription.subscription_id]
     metadata = handle.config.metadata or {}
-    assert metadata.get("alpha") is True
-    assert metadata.get("beta") is True
+    assert isinstance(metadata, Mapping)
+    ticker_metadata = metadata.get("ticker") if isinstance(metadata, Mapping) else None
+    assert isinstance(ticker_metadata, Mapping)
+    subscribers = ticker_metadata.get("subscribers") if isinstance(ticker_metadata, Mapping) else None
+    assert isinstance(subscribers, list) and len(subscribers) == 2
+    subscriber_sources = {item.get("metadata", {}).get("source") for item in subscribers}
+    assert subscriber_sources == {"alpha", "beta"}
 
     await service.remove_subscription(alpha_subscription.subscription_id, owner_id="beta")
 
     remaining_metadata = handle.config.metadata or {}
-    assert "beta" not in remaining_metadata
-    assert remaining_metadata.get("alpha") is True
+    assert isinstance(remaining_metadata, Mapping)
+    ticker_after = remaining_metadata.get("ticker") if isinstance(remaining_metadata, Mapping) else None
+    assert isinstance(ticker_after, Mapping)
+    subscribers_after = ticker_after.get("subscribers") if isinstance(ticker_after, Mapping) else None
+    assert isinstance(subscribers_after, list) and len(subscribers_after) == 1
+    subscriber_metadata = subscribers_after[0].get("metadata", {})
+    assert subscriber_metadata.get("source") == "alpha"
 
     await service.shutdown()
 
@@ -966,6 +976,16 @@ async def test_remove_subscription_respects_source_selector(
     await service.upsert_subscription(alpha_config, owner_id="owner")
     await service.upsert_subscription(beta_config, owner_id="owner")
 
+    snapshots = await service.list_active()
+    assert len(snapshots) == 1
+    snapshot_streams = snapshots[0].streams
+    ticker_stream = snapshot_streams.get("ticker", {})
+    subscribers = ticker_stream.get("subscribers", []) if isinstance(ticker_stream, Mapping) else []
+    assert len(subscribers) == 1
+    subscriber_entry = subscribers[0]
+    attachments = subscriber_entry.get("attachments", []) if isinstance(subscriber_entry, Mapping) else []
+    assert [attachment.get("source") for attachment in attachments] == ["alpha", "beta"]
+
     owner_state = service._subscription_owners[alpha_config.subscription_id]["owner"]
     assert owner_state.reference_count == 2
     assert [attachment.source for attachment in owner_state._references] == [
@@ -984,6 +1004,19 @@ async def test_remove_subscription_respects_source_selector(
     assert [attachment.source for attachment in owner_state_after._references] == [
         "beta"
     ]
+    snapshots_after = await service.list_active()
+    ticker_stream_after = snapshots_after[0].streams.get("ticker", {})
+    subscribers_after = (
+        ticker_stream_after.get("subscribers", [])
+        if isinstance(ticker_stream_after, Mapping)
+        else []
+    )
+    attachments_after = (
+        subscribers_after[0].get("attachments", [])
+        if subscribers_after and isinstance(subscribers_after[0], Mapping)
+        else []
+    )
+    assert [attachment.get("source") for attachment in attachments_after] == ["beta"]
 
     with pytest.raises(SubscriptionNotFoundError):
         await service.remove_subscription(
