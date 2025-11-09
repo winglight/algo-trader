@@ -27,7 +27,7 @@ from ..market_data import (
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
-    MarketDataSubscriptionStopResponse,
+    MarketDataSubscriptionStatus,
     MarketDataSubscriptionSubscriber,
     MarketLatestBarResponse,
     MarketLatestDOMResponse,
@@ -146,7 +146,7 @@ async def start_market_subscription(
 
 @router.post(
     "/subscription/stop",
-    response_model=MarketDataSubscriptionStopResponse,
+    response_model=MarketDataSubscriptionStatus,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Stop an existing streaming subscription",
 )
@@ -154,10 +154,11 @@ async def stop_market_subscription(
     request: Request,
     payload: MarketDataSubscriptionStopRequest,
     user: AuthenticatedUser = Depends(get_current_user),
-) -> MarketDataSubscriptionStopResponse:
+) -> MarketDataSubscriptionStatus:
     client = _get_market_client(request)
     try:
-        return await client.stop_subscription(payload)
+        response = await client.stop_subscription(payload)
+        return response.subscription
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
