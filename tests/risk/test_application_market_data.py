@@ -87,7 +87,7 @@ async def test_risk_application_bootstraps_market_data(
             stop_payloads.append(payload)
             return MarketDataSubscriptionStopResponse(
                 subscription_id=str(payload.get("subscription_id", "")) or None,
-                status="stopped",
+                symbol=payload.get("symbol"),
                 enable_dom=payload.get("enable_dom"),
                 enable_ticker=payload.get("enable_ticker"),
                 enable_bars=payload.get("enable_bars"),
