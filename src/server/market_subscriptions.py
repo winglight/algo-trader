@@ -721,10 +721,21 @@ class MarketSubscriptionCoordinator:
                 record.timeframe,
             )
 
+        stream_details: dict[str, Any] = {}
+        for stream_name, enabled, collection in (
+            ("dom", record.dom_stream_enabled, record.dom_subscribers),
+            ("ticker", record.ticker_stream_enabled, record.ticker_subscribers),
+            ("bars", record.bar_stream_enabled, record.bar_subscribers),
+        ):
+            stream_details[stream_name] = {
+                "enabled": bool(enabled),
+                "subscribers": [dict(entry) for entry in collection or []],
+            }
+
         return SubscriptionDetails(
             record=record,
             topics=set(topic_map.keys()),
-            streams={},
+            streams=stream_details,
             topic_map=dict(topic_map),
         )
 
