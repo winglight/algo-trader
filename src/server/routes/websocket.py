@@ -272,11 +272,9 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
     payload: dict[str, object] = {
         "subscription_id": record.subscription_id,
         "symbol": record.symbol,
-        "capabilities": {
-            "enable_dom": record.enable_dom,
-            "enable_ticker": record.enable_ticker,
-            "enable_bars": record.enable_bars,
-        },
+        "enable_dom": record.enable_dom,
+        "enable_ticker": record.enable_ticker,
+        "enable_bars": record.enable_bars,
     }
     if record.timeframe is not None:
         payload["timeframe"] = record.timeframe
