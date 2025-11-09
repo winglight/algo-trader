@@ -32,6 +32,7 @@ from .repository import RunRepository
 from .state import RunStateMachine, RunStatus
 from .tasks import BacktestTaskRegistry
 from .integration import StrategyControlClient
+from .orders import BacktestOrdersRegistry
 
 LOGGER = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ class BacktestService:
         strategy_control: StrategyControlClient | None = None,
         run_executor: Callable[[RunRecord], Awaitable[None]] | None = None,
         observability: ObservabilityMetrics | None = None,
+        orders_registry: BacktestOrdersRegistry | None = None,
     ) -> None:
         self._repository = repository
         self._state_machine = state_machine
@@ -71,6 +73,7 @@ class BacktestService:
         self._strategy_control = strategy_control
         self._run_executor = run_executor or _default_run_executor
         self._observability = observability or get_metrics()
+        self._orders_registry = orders_registry
         if hasattr(self._task_registry, "attach_observability"):
             self._task_registry.attach_observability(self._observability)
 
@@ -271,6 +274,14 @@ class BacktestService:
 
         message = dict(payload)
         message.setdefault("run_id", run_id)
+        await self._notify_subscribers(run_id, message)
+
+    async def broadcast_order_event(self, run_id: str, payload: Mapping[str, object]) -> None:
+        """Forward an order-related payload to WebSocket subscribers."""
+
+        message = dict(payload)
+        message.setdefault("run_id", run_id)
+        message.setdefault("stream", "orders")
         await self._notify_subscribers(run_id, message)
 
     async def compute_metrics(
