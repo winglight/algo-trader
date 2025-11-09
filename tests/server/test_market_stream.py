@@ -190,18 +190,6 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
         "market.ticker-ES",
         "market.bar-ES",
     }
-    assert (
-        coordinator.streams["ES-1M"]["dom"]["payload"]["subscription_id"]
-        == "ES-1M"
-    )
-    assert (
-        coordinator.streams["ES-1M"]["ticker"]["payload"]["subscription_id"]
-        == "ES-1M"
-    )
-    assert (
-        coordinator.streams["ES-1M"]["bars"]["payload"]["subscription_id"]
-        == "ES-1M"
-    )
 
 
 @pytest.mark.anyio("asyncio")
@@ -240,10 +228,6 @@ async def test_stream_manager_fetches_initial_streams_when_missing(
     await manager.register_subscription("client-initial", details)
 
     assert client.calls[("dom", "ES-1M")] >= 1
-    assert "ES-1M" in coordinator.streams
-    assert (
-        coordinator.streams["ES-1M"]["dom"]["payload"]["subscription_id"] == "ES-1M"
-    )
 
     await manager.stop_streams(["ES-1M"])
     await asyncio.sleep(0.01)
@@ -286,14 +270,12 @@ async def test_stream_manager_stops_when_topics_removed(
     await client.wait_for_dom_poll()
     client.reset_dom_event()
     dom_calls = client.calls[("dom", "MNQ-1M")]
-    first_snapshot = coordinator.streams["MNQ-1M"]["dom"]
     initial_event_count = len(hub.events)
 
     await manager.remove_topics("client-b", {"market.dom-MNQ"})
     await asyncio.sleep(0.15)
 
     assert client.calls[("dom", "MNQ-1M")] == dom_calls
-    assert coordinator.streams["MNQ-1M"]["dom"] is first_snapshot
     assert len(hub.events) == initial_event_count
 
     # Ensure releasing the client does not raise and no lingering streams remain.

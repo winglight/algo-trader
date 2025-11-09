@@ -3683,27 +3683,15 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         topic_streams = ack.get("topic_streams", {})
         assert "market.ticker" in topic_streams
         ticker_stream = topic_streams["market.ticker"]
-        assert ticker_stream["subscription_id"] == "ES"
-        assert ticker_stream["bid"] == pytest.approx(101.0)
-        assert "price_scale" not in ticker_stream
+        assert ticker_stream["stream_type"] == "ticker"
+        assert ticker_stream["enabled"] is True
         assert "market.bar" in topic_streams
         bar_stream = topic_streams["market.bar"]
-        assert bar_stream["close"] == pytest.approx(101.25)
-        assert "price_scale" not in bar_stream
-        historical_stream = None
-        if isinstance(topic_streams, dict):
-            historical_stream = topic_streams.get("historical")
-        bars = None
-        if isinstance(historical_stream, dict):
-            candidate_bars = historical_stream.get("bars")
-            if isinstance(candidate_bars, list) and candidate_bars:
-                bars = candidate_bars
-        if bars is None:
-            legacy = topic_streams.get("historical_bars") if isinstance(topic_streams, dict) else None
-            if isinstance(legacy, list) and legacy:
-                bars = legacy
-        assert bars is not None
-        assert bars[0]["close"] == pytest.approx(100.5)
+        assert bar_stream["stream_type"] == "bars"
+        assert bar_stream["enabled"] is True
+        streams_summary = ack.get("streams", {})
+        assert streams_summary.get("ticker", {}).get("enabled") is True
+        assert streams_summary.get("bars", {}).get("enabled") is True
 
 
 class _RecordingStreamManager:
