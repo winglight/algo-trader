@@ -597,6 +597,7 @@ async def stop_subscription(
             await service.remove_subscription(
                 subscription_id,
                 owner_id=owner_token,
+                streams=(stream,),
                 source=payload.source,
             )
         except SubscriptionNotFoundError as exc:
