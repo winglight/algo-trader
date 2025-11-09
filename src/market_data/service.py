@@ -7,6 +7,7 @@ import copy
 import logging
 import inspect
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from contextlib import suppress, aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -1625,11 +1626,26 @@ class MarketDataService:
         subscription_id: str,
         *,
         owner_id: str | None = None,
+        streams: Iterable[str] | None = None,
         source: str | None = None,
     ) -> None:
         """Stop and remove a subscription for a specific owner."""
 
         owner_key = _normalise_owner_id(owner_id)
+        normalised_streams: tuple[str, ...] = ()
+        if streams is not None:
+            normalised_streams = tuple(
+                token
+                for token in (
+                    (_normalise_string(stream) or "").lower()
+                    for stream in streams
+                )
+                if token
+            )
+            if not normalised_streams:
+                raise SubscriptionNotFoundError(
+                    f"subscription {subscription_id} not found"
+                )
         handle_to_stop: _SubscriptionHandle | None = None
         handle_for_disable: _SubscriptionHandle | None = None
         stop_reason: str | None = None
@@ -1654,28 +1670,73 @@ class MarketDataService:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
                         )
-                    removed_passive = passive_owner_state.remove_reference(
-                        source=source
+                    if normalised_streams:
+                        disabled_passive = passive_owner_state.disable_streams(
+                            normalised_streams,
+                            source=source,
+                        )
+                        if not disabled_passive:
+                            raise SubscriptionNotFoundError(
+                                f"subscription {subscription_id} not found"
+                            )
+                    else:
+                        removed_passive = passive_owner_state.remove_reference(
+                            source=source
+                        )
+                        if removed_passive is None:
+                            raise SubscriptionNotFoundError(
+                                f"subscription {subscription_id} not found"
+                            )
+                    if passive_owner_state.is_empty:
+                        passive_record.owners.pop(owner_key, None)
+                    if passive_record.owners:
+                        dom_required, ticker_required, bars_required = (
+                            _aggregate_feature_flags(passive_record.owners)
+                        )
+                        passive_record.config.enable_dom = dom_required
+                        passive_record.config.enable_ticker = ticker_required
+                        passive_record.config.enable_bars = bars_required
+                        proxy_handle = SimpleNamespace(
+                            config=passive_record.config,
+                            bar_request_id=None,
+                            dom_request_id=None,
+                            ticker_request_id=None,
+                        )
+                        metadata_summary = _aggregate_owner_metadata(
+                            proxy_handle, passive_record.owners
+                        )
+                        passive_record.config.metadata = metadata_summary or None
+                    else:
+                        passive_record.config.enable_dom = False
+                        passive_record.config.enable_ticker = False
+                        passive_record.config.enable_bars = False
+                        passive_record.config.metadata = None
+                    return
+
+                if normalised_streams:
+                    disabled = owner_state.disable_streams(
+                        normalised_streams, source=source
                     )
-                    if removed_passive is None:
+                    if not disabled:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
                         )
-                    if passive_owner_state.is_empty:
-                        passive_record.owners.pop(owner_key, None)
-                    return
-
-                removed = owner_state.remove_reference(source=source)
-                if removed is None:
-                    raise SubscriptionNotFoundError(
-                        f"subscription {subscription_id} not found"
-                    )
+                else:
+                    removed = owner_state.remove_reference(source=source)
+                    if removed is None:
+                        raise SubscriptionNotFoundError(
+                            f"subscription {subscription_id} not found"
+                        )
                 if owner_state.is_empty:
                     owners.pop(owner_key, None)
                 if not owners:
                     self._subscriptions.pop(subscription_id, None)
                     self._subscription_owners.pop(subscription_id, None)
                     self._dom_processors.pop(subscription_id, None)
+                    handle.config.enable_dom = False
+                    handle.config.enable_ticker = False
+                    handle.config.enable_bars = False
+                    handle.config.metadata = None
                     self._passive_configs[subscription_id] = _PassiveSubscriptionRecord(
                         config=handle.config,
                         owners={},
@@ -1710,13 +1771,44 @@ class MarketDataService:
                     raise SubscriptionNotFoundError(
                         f"subscription {subscription_id} not found"
                     )
-                removed = owner_state.remove_reference(source=source)
-                if removed is None:
-                    raise SubscriptionNotFoundError(
-                        f"subscription {subscription_id} not found"
+                if normalised_streams:
+                    disabled = owner_state.disable_streams(
+                        normalised_streams, source=source
                     )
+                    if not disabled:
+                        raise SubscriptionNotFoundError(
+                            f"subscription {subscription_id} not found"
+                        )
+                else:
+                    removed = owner_state.remove_reference(source=source)
+                    if removed is None:
+                        raise SubscriptionNotFoundError(
+                            f"subscription {subscription_id} not found"
+                        )
                 if owner_state.is_empty:
                     passive.owners.pop(owner_key, None)
+                if passive.owners:
+                    dom_required, ticker_required, bars_required = (
+                        _aggregate_feature_flags(passive.owners)
+                    )
+                    passive.config.enable_dom = dom_required
+                    passive.config.enable_ticker = ticker_required
+                    passive.config.enable_bars = bars_required
+                    proxy_handle = SimpleNamespace(
+                        config=passive.config,
+                        bar_request_id=None,
+                        dom_request_id=None,
+                        ticker_request_id=None,
+                    )
+                    metadata_summary = _aggregate_owner_metadata(
+                        proxy_handle, passive.owners
+                    )
+                    passive.config.metadata = metadata_summary or None
+                else:
+                    passive.config.enable_dom = False
+                    passive.config.enable_ticker = False
+                    passive.config.enable_bars = False
+                    passive.config.metadata = None
                 return
 
         if handle_to_stop is not None:
