@@ -63,7 +63,8 @@ import {
   type ScannerChildConfigUpdateParams,
   fetchScannerMetadata,
   type ScannerMetadataPayload,
-  StrategyApiError
+  StrategyApiError,
+  runScannerChildStrategiesRequest
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -409,6 +410,41 @@ export const submitScannerOverrides = createAsyncThunk<
   return {
     id: snapshot.id,
     overrides: normalized,
+    children: snapshot.children,
+    parent: snapshot.parent,
+    refreshedAt: snapshot.refreshedAt ?? null,
+    total: snapshot.total
+  };
+});
+
+export const runScannerChildStrategies = createAsyncThunk<
+  {
+    id: string;
+    symbols: string[];
+    children: ScannerChildRuntime[];
+    parent: Record<string, unknown> | null;
+    refreshedAt: string | null;
+    total: number;
+  },
+  { strategyId: string; symbols: string[]; metadata?: Record<string, unknown> | null },
+  { state: RootState }
+>('strategies/runScannerChildStrategies', async ({ strategyId, symbols, metadata }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法启动子策略');
+  }
+  const normalizedSymbols = normalizeOverrideSymbols(symbols);
+  if (!normalizedSymbols.length) {
+    throw new Error('请选择至少一个标的后再运行子策略');
+  }
+  const snapshot = await runScannerChildStrategiesRequest(token, {
+    strategyId,
+    symbols: normalizedSymbols,
+    metadata: metadata ?? null
+  });
+  return {
+    id: snapshot.id,
+    symbols: normalizedSymbols,
     children: snapshot.children,
     parent: snapshot.parent,
     refreshedAt: snapshot.refreshedAt ?? null,
