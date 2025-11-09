@@ -388,7 +388,12 @@ async def test_start_run_replays_market_data_and_publishes(app) -> None:
             pytest.fail("Backtest run did not complete")
 
     assert channel.messages, "Expected market data to be published"
-    published_channel, payload = channel.messages[0]
-    assert published_channel.startswith(f"backtest.{run_id}.market.bar")
+    market_messages = [
+        (published_channel, payload)
+        for published_channel, payload in channel.messages
+        if published_channel.startswith(f"backtest.{run_id}.market.bar")
+    ]
+    assert market_messages, "Expected market bar events to be published"
+    published_channel, payload = market_messages[0]
     assert payload["symbol"] == "AAPL"
     assert payload["data"]["close"] == pytest.approx(100.5)
