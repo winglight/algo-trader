@@ -250,9 +250,6 @@ class MarketSubscriptionStreamManager:
                         if isinstance(bar_entry, Mapping):
                             handle.last_bar = _extract_snapshot(bar_entry)
 
-                await self._coordinator.update_streams(
-                    record.subscription_id, initial_updates
-                )
 
     async def remove_topics(
         self,
@@ -529,9 +526,6 @@ class MarketSubscriptionStreamManager:
 
         if not broadcasts:
             return False
-
-        if streams:
-            await self._coordinator.update_streams(subscription_id, streams)
 
         for event, payload in broadcasts:
             enriched = dict(payload)
