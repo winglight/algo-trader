@@ -1,6 +1,9 @@
 import asyncio
 import threading
 from pathlib import Path
+import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -237,6 +240,23 @@ async def test_fetch_scanner_metadata_caches(monkeypatch: pytest.MonkeyPatch) ->
     assert fake_ib.parameters_calls == 1
 
     await client.close()
+
+
+def test_build_tag_values_uses_fixture_filters() -> None:
+    fixture_path = Path(__file__).with_name("mock_ib_tag_filters.json")
+    data = json.loads(fixture_path.read_text(encoding="utf-8"))
+    filters = data["filters"]
+
+    client = IBScannerClient(ib_factory=lambda: SyncFakeIB(), min_interval=0.0, max_retries=1)
+    tag_values = client._build_tag_values(filters)
+    asyncio.run(client.close())
+
+    assert [(entry.tag, entry.value) for entry in tag_values] == [
+        ("volumeAbove", "750000"),
+        ("sector", "TECH,FIN"),
+        ("rating", "4"),
+        ("marketCapAbove", "1500000000"),
+    ]
 
 
 @pytest.mark.asyncio

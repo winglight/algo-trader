@@ -407,6 +407,55 @@ const assertHelpPopoverBehavior = async (
   }
 })();
 
+await (async () => {
+  const user = userEvent.setup({ document: window.document });
+  const runCalls: string[][] = [];
+
+  const { container } = renderWithStore(
+    <ScannerSummarySection
+      strategy={baseStrategy}
+      summary={baseSummary}
+      runtime={baseRuntime}
+      refreshedAt="2024-06-14T10:05:00.000Z"
+      streamingEnabled={false}
+      controlsDisabled={false}
+      controlsDisabledReason={null}
+      scheduleStatus="idle"
+      profileStatus="idle"
+      childStatus="idle"
+      childRunStatusMap={{}}
+      childRunErrorMap={{}}
+      templates={baseTemplates}
+      onRunScan={() => {}}
+      onToggleStreaming={() => {}}
+      onRunChildStrategies={async (symbols) => {
+        runCalls.push(symbols);
+      }}
+      onSaveSchedule={async () => {}}
+      onSaveProfile={async () => {}}
+      onSaveChildConfig={async () => {}}
+    />
+  );
+
+  try {
+    const view = within(container);
+    const selectionItem = view.getByText('AAPL').closest('li');
+    assert(selectionItem, 'should locate selection list item');
+    const runButton = within(selectionItem!).getByRole('button', { name: '运行' });
+    await user.click(runButton);
+    await waitFor(() => {
+      assert(runCalls.length === 1, 'clicking row run button should invoke handler');
+    });
+    assert(
+      runCalls[0]?.length === 1 && runCalls[0]?.[0] === 'AAPL',
+      'row run handler should receive the selected symbol in uppercase'
+    );
+  } finally {
+    cleanup();
+    container.remove();
+  }
+})();
+
 (async () => {
   const user = userEvent.setup({ document: window.document });
 

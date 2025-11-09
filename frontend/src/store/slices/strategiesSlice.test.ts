@@ -4,7 +4,11 @@ import reducer, {
   setMarketDataSubscriptionsStatus,
   setRealtimeScannerSelections
 } from './strategiesSlice';
-import { loadScannerMetadata, loadScannerSelections } from '../thunks/strategies';
+import {
+  loadScannerMetadata,
+  loadScannerSelections,
+  runScannerChildStrategies
+} from '../thunks/strategies';
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) {
@@ -306,4 +310,60 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
     failureState.scannerMetadataError === 'metadata failed',
     'loadScannerMetadata.rejected should capture the rejection message'
   );
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const strategyId = 'scanner-run';
+  const pendingState = reducer(
+    baseState,
+    runScannerChildStrategies.pending('request-1', { strategyId, symbols: ['aapl', ' msft '] })
+  );
+  const pendingStatusMap = pendingState.scannerChildRunStatus[strategyId];
+  const pendingErrorMap = pendingState.scannerChildRunError[strategyId];
+  assert(pendingStatusMap?.AAPL === 'loading', 'pending state should mark AAPL as loading');
+  assert(pendingStatusMap?.MSFT === 'loading', 'pending state should mark MSFT as loading');
+  assert(!pendingErrorMap?.AAPL, 'pending state should clear previous errors');
+
+  const children = [
+    { id: 'child-aapl', symbol: 'AAPL', status: 'running' },
+    { id: 'child-msft', symbol: 'MSFT', status: 'running' }
+  ];
+  const fulfilledState = reducer(
+    pendingState,
+    runScannerChildStrategies.fulfilled(
+      {
+        id: strategyId,
+        symbols: ['AAPL', 'MSFT'],
+        children,
+        parent: { id: 'parent-1' },
+        refreshedAt: '2024-06-14T10:35:00.000Z',
+        total: 2
+      },
+      'request-1',
+      { strategyId, symbols: ['aapl', ' msft '] }
+    )
+  );
+  const runEntry = fulfilledState.scannerChildren[strategyId];
+  assert(runEntry?.items.length === 2, 'fulfilled run should merge returned children');
+  const fulfilledStatus = fulfilledState.scannerChildRunStatus[strategyId];
+  assert(fulfilledStatus?.AAPL === 'succeeded', 'fulfilled run should mark AAPL as succeeded');
+  assert(fulfilledStatus?.MSFT === 'succeeded', 'fulfilled run should mark MSFT as succeeded');
+
+  const rejectionPending = reducer(
+    baseState,
+    runScannerChildStrategies.pending('request-2', { strategyId, symbols: ['aapl'] })
+  );
+  const rejectedState = reducer(
+    rejectionPending,
+    runScannerChildStrategies.rejected(
+      { message: '触发失败' } as never,
+      'request-2',
+      { strategyId, symbols: ['aapl'] }
+    )
+  );
+  const rejectedStatus = rejectedState.scannerChildRunStatus[strategyId];
+  const rejectedError = rejectedState.scannerChildRunError[strategyId];
+  assert(rejectedStatus?.AAPL === 'failed', 'rejected run should mark status as failed');
+  assert(rejectedError?.AAPL === '触发失败', 'rejected run should capture the error message');
 })();
