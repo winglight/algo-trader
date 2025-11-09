@@ -762,6 +762,8 @@ async def test_market_data_client_subscription_methods() -> None:
 
     stop_request = MarketDataSubscriptionStopRequest(
         subscription_id="ES",
+        symbol="ES",
+        owner_id="api",
         source="api",
         enable_dom=False,
         enable_ticker=False,
@@ -784,14 +786,20 @@ async def test_market_data_client_subscription_methods() -> None:
             {
                 "subscription_id": "sub-id",
                 "symbol": "ES",
+                "owner_id": "alpha",
                 "source": "api",
-                "enable_dom": False,
+                "enable_dom": True,
             },
-            "mutually exclusive",
+            "At least one enable_* flag must be set to False",
         ),
         (
-            {"source": "api", "enable_dom": False},
-            "Either subscription_id or symbol must be provided",
+            {
+                "subscription_id": "sub-id",
+                "symbol": "ES",
+                "owner_id": "alpha",
+                "source": "api",
+            },
+            "At least one enable_* flag must be set to False",
         ),
     ],
 )

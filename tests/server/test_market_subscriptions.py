@@ -766,6 +766,8 @@ async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
     await client.stop_subscription(
         MarketDataSubscriptionStopRequest(
             subscription_id="AAPL",
+            symbol="AAPL",
+            owner_id="alpha",
             source="api",
             enable_dom=False,
             enable_ticker=True,
@@ -838,6 +840,8 @@ async def test_stop_subscription_removes_cache_without_stream_snapshot() -> None
     await client.stop_subscription(
         MarketDataSubscriptionStopRequest(
             subscription_id="AAPL",
+            symbol="AAPL",
+            owner_id="fixture",
             source="api",
             enable_dom=False,
             enable_ticker=False,
