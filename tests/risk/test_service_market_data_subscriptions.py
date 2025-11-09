@@ -31,6 +31,7 @@ class RecordingBootstrapper:
         timeframe: str | None,
         throttles,  # type: ignore[override]
         *,
+        source,
         streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
@@ -59,6 +60,7 @@ class RecordingBootstrapper:
         symbol: str,
         timeframe: str | None,
         *,
+        source,
         streams=None,
         throttles=None,
     ) -> SubscriptionReleaseResult:
