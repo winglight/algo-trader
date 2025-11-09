@@ -21,7 +21,11 @@ from typing import (
 
 from sqlalchemy.exc import IntegrityError
 
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..common.market_data.bootstrap import (
+    MarketDataSubscriptionBootstrapper,
+    SubscriptionEnsureResult,
+    SubscriptionReleaseResult,
+)
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceUnavailable
 from ..orders.models import OrderSource
@@ -45,6 +49,18 @@ from .state import PositionState, RiskStateStore
 LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
+
+
+@dataclass(slots=True)
+class _SubscriptionCacheEntry:
+    """Cached subscription metadata tracked by the risk service."""
+
+    rule_ids: set[str] = field(default_factory=set)
+    symbol_state: Mapping[str, Any] | None = None
+    subscribers: list[dict[str, Any]] = field(default_factory=list)
+    dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
 
 __all__ = [
     "RiskRuleConflictError",
@@ -236,7 +252,9 @@ class RiskService:
         self._market_data_metadata_factory: (
             Callable[[str, str | None, frozenset[str]], Mapping[str, Any]] | None
         ) = None
-        self._active_rule_subscriptions: dict[tuple[str, str | None], set[str]] = {}
+        self._active_rule_subscriptions: dict[
+            tuple[str, str | None], _SubscriptionCacheEntry
+        ] = {}
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
         self._subscription_refresh_requested = False
@@ -337,6 +355,28 @@ class RiskService:
             bucket.add(rule.id)
         return targets
 
+    def _update_subscription_cache(
+        self,
+        key: tuple[str, str | None],
+        *,
+        rule_ids: Collection[str] | None = None,
+        result: SubscriptionEnsureResult | SubscriptionReleaseResult | None = None,
+    ) -> None:
+        entry = self._active_rule_subscriptions.get(key)
+        if entry is None:
+            if rule_ids is None and result is None:
+                return
+            entry = _SubscriptionCacheEntry()
+            self._active_rule_subscriptions[key] = entry
+        if rule_ids is not None:
+            entry.rule_ids = set(rule_ids)
+        if result is not None:
+            entry.symbol_state = result.symbol_state
+            entry.subscribers = list(result.subscribers)
+            entry.dom_subscribers = list(result.dom_subscribers)
+            entry.ticker_subscribers = list(result.ticker_subscribers)
+            entry.bar_subscribers = list(result.bar_subscribers)
+
     def _resolve_throttles(self, symbol: str, timeframe: str | None) -> Mapping[str, float | None]:
         if self._market_data_throttles:
             return self._market_data_throttles
@@ -355,65 +395,6 @@ class RiskService:
         self._market_data_throttles = throttles
         return throttles
 
-    def _build_subscription_metadata(
-        self,
-        symbol: str,
-        timeframe: str | None,
-        rule_ids: set[str],
-        streams: Collection[str],
-    ) -> Mapping[str, Any]:
-        metadata: dict[str, Any] = {"source": "risk-service", "symbol": symbol}
-        subscriber_metadata: dict[str, str] = {"source": "risk-service", "symbol": symbol}
-        if rule_ids:
-            ordered_rules = sorted(rule_ids)
-            rules_value = ",".join(ordered_rules)
-            metadata["rules"] = rules_value
-            metadata["rule_ids"] = ordered_rules
-            subscriber_metadata["rules"] = rules_value
-            subscriber_metadata["rule_ids"] = ordered_rules
-        if self._market_data_metadata_factory is not None:
-            try:
-                custom = self._market_data_metadata_factory(
-                    symbol, timeframe, frozenset(rule_ids)
-                )
-            except Exception:  # pragma: no cover - defensive hook
-                LOGGER.exception("Risk market data metadata factory raised an exception")
-            else:
-                for key, value in custom.items():
-                    if value is None:
-                        continue
-                    text_value = str(value)
-                    metadata[str(key)] = text_value
-                    subscriber_metadata[str(key)] = text_value
-
-        timestamp = datetime.now(timezone.utc)
-        timestamp_iso = timestamp.isoformat()
-        subscribed_at = int(timestamp.timestamp() * 1000)
-        subscriber_entry = {
-            "owner_id": "risk-service",
-            "metadata": dict(subscriber_metadata),
-            "rules": sorted(rule_ids),
-            "subscribed_at": subscribed_at,
-        }
-        if timeframe:
-            subscriber_entry["timeframe"] = timeframe
-
-        stream_block = {
-            "name": "Risk Service Rules",
-            "timestamp": timestamp_iso,
-            "metadata": dict(subscriber_metadata),
-            "subscribers": [subscriber_entry],
-        }
-
-        for stream in streams:
-            stream_key = "bars" if stream == "bar" else stream
-            metadata[stream_key] = dict(stream_block)
-            if stream == "bar":
-                metadata.setdefault("bar", metadata[stream_key])
-
-        metadata["subscribers"] = [dict(subscriber_entry)]
-        return metadata
-
     async def _sync_market_data_subscriptions_locked(self) -> bool:
         helper = self._market_data_helper
         owner_id = self._market_data_owner_id
@@ -431,10 +412,7 @@ class RiskService:
         to_ensure = desired_keys - current_keys
 
         for symbol, timeframe in to_release:
-            throttles = throttles_cache.get((symbol, timeframe))
-            if throttles is None:
-                throttles = self._resolve_throttles(symbol, timeframe)
-                throttles_cache[(symbol, timeframe)] = throttles
+            key = (symbol, timeframe)
             try:
                 result = await helper.release_subscription(
                     owner_id,
@@ -442,7 +420,6 @@ class RiskService:
                     timeframe,
                     source=owner_id,
                     streams=frozenset(),
-                    throttles=throttles,
                 )
             except Exception:
                 LOGGER.exception(
@@ -452,7 +429,7 @@ class RiskService:
                 )
                 continue
             if result.success:
-                self._active_rule_subscriptions.pop((symbol, timeframe), None)
+                self._active_rule_subscriptions.pop(key, None)
             else:
                 LOGGER.warning(
                     "Failed to release market data subscription for %s (%s): %s",
@@ -460,6 +437,7 @@ class RiskService:
                     timeframe,
                     result.error,
                 )
+                self._update_subscription_cache(key, result=result)
 
         pending: set[tuple[str, str | None]] = set()
 
@@ -482,11 +460,13 @@ class RiskService:
             if not stream_keys:
                 stream_keys = {"bar"}
             rule_ids = desired[(symbol, timeframe)]
+            key = (symbol, timeframe)
             try:
                 result = await helper.ensure_subscription(
                     owner_id,
                     symbol,
                     timeframe,
+                    None,
                     source=owner_id,
                     streams=stream_keys,
                 )
@@ -505,7 +485,7 @@ class RiskService:
                         "reason": "unavailable",
                     },
                 )
-                pending.add((symbol, timeframe))
+                pending.add(key)
                 continue
             except Exception:
                 self.record_subscription_failure()
@@ -521,11 +501,11 @@ class RiskService:
                         "reason": "unexpected_error",
                     },
                 )
-                pending.add((symbol, timeframe))
+                pending.add(key)
                 continue
 
             if result.success:
-                self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
+                self._update_subscription_cache(key, rule_ids=rule_ids, result=result)
             else:
                 self.record_subscription_failure()
                 LOGGER.warning(
@@ -541,11 +521,12 @@ class RiskService:
                         "reason": "rejected",
                     },
                 )
-                pending.add((symbol, timeframe))
+                if key in self._active_rule_subscriptions:
+                    self._update_subscription_cache(key, rule_ids=rule_ids, result=result)
+                pending.add(key)
 
         for key in desired_keys & current_keys:
-            # Keep metadata aligned for diagnostic purposes.
-            self._active_rule_subscriptions[key] = set(desired[key])
+            self._update_subscription_cache(key, rule_ids=desired[key])
 
         missing = desired_keys - set(self._active_rule_subscriptions.keys())
         missing.update(pending)
@@ -636,17 +617,25 @@ class RiskService:
             self._active_rule_subscriptions.clear()
             return
         for symbol, timeframe in list(self._active_rule_subscriptions.keys()):
+            key = (symbol, timeframe)
             try:
                 result = await helper.release_subscription(
-                    owner_id, symbol, timeframe, source=owner_id
+                    owner_id,
+                    symbol,
+                    timeframe,
+                    source=owner_id,
+                    streams=frozenset(),
                 )
-                if not result.success:
+                if result.success:
+                    self._active_rule_subscriptions.pop(key, None)
+                else:
                     LOGGER.warning(
                         "Failed to release market data subscription for %s (%s): %s",
                         symbol,
                         timeframe,
                         result.error,
                     )
+                    self._update_subscription_cache(key, result=result)
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception(
                     "Failed to release market data subscription for %s (%s)",
