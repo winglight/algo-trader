@@ -15,7 +15,14 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_C
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    model_validator,
+)
 
 if find_spec("queue_manager") is not None:
     from queue_manager.queue import TaskQueue
@@ -2056,7 +2063,7 @@ class MarketDataSubscriptionSubscriber(BaseModel):
 class MarketDataSubscriptionConfig(BaseModel):
     """Configuration metadata returned when listing subscriptions."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     subscription_id: str = Field(..., description="Subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
@@ -2070,6 +2077,8 @@ class MarketDataSubscriptionConfig(BaseModel):
     enable_bars: bool = Field(False, description="Whether bars are enabled")
     symbol_state: MarketDataSymbolState | None = Field(
         None,
+        validation_alias=AliasChoices("symbol_state", "symbol_metadata"),
+        serialization_alias="symbol_metadata",
         description="Resolved symbol metadata including simplified variants",
     )
     stop_allowed: bool = Field(
@@ -2078,6 +2087,18 @@ class MarketDataSubscriptionConfig(BaseModel):
     subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the subscription",
+    )
+    dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the DOM stream",
+    )
+    ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the ticker stream",
+    )
+    bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the bar stream",
     )
     streams: dict[str, Any] | None = Field(
         None,
@@ -2094,17 +2115,25 @@ class MarketDataSubscriptionConfig(BaseModel):
     ) -> "MarketDataSubscriptionConfig":
         if isinstance(obj, Mapping):
             data = dict(obj)
-            subscribers_value = data.get("subscribers")
-            if isinstance(subscribers_value, Sequence) and not isinstance(
-                subscribers_value, (str, bytes, bytearray)
-            ):
-                data["subscribers"] = list(subscribers_value)
-            elif isinstance(subscribers_value, Mapping):
-                data["subscribers"] = [dict(subscribers_value)]
-            elif subscribers_value is None:
-                data["subscribers"] = []
-            else:
-                data["subscribers"] = [subscribers_value]
+
+            enable_block = data.get("enable")
+            if isinstance(enable_block, Mapping):
+                for key, field_name in (
+                    ("dom", "enable_dom"),
+                    ("ticker", "enable_ticker"),
+                    ("bars", "enable_bars"),
+                ):
+                    if field_name in data:
+                        continue
+                    toggle = enable_block.get(key)
+                    if isinstance(toggle, bool):
+                        data[field_name] = toggle
+                    elif toggle is not None:
+                        data[field_name] = bool(toggle)
+
+            metadata_value = data.get("metadata")
+            if isinstance(metadata_value, Mapping):
+                data["metadata"] = dict(metadata_value)
 
             features_value = data.get("features")
             if isinstance(features_value, Mapping):
@@ -2112,8 +2141,8 @@ class MarketDataSubscriptionConfig(BaseModel):
                     key: dict(val) if isinstance(val, Mapping) else val
                     for key, val in features_value.items()
                 }
-            else:
-                data["features"] = {}
+            elif features_value is None:
+                data["features"] = None
 
             streams_value = data.get("streams")
 
@@ -2173,22 +2202,114 @@ class MarketDataSubscriptionConfig(BaseModel):
             elif streams_value is not None:
                 data["streams"] = {"value": streams_value}
 
+            def _normalize_subscriber_collection(value: Any) -> list[Any]:
+                if isinstance(value, MarketDataSubscriptionSubscriber):
+                    return [value]
+                if isinstance(value, Mapping):
+                    return [dict(value)]
+                if isinstance(value, Sequence) and not isinstance(
+                    value, (str, bytes, bytearray)
+                ):
+                    normalized: list[Any] = []
+                    for item in value:
+                        if isinstance(item, MarketDataSubscriptionSubscriber):
+                            normalized.append(item)
+                        elif isinstance(item, Mapping):
+                            normalized.append(dict(item))
+                        else:
+                            normalized.append(item)
+                    return normalized
+                if value is None:
+                    return []
+                return [value]
+
+            subscriber_map: dict[str, list[Any]] = {}
+            subscribers_value = data.get("subscribers")
+            combined_subscribers: list[Any] = []
+
+            if isinstance(subscribers_value, Mapping):
+                for key, value in subscribers_value.items():
+                    normalized_key = _normalize_stream_key(key) or key
+                    normalized_collection = _normalize_subscriber_collection(value)
+                    if normalized_key in {"dom", "ticker", "bars"}:
+                        subscriber_map[normalized_key] = normalized_collection
+                    else:
+                        combined_subscribers.extend(normalized_collection)
+                data["subscribers"] = combined_subscribers
+            else:
+                combined_subscribers = _normalize_subscriber_collection(
+                    subscribers_value
+                )
+                data["subscribers"] = combined_subscribers
+
+            dom_subscribers = _normalize_subscriber_collection(data.get("dom_subscribers"))
+            ticker_subscribers = _normalize_subscriber_collection(
+                data.get("ticker_subscribers")
+            )
+            bar_subscribers = _normalize_subscriber_collection(data.get("bar_subscribers"))
+
+            def _filter_by_stream(items: Sequence[Any], stream: str) -> list[dict[str, Any]]:
+                filtered: list[dict[str, Any]] = []
+                for entry in items:
+                    if isinstance(entry, MarketDataSubscriptionSubscriber):
+                        source = entry.model_dump(mode="python", exclude_none=True)
+                    elif isinstance(entry, Mapping):
+                        source = entry
+                    else:
+                        continue
+                    stream_value = source.get("stream")
+                    if isinstance(stream_value, str):
+                        token = stream_value.strip().lower()
+                        if token == stream or token.endswith(f".{stream}"):
+                            filtered.append(dict(source))
+                return filtered
+
+            if not dom_subscribers:
+                dom_subscribers = subscriber_map.get("dom", [])
+            if not ticker_subscribers:
+                ticker_subscribers = subscriber_map.get("ticker", [])
+            if not bar_subscribers:
+                bar_subscribers = subscriber_map.get("bars", [])
+
+            if not dom_subscribers and combined_subscribers:
+                dom_subscribers = _filter_by_stream(combined_subscribers, "dom")
+            if not ticker_subscribers and combined_subscribers:
+                ticker_subscribers = _filter_by_stream(combined_subscribers, "ticker")
+            if not bar_subscribers and combined_subscribers:
+                bar_subscribers = _filter_by_stream(combined_subscribers, "bars")
+
+            if not combined_subscribers:
+                combined_subscribers = (
+                    list(dom_subscribers)
+                    + list(ticker_subscribers)
+                    + list(bar_subscribers)
+                )
+                data["subscribers"] = combined_subscribers
+
+            data["dom_subscribers"] = dom_subscribers
+            data["ticker_subscribers"] = ticker_subscribers
+            data["bar_subscribers"] = bar_subscribers
+
+            symbol_state = data.get("symbol_state")
+            state_mapping: Mapping[str, Any] | None = None
+            if isinstance(symbol_state, MarketDataSymbolState):
+                state_mapping = symbol_state.model_dump(mode="python", exclude_none=True)
+            elif isinstance(symbol_state, Mapping):
+                state_mapping = symbol_state
+            if state_mapping is not None:
+                if not data.get("symbol"):
+                    symbol_value = state_mapping.get("symbol")
+                    if isinstance(symbol_value, str) and symbol_value.strip():
+                        data["symbol"] = symbol_value
+                for field_name in ("sec_type", "exchange", "currency", "local_symbol"):
+                    if data.get(field_name):
+                        continue
+                    candidate = state_mapping.get(field_name)
+                    if isinstance(candidate, str) and candidate.strip():
+                        data[field_name] = candidate
+
             obj = data
         return super().model_validate(obj, *args, **kwargs)
-
-    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
-    def dom_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
-        return [subscriber for subscriber in self.subscribers if subscriber.stream == "dom"]
-
-    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
-    def ticker_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
-        return [
-            subscriber for subscriber in self.subscribers if subscriber.stream == "ticker"
-        ]
-
-    @computed_field(return_type=list[MarketDataSubscriptionSubscriber])
-    def bar_subscribers(self) -> list[MarketDataSubscriptionSubscriber]:
-        return [subscriber for subscriber in self.subscribers if subscriber.stream == "bars"]
 
 
 class MarketDataPriceResponse(BaseModel):
