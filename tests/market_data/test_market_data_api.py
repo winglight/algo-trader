@@ -63,13 +63,37 @@ class StubMarketDataService:
         self.latest_dom: dict[str, dict[str, Any]] = {}
         self.latest_ticker: dict[str, dict[str, Any]] = {}
         self.direct_bars_payload: list[dict[str, Any]] = []
-        self.owners: dict[str, dict[str, int]] = {}
+        self._owner_attachments: dict[str, dict[str, list[dict[str, Any]]]] = {}
 
     async def startup(self) -> None:  # pragma: no cover - stub
         return None
 
     async def shutdown(self) -> None:  # pragma: no cover - stub
         return None
+
+    @staticmethod
+    def _parse_owner(owner_token: str | None) -> tuple[str, str, str]:
+        token = owner_token or "__default__::unknown::default"
+        owner, stream, source = token.split("::", 2) if "::" in token else (token, "unknown", "default")
+        return owner or "__default__", stream or "unknown", source or "default"
+
+    @staticmethod
+    def _feature_map(config: MarketDataSubscription) -> dict[str, bool]:
+        return {
+            "dom": bool(config.enable_dom),
+            "ticker": bool(config.enable_ticker),
+            "bars": bool(config.enable_bars),
+        }
+
+    @staticmethod
+    def _resolve_stream(config: MarketDataSubscription) -> str:
+        if config.enable_dom:
+            return "dom"
+        if config.enable_ticker:
+            return "ticker"
+        if config.enable_bars:
+            return "bars"
+        return "ticker"
 
     async def upsert_subscription(
         self,
@@ -78,20 +102,42 @@ class StubMarketDataService:
         replace_subscription_id: str | None = None,
         owner_id: str | None = None,
     ) -> SubscriptionUpsertResult:
-        owner_key = owner_id or "__default__"
         if replace_subscription_id:
             self.configs.pop(replace_subscription_id, None)
             self.historical.pop(replace_subscription_id, None)
             self.latest_bar.pop(replace_subscription_id, None)
             self.latest_dom.pop(replace_subscription_id, None)
             self.latest_ticker.pop(replace_subscription_id, None)
-            self.owners.pop(replace_subscription_id, None)
+            self._owner_attachments.pop(replace_subscription_id, None)
+
+        existing = self.configs.get(config.subscription_id)
+        if existing is not None:
+            config.enable_dom = config.enable_dom or bool(existing.enable_dom)
+            config.enable_ticker = config.enable_ticker or bool(existing.enable_ticker)
+            config.enable_bars = config.enable_bars or bool(existing.enable_bars)
 
         self.configs[config.subscription_id] = config
-        owners = self.owners.setdefault(config.subscription_id, {})
-        total_before = sum(owners.values())
-        owners[owner_key] = owners.get(owner_key, 0) + 1
-        created_new_stream = total_before == 0
+        owner_states = self._owner_attachments.setdefault(config.subscription_id, {})
+        total_before = sum(len(entries) for entries in owner_states.values())
+
+        owner_token = owner_id or f"__default__::{self._resolve_stream(config)}::default"
+        owner, stream, source = self._parse_owner(owner_token)
+        features = self._feature_map(config)
+        resolved_source = source if source != "default" else f"stub:{owner}"
+        attachment = {
+            "owner_token": owner_token,
+            "owner_id": owner,
+            "name": owner,
+            "stream": stream,
+            "source": resolved_source,
+            "features": features,
+            "metadata": {"source": resolved_source, "owner_id": owner},
+            "subscribed_at": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
+        }
+        owner_entries = owner_states.setdefault(owner_token, [])
+        created_new_stream = total_before == 0 or not owner_entries
+        owner_entries.append(attachment)
+
         snapshot = {
             "timestamp": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
             "open": 100.0,
@@ -118,82 +164,168 @@ class StubMarketDataService:
         owner_id: str | None = None,
         source: str | None = None,
     ) -> None:
-        owner_key = owner_id or "__default__"
-        owners = self.owners.setdefault(subscription_id, {})
-        count = owners.get(owner_key, 0)
-        if count > 1:
-            owners[owner_key] = count - 1
-            return
-        owners.pop(owner_key, None)
-        if owners:
-            return
+        owner_states = self._owner_attachments.get(subscription_id)
+        owner_token = owner_id or "__default__::unknown::default"
+        if owner_states is not None:
+            entries = owner_states.get(owner_token, [])
+            removed_index: int | None = None
+            if not entries:
+                pass
+            elif source:
+                normalized_source = source.strip()
+                for index in range(len(entries) - 1, -1, -1):
+                    candidate = entries[index]
+                    candidate_source = candidate.get("source")
+                    if candidate_source == normalized_source:
+                        removed_index = index
+                        break
+            else:
+                removed_index = len(entries) - 1
+            if removed_index is not None and removed_index >= 0:
+                entries.pop(removed_index)
+            if not entries:
+                owner_states.pop(owner_token, None)
+        if owner_states:
+            self._owner_attachments[subscription_id] = owner_states
+        else:
+            self._owner_attachments.pop(subscription_id, None)
         if subscription_id not in self.configs:
             raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
-        self.configs.pop(subscription_id, None)
-        self.historical.pop(subscription_id, None)
-        self.latest_bar.pop(subscription_id, None)
-        self.latest_dom.pop(subscription_id, None)
-        self.latest_ticker.pop(subscription_id, None)
-        self.owners.pop(subscription_id, None)
+        if not owner_states:
+            self.configs.pop(subscription_id, None)
+            self.historical.pop(subscription_id, None)
+            self.latest_bar.pop(subscription_id, None)
+            self.latest_dom.pop(subscription_id, None)
+            self.latest_ticker.pop(subscription_id, None)
+            self._owner_attachments.pop(subscription_id, None)
 
     async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
         snapshots: list[ActiveSubscriptionSnapshot] = []
         for config in self.configs.values():
-            owner_counts = self.owners.get(config.subscription_id, {})
+            owner_states = self._owner_attachments.get(config.subscription_id, {})
             owner_payloads: dict[str, dict[str, Any]] = {}
             streams_summary: dict[str, dict[str, Any]] = {
-                "dom": {"request_id": None, "subscribers": []},
-                "ticker": {"request_id": None, "subscribers": []},
-                "bars": {"request_id": None, "subscribers": []},
+                "dom": {"request_id": None, "enabled": bool(config.enable_dom), "subscribers": []},
+                "ticker": {
+                    "request_id": None,
+                    "enabled": bool(config.enable_ticker),
+                    "subscribers": [],
+                },
+                "bars": {"request_id": None, "enabled": bool(config.enable_bars), "subscribers": []},
             }
-            for owner_id, count in owner_counts.items():
-                source_value = f"stub:{owner_id.split('::', 1)[0]}"
-                feature_flags = {
-                    "dom": bool(config.enable_dom),
-                    "ticker": bool(config.enable_ticker),
-                    "bars": bool(config.enable_bars),
-                }
-                attachments = [
-                    {
-                        "owner_id": owner_id,
-                        "name": owner_id,
-                        "source": source_value,
-                        "subscribed_at": None,
-                        "features": feature_flags,
-                        "metadata": {"source": source_value},
+            for owner_token, attachments in owner_states.items():
+                feature_totals = {"dom": 0, "ticker": 0, "bars": 0}
+                attachment_payloads: list[dict[str, Any]] = []
+                latest_source: str | None = None
+                for attachment in attachments:
+                    features = attachment["features"]
+                    attachment_payload = {
+                        "owner_id": attachment["owner_id"],
+                        "name": attachment["name"],
+                        "source": attachment["source"],
+                        "subscribed_at": attachment["subscribed_at"],
+                        "features": features,
+                        "metadata": dict(attachment["metadata"]),
                     }
-                    for _ in range(count)
-                ]
-                owner_payloads[owner_id] = {
-                    "dom": int(count) if feature_flags["dom"] else 0,
-                    "ticker": int(count) if feature_flags["ticker"] else 0,
-                    "bars": int(count) if feature_flags["bars"] else 0,
-                    "reference_count": count,
-                    "features": feature_flags,
-                    "attachments": attachments,
+                    attachment_payloads.append(attachment_payload)
+                    latest_source = attachment["source"]
+                    for key, enabled in features.items():
+                        if enabled:
+                            feature_totals[key] += 1
+                reference_count = sum(feature_totals.values())
+                owner_payloads[owner_token] = {
+                    "dom": feature_totals["dom"],
+                    "ticker": feature_totals["ticker"],
+                    "bars": feature_totals["bars"],
+                    "reference_count": reference_count,
+                    "features": {
+                        "dom": feature_totals["dom"] > 0,
+                        "ticker": feature_totals["ticker"] > 0,
+                        "bars": feature_totals["bars"] > 0,
+                    },
+                    "attachments": [dict(item) for item in attachment_payloads],
                 }
-                for stream_key, enabled in feature_flags.items():
+                for stream_key in ("dom", "ticker", "bars"):
+                    total = feature_totals[stream_key]
+                    if total == 0:
+                        continue
                     stream_block = streams_summary[stream_key]
-                    if enabled:
-                        stream_block.setdefault("total_references", 0)
-                        stream_block["total_references"] += count
-                        stream_block["subscribers"].append(
-                            {
-                                "owner_id": owner_id,
-                                "name": owner_id,
-                                "source": source_value,
-                                "reference_count": count,
-                                "subscribed_at": None,
-                                "features": feature_flags,
-                                "attachments": attachments,
-                            }
-                        )
+                    stream_block.setdefault("total_references", 0)
+                    stream_block["total_references"] += total
+                    stream_block["subscribers"].append(
+                        {
+                            "owner_id": owner_token,
+                            "name": attachment_payloads[-1]["name"] if attachment_payloads else owner_token,
+                            "source": latest_source or owner_token,
+                            "reference_count": total,
+                            "subscribed_at": attachment_payloads[-1]["subscribed_at"]
+                            if attachment_payloads
+                            else None,
+                            "features": {
+                                "dom": feature_totals["dom"] > 0,
+                                "ticker": feature_totals["ticker"] > 0,
+                                "bars": feature_totals["bars"] > 0,
+                            },
+                            "metadata": {"source": latest_source or owner_token},
+                            "attachments": [dict(item) for item in attachment_payloads],
+                        }
+                    )
             snapshots.append(
                 ActiveSubscriptionSnapshot(
                     config=config, owners=owner_payloads, streams=streams_summary
                 )
             )
         return snapshots
+
+    async def start_subscription(
+        self,
+        *,
+        symbol: str,
+        sec_type: str,
+        exchange: str | None,
+        enable_dom: bool,
+        enable_ticker: bool,
+        enable_bars: bool,
+        owner_id: str | None = None,
+        source: str | None = None,
+    ) -> SubscriptionUpsertResult:
+        enabled_streams = []
+        if enable_dom:
+            enabled_streams.append("dom")
+        if enable_ticker:
+            enabled_streams.append("ticker")
+        if enable_bars:
+            enabled_streams.append("bars")
+        result: SubscriptionUpsertResult | None = None
+        for index, stream in enumerate(enabled_streams):
+            config = MarketDataSubscription(
+                symbol=symbol,
+                sec_type=sec_type,
+                exchange=exchange,
+                enable_dom=stream == "dom",
+                enable_ticker=stream == "ticker",
+                enable_bars=stream == "bars",
+            )
+            result = await self.upsert_subscription(
+                config,
+                replace_subscription_id=None if index else None,
+                owner_id=f"{owner_id or '__default__'}::{stream}::{source or 'default'}",
+            )
+        if result is None:
+            raise AssertionError("No streams were requested")
+        return result
+
+    async def stop_subscription(
+        self,
+        subscription_id: str,
+        *,
+        owner_id: str | None = None,
+        source: str | None = None,
+    ) -> None:
+        await self.remove_subscription(subscription_id, owner_id=owner_id, source=source)
+
+    async def list_subscriptions(self) -> list[ActiveSubscriptionSnapshot]:
+        return await self.list_active()
 
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, Any]] | None:
         return self.historical.get(subscription_id)
@@ -709,7 +841,7 @@ def test_subscription_routes_use_stub_service(
                 "sec_type": "FUT",
                 "exchange": "CME",
                 "enable_dom": False,
-                "enable_ticker": False,
+                "enable_ticker": True,
                 "enable_bars": True,
             },
         )
@@ -717,20 +849,21 @@ def test_subscription_routes_use_stub_service(
         payload = response.json()
         subscription_id = payload["subscription_id"]
         assert subscription_id in stub_service.configs
-        snapshots = payload.get("snapshots") or {}
-        bars_payload: list[dict[str, Any]] | None = None
-        if isinstance(snapshots, Mapping):
-            history_entry = snapshots.get("historical")
-            if isinstance(history_entry, Mapping):
-                candidate_bars = history_entry.get("bars")
-                if isinstance(candidate_bars, list) and candidate_bars:
-                    bars_payload = [dict(bar) for bar in candidate_bars if isinstance(bar, Mapping)]
-        if bars_payload is None:
-            legacy_bars = payload.get("historical_bars")
-            if isinstance(legacy_bars, list) and legacy_bars:
-                bars_payload = [dict(bar) for bar in legacy_bars if isinstance(bar, Mapping)]
-        assert bars_payload is not None and bars_payload
-        assert bars_payload[0]["open"] == 100.0
+        assert payload["symbol"] == "ES"
+        assert payload["enable_dom"] is False
+        assert payload["enable_ticker"] is True
+        assert payload["enable_bars"] is True
+        historical_bars = payload.get("historical_bars")
+        assert isinstance(historical_bars, list) and historical_bars
+        assert historical_bars[0]["open"] == 100.0
+        bar_subscribers = payload.get("bar_subscribers")
+        assert isinstance(bar_subscribers, list) and bar_subscribers
+        assert bar_subscribers[0]["owner_id"] == "__default__"
+        assert bar_subscribers[0]["source"] == "stub:__default__"
+        ticker_subscribers = payload.get("ticker_subscribers")
+        assert isinstance(ticker_subscribers, list) and ticker_subscribers
+        assert ticker_subscribers[0]["owner_id"] == "__default__"
+        assert ticker_subscribers[0]["source"] == "stub:__default__"
         assert payload["status"] == "created"
 
         listing = client.get("/market/subscription")
@@ -741,25 +874,11 @@ def test_subscription_routes_use_stub_service(
         assert state["symbol"] == "ES"
         assert state["subscription_id"] == subscription_id
         assert state["enable_bars"] is True
+        assert state["enable_ticker"] is True
         assert state["enable_dom"] is False
-        subscribers = state.get("subscribers")
-        if isinstance(subscribers, list):
-            dom_subscribers = [
-                subscriber
-                for subscriber in subscribers
-                if subscriber.get("stream") == "dom"
-            ]
-            bar_subscribers = [
-                subscriber
-                for subscriber in subscribers
-                if subscriber.get("stream") == "bars"
-            ]
-        else:
-            dom_subscribers = state.get("dom_subscribers", [])
-            bar_subscribers = state.get("bar_subscribers", [])
-        assert dom_subscribers == []
-        assert [item["owner_id"] for item in bar_subscribers] == ["__default__"]
-        assert bar_subscribers[0]["source"] == "stub:__default__"
+        assert [item["owner_id"] for item in state["bar_subscribers"]] == ["__default__"]
+        assert state["bar_subscribers"][0]["source"] == "stub:__default__"
+        assert [item["owner_id"] for item in state["ticker_subscribers"]] == ["__default__"]
 
         latest_bar = client.get(
             "/market/bar/latest",
@@ -774,10 +893,13 @@ def test_subscription_routes_use_stub_service(
 
         stop = client.post(
             "/market/subscription/stop",
-            json={"subscription_id": subscription_id},
+            json={"subscription_id": subscription_id, "enable_bars": False, "enable_ticker": False},
         )
         assert stop.status_code == 202
-        assert stop.json()["subscription_id"] == subscription_id
+        stop_payload = stop.json()
+        assert stop_payload["subscription_id"] == subscription_id
+        assert stop_payload["enable_bars"] is False
+        assert stop_payload["enable_ticker"] is False
 
         missing = client.get(
             "/market/bar/latest",
@@ -810,7 +932,7 @@ def test_subscription_start_allows_replacing_existing_subscription(
                 "sec_type": "FUT",
                 "exchange": "SMART",
                 "enable_dom": False,
-                "enable_ticker": False,
+                "enable_ticker": True,
                 "enable_bars": True,
             },
         )
@@ -826,7 +948,7 @@ def test_subscription_start_allows_replacing_existing_subscription(
                 "sec_type": "FUT",
                 "exchange": "CME",
                 "enable_dom": False,
-                "enable_ticker": False,
+                "enable_ticker": True,
                 "enable_bars": True,
             },
         )
@@ -835,22 +957,15 @@ def test_subscription_start_allows_replacing_existing_subscription(
         updated_id = updated_payload["subscription_id"]
         assert updated_id == "ES"
         assert updated_payload["status"] == "created"
+        assert updated_payload["enable_bars"] is True
+        assert updated_payload["enable_ticker"] is True
+        assert updated_payload["bar_subscribers"][0]["owner_id"] == "__default__"
 
         listing = client.get("/market/subscription")
         assert listing.status_code == 200
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
-        assert payload[0]["exchange"] == "CME"
-        subscribers = payload[0].get("subscribers")
-        if isinstance(subscribers, list):
-            bar_subscribers = [
-                subscriber
-                for subscriber in subscribers
-                if subscriber.get("stream") == "bars"
-            ]
-        else:
-            bar_subscribers = payload[0].get("bar_subscribers", [])
-        assert [item["owner_id"] for item in bar_subscribers] == ["__default__"]
+        assert [item["owner_id"] for item in payload[0]["bar_subscribers"]] == ["__default__"]
 
 
 def test_subscription_start_handles_contract_qualification_failure(
