@@ -3601,6 +3601,40 @@ export const syncScannerChildrenRequest = async (
   return mapScannerChildrenSnapshotPayload(response, params.strategyId);
 };
 
+export const runScannerChildStrategiesRequest = async (
+  token: string,
+  params: { strategyId: string | number; symbols: string[]; metadata?: Record<string, unknown> | null }
+): Promise<{
+  id: string;
+  name: string | null;
+  parent: Record<string, unknown> | null;
+  refreshedAt: string | null;
+  children: ScannerChildRuntime[];
+  total: number;
+}> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const selections = params.symbols.map((symbol, index) => ({
+    symbol,
+    rank: index + 1
+  }));
+  const body: Record<string, unknown> = {
+    action: 'run',
+    selections
+  };
+  if (params.metadata && typeof params.metadata === 'object') {
+    body.metadata = params.metadata;
+  }
+  const response = await requestJson<ScannerChildrenResponsePayload>(
+    `/strategies/${strategyKey}/children`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
+  );
+  return mapScannerChildrenSnapshotPayload(response, strategyKey);
+};
+
 export const getStrategyPerformanceSnapshot = async (
   token: string,
   params: StrategyPerformanceParams,
