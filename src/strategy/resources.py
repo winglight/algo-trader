@@ -67,7 +67,6 @@ from ..redis_client.pubsub import PubSubChannel
 
 from src.ai_model_ops import schemas
 from ..common.market_data.bootstrap import (
-    _compose_metadata_payload,
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
     SubscriptionReleaseResult,
@@ -669,12 +668,15 @@ class StrategyMarketDataCoordinator:
         stream_counts: Counter[str] = field(default_factory=Counter)
         active_streams: FrozenSet[str] = field(default_factory=frozenset)
         channels: dict[str, str] = field(default_factory=dict)
-        metadata: dict[str, Any] = field(default_factory=dict)
         subscribers: dict[str, "StrategyMarketDataCoordinator._SubscriberInfo"] = field(
             default_factory=dict
         )
         subscription_id: str | None = None
         started_at: datetime | None = None
+        symbol_state: Mapping[str, Any] | None = None
+        dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
+        ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+        bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
 
     @dataclass(slots=True)
     class _StrategyHealth:
@@ -741,123 +743,61 @@ class StrategyMarketDataCoordinator:
             "last_success_at": health.last_success_at,
         }
 
-    def _build_consumer_metadata(
-        self,
-        timeframe: str | None,
-        desired_streams: FrozenSet[str],
-        subscribers: Mapping[str, "StrategyMarketDataCoordinator._SubscriberInfo"],
-        *,
-        primary_strategy: str | None = None,
-        base_metadata: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
+    @staticmethod
+    def _normalise_owner_value(value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        return str(value).strip()
+
+    def _subscriber_matches_owner(self, entry: Any) -> bool:
+        if isinstance(entry, Mapping):
+            owner = entry.get("owner_id") or entry.get("ownerId")
+            source = entry.get("source")
+        else:
+            owner = getattr(entry, "owner_id", None)
+            if owner is None:
+                owner = getattr(entry, "ownerId", None)
+            source = getattr(entry, "source", None)
+        owner_value = self._normalise_owner_value(owner)
+        source_value = self._normalise_owner_value(source)
+        return owner_value == self._owner_id or source_value == self._owner_id
+
+    @staticmethod
+    def _clone_subscriber_entry(entry: Any) -> dict[str, Any]:
+        if isinstance(entry, Mapping):
+            return {key: value for key, value in entry.items()}
+        model_dump = getattr(entry, "model_dump", None)
+        if callable(model_dump):  # pragma: no cover - defensive for pydantic models
+            return dict(model_dump())
         payload: dict[str, Any] = {}
-        stream_blocks: dict[str, dict[str, Any]] = {}
-        if base_metadata:
-            for key, value in base_metadata.items():
-                if key == "subscribers":
-                    continue
-                canonical_stream = None
-                if key in {"dom", "ticker", "bar", "bars"} and isinstance(value, Mapping):
-                    canonical_stream = "bar" if key in {"bar", "bars"} else key
-                if canonical_stream:
-                    stream_blocks[canonical_stream] = copy.deepcopy(dict(value))
-                    continue
-                if isinstance(value, Mapping):
-                    payload[key] = copy.deepcopy(dict(value))
-                elif isinstance(value, (list, tuple, set)):
-                    payload[key] = list(value)
-                else:
-                    payload[key] = value
-        payload.setdefault("source", "strategy-service")
-        if primary_strategy:
-            payload["strategy_id"] = primary_strategy
-
-        now = datetime.now(timezone.utc)
-        timestamp_ms = int(now.timestamp() * 1000)
-        timestamp_iso = now.isoformat()
-
-        subscriber_entries: list[dict[str, Any]] = []
-        strategy_ids: list[str] = []
-        stream_entries: dict[str, list[dict[str, Any]]] = {}
-
-        for strategy_id in sorted(subscribers.keys()):
-            info = subscribers[strategy_id]
-            entry_streams = info.streams or desired_streams
-            entry_metadata = dict(info.metadata)
-            entry_metadata.setdefault("strategy_id", strategy_id)
-            entry_metadata.setdefault("source", "strategy-service")
-            subscribed_at_raw = entry_metadata.get("subscribed_at")
-            if isinstance(subscribed_at_raw, (int, float)):
-                subscribed_at = int(subscribed_at_raw)
-            elif isinstance(subscribed_at_raw, str):
-                try:
-                    subscribed_at = int(float(subscribed_at_raw))
-                except (TypeError, ValueError):
-                    subscribed_at = timestamp_ms
-            else:
-                subscribed_at = timestamp_ms
-            entry_metadata.setdefault("subscribed_at", subscribed_at)
-            display_name = (
-                entry_metadata.get("strategy_name")
-                or entry_metadata.get("name")
-                or strategy_id
-            )
-            subscriber_entry: dict[str, Any] = {
-                "strategy_id": strategy_id,
-                "streams": sorted(entry_streams),
-                "metadata": entry_metadata,
-                "owner_id": self._owner_id,
-                "subscribed_at": subscribed_at,
-                "name": display_name,
-            }
-            if timeframe is not None:
-                subscriber_entry["timeframe"] = timeframe
-            subscriber_entries.append(dict(subscriber_entry))
-            strategy_ids.append(strategy_id)
-
-            per_stream_entry = dict(subscriber_entry)
-            per_stream_entry.pop("streams", None)
-            for stream in entry_streams:
-                canonical = _canonical_stream_name(stream)
-                if canonical is None:
-                    continue
-                stream_payload = stream_entries.setdefault(canonical, [])
-                stream_payload.append(dict(per_stream_entry))
-
-        if subscriber_entries:
-            payload["subscribers"] = subscriber_entries
-            payload["strategies"] = strategy_ids
-
-        for stream, entries in stream_entries.items():
-            block = stream_blocks.get(stream, {})
-            existing = []
-            raw_existing = block.get("subscribers") if isinstance(block, Mapping) else None
-            if isinstance(raw_existing, list):
-                existing = [
-                    entry
-                    for entry in raw_existing
-                    if isinstance(entry, Mapping)
-                ]
-            merged: list[dict[str, Any]] = []
-            for entry in existing:
-                if entry not in merged:
-                    merged.append(dict(entry))
-            for entry in entries:
-                if entry not in merged:
-                    merged.append(entry)
-            block_payload = dict(block)
-            block_payload["subscribers"] = merged
-            block_payload.setdefault("timestamp", timestamp_iso)
-            block_payload.setdefault("name", "Strategy Service Subscribers")
-            stream_blocks[stream] = block_payload
-
-        for stream, block in stream_blocks.items():
-            key = "bars" if stream == "bar" else stream
-            payload[key] = block
-            if stream == "bar":
-                payload.setdefault("bar", block)
-
+        for key in (
+            "stream",
+            "owner_id",
+            "ownerId",
+            "source",
+            "reference_count",
+            "name",
+            "subscribed_at",
+            "features",
+            "attachments",
+            "metadata",
+        ):
+            if hasattr(entry, key):
+                payload[key] = getattr(entry, key)
         return payload
+
+    def _extract_owned_subscribers(self, entries: Sequence[Any] | None) -> list[dict[str, Any]]:
+        owned: list[dict[str, Any]] = []
+        if not entries:
+            return owned
+        for entry in entries:
+            if not self._subscriber_matches_owner(entry):
+                continue
+            owned.append(self._clone_subscriber_entry(entry))
+        return owned
+
 
     def set_state_change_callback(
         self, callback: Callable[[], Awaitable[None] | None] | None
@@ -1060,15 +1000,12 @@ class StrategyMarketDataCoordinator:
                 for stream in desired_streams
                 if state.channels.get(stream)
             }
-            metadata_payload = dict(state.metadata)
             subscription_id = state.subscription_id
         refreshed = await self._refresh_subscription(
             key,
             subscription_id,
             desired_streams,
             channels,
-            metadata_payload,
-            state.subscribers,
         )
         async with self._lock:
             timestamp = datetime.now(timezone.utc)
@@ -1076,8 +1013,6 @@ class StrategyMarketDataCoordinator:
                 state = self._subscription_counts.get(key)
                 if state is not None:
                     state.active_streams = desired_streams
-                    state.metadata.clear()
-                    state.metadata.update(metadata_payload)
                 self._record_refresh_locked(strategy_id, timestamp)
                 self._record_success_locked(strategy_id, timestamp)
             else:
@@ -1126,8 +1061,6 @@ class StrategyMarketDataCoordinator:
         subscription_id: str,
         desired_streams: FrozenSet[str],
         channels: Mapping[str, str],
-        metadata: Mapping[str, Any],
-        subscribers: Mapping[str, "StrategyMarketDataCoordinator._SubscriberInfo"],
     ) -> bool:
         client = self._reconciliation_client
         if client is None:
@@ -1135,36 +1068,15 @@ class StrategyMarketDataCoordinator:
         if not isinstance(client, MarketDataServiceClient):
             return False
         symbol, timeframe = key
-        consumer_metadata = self._build_consumer_metadata(
-            timeframe,
-            desired_streams,
-            subscribers,
-            base_metadata=metadata,
-        )
-        metadata_payload = _compose_metadata_payload(
-            self._owner_id,
-            timeframe,
-            desired_streams,
-            consumer_metadata,
-        )
-        dom_throttle = self._throttles.get("dom")
-        ticker_throttle = self._throttles.get("ticker")
-        bar_throttle = self._throttles.get("bar")
-        request = MarketDataSubscriptionStartRequest(
+        request = MarketDataSubscriptionBootstrapper._build_start_request(
             subscription_id=subscription_id,
             owner_id=self._owner_id,
             source=self._owner_id,
             symbol=symbol,
-            enable_dom="dom" in desired_streams,
-            enable_ticker="ticker" in desired_streams,
-            enable_bars="bar" in desired_streams,
-            dom_channel=channels.get("dom"),
-            ticker_channel=channels.get("ticker"),
-            bar_channel=channels.get("bar"),
-            dom_throttle_seconds=dom_throttle,
-            ticker_throttle_seconds=ticker_throttle,
-            bar_throttle_seconds=bar_throttle,
-            metadata=metadata_payload,
+            streams=desired_streams,
+            throttles=self._throttles,
+            channels=channels,
+            metadata=None,
         )
         try:
             await client.start_subscription(request)
@@ -1232,106 +1144,60 @@ class StrategyMarketDataCoordinator:
             return
 
         actual: dict[tuple[str, str | None], FrozenSet[str]] = {}
+        owned_stream_subscribers: dict[
+            tuple[str, str | None], dict[str, list[dict[str, Any]]]
+        ] = {}
+        owned_symbol_states: dict[tuple[str, str | None], Mapping[str, Any] | None] = {}
         for config in configs:
-            metadata = config.metadata or {}
             symbol = str(config.symbol).strip().upper()
-            streams: set[str] = set()
-            if bool(getattr(config, "enable_dom", False)):
-                streams.add("dom")
-            if bool(getattr(config, "enable_bars", False)):
-                streams.add("bar")
-            if bool(getattr(config, "enable_ticker", False)):
-                streams.add("ticker")
-
             if not symbol:
                 continue
 
-            timeframe_streams: dict[tuple[str, str | None], set[str]] = {}
-
-            def _register_streams(
-                entry: Mapping[str, Any],
-                stream_hints: Iterable[str] | None,
-            ) -> None:
-                timeframe_value = (
-                    entry.get("timeframe")
-                    or metadata.get("timeframe")
-                    or metadata.get("bar_timeframe")
-                )
-                timeframe_text = str(timeframe_value).strip() if timeframe_value else ""
-                timeframe = timeframe_text or None
-                candidate_streams: set[str] = set()
-                if stream_hints is not None:
-                    for stream_hint in stream_hints:
-                        canonical = _canonical_stream_name(stream_hint)
-                        if canonical:
-                            candidate_streams.add(canonical)
-                if not candidate_streams:
-                    candidate_streams = set(streams)
-                if streams:
-                    candidate_streams &= streams
-                if not candidate_streams:
-                    candidate_streams = set(streams)
-                if not candidate_streams:
-                    return
-                key = (symbol, timeframe)
-                bucket = timeframe_streams.setdefault(key, set())
-                bucket.update(candidate_streams)
-
-            for stream_key in ("dom", "ticker", "bar", "bars"):
-                block = metadata.get(stream_key)
-                canonical_stream = (
-                    "bar" if stream_key in {"bar", "bars"} else stream_key
-                )
-                if not isinstance(block, Mapping):
-                    continue
-                raw_subscribers = block.get("subscribers")
-                if not isinstance(raw_subscribers, list):
-                    continue
-                for entry in raw_subscribers:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    owner_value = (
-                        entry.get("owner_id")
-                        or entry.get("ownerId")
-                        or metadata.get("owner_id")
-                        or metadata.get("ownerId")
+            timeframe_value = getattr(config, "timeframe", None)
+            if timeframe_value is not None:
+                timeframe_text = str(timeframe_value).strip()
+            else:
+                timeframe_text = ""
+            if not timeframe_text:
+                metadata_value = getattr(config, "metadata", None)
+                if isinstance(metadata_value, Mapping):
+                    candidate = (
+                        metadata_value.get("timeframe")
+                        or metadata_value.get("bar_timeframe")
                     )
-                    if owner_value is None or str(owner_value) != self._owner_id:
-                        continue
-                    _register_streams(entry, {canonical_stream})
+                    if candidate is not None:
+                        timeframe_text = str(candidate).strip()
+            timeframe = timeframe_text or None
 
-            raw_subscribers = metadata.get("subscribers")
-            if isinstance(raw_subscribers, list):
-                for entry in raw_subscribers:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    owner_value = (
-                        entry.get("owner_id")
-                        or entry.get("ownerId")
-                        or metadata.get("owner_id")
-                        or metadata.get("ownerId")
-                    )
-                    if owner_value is None or str(owner_value) != self._owner_id:
-                        continue
-                    stream_hints: set[str] = set()
-                    raw_streams = entry.get("streams")
-                    if isinstance(raw_streams, Iterable) and not isinstance(
-                        raw_streams, (str, bytes)
-                    ):
-                        for value in raw_streams:
-                            canonical = _canonical_stream_name(value)
-                            if canonical:
-                                stream_hints.add(canonical)
-                    _register_streams(entry, stream_hints or None)
+            dom_owned = self._extract_owned_subscribers(getattr(config, "dom_subscribers", []))
+            ticker_owned = self._extract_owned_subscribers(
+                getattr(config, "ticker_subscribers", [])
+            )
+            bar_owned = self._extract_owned_subscribers(getattr(config, "bar_subscribers", []))
+            combined_owned = self._extract_owned_subscribers(getattr(config, "subscribers", []))
 
-            owner_value = metadata.get("owner_id") or metadata.get("ownerId")
-            if not timeframe_streams and owner_value is not None:
-                if str(owner_value) == self._owner_id:
-                    _register_streams(metadata, None)
+            stream_set: set[str] = set()
+            if dom_owned:
+                stream_set.add("dom")
+            if ticker_owned:
+                stream_set.add("ticker")
+            if bar_owned:
+                stream_set.add("bar")
+            if not stream_set and combined_owned:
+                for entry in combined_owned:
+                    stream_name = entry.get("stream")
+                    canonical = _canonical_stream_name(stream_name)
+                    if canonical:
+                        stream_set.add(canonical)
 
-            for key, stream_set in timeframe_streams.items():
-                if stream_set:
-                    actual[key] = frozenset(stream_set)
+            key = (symbol, timeframe)
+            actual[key] = frozenset(stream_set)
+            owned_stream_subscribers[key] = {
+                "dom": dom_owned,
+                "ticker": ticker_owned,
+                "bar": bar_owned,
+            }
+            owned_symbol_states[key] = getattr(config, "symbol_state", None)
 
         async with self._lock:
             strategy_targets = {
@@ -1357,8 +1223,6 @@ class StrategyMarketDataCoordinator:
                             if count > 0
                         ),
                         "channels": dict(state.channels),
-                        "metadata": dict(state.metadata),
-                        "subscribers": dict(state.subscribers),
                         "subscription_id": state.subscription_id,
                         "strategies": [],
                     },
@@ -1379,6 +1243,11 @@ class StrategyMarketDataCoordinator:
                 state = self._subscription_counts.get(key)
                 if state is not None:
                     state.active_streams = actual_streams
+                    owned = owned_stream_subscribers.get(key, {})
+                    state.dom_subscribers = list(owned.get("dom", []))
+                    state.ticker_subscribers = list(owned.get("ticker", []))
+                    state.bar_subscribers = list(owned.get("bar", []))
+                    state.symbol_state = owned_symbol_states.get(key)
                     if not actual_streams:
                         state.subscription_id = entry["subscription_id"]
                 if (
@@ -1392,8 +1261,6 @@ class StrategyMarketDataCoordinator:
                             entry["subscription_id"],
                             expected_streams,
                             entry["channels"],
-                            entry["metadata"],
-                            entry["subscribers"],
                             [sid for sid, _ in entry["strategies"]],
                         )
                     )
@@ -1403,8 +1270,6 @@ class StrategyMarketDataCoordinator:
             subscription_id,
             expected_streams,
             channels,
-            metadata,
-            subscribers,
             strategies,
         ) in refresh_requests:
             refreshed = await self._refresh_subscription(
@@ -1412,8 +1277,6 @@ class StrategyMarketDataCoordinator:
                 subscription_id,
                 expected_streams,
                 channels,
-                metadata,
-                subscribers,
             )
             if not refreshed:
                 continue
@@ -1421,8 +1284,6 @@ class StrategyMarketDataCoordinator:
                 state = self._subscription_counts.get(key)
                 if state is not None:
                     state.active_streams = expected_streams
-                    state.metadata = dict(metadata)
-                    state.subscribers = dict(subscribers)
                 timestamp = datetime.now(timezone.utc)
                 for sid in strategies:
                     self._record_refresh_locked(sid, timestamp)
@@ -1589,6 +1450,10 @@ class StrategyMarketDataCoordinator:
         previous_channels = dict(state.channels)
         previous_subscription_id = state.subscription_id
         previous_subscribers = dict(state.subscribers)
+        previous_symbol_state = state.symbol_state
+        previous_dom_subscribers = list(state.dom_subscribers)
+        previous_ticker_subscribers = list(state.ticker_subscribers)
+        previous_bar_subscribers = list(state.bar_subscribers)
 
         state.total += 1
         for stream in demand.streams:
@@ -1605,34 +1470,9 @@ class StrategyMarketDataCoordinator:
             if (channel := state.channels.get(stream))
         }
 
-        strategy_metadata: dict[str, str] = {
-            "source": "strategy-service",
-            "strategy_id": strategy_id,
-        }
-        if metadata:
-            for mk, mv in metadata.items():
-                if mv is None:
-                    continue
-                strategy_metadata[str(mk)] = str(mv)
-        future_metadata = _resolve_future_contract_metadata(symbol, strategy_metadata)
-        if future_metadata:
-            for fk, fv in future_metadata.items():
-                if fv is None:
-                    continue
-                strategy_metadata[str(fk)] = str(fv)
-
-        strategy_metadata.setdefault("subscribed_at", int(time.time() * 1000))
-
         subscribers_snapshot = dict(state.subscribers)
         subscribers_snapshot[strategy_id] = StrategyMarketDataCoordinator._SubscriberInfo(
-            streams=frozenset(demand.streams), metadata=dict(strategy_metadata)
-        )
-
-        composite_metadata = self._build_consumer_metadata(
-            timeframe,
-            desired_streams,
-            subscribers_snapshot,
-            primary_strategy=strategy_id,
+            streams=frozenset(demand.streams), metadata={}
         )
 
         try:
@@ -1643,7 +1483,6 @@ class StrategyMarketDataCoordinator:
                 self._throttles,
                 source=self._owner_id,
                 streams=desired_streams,
-                metadata=composite_metadata,
                 channels=desired_channels,
             )
         except MarketDataServiceUnavailable as exc:
@@ -1656,6 +1495,10 @@ class StrategyMarketDataCoordinator:
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
             state.subscribers = previous_subscribers
+            state.symbol_state = previous_symbol_state
+            state.dom_subscribers = list(previous_dom_subscribers)
+            state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
@@ -1689,6 +1532,10 @@ class StrategyMarketDataCoordinator:
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
             state.subscribers = previous_subscribers
+            state.symbol_state = previous_symbol_state
+            state.dom_subscribers = list(previous_dom_subscribers)
+            state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
@@ -1722,6 +1569,10 @@ class StrategyMarketDataCoordinator:
             if previous_total == 0:
                 self._subscription_counts.pop(key, None)
             state.subscribers = previous_subscribers
+            state.symbol_state = previous_symbol_state
+            state.dom_subscribers = list(previous_dom_subscribers)
+            state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
             self._record_failure_locked(strategy_id, timestamp)
@@ -1748,8 +1599,17 @@ class StrategyMarketDataCoordinator:
 
         state.active_streams = frozenset(result.enabled_streams or desired_streams)
         state.subscription_id = result.subscription_id
-        state.metadata = dict(composite_metadata)
         state.subscribers = dict(subscribers_snapshot)
+        state.symbol_state = result.symbol_state
+        state.dom_subscribers = self._extract_owned_subscribers(
+            result.dom_subscribers
+        )
+        state.ticker_subscribers = self._extract_owned_subscribers(
+            result.ticker_subscribers
+        )
+        state.bar_subscribers = self._extract_owned_subscribers(
+            result.bar_subscribers
+        )
         if state.subscription_id and (
             previous_total == 0
             or not previous_subscription_id
@@ -1780,7 +1640,10 @@ class StrategyMarketDataCoordinator:
         previous_active = state.active_streams
         previous_channels = dict(state.channels)
         previous_subscribers = dict(state.subscribers)
-        previous_metadata = dict(state.metadata)
+        previous_symbol_state = state.symbol_state
+        previous_dom_subscribers = list(state.dom_subscribers)
+        previous_ticker_subscribers = list(state.ticker_subscribers)
+        previous_bar_subscribers = list(state.bar_subscribers)
 
         state.total = max(state.total - 1, 0)
         for stream in demand.streams:
@@ -1814,7 +1677,10 @@ class StrategyMarketDataCoordinator:
                 self._subscription_counts.pop(key, None)
             state.subscribers.clear()
             state.subscribers.update(previous_subscribers)
-            state.metadata = dict(previous_metadata)
+            state.symbol_state = previous_symbol_state
+            state.dom_subscribers = list(previous_dom_subscribers)
+            state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.bar_subscribers = list(previous_bar_subscribers)
 
         if state.total == 0 or not desired_streams:
             try:
@@ -1859,13 +1725,6 @@ class StrategyMarketDataCoordinator:
             )
             return
 
-        composite_metadata = self._build_consumer_metadata(
-            timeframe,
-            desired_streams,
-            remaining_subscribers,
-            primary_strategy=next(iter(sorted(remaining_subscribers.keys())), None),
-        )
-
         try:
             result = await self._bootstrapper.release_subscription(
                 self._owner_id,
@@ -1875,7 +1734,6 @@ class StrategyMarketDataCoordinator:
                 streams=desired_streams,
                 throttles=self._throttles,
                 channels=desired_channels,
-                metadata=composite_metadata,
             )
         except Exception:
             _restore_state()
@@ -1886,8 +1744,17 @@ class StrategyMarketDataCoordinator:
             if state.total == 0:
                 state.started_at = None
             self._strategy_targets.pop(strategy_id, None)
-            state.metadata = dict(composite_metadata)
             state.subscribers = dict(remaining_subscribers)
+            state.symbol_state = result.symbol_state
+            state.dom_subscribers = self._extract_owned_subscribers(
+                result.dom_subscribers
+            )
+            state.ticker_subscribers = self._extract_owned_subscribers(
+                result.ticker_subscribers
+            )
+            state.bar_subscribers = self._extract_owned_subscribers(
+                result.bar_subscribers
+            )
             return
 
         _restore_state()
@@ -1963,8 +1830,17 @@ class StrategyMarketDataCoordinator:
                         "timeframe": timeframe,
                         "streams": sorted(state.active_streams),
                         "channels": dict(state.channels),
-                        "metadata": dict(state.metadata),
                         "owner_id": self._owner_id,
+                        "symbol_state": state.symbol_state,
+                        "dom_subscribers": [
+                            dict(entry) for entry in state.dom_subscribers
+                        ],
+                        "ticker_subscribers": [
+                            dict(entry) for entry in state.ticker_subscribers
+                        ],
+                        "bar_subscribers": [
+                            dict(entry) for entry in state.bar_subscribers
+                        ],
                         "started_at": state.started_at,
                         "strategy_ids": sorted(strategies),
                         "ref_count": state.total,
