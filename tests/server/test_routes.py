@@ -3663,26 +3663,26 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         assert ack["capabilities"]["enable_dom"] is False
         assert ack["topics"] == sorted(["market.ticker", "market.bar"])
 
-        snapshots = ack.get("snapshots", {})
-        assert "market.ticker" in snapshots
-        ticker_snapshot = snapshots["market.ticker"]
-        assert ticker_snapshot["subscription_id"] == "ES"
-        assert ticker_snapshot["bid"] == pytest.approx(101.0)
-        assert "price_scale" not in ticker_snapshot
-        assert "market.bar" in snapshots
-        bar_snapshot = snapshots["market.bar"]
-        assert bar_snapshot["close"] == pytest.approx(101.25)
-        assert "price_scale" not in bar_snapshot
-        historical_snapshot = None
-        if isinstance(snapshots, dict):
-            historical_snapshot = snapshots.get("historical")
+        topic_streams = ack.get("topic_streams", {})
+        assert "market.ticker" in topic_streams
+        ticker_stream = topic_streams["market.ticker"]
+        assert ticker_stream["subscription_id"] == "ES"
+        assert ticker_stream["bid"] == pytest.approx(101.0)
+        assert "price_scale" not in ticker_stream
+        assert "market.bar" in topic_streams
+        bar_stream = topic_streams["market.bar"]
+        assert bar_stream["close"] == pytest.approx(101.25)
+        assert "price_scale" not in bar_stream
+        historical_stream = None
+        if isinstance(topic_streams, dict):
+            historical_stream = topic_streams.get("historical")
         bars = None
-        if isinstance(historical_snapshot, dict):
-            candidate_bars = historical_snapshot.get("bars")
+        if isinstance(historical_stream, dict):
+            candidate_bars = historical_stream.get("bars")
             if isinstance(candidate_bars, list) and candidate_bars:
                 bars = candidate_bars
         if bars is None:
-            legacy = snapshots.get("historical_bars") if isinstance(snapshots, dict) else None
+            legacy = topic_streams.get("historical_bars") if isinstance(topic_streams, dict) else None
             if isinstance(legacy, list) and legacy:
                 bars = legacy
         assert bars is not None

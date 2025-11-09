@@ -225,11 +225,11 @@ def _normalize_subscriber_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         for key, value in entry.items():
             if isinstance(value, Mapping):
-                payload[key] = _clone_snapshot_value(value)
+                payload[key] = _clone_stream_value(value)
             elif isinstance(value, Sequence) and not isinstance(
                 value, (str, bytes, bytearray)
             ):
-                payload[key] = [_clone_snapshot_value(item) for item in value]
+                payload[key] = [_clone_stream_value(item) for item in value]
             else:
                 payload[key] = value
         return payload
@@ -352,7 +352,7 @@ def _aggregate_owner_states(
     return dom_required, ticker_required, bars_required
 
 
-def _normalize_snapshot_key(key: str) -> str:
+def _normalize_stream_name(key: str) -> str:
     mapping = {
         "latest_dom": "dom",
         "latest_ticker": "ticker",
@@ -363,25 +363,25 @@ def _normalize_snapshot_key(key: str) -> str:
     return mapping.get(key, key)
 
 
-def _clone_snapshot_value(value: Any) -> Any:
+def _clone_stream_value(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {key: _clone_snapshot_value(val) for key, val in value.items()}
+        return {key: _clone_stream_value(val) for key, val in value.items()}
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return [_clone_snapshot_value(item) for item in value]
+        return [_clone_stream_value(item) for item in value]
     return value
 
 
-def _normalize_snapshot_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _normalize_stream_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     normalized: dict[str, Any] = {}
     for key, value in payload.items():
         if value is None:
             continue
-        normalized[_normalize_snapshot_key(key)] = _clone_snapshot_value(value)
+        normalized[_normalize_stream_name(key)] = _clone_stream_value(value)
     return normalized
 
 
-def _clone_snapshot_map(payload: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: _clone_snapshot_value(value) for key, value in payload.items()}
+def _clone_stream_map(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _clone_stream_value(value) for key, value in payload.items()}
 
 
 @dataclass(slots=True)
@@ -402,7 +402,7 @@ class SubscriptionRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
     owners: dict[str, OwnerStreamState] = field(default_factory=dict)
-    snapshots: dict[str, Any] = field(default_factory=dict)
+    streams: dict[str, Any] = field(default_factory=dict)
     subscribers: list[dict[str, Any]] = field(default_factory=list)
     features: dict[str, Any] = field(default_factory=dict)
 
@@ -420,14 +420,14 @@ class SubscriptionRecord:
         payload["metadata"] = dict(metadata_copy)
         if stream_blocks:
             payload["streams"] = stream_blocks
-        if self.snapshots:
-            payload["snapshot"] = _clone_snapshot_map(self.snapshots)
+        if self.streams:
+            payload["streams"] = _clone_stream_map(self.streams)
         if self.subscribers:
             payload["subscribers"] = [
                 _normalize_subscriber_entry(entry) for entry in self.subscribers
             ]
         if self.features:
-            payload["features"] = _clone_snapshot_value(self.features)
+            payload["features"] = _clone_stream_value(self.features)
         if self.owners:
             payload["owners"] = {
                 owner: state.to_payload() for owner, state in self.owners.items()
@@ -449,7 +449,7 @@ class SubscriptionDetails:
 
     record: SubscriptionRecord
     topics: set[str]
-    snapshots: dict[str, Any]
+    streams: dict[str, Any]
     topic_map: dict[str, str] = field(default_factory=dict)
 
 
@@ -554,7 +554,7 @@ class MarketSubscriptionCoordinator:
         owner_id = self._owner_id(client_id)
         update_response: MarketDataSubscriptionResponse | None = None
         created = False
-        snapshots: dict[str, Any] = {}
+        streams: dict[str, Any] = {}
 
         async with self._lock:
             record = self._records.get(key)
@@ -671,21 +671,21 @@ class MarketSubscriptionCoordinator:
             record.ref_count += self._register_client_key(client_id, key)
 
         if update_response is not None:
-            self._apply_response_snapshots(record, update_response)
+            self._apply_response_streams(record, update_response)
             self._apply_response_subscribers(record, update_response)
             self._apply_response_features(record, update_response)
             self._store_template(record.symbol, record)
 
-            snapshots, missing_features = self._collect_snapshots(
+            streams, missing_features = self._collect_streams(
                 record, requested_features
             )
 
         if missing_features:
-            fetched = await self._fetch_missing_snapshots(record, missing_features)
+            fetched = await self._fetch_missing_streams(record, missing_features)
             async with self._lock:
                 record = self._records[key]
-                snapshots.update(fetched)
-                self._update_record_snapshots(record, fetched)
+                streams.update(fetched)
+                self._update_record_streams(record, fetched)
 
         if created:
             LOGGER.info(
@@ -707,7 +707,7 @@ class MarketSubscriptionCoordinator:
         return SubscriptionDetails(
             record=record,
             topics=set(topic_map.keys()),
-            snapshots=snapshots,
+            streams=streams,
             topic_map=dict(topic_map),
         )
 
@@ -865,10 +865,10 @@ class MarketSubscriptionCoordinator:
 
         await self._stop_subscriptions(to_release)
 
-    async def update_snapshots(
-        self, subscription_id: str, snapshots: Mapping[str, Any]
+    async def update_streams(
+        self, subscription_id: str, streams: Mapping[str, Any]
     ) -> None:
-        """Update cached snapshots for an active subscription."""
+        """Update cached streams for an active subscription."""
 
         async with self._lock:
             key = self._subscription_index.get(subscription_id)
@@ -877,7 +877,7 @@ class MarketSubscriptionCoordinator:
             record = self._records.get(key)
             if record is None:
                 return
-            self._update_record_snapshots(record, snapshots)
+            self._update_record_streams(record, streams)
 
     async def get_subscription_record(
         self, subscription_id: str
@@ -892,7 +892,7 @@ class MarketSubscriptionCoordinator:
             if record is None:
                 return None
             clone = replace(record)
-            clone.snapshots = _clone_snapshot_map(record.snapshots)
+            clone.streams = _clone_stream_map(record.streams)
             clone.subscribers = [
                 _normalize_subscriber_entry(entry) for entry in record.subscribers
             ]
@@ -941,42 +941,42 @@ class MarketSubscriptionCoordinator:
                     exc,
                 )
 
-    def _collect_snapshots(
+    def _collect_streams(
         self,
         record: SubscriptionRecord,
         requested_features: set[str],
     ) -> tuple[dict[str, Any], set[str]]:
-        snapshots: dict[str, Any] = {}
+        streams: dict[str, Any] = {}
         missing: set[str] = set()
 
         for feature in requested_features:
-            entry = record.snapshots.get(feature)
+            entry = record.streams.get(feature)
             if entry is None:
                 missing.add(feature)
                 continue
-            snapshots[feature] = _clone_snapshot_value(entry)
+            streams[feature] = _clone_stream_value(entry)
 
-        metadata_entry = record.snapshots.get("metadata")
+        metadata_entry = record.streams.get("metadata")
         if metadata_entry is not None:
-            snapshots["metadata"] = _clone_snapshot_value(metadata_entry)
+            streams["metadata"] = _clone_stream_value(metadata_entry)
 
         if "bars" in requested_features:
-            historical = record.snapshots.get("historical")
+            historical = record.streams.get("historical")
             if historical is not None:
-                snapshots["historical"] = _clone_snapshot_value(historical)
+                streams["historical"] = _clone_stream_value(historical)
 
-        for key, value in record.snapshots.items():
-            if key in snapshots:
+        for key, value in record.streams.items():
+            if key in streams:
                 continue
             if key in requested_features:
                 continue
             if key == "historical" and "bars" not in requested_features:
                 continue
-            snapshots[key] = _clone_snapshot_value(value)
+            streams[key] = _clone_stream_value(value)
 
-        return snapshots, missing
+        return streams, missing
 
-    async def _fetch_missing_snapshots(
+    async def _fetch_missing_streams(
         self,
         record: SubscriptionRecord,
         missing_features: set[str],
@@ -1010,29 +1010,29 @@ class MarketSubscriptionCoordinator:
                 results["bars"] = entry
         except MarketDataServiceError as exc:
             LOGGER.debug(
-                "Failed to fetch snapshot for subscription %s: %s",
+                "Failed to fetch stream for subscription %s: %s",
                 subscription_id,
                 exc,
             )
         return results
 
-    def _apply_response_snapshots(
+    def _apply_response_streams(
         self,
         record: SubscriptionRecord,
         response: MarketDataSubscriptionResponse,
     ) -> None:
-        snapshot_payload: dict[str, Any] = {}
+        stream_payload: dict[str, Any] = {}
         streams = response.streams or {}
         if isinstance(streams, Mapping):
             try:
-                normalized_streams = _normalize_snapshot_payload(streams)
+                normalized_streams = _normalize_stream_payload(streams)
             except Exception:  # pragma: no cover - defensive against serialization bugs
                 normalized_streams = {}
         else:
             normalized_streams = {}
-        snapshot_payload.update(normalized_streams)
-        if snapshot_payload:
-            self._update_record_snapshots(record, snapshot_payload)
+        stream_payload.update(normalized_streams)
+        if stream_payload:
+            self._update_record_streams(record, stream_payload)
 
     def _apply_response_subscribers(
         self,
@@ -1057,7 +1057,7 @@ class MarketSubscriptionCoordinator:
     ) -> None:
         features = getattr(response, "features", None)
         if isinstance(features, Mapping):
-            record.features = _clone_snapshot_value(features)
+            record.features = _clone_stream_value(features)
             dom_state = features.get("dom")
             if isinstance(dom_state, Mapping) and "enabled" in dom_state:
                 record.enable_dom = bool(dom_state.get("enabled"))
@@ -1068,7 +1068,7 @@ class MarketSubscriptionCoordinator:
             if isinstance(bar_state, Mapping) and "enabled" in bar_state:
                 record.enable_bars = bool(bar_state.get("enabled"))
         elif features:
-            record.features = _clone_snapshot_value(features)
+            record.features = _clone_stream_value(features)
 
         self._synchronise_feature_toggles(record)
 
@@ -1097,24 +1097,24 @@ class MarketSubscriptionCoordinator:
             features[stream_name] = updated
         record.features = features
 
-    def _update_record_snapshots(
+    def _update_record_streams(
         self,
         record: SubscriptionRecord,
-        snapshots: Mapping[str, Any],
+        streams: Mapping[str, Any],
     ) -> None:
-        if hasattr(snapshots, "model_dump") and callable(
-            getattr(snapshots, "model_dump")
+        if hasattr(streams, "model_dump") and callable(
+            getattr(streams, "model_dump")
         ):
             try:
-                snapshots = snapshots.model_dump(mode="python", exclude_none=True)
+                streams = streams.model_dump(mode="python", exclude_none=True)
             except TypeError:
-                snapshots = snapshots.model_dump()  # type: ignore[assignment]
-        if not isinstance(snapshots, Mapping):
+                streams = streams.model_dump()  # type: ignore[assignment]
+        if not isinstance(streams, Mapping):
             return
-        normalized = _normalize_snapshot_payload(snapshots)
+        normalized = _normalize_stream_payload(streams)
         if not normalized:
             return
-        record.snapshots.update(normalized)
+        record.streams.update(normalized)
 
     def _find_template_for_symbol(
         self, symbol: str
@@ -1136,7 +1136,7 @@ class MarketSubscriptionCoordinator:
                 subscribers=[
                     _normalize_subscriber_entry(entry) for entry in record.subscribers
                 ],
-                features=_clone_snapshot_value(record.features)
+                features=_clone_stream_value(record.features)
                 if record.features
                 else {},
             )
