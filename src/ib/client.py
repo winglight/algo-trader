@@ -1169,10 +1169,11 @@ class IBAsyncClient:
                     yield queue_task.result()
             finally:
                 ticker.updateEvent -= handle  # type: ignore[attr-defined]
-
+                # Avoid augmented assignment on a free variable which causes UnboundLocalError
                 if error_handler is not None and error_event is not None:
+                    event = error_event
                     with suppress(Exception):
-                        error_event -= error_handler  # type: ignore[operator]
+                        event -= error_handler  # type: ignore[operator]
 
                 if failure_future is not None and not failure_future.done():
                     failure_future.cancel()
@@ -1258,8 +1259,11 @@ class IBAsyncClient:
                 while True:
                     yield await queue.get()
             finally:
+                # Avoid augmented assignment on a free variable which causes UnboundLocalError
                 if use_pending:
-                    pending_event -= handle_pending  # type: ignore[attr-defined]
+                    event = pending_event
+                    if event is not None:
+                        event -= handle_pending  # type: ignore[attr-defined]
                 else:  # pragma: no cover - fallback when pending event unavailable
                     ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
                 await self._run_with_ib(
