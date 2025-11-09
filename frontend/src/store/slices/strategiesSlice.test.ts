@@ -4,7 +4,7 @@ import reducer, {
   setMarketDataSubscriptionsStatus,
   setRealtimeScannerSelections
 } from './strategiesSlice';
-import { loadScannerSelections } from '../thunks/strategies';
+import { loadScannerMetadata, loadScannerSelections } from '../thunks/strategies';
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) {
@@ -279,5 +279,31 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
   assert(
     nextState.runtime[apiStrategyId] === runtimeEntry,
     'runtime should maintain an alias for the api strategy id to avoid orphan data'
+  );
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const loadingState = reducer(baseState, loadScannerMetadata.pending('request-1', undefined));
+  assert(
+    loadingState.scannerMetadataStatus === 'loading',
+    'loadScannerMetadata.pending should set status to loading'
+  );
+  assert(
+    loadingState.scannerMetadataError === undefined,
+    'loadScannerMetadata.pending should clear previous errors'
+  );
+
+  const failureState = reducer(
+    loadingState,
+    loadScannerMetadata.rejected({ message: 'metadata failed' } as never, 'request-1', undefined)
+  );
+  assert(
+    failureState.scannerMetadataStatus === 'failed',
+    'loadScannerMetadata.rejected should mark the status as failed'
+  );
+  assert(
+    failureState.scannerMetadataError === 'metadata failed',
+    'loadScannerMetadata.rejected should capture the rejection message'
   );
 })();

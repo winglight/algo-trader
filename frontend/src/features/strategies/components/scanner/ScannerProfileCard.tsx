@@ -185,7 +185,7 @@ const ScannerProfileCard = ({
     () => definitions.map((definition) => ({ ...definition, key: definition.key.trim() })),
     [definitions]
   );
-  const useComboboxSelector = true;
+  const useComboboxSelector = resolvedDefinitions.length > 0;
   const definitionRegistry = useMemo(() => {
     const entries = new Map<string, ScannerFilterDefinition>();
     resolvedDefinitions.forEach((definition) => {
@@ -284,7 +284,7 @@ const ScannerProfileCard = ({
     updateFilterRow(rowId, (current) => ({
       ...current,
       key: trimmed,
-      definitionKey: trimmed,
+      definitionKey: definition ? trimmed : '',
       value:
         trimmed && definition && definition.defaultValue !== undefined && definition.defaultValue !== null
           ? stringifyValue(definition.defaultValue)
@@ -785,10 +785,10 @@ const ScannerProfileCard = ({
                       definitions={resolvedDefinitions}
                       value={selectedKey}
                       onChange={(nextKey) => handleFilterDefinitionChange(row.id, nextKey)}
-                      disabled={profileSaving}
+                      disabled={profileSaving || optionsLoading || !resolvedDefinitions.length}
                       aria-label="过滤字段"
                       aria-describedby={helpId}
-                      forceCombobox
+                      forceCombobox={useComboboxSelector}
                       placeholder={
                         useComboboxSelector ? '输入关键字检索过滤字段' : '选择过滤字段'
                       }
