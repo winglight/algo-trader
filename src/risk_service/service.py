@@ -440,6 +440,7 @@ class RiskService:
                     owner_id,
                     symbol,
                     timeframe,
+                    source=owner_id,
                     streams=frozenset(),
                     throttles=throttles,
                 )
@@ -481,17 +482,13 @@ class RiskService:
             if not stream_keys:
                 stream_keys = {"bar"}
             rule_ids = desired[(symbol, timeframe)]
-            metadata = self._build_subscription_metadata(
-                symbol, timeframe, rule_ids, stream_keys
-            )
             try:
                 result = await helper.ensure_subscription(
                     owner_id,
                     symbol,
                     timeframe,
-                    throttles,
+                    source=owner_id,
                     streams=stream_keys,
-                    metadata=metadata,
                 )
             except MarketDataServiceUnavailable as exc:
                 self.record_subscription_failure()
@@ -640,7 +637,9 @@ class RiskService:
             return
         for symbol, timeframe in list(self._active_rule_subscriptions.keys()):
             try:
-                result = await helper.release_subscription(owner_id, symbol, timeframe)
+                result = await helper.release_subscription(
+                    owner_id, symbol, timeframe, source=owner_id
+                )
                 if not result.success:
                     LOGGER.warning(
                         "Failed to release market data subscription for %s (%s): %s",
