@@ -45,8 +45,14 @@ class SlowBootstrapper:
             attempts=1,
             enabled_streams=frozenset(streams),
             symbol_state={"symbol": symbol, "source": source},
-            subscribers=[{"owner_id": source, "streams": sorted(streams)}],
-            ticker_subscribers=[{"owner_id": source}],
+            subscribers=[
+                {
+                    "owner_id": source,
+                    "source": source,
+                    "streams": sorted(streams),
+                }
+            ],
+            ticker_subscribers=[{"owner_id": source, "source": source}],
         )
 
     async def release_subscription(
@@ -69,7 +75,7 @@ class SlowBootstrapper:
             attempts=1,
             enabled_streams=frozenset(streams or []),
             symbol_state={"symbol": symbol, "source": source},
-            subscribers=[{"owner_id": source}],
+            subscribers=[{"owner_id": source, "source": source}],
         )
 
     def resume(self) -> None:
@@ -150,7 +156,9 @@ async def test_rule_update_does_not_wait_for_slow_subscription():
     assert entry.rule_ids == {"slow"}
     assert entry.symbol_state == {"symbol": "ES", "source": "risk-service"}
     assert entry.subscribers and entry.subscribers[0]["owner_id"] == "risk-service"
+    assert entry.subscribers[0]["source"] == "risk-service"
     assert entry.ticker_subscribers and entry.ticker_subscribers[0]["owner_id"] == "risk-service"
+    assert entry.ticker_subscribers[0]["source"] == "risk-service"
 
     await service.shutdown()
 

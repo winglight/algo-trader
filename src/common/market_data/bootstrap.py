@@ -101,14 +101,48 @@ def _clone_subscribers(collection: Sequence[Any] | None) -> list[dict[str, Any]]
     for entry in collection:
         if entry is None:
             continue
-        model_dump = getattr(entry, "model_dump", None)
-        if callable(model_dump):
-            cloned.append(model_dump())
-            continue
+        payload: Mapping[str, Any] | None = None
         if isinstance(entry, Mapping):
-            cloned.append(dict(entry))
+            payload = entry
+        else:
+            model_dump = getattr(entry, "model_dump", None)
+            if callable(model_dump):
+                try:
+                    dumped = model_dump(mode="python", exclude_unset=True)
+                except TypeError:  # pragma: no cover - legacy pydantic signature
+                    dumped = model_dump()
+                if isinstance(dumped, Mapping):
+                    payload = dumped
+            if payload is None:
+                owner_attr = getattr(entry, "owner_id", None)
+                if owner_attr is None:
+                    owner_attr = getattr(entry, "ownerId", None)
+                source_attr = getattr(entry, "source", None)
+                payload = {
+                    "owner_id": owner_attr,
+                    "source": source_attr,
+                }
+
+        owner_value = payload.get("owner_id") if payload else None
+        if not owner_value and payload is not None:
+            owner_value = payload.get("ownerId")
+        source_value = payload.get("source") if payload else None
+
+        owner_text = str(owner_value).strip() if owner_value is not None else ""
+        source_text = str(source_value).strip() if source_value is not None else ""
+
+        if not owner_text and not source_text:
             continue
-        cloned.append({"value": entry})
+
+        if not source_text:
+            source_text = owner_text
+
+        entry_payload: dict[str, str] = {}
+        if owner_text:
+            entry_payload["owner_id"] = owner_text
+        if source_text:
+            entry_payload["source"] = source_text
+        cloned.append(entry_payload)
     return cloned
 
 
