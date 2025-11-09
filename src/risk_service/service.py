@@ -287,6 +287,33 @@ class RiskService:
         self._market_data_throttles = dict(throttles or {})
         self._market_data_metadata_factory = metadata_factory
 
+    def _build_subscription_metadata(
+        self,
+        symbol: str,
+        timeframe: str | None,
+        rule_ids: Collection[str],
+        streams: Collection[str],
+    ) -> Mapping[str, Any]:
+        factory = self._market_data_metadata_factory
+        if factory is None:
+            return {}
+        try:
+            payload = factory(symbol, timeframe, frozenset(streams))
+        except Exception:
+            LOGGER.exception(
+                "Market data metadata factory raised an exception",
+                extra={
+                    "event": "risk.market_data.metadata_failure",
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "rule_count": len(rule_ids),
+                },
+            )
+            return {}
+        if isinstance(payload, Mapping):
+            return {str(key): value for key, value in payload.items() if value is not None}
+        return {}
+
     async def startup(self) -> None:
         async with self._lock:
             if self._repository is not None:
@@ -472,7 +499,6 @@ class RiskService:
                     None,
                     source=owner_id,
                     streams=stream_keys,
-                    throttles=throttles,
                     metadata=metadata_payload,
                 )
             except MarketDataServiceUnavailable as exc:
