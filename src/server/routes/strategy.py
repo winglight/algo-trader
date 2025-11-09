@@ -350,6 +350,10 @@ class ScannerProfileUpdateRequest(BaseModel):
     filters: dict[str, Any] | None = Field(
         default=None, description="Optional filter overrides applied to the scanner",
     )
+    tag_filters: dict[str, Any] | None = Field(
+        default=None,
+        description="Explicit tag filter mapping persisted with the profile",
+    )
 
     def to_payload(self) -> dict[str, Any]:
         payload = self.model_dump(exclude_unset=True)

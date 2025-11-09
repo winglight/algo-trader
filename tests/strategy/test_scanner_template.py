@@ -17,6 +17,10 @@ def test_generic_scanner_strategy_defaults():
     profile_payload = strategy.scanner_profile_payload()
     assert profile_payload["numberOfRows"] == 50
     assert profile_payload["instrument"] == "STK"
+    assert profile_payload["filters"]["volumeAbove"] == 500_000
+    assert profile_payload["filters"]["priceBelow"] == 10.0
+
+    assert strategy.scanner_tag_filters["volumeAbove"] == 500_000
 
     filter_map = {entry["name"]: entry for entry in strategy.describe_scanner_filters()}
     assert filter_map["volumeAbove"]["value"] == 500_000
@@ -37,6 +41,7 @@ def test_generic_scanner_strategy_defaults():
     refreshed_spec = strategy.scanner_spec
     assert refreshed_spec.number_of_rows == 25
     assert refreshed_spec.filters["volumeAbove"] == 1_000_000
+    assert strategy.scanner_tag_filters["volumeAbove"] == 1_000_000
 
     refreshed_filters = {
         entry["name"]: entry for entry in strategy.describe_scanner_filters()
@@ -88,6 +93,7 @@ def test_registry_applies_scanner_profile_and_schedule():
     assert "floatSharesBelow" not in spec.filters
     assert spec.filters["priceAbove"] == 2.5
     assert spec.filters["volumeAbove"] == 2_000_000
+    assert strategy.scanner_tag_filters["priceAbove"] == 2.5
 
     schedule_model = strategy.schedule
     assert schedule_model.frequency == "weekly"
