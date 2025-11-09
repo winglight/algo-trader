@@ -1151,7 +1151,20 @@ def _resolve_parameter_definitions(
             )
             template = None
     if template is not None:
-        entries = template.describe_parameters()
+        entries = list(template.describe_parameters())
+        if config.parameters:
+            existing = {
+                str(entry.get("name"))
+                for entry in entries
+                if isinstance(entry, Mapping) and "name" in entry
+            }
+            extras: list[dict[str, Any]] = []
+            for name, value in config.parameters.items():
+                if name in existing:
+                    continue
+                extras.append({"name": name, "value": value})
+            if extras:
+                entries.extend(extras)
     elif config.parameters:
         entries = (
             {"name": name, "value": value} for name, value in config.parameters.items()
