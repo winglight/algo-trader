@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import asyncio
-from typing import Any, Callable, Mapping, MutableMapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, MutableMapping, Sequence
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
@@ -176,29 +176,66 @@ class StubMarketDataService:
         subscription_id: str,
         *,
         owner_id: str | None = None,
+        streams: Iterable[str] | None = None,
         source: str | None = None,
     ) -> None:
         owner_states = self._owner_attachments.get(subscription_id)
         owner_token = owner_id or "__default__::unknown::default"
+        requested_streams: tuple[str, ...] = ()
+        if streams is not None:
+            requested_streams = tuple(
+                token
+                for token in (
+                    (stream.strip().lower() if isinstance(stream, str) else None)
+                    for stream in streams
+                )
+                if token
+            )
+            if not requested_streams:
+                raise SubscriptionNotFoundError(
+                    f"subscription {subscription_id} not found"
+                )
         if owner_states is not None:
             entries = owner_states.get(owner_token, [])
-            removed_index: int | None = None
-            if not entries:
-                pass
-            elif source:
-                normalized_source = source.strip()
-                for index in range(len(entries) - 1, -1, -1):
-                    candidate = entries[index]
-                    candidate_source = candidate.get("source")
-                    if candidate_source == normalized_source:
-                        removed_index = index
-                        break
-            else:
-                removed_index = len(entries) - 1
-            if removed_index is not None and removed_index >= 0:
-                entries.pop(removed_index)
-            if not entries:
-                owner_states.pop(owner_token, None)
+            if entries:
+                removed_any = False
+                if requested_streams:
+                    normalized_source = source.strip() if isinstance(source, str) else None
+                    for stream_token in requested_streams:
+                        for index in range(len(entries) - 1, -1, -1):
+                            candidate = entries[index]
+                            candidate_stream = (candidate.get("stream") or "").lower()
+                            if candidate_stream != stream_token:
+                                continue
+                            candidate_source = candidate.get("source")
+                            if normalized_source and candidate_source != normalized_source:
+                                continue
+                            entries.pop(index)
+                            removed_any = True
+                            break
+                    if not removed_any:
+                        raise SubscriptionNotFoundError(
+                            f"subscription {subscription_id} not found"
+                        )
+                else:
+                    removed_index: int | None = None
+                    if source:
+                        normalized_source = source.strip()
+                        for index in range(len(entries) - 1, -1, -1):
+                            candidate = entries[index]
+                            candidate_source = candidate.get("source")
+                            if candidate_source == normalized_source:
+                                removed_index = index
+                                break
+                    else:
+                        removed_index = len(entries) - 1
+                    if removed_index is None or removed_index < 0:
+                        raise SubscriptionNotFoundError(
+                            f"subscription {subscription_id} not found"
+                        )
+                    entries.pop(removed_index)
+                if not entries:
+                    owner_states.pop(owner_token, None)
         if owner_states:
             self._owner_attachments[subscription_id] = owner_states
         else:
@@ -916,6 +953,9 @@ def test_subscription_routes_use_stub_service(
             "/market/subscription/stop",
             json={
                 "subscription_id": subscription_id,
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
                 "enable_bars": False,
                 "enable_ticker": False,
                 "owner_id": "test-owner",
