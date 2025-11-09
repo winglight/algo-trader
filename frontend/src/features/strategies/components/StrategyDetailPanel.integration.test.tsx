@@ -34,7 +34,8 @@ import {
   saveScannerSchedule,
   saveScannerProfile,
   saveScannerChildConfig,
-  resyncStrategySubscription
+  resyncStrategySubscription,
+  runScannerChildStrategies
 } from '@store/thunks/strategies';
 import { addToast } from '@store/slices/toastSlice';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
@@ -240,8 +241,10 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   let scannerChildrenLoadCount = 0;
   let scannerSelectionLoadCount = 0;
   let scannerOverrideSubmitCount = 0;
+  let scannerRunSubmitCount = 0;
   let scannerChildrenInvocation = 0;
   let scannerSelectionInvocation = 0;
+  let scannerRunInvocation = 0;
   let scannerScheduleSaveCount = 0;
   let scannerProfileSaveCount = 0;
   let scannerChildSaveCount = 0;
@@ -250,6 +253,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   let childPendingCount = 0;
   const schedulePayloads: ScannerScheduleUpdatePayload[] = [];
   const summaryUpdatePayloads: Record<string, unknown>[] = [];
+  const scannerRunPayloads: Array<{ id: string; symbols: string[] }> = [];
   const subscriptionResyncOutcomes: Array<
     | { type: 'success'; message: string }
     | { type: 'error'; message: string }
@@ -449,6 +453,48 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
           pendingType: submitScannerOverrides.pending.type,
           fulfilledType: submitScannerOverrides.fulfilled.type,
           rejectedType: submitScannerOverrides.rejected.type,
+          meta,
+          payload
+        });
+      }
+
+      if (typePrefix === runScannerChildStrategies.typePrefix) {
+        const arg =
+          ((thunkAction as { arg?: { strategyId: string; symbols?: string[] } }).arg) ?? {
+            strategyId,
+            symbols: []
+          };
+        const meta = { arg };
+        const rawSymbols = Array.isArray(arg.symbols) ? arg.symbols : [];
+        const normalized = Array.from(
+          new Set(
+            rawSymbols
+              .map((symbol) =>
+                typeof symbol === 'string' ? symbol.trim().toUpperCase() : String(symbol ?? '')
+              )
+              .filter((symbol) => Boolean(symbol))
+          )
+        );
+        const snapshotIndex = Math.min(
+          scannerRunInvocation,
+          scannerChildrenSnapshots.length - 1
+        );
+        const snapshot = scannerChildrenSnapshots[snapshotIndex];
+        scannerRunInvocation += 1;
+        scannerRunSubmitCount += 1;
+        scannerRunPayloads.push({ id: arg.strategyId, symbols: normalized });
+        const payload = {
+          id: arg.strategyId,
+          symbols: normalized,
+          children: snapshot.children,
+          parent: snapshot.parent,
+          refreshedAt: snapshot.refreshedAt,
+          total: snapshot.total
+        };
+        return dispatchThunkLifecycle({
+          pendingType: runScannerChildStrategies.pending.type,
+          fulfilledType: runScannerChildStrategies.fulfilled.type,
+          rejectedType: runScannerChildStrategies.rejected.type,
           meta,
           payload
         });
@@ -1717,6 +1763,29 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       scannerOverrideSubmitCount === 1,
       'Submit overrides thunk should be dispatched exactly once'
     );
+
+    const selectionCheckbox = panel.getByRole('checkbox', { name: 'AAPL' }) as HTMLInputElement;
+    await act(async () => {
+      fireEvent.click(selectionCheckbox);
+    });
+    const runSelectedButton = panel.getByRole('button', { name: '运行所选子策略' }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(runSelectedButton);
+    });
+    await waitFor(() => {
+      assert(scannerRunSubmitCount >= 1, 'Running selected children should dispatch run thunk');
+    });
+    assert(
+      scannerRunPayloads[0]?.symbols.includes('AAPL'),
+      'Run thunk should receive normalized uppercase symbols'
+    );
+    const runState = store.getState() as RootState;
+    const runStatusMap = runState.strategies.scannerChildRunStatus[strategyId];
+    assert(
+      runStatusMap?.AAPL === 'succeeded',
+      'Running selected children should mark status as succeeded'
+    );
+
     const savedSchedulePayload = schedulePayloads[0] as
       | ScannerScheduleUpdatePayload
       | undefined;
