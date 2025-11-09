@@ -12,6 +12,7 @@ from src.server.market_data import (
     MarketDataServiceUnavailable,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStopRequest,
+    MarketDataSubscriptionStatus,
     MarketDataSubscriptionStopResponse,
 )
 
@@ -101,7 +102,11 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
             MarketDataServiceUnavailable("timeout", retryable=True),
             MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created"),
         ],
-        stop_behaviour=[MarketDataSubscriptionStopResponse(subscription_id="ES-sub")],
+        stop_behaviour=[
+            MarketDataSubscriptionStopResponse(
+                subscription=MarketDataSubscriptionStatus(subscription_id="ES-sub")
+            )
+        ],
     )
     bootstrapper = MarketDataSubscriptionBootstrapper(
         "http://example.com",
@@ -179,7 +184,11 @@ async def test_bootstrapper_retries_start_subscription_on_request_error() -> Non
             raise_request_error,
             MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created"),
         ],
-        stop_behaviour=[MarketDataSubscriptionStopResponse(subscription_id="ES-sub")],
+        stop_behaviour=[
+            MarketDataSubscriptionStopResponse(
+                subscription=MarketDataSubscriptionStatus(subscription_id="ES-sub")
+            )
+        ],
     )
     bootstrapper = MarketDataSubscriptionBootstrapper(
         "http://example.com",
@@ -263,11 +272,13 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
         stop_behaviour=[
             MarketDataServiceUnavailable("timeout", retryable=True),
             MarketDataSubscriptionStopResponse(
-                subscription_id="ES-sub",
-                symbol="ES",
-                enable_dom=False,
-                enable_ticker=False,
-                enable_bars=False,
+                subscription=MarketDataSubscriptionStatus(
+                    subscription_id="ES-sub",
+                    symbol="ES",
+                    enable_dom=False,
+                    enable_ticker=False,
+                    enable_bars=False,
+                )
             ),
         ],
     )
@@ -408,10 +419,13 @@ async def test_release_subscription_disables_only_cancelled_streams() -> None:
         ],
         stop_behaviour=[
             MarketDataSubscriptionStopResponse(
-                subscription_id="ES-sub",
-                enable_dom=True,
-                enable_ticker=False,
-                enable_bars=False,
+                subscription=MarketDataSubscriptionStatus(
+                    subscription_id="ES-sub",
+                    symbol="ES",
+                    enable_dom=True,
+                    enable_ticker=False,
+                    enable_bars=False,
+                )
             )
         ],
     )
