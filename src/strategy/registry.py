@@ -69,6 +69,10 @@ class StrategyConfigModel(BaseModel):
         None,
         description="Metadata describing configurable scanner filters",
     )
+    scanner_tag_filters: dict[str, Any] | None = Field(
+        None,
+        description="Current scanner tag filter overrides applied to the profile",
+    )
     child_strategy_type: str | None = Field(
         None,
         description="Template identifier used when spawning child strategies",
@@ -197,6 +201,13 @@ class StrategyRegistry:
             setattr(strategy, "file_path", config.file_path)
         if config.scanner_filter_definitions:
             strategy.set_scanner_filter_definitions(config.scanner_filter_definitions)
+        if config.scanner_tag_filters and hasattr(strategy, "scanner_tag_filters"):
+            try:
+                setattr(strategy, "scanner_tag_filters", dict(config.scanner_tag_filters))
+            except Exception:
+                LOGGER.debug(
+                    "Failed to assign scanner_tag_filters on %s", config.strategy_type, exc_info=True
+                )
         if config.parameters:
             parameters = dict(config.parameters)
             definitions = strategy.get_parameter_definitions()
@@ -237,7 +248,10 @@ class StrategyRegistry:
             apply_profile = getattr(strategy, "apply_scanner_profile", None)
             if callable(apply_profile):
                 try:
-                    apply_profile(dict(config.scanner_profile))
+                    profile_payload = dict(config.scanner_profile)
+                    if config.scanner_tag_filters:
+                        profile_payload.setdefault("filters", dict(config.scanner_tag_filters))
+                    apply_profile(profile_payload)
                 except Exception:  # pragma: no cover - defensive bridge
                     LOGGER.warning(
                         "Failed to apply scanner profile to %s", config.strategy_type, exc_info=True
