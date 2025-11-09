@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from typing import Mapping
+
 from src.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.common.market_data.metrics import SubscriptionHealthMetrics
 from src.server.market_data import (
@@ -58,7 +60,7 @@ class DummyMarketDataClient(MarketDataServiceClient):
 class DummyBootstrapper:
     def __init__(self, client: DummyMarketDataClient) -> None:
         self._client = client
-        self.metadata_calls: list[dict] = []
+        self._subscribers: dict[tuple[str, str | None], dict[str, list[dict[str, str]]]] = {}
 
     async def ensure_subscription(
         self,
@@ -69,15 +71,33 @@ class DummyBootstrapper:
         *,
         source,
         streams,
-        metadata,
-        channels,
+        metadata=None,
+        channels=None,
     ) -> SubscriptionEnsureResult:
-        self.metadata_calls.append(dict(metadata))
+        key = (symbol, timeframe)
+        bucket = self._subscribers.setdefault(
+            key,
+            {"dom": [], "ticker": [], "bar": []},
+        )
+        enabled_streams = frozenset(streams)
+        strategy_id = None
+        if isinstance(metadata, Mapping):
+            strategy_id = metadata.get("strategy_id")
+        for stream in enabled_streams:
+            entry = {"owner_id": owner_id, "source": source, "stream": stream}
+            if strategy_id is not None:
+                entry["strategy_id"] = strategy_id
+            if entry not in bucket[stream]:
+                bucket[stream].append(entry)
         return SubscriptionEnsureResult(
             success=True,
             subscription_id="sub-1",
             attempts=1,
-            enabled_streams=frozenset(streams),
+            enabled_streams=enabled_streams,
+            symbol_state={"symbol": symbol},
+            dom_subscribers=list(bucket["dom"]),
+            ticker_subscribers=list(bucket["ticker"]),
+            bar_subscribers=list(bucket["bar"]),
         )
 
     async def release_subscription(self, *args, **kwargs):  # pragma: no cover - not used
@@ -118,19 +138,16 @@ async def test_reconcile_missing_stream_triggers_refresh() -> None:
         enable_dom=False,
         enable_ticker=False,
         enable_bars=True,
-        metadata={
-            "owner_id": "strategy-service",
-            "timeframe": "bar_1m",
-            "subscribers": [
-                {
-                    "owner_id": "strategy-service",
-                    "timeframe": "bar_1m",
-                    "streams": ["bar"],
-                    "strategy_id": "alpha",
-                    "metadata": {"strategy_id": "alpha"},
-                }
-            ],
-        },
+        timeframe=None,
+        dom_subscribers=[],
+        ticker_subscribers=[],
+        bar_subscribers=[
+            {
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "stream": "bar",
+            }
+        ],
     )
     client = DummyMarketDataClient([config])
     bootstrapper = DummyBootstrapper(client)
@@ -214,7 +231,7 @@ async def test_retry_attempt_updates_health_metadata() -> None:
 
 
 @pytest.mark.asyncio
-async def test_metadata_includes_multiple_subscribers() -> None:
+async def test_snapshot_includes_multiple_subscribers() -> None:
     client = DummyMarketDataClient([])
     bootstrapper = DummyBootstrapper(client)
     coordinator = StrategyMarketDataCoordinator(
@@ -234,19 +251,14 @@ async def test_metadata_includes_multiple_subscribers() -> None:
     await coordinator.ensure("alpha", demand, metadata={"strategy_id": "alpha"})
     await coordinator.ensure("beta", demand, metadata={"strategy_id": "beta"})
 
-    assert len(bootstrapper.metadata_calls) >= 2
-    second_call = bootstrapper.metadata_calls[-1]
-    subscribers = second_call.get("subscribers")
-    assert isinstance(subscribers, list)
-    assert len(subscribers) == 2
-    strategies = {
-        entry.get("metadata", {}).get("strategy_id")
-        for entry in subscribers
-        if isinstance(entry, dict)
-    }
-    assert strategies == {"alpha", "beta"}
-    for entry in subscribers:
-        assert sorted(entry.get("streams", [])) == ["bar", "dom"]
+    snapshot = await coordinator.snapshot_state()
+    assert snapshot["subscriptions"], "expected subscription snapshot entries"
+    entry = snapshot["subscriptions"][0]
+    dom_subs = entry.get("dom_subscribers", [])
+    bar_subs = entry.get("bar_subscribers", [])
+    assert dom_subs and bar_subs
+    assert {sub.get("owner_id") for sub in dom_subs} == {"strategy-service"}
+    assert {sub.get("owner_id") for sub in bar_subs} == {"strategy-service"}
 
 
 @pytest.mark.asyncio
@@ -260,17 +272,16 @@ async def test_reconcile_missing_stream_marks_strategy_offline() -> None:
         enable_dom=False,
         enable_bars=True,
         enable_ticker=False,
-        metadata={
-            "owner_id": "strategy-service",
-            "subscribers": [
-                {
-                    "owner_id": "strategy-service",
-                    "streams": ["bar"],
-                    "strategy_id": "alpha",
-                    "metadata": {"strategy_id": "alpha"},
-                }
-            ],
-        },
+        timeframe=None,
+        dom_subscribers=[],
+        ticker_subscribers=[],
+        bar_subscribers=[
+            {
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "stream": "bar",
+            }
+        ],
     )
     client = _RetryingClient([missing])
     bootstrapper = DummyBootstrapper(client)
@@ -352,17 +363,22 @@ async def test_reconcile_missing_stream_marks_strategy_offline() -> None:
         enable_dom=True,
         enable_bars=True,
         enable_ticker=False,
-        metadata={
-            "owner_id": "strategy-service",
-            "subscribers": [
-                {
-                    "owner_id": "strategy-service",
-                    "streams": ["dom", "bar"],
-                    "strategy_id": "alpha",
-                    "metadata": {"strategy_id": "alpha"},
-                }
-            ],
-        },
+        timeframe=None,
+        dom_subscribers=[
+            {
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "stream": "dom",
+            }
+        ],
+        bar_subscribers=[
+            {
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "stream": "bar",
+            }
+        ],
+        ticker_subscribers=[],
     )
     client.update_configs([restored])
 

@@ -56,6 +56,7 @@ def _decimal(value: Any) -> Decimal:
 class _SymbolState:
     config: DomSymbolConfig
     subscription_id: str | None = None
+    symbol_state: Mapping[str, Any] | None = None
 
 
 class RedisDomService:
@@ -193,6 +194,7 @@ class RedisDomService:
             async with self._lock:
                 state.subscription_id = subscription_id
                 self._subscriptions[subscription_id] = symbol
+                state.symbol_state = result.symbol_state
 
         LOGGER.info("DOM symbol %s registered with RedisDomService", symbol)
 
@@ -280,9 +282,50 @@ class RedisDomService:
         symbol = str(raw_symbol or "").strip().upper()
         subscription_id = str(raw_subscription_id or "").strip()
 
+        def _entry_matches_owner(entry: Any) -> bool:
+            if isinstance(entry, Mapping):
+                owner_value = entry.get("owner_id") or entry.get("ownerId")
+                source_value = entry.get("source") or entry.get("Source")
+            else:
+                owner_value = getattr(entry, "owner_id", None)
+                if owner_value is None:
+                    owner_value = getattr(entry, "ownerId", None)
+                source_value = getattr(entry, "source", None)
+            owner = _normalise_owner(owner_value)
+            source = _normalise_owner(source_value)
+            return owner == self._owner_id or source == self._owner_id
+
+        owner_matches = False
+        dom_subscribers = payload.get("dom_subscribers")
+        if isinstance(dom_subscribers, Sequence):
+            for entry in dom_subscribers:
+                if _entry_matches_owner(entry):
+                    owner_matches = True
+                    break
+
+        if not owner_matches:
+            combined_subscribers = payload.get("subscribers")
+            if isinstance(combined_subscribers, Sequence):
+                for entry in combined_subscribers:
+                    if isinstance(entry, Mapping):
+                        stream_value = entry.get("stream")
+                    else:
+                        stream_value = getattr(entry, "stream", None)
+                    stream_name = (
+                        str(stream_value).strip().lower() if stream_value else ""
+                    )
+                    if stream_name and stream_name not in {"dom"}:
+                        continue
+                    if _entry_matches_owner(entry):
+                        owner_matches = True
+                        break
+
+        if not owner_matches:
+            owner_matches = _entry_matches_owner(payload)
+
         metadata_raw = payload.get("metadata")
-        metadata_owner_id = ""
-        if isinstance(metadata_raw, Mapping):
+        metadata_owner_id = self._owner_id if owner_matches else ""
+        if not owner_matches and isinstance(metadata_raw, Mapping):
             metadata_owner_id = _normalise_owner(metadata_raw.get("owner_id"))
             if not metadata_owner_id:
                 dom_block: Mapping[str, Any] | None = None
