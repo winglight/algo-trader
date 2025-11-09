@@ -142,22 +142,52 @@ def build_subscription_config_payload(
     stop_allowed: bool = True,
     symbol_state: Mapping[str, Any] | None = None,
     subscribers: Sequence[Mapping[str, Any]] | None = None,
+    metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a dictionary representing a subscription config entry."""
 
-    payload = {
+    symbol_metadata = dict(symbol_state or _default_symbol_state(symbol))
+
+    def _normalize_stream(value: str | None) -> str | None:
+        if not isinstance(value, str):
+            return None
+        token = value.strip().lower()
+        if not token:
+            return None
+        mapping = {"market.ticker": "ticker", "market.bar": "bars", "bar": "bars"}
+        return mapping.get(token, token)
+
+    subscriber_map: dict[str, list[Mapping[str, Any]]] = {}
+    for entry in subscribers or []:
+        normalized_entry = dict(entry)
+        stream_name = _normalize_stream(normalized_entry.get("stream"))
+        if stream_name is None and isinstance(
+            normalized_entry.get("streams"), (list, tuple)
+        ):
+            streams = normalized_entry.get("streams") or []
+            stream_name = _normalize_stream(streams[0] if streams else None)
+        if stream_name is None and isinstance(normalized_entry.get("topic"), str):
+            stream_name = _normalize_stream(normalized_entry["topic"].split("-")[0])
+        if stream_name is None:
+            stream_name = "ticker"
+        subscriber_map.setdefault(stream_name, []).append(normalized_entry)
+
+    payload: dict[str, Any] = {
         "subscription_id": subscription_id,
         "symbol": symbol,
-        "sec_type": "FUT",
-        "exchange": "CME",
-        "currency": "USD",
-        "enable_dom": enable_dom,
-        "enable_ticker": enable_ticker,
-        "enable_bars": enable_bars,
+        "enable": {
+            "dom": enable_dom,
+            "ticker": enable_ticker,
+            "bars": enable_bars,
+        },
         "stop_allowed": stop_allowed,
-        "symbol_state": dict(symbol_state or _default_symbol_state(symbol)),
-        "subscribers": list(subscribers or []),
+        "symbol_metadata": symbol_metadata,
+        "subscribers": subscriber_map,
     }
+
+    if metadata is not None:
+        payload["metadata"] = dict(metadata)
+
     return payload
 
 
