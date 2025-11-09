@@ -602,13 +602,8 @@ def create_app(
                             _MARKET_DATA_OWNER_ID,
                             symbol,
                             timeframe,
-                            throttles,
+                            source=_MARKET_DATA_OWNER_ID,
                             streams=stream_keys,
-                            metadata={
-                                "origin": "risk-settings",
-                                "symbol": symbol.strip().upper(),
-                                "timeframe": timeframe or "",
-                            },
                         )
                     except MarketDataServiceUnavailable as exc:
                         risk_service.record_subscription_failure()
@@ -757,6 +752,7 @@ def create_app(
                             _MARKET_DATA_OWNER_ID,
                             symbol,
                             timeframe,
+                            source=_MARKET_DATA_OWNER_ID,
                         )
                         if not result.success:
                             LOGGER.warning(

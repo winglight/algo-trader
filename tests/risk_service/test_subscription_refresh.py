@@ -25,6 +25,7 @@ class SlowBootstrapper:
         timeframe,
         throttles,
         *,
+        source,
         streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
@@ -44,6 +45,7 @@ class SlowBootstrapper:
         symbol,
         timeframe,
         *,
+        source,
         streams=None,
         throttles=None,
         metadata=None,
@@ -71,6 +73,7 @@ class FailingBootstrapper:
         timeframe,
         throttles,
         *,
+        source,
         streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
@@ -84,6 +87,7 @@ class FailingBootstrapper:
         symbol,
         timeframe,
         *,
+        source,
         streams=None,
         throttles=None,
         metadata=None,
