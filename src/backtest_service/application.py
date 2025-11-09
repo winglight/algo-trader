@@ -22,6 +22,8 @@ from src.market_data.storage import HistoricalDataProvider
 from .metrics import BacktestPerformanceRepository, MetricsEngine
 from .data import DataLoader
 from .market import BacktestMarketManager
+from .matching import OrderMatcher
+from .orders import BacktestOrdersRegistry, CompositeOrdersPublisher
 from .persistence import PersistenceManager
 from .publisher import RedisRunStatePublisher, RunStatePublisher
 from .repository import RunRepository
@@ -217,6 +219,7 @@ def create_app(
     if resolved_channel is not None:
         publish_func = resolved_channel.publish
     account_publisher = AccountEventPublisher(account_registry, publish_func)
+    orders_registry = BacktestOrdersRegistry()
 
     resolved_loader = data_loader
     if resolved_loader is None:
@@ -239,7 +242,7 @@ def create_app(
     async def run_executor(record: RunRecord) -> None:
         positions = _resolve_initial_positions(record.config)
         try:
-            await account_registry.create_ledger(
+            ledger = await account_registry.create_ledger(
                 record.run_id,
                 account_publisher,
                 initial_cash=_resolve_initial_cash(record.config),
@@ -250,6 +253,18 @@ def create_app(
                 "Failed to initialise account ledger for run %s", record.run_id
             )
             raise
+
+        service_ref = service
+        publisher = CompositeOrdersPublisher(
+            record.run_id,
+            publish_func,
+            service_ref,
+        )
+        matcher = OrderMatcher(
+            session_factory,
+            publisher,
+        )
+        await orders_registry.register(record.run_id, matcher, ledger, publisher)
         if resolved_market_manager is None:
             LOGGER.info("Market replay is not configured for run %s", record.run_id)
             return
@@ -265,9 +280,11 @@ def create_app(
             persistence_manager=persistence_manager,
             observability=observability,
             run_executor=run_executor,
+            orders_registry=orders_registry,
         )
     else:
         setattr(service, "_run_executor", run_executor)
+        setattr(service, "_orders_registry", orders_registry)
 
     if resolved_market_manager is not None:
         async def _handle_market_account_update(payload: Mapping[str, object]) -> None:
@@ -279,6 +296,7 @@ def create_app(
             price = _resolve_price_from_payload(data if isinstance(data, Mapping) else None)
             if symbol and price is not None:
                 await account_registry.mark_to_market(run_id_obj, {str(symbol): price})
+                await orders_registry.update_price(run_id_obj, str(symbol), price)
 
         async def _websocket_broadcast(payload: Mapping[str, object]) -> None:
             run_id = payload.get("run_id")
@@ -330,6 +348,7 @@ def create_app(
     app.state.market_manager = resolved_market_manager
     app.state.account_registry = account_registry
     app.state.account_publisher = account_publisher
+    app.state.orders_registry = orders_registry
 
     app.dependency_overrides[get_backtest_service_dependency] = lambda: service
 
