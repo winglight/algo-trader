@@ -996,6 +996,7 @@ async def test_remove_subscription_respects_source_selector(
     await service.remove_subscription(
         alpha_config.subscription_id,
         owner_id="owner",
+        streams=("ticker",),
         source="alpha",
     )
 
@@ -1022,12 +1023,14 @@ async def test_remove_subscription_respects_source_selector(
         await service.remove_subscription(
             alpha_config.subscription_id,
             owner_id="owner",
+            streams=("ticker",),
             source="alpha",
         )
 
     await service.remove_subscription(
         alpha_config.subscription_id,
         owner_id="owner",
+        streams=("ticker",),
         source="beta",
     )
 
