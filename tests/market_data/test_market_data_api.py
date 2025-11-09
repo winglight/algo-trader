@@ -64,6 +64,7 @@ class StubMarketDataService:
         self.latest_ticker: dict[str, dict[str, Any]] = {}
         self.direct_bars_payload: list[dict[str, Any]] = []
         self._owner_attachments: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        self.upsert_invocations: list[dict[str, Any]] = []
 
     async def startup(self) -> None:  # pragma: no cover - stub
         return None
@@ -102,6 +103,19 @@ class StubMarketDataService:
         replace_subscription_id: str | None = None,
         owner_id: str | None = None,
     ) -> SubscriptionUpsertResult:
+        metadata_snapshot = dict(config.metadata) if config.metadata else None
+        self.upsert_invocations.append(
+            {
+                "subscription_id": config.subscription_id,
+                "stream": self._resolve_stream(config),
+                "enable_dom": bool(config.enable_dom),
+                "enable_ticker": bool(config.enable_ticker),
+                "enable_bars": bool(config.enable_bars),
+                "owner_id": owner_id,
+                "metadata": metadata_snapshot,
+                "replace": replace_subscription_id,
+            }
+        )
         if replace_subscription_id:
             self.configs.pop(replace_subscription_id, None)
             self.historical.pop(replace_subscription_id, None)
@@ -123,7 +137,7 @@ class StubMarketDataService:
         owner_token = owner_id or f"__default__::{self._resolve_stream(config)}::default"
         owner, stream, source = self._parse_owner(owner_token)
         features = self._feature_map(config)
-        resolved_source = source if source != "default" else f"stub:{owner}"
+        resolved_source = source if source not in {"default", ""} else f"stub:{owner}"
         attachment = {
             "owner_token": owner_token,
             "owner_id": owner,
@@ -843,6 +857,7 @@ def test_subscription_routes_use_stub_service(
                 "enable_dom": False,
                 "enable_ticker": True,
                 "enable_bars": True,
+                "owner_id": "test-owner",
             },
         )
         assert response.status_code == 200
@@ -853,18 +868,24 @@ def test_subscription_routes_use_stub_service(
         assert payload["enable_dom"] is False
         assert payload["enable_ticker"] is True
         assert payload["enable_bars"] is True
-        historical_bars = payload.get("historical_bars")
-        assert isinstance(historical_bars, list) and historical_bars
-        assert historical_bars[0]["open"] == 100.0
+        assert payload.get("historical_bars") is None
         bar_subscribers = payload.get("bar_subscribers")
         assert isinstance(bar_subscribers, list) and bar_subscribers
-        assert bar_subscribers[0]["owner_id"] == "__default__"
-        assert bar_subscribers[0]["source"] == "stub:__default__"
+        assert bar_subscribers[0]["owner_id"] == "test-owner"
+        assert bar_subscribers[0]["source"] == "test-owner"
         ticker_subscribers = payload.get("ticker_subscribers")
         assert isinstance(ticker_subscribers, list) and ticker_subscribers
-        assert ticker_subscribers[0]["owner_id"] == "__default__"
-        assert ticker_subscribers[0]["source"] == "stub:__default__"
+        assert ticker_subscribers[0]["owner_id"] == "test-owner"
+        assert ticker_subscribers[0]["source"] == "test-owner"
         assert payload["status"] == "created"
+        assert len(stub_service.upsert_invocations) == 2
+        streams = [entry["stream"] for entry in stub_service.upsert_invocations]
+        assert streams == ["ticker", "bars"]
+        for entry in stub_service.upsert_invocations:
+            metadata = entry["metadata"] or {}
+            assert metadata.get("source") == "test-owner"
+            assert metadata.get("owner_id") == "test-owner"
+            assert entry["owner_id"].endswith(f"::{entry['stream']}::test-owner")
 
         listing = client.get("/market/subscription")
         assert listing.status_code == 200
@@ -876,9 +897,9 @@ def test_subscription_routes_use_stub_service(
         assert state["enable_bars"] is True
         assert state["enable_ticker"] is True
         assert state["enable_dom"] is False
-        assert [item["owner_id"] for item in state["bar_subscribers"]] == ["__default__"]
-        assert state["bar_subscribers"][0]["source"] == "stub:__default__"
-        assert [item["owner_id"] for item in state["ticker_subscribers"]] == ["__default__"]
+        assert [item["owner_id"] for item in state["bar_subscribers"]] == ["test-owner"]
+        assert state["bar_subscribers"][0]["source"] == "test-owner"
+        assert [item["owner_id"] for item in state["ticker_subscribers"]] == ["test-owner"]
 
         latest_bar = client.get(
             "/market/bar/latest",
@@ -893,7 +914,13 @@ def test_subscription_routes_use_stub_service(
 
         stop = client.post(
             "/market/subscription/stop",
-            json={"subscription_id": subscription_id, "enable_bars": False, "enable_ticker": False},
+            json={
+                "subscription_id": subscription_id,
+                "enable_bars": False,
+                "enable_ticker": False,
+                "owner_id": "test-owner",
+                "source": "test-owner",
+            },
         )
         assert stop.status_code == 202
         stop_payload = stop.json()
@@ -911,6 +938,39 @@ def test_subscription_routes_use_stub_service(
             },
         )
         assert missing.status_code == 404
+
+
+def test_subscription_start_single_stream_uses_single_upsert(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    stub_service = StubMarketDataService()
+    settings = market_data_api_settings_factory({"MARKET_DATA_APP_DEBUG": True})
+    client, _ = _create_application(tmp_path, service=stub_service, settings=settings)
+
+    with client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "NQ",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": False,
+                "enable_ticker": True,
+                "enable_bars": False,
+                "owner_id": "solo-owner",
+            },
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["enable_ticker"] is True
+        assert payload["enable_bars"] is False
+        assert payload["enable_dom"] is False
+        assert payload["ticker_subscribers"][0]["owner_id"] == "solo-owner"
+        assert len(stub_service.upsert_invocations) == 1
+        call = stub_service.upsert_invocations[0]
+        assert call["stream"] == "ticker"
+        assert call["metadata"]["source"] == "solo-owner"
+        assert call["owner_id"].endswith("::ticker::solo-owner")
 
 
 def test_subscription_start_allows_replacing_existing_subscription(
@@ -950,6 +1010,7 @@ def test_subscription_start_allows_replacing_existing_subscription(
                 "enable_dom": False,
                 "enable_ticker": True,
                 "enable_bars": True,
+                "owner_id": "test-owner",
             },
         )
         assert updated.status_code == 200
@@ -959,13 +1020,14 @@ def test_subscription_start_allows_replacing_existing_subscription(
         assert updated_payload["status"] == "created"
         assert updated_payload["enable_bars"] is True
         assert updated_payload["enable_ticker"] is True
-        assert updated_payload["bar_subscribers"][0]["owner_id"] == "__default__"
+        assert updated_payload["bar_subscribers"][0]["owner_id"] == "test-owner"
+        assert updated_payload.get("historical_bars") is None
 
         listing = client.get("/market/subscription")
         assert listing.status_code == 200
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
-        assert [item["owner_id"] for item in payload[0]["bar_subscribers"]] == ["__default__"]
+        assert [item["owner_id"] for item in payload[0]["bar_subscribers"]] == ["test-owner"]
 
 
 def test_subscription_start_handles_contract_qualification_failure(
