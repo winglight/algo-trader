@@ -1023,6 +1023,9 @@ def test_subscription_routes_use_stub_service(
         assert ticker_stop_payload["enable_ticker"] is False
         assert ticker_stop_payload["enable_bars"] is True
         assert ticker_stop_payload["enable_dom"] is False
+        assert ticker_stop_payload["status"] == "updated"
+        assert ticker_stop_payload["bar_subscribers"]
+        assert ticker_stop_payload["subscribers"]
 
         stop_bars_payload = dict(stop_ticker_payload)
         stop_bars_payload.update(enable_bars=False)
@@ -1037,12 +1040,23 @@ def test_subscription_routes_use_stub_service(
         assert stop_payload["enable_bars"] is False
         assert stop_payload["enable_ticker"] is False
         assert stop_payload["enable_dom"] is False
+        assert stop_payload["status"] == "stopped"
+        assert stop_payload["subscribers"] == []
+        assert stop_payload["bar_subscribers"] == []
+        assert stop_payload["ticker_subscribers"] == []
+        assert stop_payload["dom_subscribers"] == []
         assert set(stop_payload) == {
             "subscription_id",
             "symbol",
             "enable_dom",
             "enable_ticker",
             "enable_bars",
+            "status",
+            "subscribers",
+            "dom_subscribers",
+            "ticker_subscribers",
+            "bar_subscribers",
+            "historical_bars",
         }
 
         repeat_stop = client.post(
