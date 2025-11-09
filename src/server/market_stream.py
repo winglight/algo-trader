@@ -101,7 +101,23 @@ class MarketSubscriptionStreamManager:
         if not topics and details.topic_map:
             topics.update(details.topic_map.keys())
         record = details.record
+        streams_payload = (
+            dict(details.streams)
+            if isinstance(details.streams, Mapping)
+            else {}
+        )
+        pending_initial_fetch: set[str] = set()
         handle: _StreamHandle | None
+
+        def _extract_snapshot(entry: Mapping[str, Any]) -> dict[str, Any]:
+            payload = entry.get("payload")
+            if isinstance(payload, Mapping):
+                return dict(payload)
+            return {
+                key: value
+                for key, value in entry.items()
+                if key != "metadata"
+            }
         async with self._lock:
             handle = self._handles.get(record.subscription_id)
             if handle is None:
@@ -152,41 +168,91 @@ class MarketSubscriptionStreamManager:
                 record.subscription_id
             )
 
-            dom_entry = details.streams.get("dom")
+            dom_entry = streams_payload.get("dom")
             if isinstance(dom_entry, Mapping):
-                dom_payload = dom_entry.get("payload")
-                if isinstance(dom_payload, Mapping):
-                    snapshot = dict(dom_payload)
-                else:
-                    snapshot = {
-                        key: value for key, value in dom_entry.items() if key != "metadata"
-                    }
-                handle.last_dom = snapshot
-                handle.last_depth = dict(snapshot)
-            ticker_entry = details.streams.get("ticker")
+                dom_snapshot = _extract_snapshot(dom_entry)
+                handle.last_dom = dom_snapshot
+                handle.last_depth = dict(dom_snapshot)
+            elif record.enable_dom:
+                pending_initial_fetch.add("dom")
+
+            ticker_entry = streams_payload.get("ticker")
             if isinstance(ticker_entry, Mapping):
-                ticker_payload = ticker_entry.get("payload")
-                if isinstance(ticker_payload, Mapping):
-                    handle.last_ticker = dict(ticker_payload)
-                else:
-                    handle.last_ticker = {
-                        key: value
-                        for key, value in ticker_entry.items()
-                        if key != "metadata"
-                    }
-            bar_entry = details.streams.get("bars")
+                handle.last_ticker = _extract_snapshot(ticker_entry)
+            elif record.enable_ticker:
+                pending_initial_fetch.add("ticker")
+
+            bar_entry = streams_payload.get("bars")
             if isinstance(bar_entry, Mapping):
-                bar_payload = bar_entry.get("payload")
-                if isinstance(bar_payload, Mapping):
-                    handle.last_bar = dict(bar_payload)
-                else:
-                    handle.last_bar = {
-                        key: value for key, value in bar_entry.items() if key != "metadata"
-                    }
+                handle.last_bar = _extract_snapshot(bar_entry)
+            elif record.enable_bars:
+                pending_initial_fetch.add("bars")
 
             if handle.task is None or handle.task.done():
                 handle.stop_event.clear()
                 handle.task = asyncio.create_task(self._run_stream(handle))
+
+        if pending_initial_fetch:
+            initial_updates: dict[str, Any] = {}
+            for feature in sorted(pending_initial_fetch):
+                try:
+                    if feature == "dom":
+                        dom_snapshot = await self._client.fetch_latest_dom(
+                            record.subscription_id
+                        )
+                        dom_payload = dom_snapshot.model_dump()
+                        dom_metadata = dom_payload.pop("metadata", None)
+                        entry: dict[str, Any] = {"payload": dom_payload}
+                        if isinstance(dom_metadata, Mapping):
+                            entry["metadata"] = dict(dom_metadata)
+                        initial_updates["dom"] = entry
+                    elif feature == "ticker":
+                        ticker_snapshot = await self._client.fetch_latest_ticker(
+                            record.subscription_id
+                        )
+                        ticker_payload = ticker_snapshot.model_dump()
+                        ticker_metadata = ticker_payload.pop("metadata", None)
+                        entry = {"payload": ticker_payload}
+                        if isinstance(ticker_metadata, Mapping):
+                            entry["metadata"] = dict(ticker_metadata)
+                        initial_updates["ticker"] = entry
+                    elif feature == "bars":
+                        bar_snapshot = await self._client.fetch_latest_bar(
+                            record.subscription_id
+                        )
+                        bar_payload = bar_snapshot.model_dump()
+                        bar_metadata = bar_payload.pop("metadata", None)
+                        entry = {"payload": bar_payload}
+                        if isinstance(bar_metadata, Mapping):
+                            entry["metadata"] = dict(bar_metadata)
+                        initial_updates["bars"] = entry
+                except MarketDataServiceError as exc:
+                    LOGGER.debug(
+                        "Unable to obtain initial %s snapshot for %s: %s",
+                        feature,
+                        record.subscription_id,
+                        exc,
+                    )
+
+            if initial_updates:
+                async with self._lock:
+                    handle = self._handles.get(record.subscription_id)
+                    if handle is not None:
+                        dom_entry = initial_updates.get("dom")
+                        if isinstance(dom_entry, Mapping):
+                            dom_snapshot = _extract_snapshot(dom_entry)
+                            handle.last_dom = dom_snapshot
+                            handle.last_depth = dict(dom_snapshot)
+                        ticker_entry = initial_updates.get("ticker")
+                        if isinstance(ticker_entry, Mapping):
+                            handle.last_ticker = _extract_snapshot(ticker_entry)
+                        bar_entry = initial_updates.get("bars")
+                        if isinstance(bar_entry, Mapping):
+                            handle.last_bar = _extract_snapshot(bar_entry)
+
+                await self._coordinator.update_streams(
+                    record.subscription_id, initial_updates
+                )
 
     async def remove_topics(
         self,
