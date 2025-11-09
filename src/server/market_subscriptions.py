@@ -248,6 +248,47 @@ def _normalize_subscribers(subscribers: Iterable[Any]) -> list[dict[str, Any]]:
     return normalized
 
 
+def _extract_subscriber_entries(
+    subscribers: Iterable[Any] | None,
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    if not subscribers:
+        return entries
+    for entry in subscribers:
+        if isinstance(entry, MarketDataSubscriptionSubscriber):
+            try:
+                entries.append(entry.model_dump())
+                continue
+            except Exception:
+                pass
+        if isinstance(entry, Mapping):
+            entries.append(dict(entry))
+    return entries
+
+
+def _identify_stream_from_subscriber(entry: Mapping[str, Any]) -> str | None:
+    stream_value = entry.get("stream")
+    if isinstance(stream_value, str):
+        token = stream_value.strip().lower()
+    else:
+        token = None
+    if not token:
+        return None
+    mapping = {
+        "market.dom": "dom",
+        "market.depth": "dom",
+        "dom": "dom",
+        "depth": "dom",
+        "market.ticker": "ticker",
+        "ticker": "ticker",
+        "market.bar": "bars",
+        "market.bars": "bars",
+        "bars": "bars",
+        "bar": "bars",
+    }
+    return mapping.get(token, token)
+
+
 @dataclass(slots=True, frozen=True)
 class SubscriptionKey:
     """Grouping key for downstream market data subscriptions."""
@@ -352,36 +393,12 @@ def _aggregate_owner_states(
     return dom_required, ticker_required, bars_required
 
 
-def _normalize_stream_name(key: str) -> str:
-    mapping = {
-        "latest_dom": "dom",
-        "latest_ticker": "ticker",
-        "latest_bar": "bars",
-        "bar": "bars",
-        "historical_bars": "historical",
-    }
-    return mapping.get(key, key)
-
-
 def _clone_stream_value(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {key: _clone_stream_value(val) for key, val in value.items()}
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [_clone_stream_value(item) for item in value]
     return value
-
-
-def _normalize_stream_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
-    normalized: dict[str, Any] = {}
-    for key, value in payload.items():
-        if value is None:
-            continue
-        normalized[_normalize_stream_name(key)] = _clone_stream_value(value)
-    return normalized
-
-
-def _clone_stream_map(payload: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: _clone_stream_value(value) for key, value in payload.items()}
 
 
 @dataclass(slots=True)
@@ -402,9 +419,13 @@ class SubscriptionRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
     owners: dict[str, OwnerStreamState] = field(default_factory=dict)
-    streams: dict[str, Any] = field(default_factory=dict)
     subscribers: list[dict[str, Any]] = field(default_factory=list)
-    features: dict[str, Any] = field(default_factory=dict)
+    dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    dom_stream_enabled: bool = False
+    ticker_stream_enabled: bool = False
+    bar_stream_enabled: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the record for acknowledgements."""
@@ -416,18 +437,29 @@ class SubscriptionRecord:
             "enable_ticker": self.enable_ticker,
             "enable_bars": self.enable_bars,
         }
-        metadata_copy, stream_blocks = _separate_stream_metadata(self.metadata)
+        metadata_copy, _ = _separate_stream_metadata(self.metadata)
         payload["metadata"] = dict(metadata_copy)
-        if stream_blocks:
-            payload["streams"] = stream_blocks
-        if self.streams:
-            payload["streams"] = _clone_stream_map(self.streams)
         if self.subscribers:
             payload["subscribers"] = [
                 _normalize_subscriber_entry(entry) for entry in self.subscribers
             ]
-        if self.features:
-            payload["features"] = _clone_stream_value(self.features)
+        stream_map: dict[str, Any] = {}
+        for stream_name, enabled, collection in (
+            ("dom", self.dom_stream_enabled, self.dom_subscribers),
+            ("ticker", self.ticker_stream_enabled, self.ticker_subscribers),
+            ("bars", self.bar_stream_enabled, self.bar_subscribers),
+        ):
+            normalized = [
+                _normalize_subscriber_entry(entry) for entry in collection or []
+            ]
+            if not normalized and enabled is None:
+                continue
+            stream_map[stream_name] = {
+                "enabled": bool(enabled),
+                "subscribers": normalized,
+            }
+        if stream_map:
+            payload["streams"] = stream_map
         if self.owners:
             payload["owners"] = {
                 owner: state.to_payload() for owner, state in self.owners.items()
@@ -554,8 +586,6 @@ class MarketSubscriptionCoordinator:
         owner_id = self._owner_id(client_id)
         update_response: MarketDataSubscriptionResponse | None = None
         created = False
-        streams: dict[str, Any] = {}
-
         async with self._lock:
             record = self._records.get(key)
             if record is None:
@@ -671,21 +701,10 @@ class MarketSubscriptionCoordinator:
             record.ref_count += self._register_client_key(client_id, key)
 
         if update_response is not None:
-            self._apply_response_streams(record, update_response)
             self._apply_response_subscribers(record, update_response)
-            self._apply_response_features(record, update_response)
             self._store_template(record.symbol, record)
-
-            streams, missing_features = self._collect_streams(
-                record, requested_features
-            )
-
-        if missing_features:
-            fetched = await self._fetch_missing_streams(record, missing_features)
-            async with self._lock:
-                record = self._records[key]
-                streams.update(fetched)
-                self._update_record_streams(record, fetched)
+        else:
+            self._synchronise_feature_toggles(record)
 
         if created:
             LOGGER.info(
@@ -702,12 +721,10 @@ class MarketSubscriptionCoordinator:
                 record.timeframe,
             )
 
-        self._synchronise_feature_toggles(record)
-
         return SubscriptionDetails(
             record=record,
             topics=set(topic_map.keys()),
-            streams=streams,
+            streams={},
             topic_map=dict(topic_map),
         )
 
@@ -807,6 +824,7 @@ class MarketSubscriptionCoordinator:
                     record.enable_dom = False
                     record.enable_ticker = False
                     record.enable_bars = False
+                self._synchronise_feature_toggles(record)
                 release_subscription = owner_removed
                 if record.ref_count <= 0 and not record.owners:
                     self._records.pop(key, None)
@@ -855,6 +873,7 @@ class MarketSubscriptionCoordinator:
                     record.enable_dom = False
                     record.enable_ticker = False
                     record.enable_bars = False
+                self._synchronise_feature_toggles(record)
                 release_subscription = owner_removed
                 if record.ref_count <= 0 and not record.owners:
                     self._records.pop(key, None)
@@ -864,20 +883,6 @@ class MarketSubscriptionCoordinator:
                     to_release.append((record.subscription_id, owner_id))
 
         await self._stop_subscriptions(to_release)
-
-    async def update_streams(
-        self, subscription_id: str, streams: Mapping[str, Any]
-    ) -> None:
-        """Update cached streams for an active subscription."""
-
-        async with self._lock:
-            key = self._subscription_index.get(subscription_id)
-            if key is None:
-                return
-            record = self._records.get(key)
-            if record is None:
-                return
-            self._update_record_streams(record, streams)
 
     async def get_subscription_record(
         self, subscription_id: str
@@ -892,10 +897,10 @@ class MarketSubscriptionCoordinator:
             if record is None:
                 return None
             clone = replace(record)
-            clone.streams = _clone_stream_map(record.streams)
-            clone.subscribers = [
-                _normalize_subscriber_entry(entry) for entry in record.subscribers
-            ]
+            clone.subscribers = [dict(entry) for entry in record.subscribers]
+            clone.dom_subscribers = [dict(entry) for entry in record.dom_subscribers]
+            clone.ticker_subscribers = [dict(entry) for entry in record.ticker_subscribers]
+            clone.bar_subscribers = [dict(entry) for entry in record.bar_subscribers]
             return clone
 
     def _register_client_topics(
@@ -941,180 +946,83 @@ class MarketSubscriptionCoordinator:
                     exc,
                 )
 
-    def _collect_streams(
-        self,
-        record: SubscriptionRecord,
-        requested_features: set[str],
-    ) -> tuple[dict[str, Any], set[str]]:
-        streams: dict[str, Any] = {}
-        missing: set[str] = set()
-
-        for feature in requested_features:
-            entry = record.streams.get(feature)
-            if entry is None:
-                missing.add(feature)
-                continue
-            streams[feature] = _clone_stream_value(entry)
-
-        metadata_entry = record.streams.get("metadata")
-        if metadata_entry is not None:
-            streams["metadata"] = _clone_stream_value(metadata_entry)
-
-        if "bars" in requested_features:
-            historical = record.streams.get("historical")
-            if historical is not None:
-                streams["historical"] = _clone_stream_value(historical)
-
-        for key, value in record.streams.items():
-            if key in streams:
-                continue
-            if key in requested_features:
-                continue
-            if key == "historical" and "bars" not in requested_features:
-                continue
-            streams[key] = _clone_stream_value(value)
-
-        return streams, missing
-
-    async def _fetch_missing_streams(
-        self,
-        record: SubscriptionRecord,
-        missing_features: set[str],
-    ) -> dict[str, Any]:
-        results: dict[str, Any] = {}
-        subscription_id = record.subscription_id
-        try:
-            if "dom" in missing_features:
-                dom = await self._client.fetch_latest_dom(subscription_id)
-                dom_payload = dom.model_dump()
-                dom_metadata = dom_payload.pop("metadata", None)
-                entry: dict[str, Any] = {"payload": dom_payload}
-                if isinstance(dom_metadata, Mapping):
-                    entry["metadata"] = dict(dom_metadata)
-                results["dom"] = entry
-            if "ticker" in missing_features:
-                ticker = await self._client.fetch_latest_ticker(subscription_id)
-                ticker_payload = ticker.model_dump()
-                ticker_metadata = ticker_payload.pop("metadata", None)
-                entry = {"payload": ticker_payload}
-                if isinstance(ticker_metadata, Mapping):
-                    entry["metadata"] = dict(ticker_metadata)
-                results["ticker"] = entry
-            if "bars" in missing_features:
-                bar = await self._client.fetch_latest_bar(subscription_id)
-                bar_payload = bar.model_dump()
-                bar_metadata = bar_payload.pop("metadata", None)
-                entry = {"payload": bar_payload}
-                if isinstance(bar_metadata, Mapping):
-                    entry["metadata"] = dict(bar_metadata)
-                results["bars"] = entry
-        except MarketDataServiceError as exc:
-            LOGGER.debug(
-                "Failed to fetch stream for subscription %s: %s",
-                subscription_id,
-                exc,
-            )
-        return results
-
-    def _apply_response_streams(
-        self,
-        record: SubscriptionRecord,
-        response: MarketDataSubscriptionResponse,
-    ) -> None:
-        stream_payload: dict[str, Any] = {}
-        streams = response.streams or {}
-        if isinstance(streams, Mapping):
-            try:
-                normalized_streams = _normalize_stream_payload(streams)
-            except Exception:  # pragma: no cover - defensive against serialization bugs
-                normalized_streams = {}
-        else:
-            normalized_streams = {}
-        stream_payload.update(normalized_streams)
-        if stream_payload:
-            self._update_record_streams(record, stream_payload)
-
     def _apply_response_subscribers(
         self,
         record: SubscriptionRecord,
         response: MarketDataSubscriptionResponse,
     ) -> None:
-        try:
-            subscriber_entries = [
-                entry.model_dump()
-                if isinstance(entry, MarketDataSubscriptionSubscriber)
-                else entry
-                for entry in response.subscribers
-            ]
-        except Exception:
-            subscriber_entries = list(response.subscribers or [])
+        subscriber_entries = _extract_subscriber_entries(response.subscribers)
         record.subscribers = _normalize_subscribers(subscriber_entries)
+        record.dom_subscribers = _normalize_subscribers(
+            _extract_subscriber_entries(response.dom_subscribers)
+        )
+        record.ticker_subscribers = _normalize_subscribers(
+            _extract_subscriber_entries(response.ticker_subscribers)
+        )
+        record.bar_subscribers = _normalize_subscribers(
+            _extract_subscriber_entries(response.bar_subscribers)
+        )
+        if not record.dom_subscribers:
+            record.dom_subscribers = _normalize_subscribers(
+                [
+                    entry
+                    for entry in subscriber_entries
+                    if _identify_stream_from_subscriber(entry) == "dom"
+                ]
+            )
+        if not record.ticker_subscribers:
+            record.ticker_subscribers = _normalize_subscribers(
+                [
+                    entry
+                    for entry in subscriber_entries
+                    if _identify_stream_from_subscriber(entry) == "ticker"
+                ]
+            )
+        if not record.bar_subscribers:
+            record.bar_subscribers = _normalize_subscribers(
+                [
+                    entry
+                    for entry in subscriber_entries
+                    if _identify_stream_from_subscriber(entry) == "bars"
+                ]
+            )
+        self._synchronise_feature_toggles(record, response)
 
-    def _apply_response_features(
+    def _synchronise_feature_toggles(
         self,
         record: SubscriptionRecord,
-        response: MarketDataSubscriptionResponse,
+        response: MarketDataSubscriptionResponse | MarketDataSubscriptionConfig | None = None,
     ) -> None:
-        features = getattr(response, "features", None)
-        if isinstance(features, Mapping):
-            record.features = _clone_stream_value(features)
-            dom_state = features.get("dom")
-            if isinstance(dom_state, Mapping) and "enabled" in dom_state:
-                record.enable_dom = bool(dom_state.get("enabled"))
-            ticker_state = features.get("ticker")
-            if isinstance(ticker_state, Mapping) and "enabled" in ticker_state:
-                record.enable_ticker = bool(ticker_state.get("enabled"))
-            bar_state = features.get("bars")
-            if isinstance(bar_state, Mapping) and "enabled" in bar_state:
-                record.enable_bars = bool(bar_state.get("enabled"))
-        elif features:
-            record.features = _clone_stream_value(features)
+        """Ensure stream enablement reflects the latest known downstream state."""
 
-        self._synchronise_feature_toggles(record)
+        def _resolve_state(
+            response_flag: bool | None,
+            owner_enabled: bool,
+            subscribers: Sequence[Mapping[str, Any]],
+        ) -> bool:
+            if response_flag is not None:
+                return bool(response_flag)
+            if subscribers:
+                return True
+            return bool(owner_enabled)
 
-    def _synchronise_feature_toggles(self, record: SubscriptionRecord) -> None:
-        """Ensure feature toggles mirror the latest enablement state."""
+        response_dom: bool | None = None
+        response_ticker: bool | None = None
+        response_bars: bool | None = None
+        if isinstance(response, (MarketDataSubscriptionResponse, MarketDataSubscriptionConfig)):
+            response_dom = getattr(response, "enable_dom", None)
+            response_ticker = getattr(response, "enable_ticker", None)
+            response_bars = getattr(response, "enable_bars", None)
 
-        features: dict[str, Any] = {}
-        if isinstance(record.features, Mapping):
-            for key, value in record.features.items():
-                if isinstance(value, Mapping):
-                    features[key] = dict(value)
-                else:
-                    features[key] = value
-        for stream_name, attr in (
-            ("dom", "enable_dom"),
-            ("ticker", "enable_ticker"),
-            ("bars", "enable_bars"),
-        ):
-            enabled_flag = bool(getattr(record, attr))
-            entry = features.get(stream_name)
-            if isinstance(entry, Mapping):
-                updated = dict(entry)
-                updated["enabled"] = enabled_flag
-            else:
-                updated = {"enabled": enabled_flag}
-            features[stream_name] = updated
-        record.features = features
-
-    def _update_record_streams(
-        self,
-        record: SubscriptionRecord,
-        streams: Mapping[str, Any],
-    ) -> None:
-        if hasattr(streams, "model_dump") and callable(
-            getattr(streams, "model_dump")
-        ):
-            try:
-                streams = streams.model_dump(mode="python", exclude_none=True)
-            except TypeError:
-                streams = streams.model_dump()  # type: ignore[assignment]
-        if not isinstance(streams, Mapping):
-            return
-        normalized = _normalize_stream_payload(streams)
-        if not normalized:
-            return
-        record.streams.update(normalized)
+        record.dom_stream_enabled = _resolve_state(
+            response_dom, record.enable_dom, record.dom_subscribers
+        )
+        record.ticker_stream_enabled = _resolve_state(
+            response_ticker, record.enable_ticker, record.ticker_subscribers
+        )
+        record.bar_stream_enabled = _resolve_state(
+            response_bars, record.enable_bars, record.bar_subscribers
+        )
 
     def _find_template_for_symbol(
         self, symbol: str
@@ -1129,16 +1037,18 @@ class MarketSubscriptionCoordinator:
                 sec_type=record.sec_type,
                 exchange=record.exchange,
                 currency=record.currency,
-                enable_dom=record.enable_dom,
-                enable_ticker=record.enable_ticker,
-                enable_bars=record.enable_bars,
+                local_symbol=record.local_symbol,
+                timeframe=record.timeframe,
+                enable_dom=record.dom_stream_enabled,
+                enable_ticker=record.ticker_stream_enabled,
+                enable_bars=record.bar_stream_enabled,
                 metadata=dict(record.metadata),
                 subscribers=[
                     _normalize_subscriber_entry(entry) for entry in record.subscribers
                 ],
-                features=_clone_stream_value(record.features)
-                if record.features
-                else {},
+                dom_subscribers=[dict(entry) for entry in record.dom_subscribers],
+                ticker_subscribers=[dict(entry) for entry in record.ticker_subscribers],
+                bar_subscribers=[dict(entry) for entry in record.bar_subscribers],
             )
         except Exception:  # pragma: no cover - defensive, pydantic may raise
             return
