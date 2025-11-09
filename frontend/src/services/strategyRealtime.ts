@@ -658,10 +658,7 @@ export class StrategyRealtimeClient {
     } else if (metadataRaw === null) {
       result.metadata = null;
     }
-    const streams = this.normalizeSubscriptionStreams(
-      record['streams'],
-      subscriptionId
-    );
+    const streams = this.normalizeSubscriptionStreams(record, subscriptionId);
     result.streams = streams;
     const streamOwners = new Set<string>();
     for (const stream of streams) {
@@ -799,7 +796,8 @@ export class StrategyRealtimeClient {
   }
 
   private normalizeStreamSubscriber(
-    value: unknown
+    value: unknown,
+    streamHint?: 'dom' | 'ticker' | 'bars'
   ): MarketSubscriptionStreamSubscriberPayload | null {
     if (!value || typeof value !== 'object') {
       return null;
@@ -828,6 +826,14 @@ export class StrategyRealtimeClient {
       !Array.isArray(metadataRaw)
         ? (metadataRaw as Record<string, unknown>)
         : undefined;
+    const sourceCandidate = this.pickText(record, 'source');
+    let source = sourceCandidate ?? undefined;
+    if (!source && metadata && typeof metadata['source'] === 'string') {
+      const metadataSource = metadata['source'].trim();
+      if (metadataSource) {
+        source = metadataSource;
+      }
+    }
     const nameCandidate = this.pickText(record, 'name');
     const subscribedAtRaw = record['subscribedAt'] ?? record['subscribed_at'];
     const subscribedAt = this.normalizeSubscriberTimestamp(subscribedAtRaw);
@@ -842,13 +848,22 @@ export class StrategyRealtimeClient {
       }
       features = Object.keys(normalized).length > 0 ? normalized : null;
     }
+    const streamToken =
+      this.pickText(record, 'stream', 'streamType', 'stream_type') ??
+      (metadata && typeof metadata['stream'] === 'string' ? metadata['stream'] : null);
+    const normalizedStream = streamToken
+      ? this.normalizeStreamType(streamToken)
+      : streamHint;
+
     return {
       ownerId,
       referenceCount,
       metadata,
       name: nameCandidate === undefined ? undefined : nameCandidate,
       subscribedAt: subscribedAt ?? undefined,
-      features: features ?? undefined
+      features: features ?? undefined,
+      source,
+      stream: normalizedStream ?? null
     };
   }
 
@@ -856,76 +871,100 @@ export class StrategyRealtimeClient {
     value: unknown,
     fallbackSubscriptionId: string
   ): MarketSubscriptionStreamPayload[] {
-    if (!Array.isArray(value)) {
+    if (!value || typeof value !== 'object') {
       return [];
     }
-    const streams: MarketSubscriptionStreamPayload[] = [];
-    for (const entry of value) {
-      if (!entry || typeof entry !== 'object') {
-        continue;
+    const record = value as Record<string, unknown>;
+
+    const parseCollection = (
+      collection: unknown,
+      streamType: 'dom' | 'ticker' | 'bars'
+    ): MarketSubscriptionStreamSubscriberPayload[] => {
+      if (!Array.isArray(collection)) {
+        return [];
       }
-      const record = entry as Record<string, unknown>;
-      const subscriptionId =
-        this.pickIdentifier(record, 'subscriptionId', 'subscription_id') ??
-        fallbackSubscriptionId;
-      const streamTypeRaw = this.pickText(record, 'streamType', 'stream_type');
-      const streamType = this.normalizeStreamType(streamTypeRaw ?? undefined);
-      const enabled = this.pickBoolean(record, 'enabled');
-      const ownerCountRaw = record['ownerCount'] ?? record['owner_count'];
-      let ownerCount = 0;
-      if (typeof ownerCountRaw === 'number' && Number.isFinite(ownerCountRaw)) {
-        ownerCount = ownerCountRaw;
-      } else if (typeof ownerCountRaw === 'string') {
-        const parsed = Number(ownerCountRaw);
-        if (!Number.isNaN(parsed)) {
-          ownerCount = parsed;
+      return collection
+        .map((item) => this.normalizeStreamSubscriber(item, streamType))
+        .filter(
+          (item): item is MarketSubscriptionStreamSubscriberPayload => item !== null
+        );
+    };
+
+    const fallbackSubscribers = (streamType: 'dom' | 'ticker' | 'bars') => {
+      const aggregate = record['subscribers'];
+      if (!Array.isArray(aggregate)) {
+        return [];
+      }
+      return aggregate
+        .map((item) => this.normalizeStreamSubscriber(item))
+        .filter(
+          (item): item is MarketSubscriptionStreamSubscriberPayload => item !== null
+        )
+        .filter((subscriber) => subscriber.stream === streamType);
+    };
+
+    const fromStreamEntries = (
+      streamType: 'dom' | 'ticker' | 'bars'
+    ): MarketSubscriptionStreamSubscriberPayload[] => {
+      const streamsRaw = record['streams'];
+      if (!Array.isArray(streamsRaw)) {
+        return [];
+      }
+      for (const entry of streamsRaw) {
+        if (!entry || typeof entry !== 'object') {
+          continue;
         }
-      }
-      const totalReferencesRaw =
-        record['totalReferences'] ?? record['total_references'];
-      let totalReferences: number | null = null;
-      if (
-        typeof totalReferencesRaw === 'number' &&
-        Number.isFinite(totalReferencesRaw)
-      ) {
-        totalReferences = totalReferencesRaw;
-      } else if (typeof totalReferencesRaw === 'string') {
-        const parsed = Number(totalReferencesRaw);
-        if (!Number.isNaN(parsed)) {
-          totalReferences = parsed;
+        const streamRecord = entry as Record<string, unknown>;
+        const typeToken = this.pickText(streamRecord, 'stream', 'streamType', 'stream_type');
+        if (this.normalizeStreamType(typeToken ?? undefined) !== streamType) {
+          continue;
         }
-      } else if (totalReferencesRaw === null) {
-        totalReferences = null;
+        return parseCollection(streamRecord['subscribers'], streamType);
       }
-      const subscribersRaw = record['subscribers'];
-      const subscribers = Array.isArray(subscribersRaw)
-        ? subscribersRaw
-            .map((item) => this.normalizeStreamSubscriber(item))
-            .filter(
-              (item): item is MarketSubscriptionStreamSubscriberPayload =>
-                item !== null
-            )
-        : [];
-      const metadataRaw = record['metadata'];
-      const metadata =
-        metadataRaw &&
-        typeof metadataRaw === 'object' &&
-        !Array.isArray(metadataRaw)
-          ? (metadataRaw as Record<string, unknown>)
-          : undefined;
-      const requestId = this.pickIdentifier(record, 'requestId', 'request_id');
-      streams.push({
-        subscriptionId,
+      return [];
+    };
+
+    const buildStream = (
+      streamType: 'dom' | 'ticker' | 'bars'
+    ): MarketSubscriptionStreamPayload => {
+      const direct = parseCollection(record[`${streamType}_subscribers`], streamType);
+      const subscribers =
+        direct.length > 0
+          ? direct
+          : (() => {
+              const fallback = fallbackSubscribers(streamType);
+              if (fallback.length > 0) {
+                return fallback;
+              }
+              return fromStreamEntries(streamType);
+            })();
+      const ownerIds = new Set(subscribers.map((subscriber) => subscriber.ownerId));
+      const totalReferences = subscribers.reduce<number | null>((sum, subscriber) => {
+        if (subscriber.referenceCount == null) {
+          return sum;
+        }
+        return (sum ?? 0) + subscriber.referenceCount;
+      }, null);
+      const enabledToken = record[`enable_${streamType}`];
+      const enabled = typeof enabledToken === 'boolean' ? enabledToken : subscribers.length > 0 ? true : null;
+      return {
+        subscriptionId: fallbackSubscriptionId,
         streamType,
         enabled,
-        ownerCount,
+        ownerCount: ownerIds.size,
         totalReferences,
-        metadata,
+        metadata: undefined,
         subscribers,
-        requestId: requestId ?? null
-      });
-    }
-    return streams;
+        requestId: null
+      };
+    };
+
+    return (['dom', 'ticker', 'bars'] as const)
+      .map((stream) => buildStream(stream))
+      .filter(
+        (stream) =>
+          Boolean(stream.enabled) || stream.ownerCount > 0 || stream.subscribers.length > 0
+      );
   }
 
   private handleScannerChildren(payload: unknown) {
