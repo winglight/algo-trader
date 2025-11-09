@@ -65,12 +65,15 @@ async def test_risk_application_bootstraps_market_data(
             *,
             owner_id=None,
             source=None,
+            symbol=None,
             disable_streams=True,
         ):
             if isinstance(subscription, MarketDataSubscriptionStopRequest):
                 payload = subscription.to_payload()
             else:
                 payload = {"subscription_id": subscription}
+                if symbol is not None:
+                    payload["symbol"] = symbol
                 if owner_id is not None:
                     payload["owner_id"] = owner_id
                 if source is not None:
