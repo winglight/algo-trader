@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     scanner_profile TEXT NULL,
     scanner_schedule TEXT NULL,
     scanner_filter_definitions TEXT NULL,
+    scanner_tag_filters TEXT NULL,
     child_strategy_type VARCHAR(191) NULL,
     child_parameters TEXT NULL,
     max_children INTEGER NULL,
@@ -88,6 +89,7 @@ class StrategyRecord:
     scanner_profile: dict[str, Any] | None
     scanner_schedule: dict[str, Any] | None
     scanner_filter_definitions: dict[str, Any] | None
+    scanner_tag_filters: dict[str, Any] | None
     child_strategy_type: str | None
     child_parameters: dict[str, Any]
     max_children: int | None
@@ -107,6 +109,8 @@ class StrategyRecord:
             object.__setattr__(self, "child_parameters", {})
         if self.scanner_filter_definitions is None:
             object.__setattr__(self, "scanner_filter_definitions", {})
+        if self.scanner_tag_filters is None:
+            object.__setattr__(self, "scanner_tag_filters", {})
 
     @property
     def name(self) -> str:
@@ -131,6 +135,9 @@ class StrategyRecord:
             scanner_schedule=dict(self.scanner_schedule) if self.scanner_schedule else None,
             scanner_filter_definitions=dict(self.scanner_filter_definitions)
             if self.scanner_filter_definitions
+            else None,
+            scanner_tag_filters=dict(self.scanner_tag_filters)
+            if self.scanner_tag_filters
             else None,
             child_strategy_type=self.child_strategy_type,
             child_parameters=dict(self.child_parameters),
@@ -528,7 +535,8 @@ class StrategyRepository(BaseRepository):
                 await self.fetch_one(
                     """
                     SELECT scanner_profile, scanner_schedule, child_strategy_type,
-                           scanner_filter_definitions, child_parameters, max_children, selection_limit
+                           scanner_filter_definitions, scanner_tag_filters,
+                           child_parameters, max_children, selection_limit
                       FROM strategies
                      LIMIT 0
                     """
@@ -538,6 +546,7 @@ class StrategyRepository(BaseRepository):
                     "ALTER TABLE strategies ADD COLUMN scanner_profile TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN scanner_schedule TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN scanner_filter_definitions TEXT NULL",
+                    "ALTER TABLE strategies ADD COLUMN scanner_tag_filters TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN child_strategy_type VARCHAR(191) NULL",
                     "ALTER TABLE strategies ADD COLUMN child_parameters TEXT NULL",
                     "ALTER TABLE strategies ADD COLUMN max_children INTEGER NULL",
@@ -552,7 +561,8 @@ class StrategyRepository(BaseRepository):
                     await self.fetch_one(
                         """
                         SELECT scanner_profile, scanner_schedule, child_strategy_type,
-                               scanner_filter_definitions, child_parameters, max_children, selection_limit
+                               scanner_filter_definitions, scanner_tag_filters,
+                               child_parameters, max_children, selection_limit
                           FROM strategies
                          LIMIT 0
                         """
@@ -595,6 +605,7 @@ class StrategyRepository(BaseRepository):
         scanner_profile_json = _serialize_optional_mapping(config.scanner_profile)
         scanner_schedule_json = _serialize_optional_mapping(config.scanner_schedule)
         scanner_filter_defs_json = _serialize_optional_mapping(config.scanner_filter_definitions)
+        scanner_tag_filters_json = _serialize_optional_mapping(config.scanner_tag_filters)
         child_strategy_type = (
             (config.child_strategy_type or "").strip() or None
         )
@@ -623,6 +634,7 @@ class StrategyRepository(BaseRepository):
                     "scanner_profile = ?",
                     "scanner_schedule = ?",
                     "scanner_filter_definitions = ?",
+                    "scanner_tag_filters = ?",
                     "child_strategy_type = ?",
                     "child_parameters = ?",
                     "max_children = ?",
@@ -634,6 +646,7 @@ class StrategyRepository(BaseRepository):
                     scanner_profile_json,
                     scanner_schedule_json,
                     scanner_filter_defs_json,
+                    scanner_tag_filters_json,
                     child_strategy_type,
                     child_parameters_json,
                     max_children,
@@ -693,6 +706,7 @@ class StrategyRepository(BaseRepository):
                         "scanner_profile",
                         "scanner_schedule",
                         "scanner_filter_definitions",
+                        "scanner_tag_filters",
                         "child_strategy_type",
                         "child_parameters",
                         "max_children",
@@ -704,6 +718,7 @@ class StrategyRepository(BaseRepository):
                         scanner_profile_json,
                         scanner_schedule_json,
                         scanner_filter_defs_json,
+                        scanner_tag_filters_json,
                         child_strategy_type,
                         child_parameters_json,
                         max_children,
@@ -831,6 +846,7 @@ class StrategyRepository(BaseRepository):
         scanner_filter_definitions = _deserialize_mapping(
             data.get("scanner_filter_definitions")
         )
+        scanner_tag_filters = _deserialize_mapping(data.get("scanner_tag_filters"))
         child_strategy_type = _normalize_optional_str(data.get("child_strategy_type"))
         child_parameters = _deserialize_parameters(data.get("child_parameters"))
         max_children = _coerce_optional_int(data.get("max_children"))
@@ -852,6 +868,7 @@ class StrategyRepository(BaseRepository):
             scanner_profile=scanner_profile,
             scanner_schedule=scanner_schedule,
             scanner_filter_definitions=scanner_filter_definitions,
+            scanner_tag_filters=scanner_tag_filters,
             child_strategy_type=child_strategy_type,
             child_parameters=child_parameters,
             max_children=max_children,

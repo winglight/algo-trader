@@ -241,7 +241,14 @@ class ChildStrategyController:
         updates: dict[str, Any] = {}
         base_parameters = getattr(parent, "child_parameters", {})
         if isinstance(base_parameters, Mapping):
-            updates.update(base_parameters)
+            for key, value in base_parameters.items():
+                if not isinstance(key, str):
+                    updates[key] = value
+                    continue
+                if self._should_replace_symbol_parameter(key, value):
+                    updates[key] = symbol
+                else:
+                    updates[key] = value
         updates["symbol"] = symbol
         selection_payload = selection.serialize() if selection else None
         if selection_payload is not None:
@@ -254,6 +261,32 @@ class ChildStrategyController:
             setattr(strategy, "symbol", symbol)
         if selection_payload is not None:
             setattr(strategy, "scanner_selection", selection_payload)
+
+    # ------------------------------------------------------------------
+    def _should_replace_symbol_parameter(self, key: str, value: Any) -> bool:
+        """Return ``True`` when child parameters should inherit ``symbol``."""
+
+        normalised_key = key.strip().lower()
+        symbol_keys = {
+            "symbol",
+            "primary_symbol",
+            "ticker",
+            "subscribe_id",
+            "subscription_id",
+        }
+        if normalised_key in symbol_keys:
+            return True
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return False
+            if text == "{symbol}" or text.lower() == "{symbol}":
+                return True
+            if text.startswith("{") and text.endswith("}"):
+                inner = text[1:-1].strip().lower()
+                if "symbol" in inner:
+                    return True
+        return False
 
     # ------------------------------------------------------------------
     def _build_child_config(
