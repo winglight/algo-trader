@@ -354,6 +354,16 @@
   transform: translateY(-1px);
 }
 
+.primaryControl {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+.primaryControl:not(:disabled):hover {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(34, 197, 94, 0.6);
+}
+
 .disabledHint {
   font-size: 0.78rem;
   color: var(--color-text-tertiary);
@@ -376,16 +386,58 @@
 .selectionItem {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
+  gap: 6px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: rgba(37, 99, 235, 0.06);
 }
 
-.selectionMain {
+.selectionHeader {
   display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.selectionCheckbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.selectionCheckbox input {
+  width: 16px;
+  height: 16px;
+}
+
+.selectionControls {
+  display: inline-flex;
   align-items: center;
   gap: 10px;
+}
+
+.selectionAction {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.1);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.selectionAction:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.selectionAction:not(:disabled):hover {
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(37, 99, 235, 0.45);
+  transform: translateY(-1px);
 }
 
 .selectionSymbol {
@@ -404,6 +456,16 @@
   gap: 8px;
   font-size: 0.75rem;
   color: var(--color-text-secondary);
+}
+
+.selectionStatus {
+  font-size: 0.72rem;
+  color: var(--color-positive, #047857);
+}
+
+.selectionError {
+  font-size: 0.72rem;
+  color: var(--color-negative, #dc2626);
 }
 
 .streamingHint {

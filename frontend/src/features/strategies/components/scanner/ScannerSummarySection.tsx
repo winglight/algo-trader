@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import type {
   ScannerFilterDefinition,
@@ -7,7 +7,7 @@ import type {
   StrategyItem,
   StrategyTemplateItem
 } from '@features/dashboard/types';
-import type { ScannerUpdateStatus } from '@store/slices/strategiesSlice';
+import type { RequestStatus, ScannerUpdateStatus } from '@store/slices/strategiesSlice';
 import type {
   ScannerChildConfigUpdatePayload,
   ScannerProfileUpdatePayload,
@@ -44,9 +44,12 @@ interface ScannerSummarySectionProps {
   profileError?: string;
   childStatus: ScannerUpdateStatus;
   childError?: string;
+  childRunStatusMap?: Record<string, RequestStatus>;
+  childRunErrorMap?: Record<string, string | undefined>;
   templates: StrategyTemplateItem[];
   onRunScan?: () => void;
   onToggleStreaming?: (next: boolean) => void;
+  onRunChildStrategies?: (symbols: string[]) => Promise<void>;
   onSaveSchedule: (payload: ScannerScheduleUpdatePayload) => Promise<void>;
   onSaveProfile: (payload: ScannerProfileUpdatePayload) => Promise<void>;
   onSaveChildConfig: (payload: ScannerChildConfigUpdatePayload) => Promise<void>;
@@ -66,9 +69,12 @@ const ScannerSummarySection = ({
   profileError,
   childStatus,
   childError,
+  childRunStatusMap = {},
+  childRunErrorMap = {},
   templates,
   onRunScan,
   onToggleStreaming,
+  onRunChildStrategies,
   onSaveSchedule,
   onSaveProfile,
   onSaveChildConfig
@@ -153,12 +159,93 @@ const ScannerSummarySection = ({
   };
   const metadataLoading = metadataStatus === 'loading';
 
-  const latestSelections = Array.isArray(runtime?.selections) ? runtime!.selections!.slice(0, 3) : [];
+  const latestSelections = useMemo(
+    () => (Array.isArray(runtime?.selections) ? runtime!.selections!.slice(0, 10) : []),
+    [runtime?.selections]
+  );
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [bulkRunPending, setBulkRunPending] = useState(false);
   const runMetadata =
     runtime?.metadata && typeof runtime.metadata === 'object'
       ? (runtime.metadata as Record<string, unknown>)
       : null;
   const manualNotes = runMetadata && 'note' in runMetadata ? formatValue(runMetadata.note) : null;
+
+  const selectionEntries = useMemo(
+    () =>
+      latestSelections
+        .map((selection) => {
+          const key = typeof selection.symbol === 'string' ? selection.symbol.trim().toUpperCase() : '';
+          return key
+            ? {
+                key,
+                selection
+              }
+            : null;
+        })
+        .filter(
+          (
+            entry
+          ): entry is { key: string; selection: (typeof latestSelections)[number] } => entry !== null
+        ),
+    [latestSelections]
+  );
+
+  useEffect(() => {
+    const validKeys = new Set(selectionEntries.map((entry) => entry.key));
+    setSelectedKeys((previous) => previous.filter((key) => validKeys.has(key)));
+  }, [selectionEntries]);
+
+  const toggleSelection = useCallback((key: string) => {
+    setSelectedKeys((previous) => {
+      if (previous.includes(key)) {
+        return previous.filter((existing) => existing !== key);
+      }
+      return [...previous, key];
+    });
+  }, []);
+
+  const isSymbolPending = useCallback(
+    (key: string) => (childRunStatusMap?.[key] ?? 'idle') === 'loading',
+    [childRunStatusMap]
+  );
+
+  const anySelectedPending = selectedKeys.some((key) => isSymbolPending(key));
+
+  const handleRunSelected = useCallback(async () => {
+    if (!onRunChildStrategies || controlsDisabled || !selectedKeys.length) {
+      return;
+    }
+    setBulkRunPending(true);
+    try {
+      await onRunChildStrategies(selectedKeys);
+    } catch (error) {
+      // handled via global toasts/state
+    } finally {
+      setBulkRunPending(false);
+    }
+  }, [onRunChildStrategies, controlsDisabled, selectedKeys]);
+
+  const handleRunSingle = useCallback(
+    async (key: string) => {
+      if (!onRunChildStrategies || controlsDisabled) {
+        return;
+      }
+      try {
+        await onRunChildStrategies([key]);
+      } catch (error) {
+        // errors surfaced via slice state
+      }
+    },
+    [onRunChildStrategies, controlsDisabled]
+  );
+
+  const disableBulkRun =
+    controlsDisabled ||
+    !onRunChildStrategies ||
+    !selectedKeys.length ||
+    bulkRunPending ||
+    anySelectedPending;
 
   const handleRunScan = () => {
     if (controlsDisabled) {
@@ -228,6 +315,14 @@ const ScannerSummarySection = ({
             >
               {streamingEnabled ? 'Stop Streaming' : 'Start Streaming'}
             </button>
+            <button
+              type="button"
+              className={clsx(styles.controlButton, styles.primaryControl)}
+              disabled={disableBulkRun}
+              onClick={handleRunSelected}
+            >
+              {bulkRunPending || anySelectedPending ? '运行中…' : '运行所选子策略'}
+            </button>
           </div>
         </div>
         {controlsDisabledReason ? (
@@ -248,29 +343,60 @@ const ScannerSummarySection = ({
           </div>
         </dl>
         {manualNotes ? <div className={styles.noteHint}>备注：{manualNotes}</div> : null}
-        {latestSelections.length ? (
+        {selectionEntries.length ? (
           <ul className={styles.selectionList}>
-            {latestSelections.map((selection, index) => (
-              <li key={`${selection.symbol}-${index}`} className={styles.selectionItem}>
-                <div className={styles.selectionMain}>
-                  <span className={styles.selectionSymbol}>{selection.symbol}</span>
-                  {selection.rank != null ? (
-                    <span className={styles.selectionRank}>#{selection.rank}</span>
+            {selectionEntries.map(({ key, selection }, index) => {
+              const status = childRunStatusMap?.[key] ?? 'idle';
+              const errorMessage = childRunErrorMap?.[key];
+              const selected = selectedKeys.includes(key);
+              return (
+                <li key={`${selection.symbol}-${index}`} className={styles.selectionItem}>
+                  <div className={styles.selectionHeader}>
+                    <label className={styles.selectionCheckbox}>
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => toggleSelection(key)}
+                        disabled={controlsDisabled}
+                      />
+                      <span className={styles.selectionSymbol}>{selection.symbol}</span>
+                    </label>
+                    <div className={styles.selectionControls}>
+                      {selection.rank != null ? (
+                        <span className={styles.selectionRank}>#{selection.rank}</span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={styles.selectionAction}
+                        onClick={() => {
+                          void handleRunSingle(key);
+                        }}
+                        disabled={controlsDisabled || status === 'loading' || !onRunChildStrategies}
+                      >
+                        {status === 'loading' ? '运行中…' : '运行'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className={styles.selectionMeta}>
+                    <span>Score：{formatNumber(selection.score)}</span>
+                    {selection.details && typeof selection.details === 'object' ? (
+                      <span>
+                        {Object.entries(selection.details as Record<string, unknown>)
+                          .slice(0, 2)
+                          .map(([detailKey, value]) => `${detailKey}: ${formatValue(value)}`)
+                          .join(' · ')}
+                      </span>
+                    ) : null}
+                  </div>
+                  {status === 'succeeded' ? (
+                    <div className={styles.selectionStatus}>子策略已触发</div>
                   ) : null}
-                </div>
-                <div className={styles.selectionMeta}>
-                  <span>Score：{formatNumber(selection.score)}</span>
-                  {selection.details && typeof selection.details === 'object' ? (
-                    <span>
-                      {Object.entries(selection.details as Record<string, unknown>)
-                        .slice(0, 2)
-                        .map(([key, value]) => `${key}: ${formatValue(value)}`)
-                        .join(' · ')}
-                    </span>
+                  {status === 'failed' && errorMessage ? (
+                    <div className={styles.selectionError}>{errorMessage}</div>
                   ) : null}
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <div className={styles.emptyHint}>暂无扫描结果，请稍后刷新。</div>
