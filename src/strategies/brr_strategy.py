@@ -1,0 +1,743 @@
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Deque, Dict, List, Mapping, Optional
+
+from src.common.market_data import MinuteBarAggregator
+
+from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
+from .candle import CandleSubscriptionStrategy
+from .indicator_utils import EmaTracker, coerce_float, parse_timestamp
+from .templates import StrategyTemplate
+
+
+@dataclass
+class BRRPatternState:
+    """State machine container for the Breakout-Retest-Rejection pattern."""
+
+    direction: str
+    stage: str = "idle"
+    level: Optional[float] = None
+    breakout_bar: Optional[Mapping[str, Any]] = None
+    retest_bar: Optional[Mapping[str, Any]] = None
+    bars_since_breakout: int = 0
+    bars_since_retest: int = 0
+    fib50: Optional[float] = None
+    fib618: Optional[float] = None
+
+    def reset(self) -> None:
+        self.stage = "idle"
+        self.level = None
+        self.breakout_bar = None
+        self.retest_bar = None
+        self.bars_since_breakout = 0
+        self.bars_since_retest = 0
+        self.fib50 = None
+        self.fib618 = None
+
+
+@dataclass
+class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
+    """Breakout-Retest-Rejection scalping strategy supporting 1m/5m entries."""
+
+    name: str = "BRR Breakout Strategy"
+    strategy_type: str = "brr_strategy"
+    description: str = (
+        "基于Breakout-Retest-Rejection的剥头皮策略，结合多周期趋势确认与斐波那契汇合"
+    )
+    symbol: str = "BTCUSDT"
+    interval: str = "1m"
+    history_limit: int = 6000
+    default_quantity: int = 1
+    entry_timeframe: str = "1m"
+    cooldown_seconds: float = 120.0
+    level_lookback: int = 20
+    breakout_body_ratio: float = 0.65
+    breakout_buffer_pct: float = 0.0008
+    trend_tolerance: float = 0.0005
+    retest_window: int = 5
+    rejection_window: int = 3
+    retest_tolerance_pct: float = 0.001
+    weak_pullback_body_ratio: float = 0.35
+    rejection_body_ratio: float = 0.55
+    rejection_wick_ratio: float = 0.35
+    use_fibonacci_confirmation: bool = True
+    fib_tolerance_ratio: float = 0.2
+    stop_buffer_pct: float = 0.0006
+    risk_reward_ratio: float = 2.0
+
+    _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
+    _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    _trend_trackers: Dict[str, Dict[int, EmaTracker]] = field(default_factory=dict, init=False, repr=False)
+    _trend_bias: Dict[str, Optional[str]] = field(default_factory=dict, init=False, repr=False)
+    _pattern_state: Dict[str, BRRPatternState] = field(default_factory=dict, init=False, repr=False)
+    _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
+    _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
+    summary_points: List[str] = field(default_factory=list, init=False)
+    file_path: str = field(default="src/strategies/brr_strategy.py", init=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.default_quantity = max(1, int(self.default_quantity))
+        self.entry_timeframe = (self.entry_timeframe or "1m").lower()
+        if self.entry_timeframe not in {"1m", "5m"}:
+            self.entry_timeframe = "1m"
+        self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
+        self.level_lookback = max(5, int(self.level_lookback))
+        self.breakout_body_ratio = max(0.2, min(0.95, float(self.breakout_body_ratio)))
+        self.breakout_buffer_pct = max(0.0, float(self.breakout_buffer_pct))
+        self.trend_tolerance = max(0.0, float(self.trend_tolerance))
+        self.retest_window = max(1, int(self.retest_window))
+        self.rejection_window = max(1, int(self.rejection_window))
+        self.retest_tolerance_pct = max(0.0, float(self.retest_tolerance_pct))
+        self.weak_pullback_body_ratio = max(0.0, min(0.9, float(self.weak_pullback_body_ratio)))
+        self.rejection_body_ratio = max(0.2, min(0.95, float(self.rejection_body_ratio)))
+        self.rejection_wick_ratio = max(0.0, min(0.9, float(self.rejection_wick_ratio)))
+        self.use_fibonacci_confirmation = bool(self.use_fibonacci_confirmation)
+        self.fib_tolerance_ratio = max(0.0, float(self.fib_tolerance_ratio))
+        self.stop_buffer_pct = max(0.0, float(self.stop_buffer_pct))
+        self.risk_reward_ratio = max(0.0, float(self.risk_reward_ratio))
+        self.summary_points = [
+            "1分钟原始数据本地聚合出5/15/30分钟级别并实时跟踪趋势偏向",
+            "突破K线需具备强实体与有效突破缓冲，随后等待弱势回测与拒绝信号",
+            "结合斐波那契50%/61.8%汇合与1:2风险回报控制入场，并对多空各自维护状态机",
+        ]
+        self.file_path = "src/strategies/brr_strategy.py"
+        self._setup_state()
+        self._register_parameters()
+
+    def _setup_state(self) -> None:
+        symbol = (self.symbol or "").upper()
+        self._aggregators = {
+            "5m": MinuteBarAggregator("5m", symbol=symbol, interval_label="5m"),
+            "15m": MinuteBarAggregator("15m", symbol=symbol, interval_label="15m"),
+            "30m": MinuteBarAggregator("30m", symbol=symbol, interval_label="30m"),
+        }
+        self._history = {
+            "1m": deque(maxlen=1200),
+            "5m": deque(maxlen=600),
+            "15m": deque(maxlen=400),
+            "30m": deque(maxlen=400),
+        }
+        self._trend_trackers = {
+            "15m": {period: EmaTracker(period) for period in (21, 50)},
+            "30m": {period: EmaTracker(period) for period in (21, 50)},
+        }
+        self._trend_bias = {"15m": None, "30m": None}
+        self._pattern_state = {
+            "long": BRRPatternState(direction="long"),
+            "short": BRRPatternState(direction="short"),
+        }
+        self._last_signal_monotonic = 0.0
+        self._last_signal_bar = None
+
+    def _register_parameters(self) -> None:
+        symbol_default = (self.symbol or "").upper()
+        definitions: Dict[str, Dict[str, Any]] = {
+            "symbol": {
+                "type": "str",
+                "default": symbol_default,
+                "label": "Symbol",
+                "allow_null": True,
+            },
+            "default_quantity": {
+                "type": "int",
+                "default": self.default_quantity,
+                "min": 1,
+                "max": 100,
+                "label": "Order Quantity",
+            },
+            "entry_timeframe": {
+                "type": "str",
+                "default": self.entry_timeframe,
+                "choices": ["1m", "5m"],
+                "label": "Entry Timeframe",
+            },
+            "cooldown_seconds": {
+                "type": "float",
+                "default": self.cooldown_seconds,
+                "min": 0.0,
+                "max": 3600.0,
+                "label": "Signal Cooldown (s)",
+                "step": 5.0,
+            },
+            "level_lookback": {
+                "type": "int",
+                "default": self.level_lookback,
+                "min": 5,
+                "max": 120,
+                "label": "Breakout Level Lookback",
+            },
+            "breakout_body_ratio": {
+                "type": "float",
+                "default": self.breakout_body_ratio,
+                "min": 0.2,
+                "max": 0.95,
+                "step": 0.05,
+                "label": "Breakout Body Ratio",
+            },
+            "breakout_buffer_pct": {
+                "type": "float",
+                "default": self.breakout_buffer_pct,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Breakout Buffer (%)",
+            },
+            "trend_tolerance": {
+                "type": "float",
+                "default": self.trend_tolerance,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Trend EMA Tolerance",
+            },
+            "retest_window": {
+                "type": "int",
+                "default": self.retest_window,
+                "min": 1,
+                "max": 10,
+                "label": "Retest Window (bars)",
+            },
+            "rejection_window": {
+                "type": "int",
+                "default": self.rejection_window,
+                "min": 1,
+                "max": 10,
+                "label": "Rejection Window (bars)",
+            },
+            "retest_tolerance_pct": {
+                "type": "float",
+                "default": self.retest_tolerance_pct,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Retest Tolerance (%)",
+            },
+            "weak_pullback_body_ratio": {
+                "type": "float",
+                "default": self.weak_pullback_body_ratio,
+                "min": 0.0,
+                "max": 0.9,
+                "step": 0.05,
+                "label": "Retest Body Ratio Max",
+            },
+            "rejection_body_ratio": {
+                "type": "float",
+                "default": self.rejection_body_ratio,
+                "min": 0.2,
+                "max": 0.95,
+                "step": 0.05,
+                "label": "Rejection Body Ratio Min",
+            },
+            "rejection_wick_ratio": {
+                "type": "float",
+                "default": self.rejection_wick_ratio,
+                "min": 0.0,
+                "max": 0.9,
+                "step": 0.05,
+                "label": "Rejection Wick Ratio Min",
+            },
+            "use_fibonacci_confirmation": {
+                "type": "bool",
+                "default": self.use_fibonacci_confirmation,
+                "label": "Require Fibonacci Confirmation",
+            },
+            "fib_tolerance_ratio": {
+                "type": "float",
+                "default": self.fib_tolerance_ratio,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+                "label": "Fibonacci Tolerance (range fraction)",
+            },
+            "stop_buffer_pct": {
+                "type": "float",
+                "default": self.stop_buffer_pct,
+                "min": 0.0,
+                "max": 0.01,
+                "step": 0.0005,
+                "label": "Stop Buffer (%)",
+            },
+            "risk_reward_ratio": {
+                "type": "float",
+                "default": self.risk_reward_ratio,
+                "min": 0.5,
+                "max": 5.0,
+                "step": 0.1,
+                "label": "Risk Reward Ratio",
+            },
+        }
+        self.set_parameter_definitions(definitions)
+
+    def on_candle(self, candle: Mapping[str, Any]) -> None:
+        normalized = self._coerce_source_candle(candle)
+        if normalized is None:
+            return
+        self._history["1m"].append(normalized)
+        closed = self._update_aggregations(normalized)
+        for token in ("5m", "15m", "30m"):
+            for bucket in closed.get(token, []):
+                self._history[token].append(bucket)
+        for bucket in closed.get("15m", []):
+            self._update_trend("15m", bucket)
+        for bucket in closed.get("30m", []):
+            self._update_trend("30m", bucket)
+        if self.entry_timeframe == "5m":
+            for bucket in closed.get("5m", []):
+                self._handle_entry_candle("5m", bucket)
+        else:
+            self._handle_entry_candle("1m", normalized)
+
+    def _coerce_source_candle(self, candle: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        try:
+            start = parse_timestamp(candle.get("start"))
+            end = parse_timestamp(candle.get("end"))
+        except Exception:
+            return None
+        open_price = coerce_float(candle.get("open"), default=float("nan"))
+        high_price = coerce_float(candle.get("high"), default=float("nan"))
+        low_price = coerce_float(candle.get("low"), default=float("nan"))
+        close_price = coerce_float(candle.get("close"), default=float("nan"))
+        volume = coerce_float(candle.get("volume"), default=0.0)
+        if not all(math.isfinite(value) for value in (open_price, high_price, low_price, close_price)):
+            return None
+        return {
+            "start": start,
+            "end": end,
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
+            "close": close_price,
+            "volume": volume,
+            "interval": "1m",
+        }
+
+    def _update_aggregations(self, candle: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+        record = {
+            "timestamp": candle["end"],
+            "open": candle["open"],
+            "high": candle["high"],
+            "low": candle["low"],
+            "close": candle["close"],
+            "volume": candle["volume"],
+        }
+        closed: Dict[str, List[Dict[str, Any]]] = {}
+        for token, aggregator in self._aggregators.items():
+            buckets = aggregator.push(record, close_hint=True)
+            if not buckets:
+                continue
+            formatted: List[Dict[str, Any]] = []
+            for bucket in buckets:
+                formatted.append(self._format_bucket(bucket, token))
+            closed[token] = formatted
+        return closed
+
+    def _format_bucket(self, bucket: Mapping[str, Any], interval: str) -> Dict[str, Any]:
+        start = bucket.get("start")
+        if not isinstance(start, datetime):
+            start = parse_timestamp(start)
+        end = bucket.get("end")
+        if not isinstance(end, datetime):
+            end = parse_timestamp(end)
+        return {
+            "start": start,
+            "end": end,
+            "open": coerce_float(bucket.get("open")),
+            "high": coerce_float(bucket.get("high")),
+            "low": coerce_float(bucket.get("low")),
+            "close": coerce_float(bucket.get("close")),
+            "volume": coerce_float(bucket.get("volume")),
+            "interval": interval,
+        }
+
+    def _update_trend(self, timeframe: str, candle: Mapping[str, Any]) -> None:
+        trackers = self._trend_trackers.get(timeframe)
+        if not trackers:
+            return
+        close_price = candle["close"]
+        ema21 = trackers[21].update(close_price)
+        ema50 = trackers[50].update(close_price)
+        if ema21 is None or ema50 is None:
+            self._trend_bias[timeframe] = None
+            return
+        tolerance = abs(ema50) * self.trend_tolerance
+        if ema21 - ema50 > tolerance and close_price > ema50:
+            self._trend_bias[timeframe] = "long"
+        elif ema50 - ema21 > tolerance and close_price < ema50:
+            self._trend_bias[timeframe] = "short"
+        else:
+            self._trend_bias[timeframe] = None
+
+    def _handle_entry_candle(self, timeframe: str, candle: Mapping[str, Any]) -> None:
+        history = self._history.get(timeframe)
+        if not history:
+            return
+        bias_timeframe = "15m" if timeframe == "1m" else "30m"
+        bias = self._trend_bias.get(bias_timeframe)
+        for state in self._pattern_state.values():
+            desired_bias = state.direction
+            if desired_bias == "long" and bias != "long":
+                state.reset()
+                continue
+            if desired_bias == "short" and bias != "short":
+                state.reset()
+                continue
+            self._update_pattern(state, timeframe, candle)
+
+    def _update_pattern(
+        self,
+        state: BRRPatternState,
+        timeframe: str,
+        candle: Mapping[str, Any],
+    ) -> None:
+        history = self._history.get(timeframe)
+        if history is None:
+            return
+        if state.stage == "idle":
+            breakout = self._detect_breakout(state.direction, history, candle)
+            if breakout is None:
+                return
+            state.stage = "await_retest"
+            state.level = breakout["level"]
+            state.breakout_bar = dict(candle)
+            state.retest_bar = None
+            state.bars_since_breakout = 0
+            state.bars_since_retest = 0
+            state.fib50, state.fib618 = self._compute_fibonacci_levels(state)
+            return
+        if state.stage == "await_retest":
+            state.bars_since_breakout += 1
+            if state.bars_since_breakout > self.retest_window:
+                state.reset()
+                return
+            if self._is_retest(state, candle):
+                if self.use_fibonacci_confirmation and not self._passes_fibonacci(state, candle):
+                    state.reset()
+                    return
+                if self._is_rejection(state, candle):
+                    self._execute_entry(state, timeframe, candle)
+                    state.reset()
+                else:
+                    state.stage = "await_rejection"
+                    state.retest_bar = dict(candle)
+                    state.bars_since_retest = 0
+            return
+        if state.stage == "await_rejection":
+            state.bars_since_retest += 1
+            if state.bars_since_retest > self.rejection_window:
+                state.reset()
+                return
+            if self._is_rejection(state, candle):
+                self._execute_entry(state, timeframe, candle)
+                state.reset()
+
+    def _detect_breakout(
+        self,
+        direction: str,
+        history: Deque[Dict[str, Any]],
+        candle: Mapping[str, Any],
+    ) -> Optional[Dict[str, float]]:
+        required = self.level_lookback + 1
+        if len(history) < required:
+            return None
+        previous = list(history)[-required:-1]
+        if direction == "long":
+            level = max(item["high"] for item in previous)
+            close_price = candle["close"]
+            if close_price <= level * (1 + self.breakout_buffer_pct):
+                return None
+            body = close_price - candle["open"]
+            if body <= 0:
+                return None
+            range_size = candle["high"] - candle["low"]
+            if range_size <= 0:
+                return None
+            body_ratio = body / range_size
+            if body_ratio < self.breakout_body_ratio:
+                return None
+            if close_price < candle["high"] - range_size * 0.2:
+                return None
+            return {"level": level, "body_ratio": body_ratio}
+        level = min(item["low"] for item in previous)
+        close_price = candle["close"]
+        if close_price >= level * (1 - self.breakout_buffer_pct):
+            return None
+        body = close_price - candle["open"]
+        if body >= 0:
+            return None
+        range_size = candle["high"] - candle["low"]
+        if range_size <= 0:
+            return None
+        body_ratio = abs(body) / range_size
+        if body_ratio < self.breakout_body_ratio:
+            return None
+        if close_price > candle["low"] + range_size * 0.2:
+            return None
+        return {"level": level, "body_ratio": body_ratio}
+
+    def _compute_fibonacci_levels(self, state: BRRPatternState) -> tuple[Optional[float], Optional[float]]:
+        breakout = state.breakout_bar
+        level = state.level
+        if not breakout or level is None:
+            return (None, None)
+        if state.direction == "long":
+            high = breakout["high"]
+            impulse = max(high - level, 0.0)
+            if impulse <= 0:
+                return (level, level)
+            return (high - impulse * 0.5, high - impulse * 0.618)
+        low = breakout["low"]
+        impulse = max(level - low, 0.0)
+        if impulse <= 0:
+            return (level, level)
+        return (low + impulse * 0.5, low + impulse * 0.618)
+
+    def _is_retest(self, state: BRRPatternState, candle: Mapping[str, Any]) -> bool:
+        level = state.level
+        if level is None:
+            return False
+        tolerance = max(abs(level) * self.retest_tolerance_pct, 1e-9)
+        low = candle["low"]
+        high = candle["high"]
+        close_price = candle["close"]
+        open_price = candle["open"]
+        range_size = high - low
+        if range_size <= 0:
+            return False
+        body_ratio = abs(close_price - open_price) / range_size
+        if body_ratio > self.weak_pullback_body_ratio:
+            return False
+        if state.direction == "long":
+            if low > level * (1 + self.retest_tolerance_pct):
+                return False
+            if close_price < level - tolerance:
+                return False
+            return True
+        if high < level * (1 - self.retest_tolerance_pct):
+            return False
+        if close_price > level + tolerance:
+            return False
+        return True
+
+    def _passes_fibonacci(self, state: BRRPatternState, candle: Mapping[str, Any]) -> bool:
+        fibs = [value for value in (state.fib50, state.fib618) if value is not None]
+        if not fibs:
+            return True
+        if state.breakout_bar is None or state.level is None:
+            return True
+        reference = candle["low"] if state.direction == "long" else candle["high"]
+        if state.direction == "long":
+            impulse = max(state.breakout_bar["high"] - state.level, 0.0)
+        else:
+            impulse = max(state.level - state.breakout_bar["low"], 0.0)
+        tolerance = max(impulse * self.fib_tolerance_ratio, abs(state.level) * self.retest_tolerance_pct)
+        for value in fibs:
+            if abs(reference - value) <= tolerance:
+                return True
+        return False
+
+    def _is_rejection(self, state: BRRPatternState, candle: Mapping[str, Any]) -> bool:
+        level = state.level
+        if level is None:
+            return False
+        close_price = candle["close"]
+        open_price = candle["open"]
+        high = candle["high"]
+        low = candle["low"]
+        range_size = high - low
+        if range_size <= 0:
+            return False
+        body = close_price - open_price
+        body_ratio = abs(body) / range_size
+        if body_ratio < self.rejection_body_ratio:
+            return False
+        if state.direction == "long":
+            if body <= 0 or close_price <= level:
+                return False
+            lower_wick = min(open_price, close_price) - low
+            if lower_wick / range_size < self.rejection_wick_ratio:
+                return False
+            return True
+        if body >= 0 or close_price >= level:
+            return False
+        upper_wick = high - max(open_price, close_price)
+        if upper_wick / range_size < self.rejection_wick_ratio:
+            return False
+        return True
+
+    def _execute_entry(
+        self,
+        state: BRRPatternState,
+        timeframe: str,
+        candle: Mapping[str, Any],
+    ) -> None:
+        if not self._check_cooldown():
+            return
+        entry_price = candle["close"]
+        if entry_price <= 0:
+            return
+        level = state.level or entry_price
+        buffer = entry_price * self.stop_buffer_pct
+        if state.direction == "long":
+            anchor_low = min(
+                level,
+                candle["low"],
+                (state.retest_bar or candle)["low"],
+            )
+            stop_price = anchor_low - buffer
+            risk = entry_price - stop_price
+            if risk <= 0:
+                return
+            take_profit = entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
+        else:
+            anchor_high = max(
+                level,
+                candle["high"],
+                (state.retest_bar or candle)["high"],
+            )
+            stop_price = anchor_high + buffer
+            risk = stop_price - entry_price
+            if risk <= 0:
+                return
+            take_profit = entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
+        metrics = {
+            "level": state.level or level,
+            "fib50": state.fib50 if state.fib50 is not None else None,
+            "fib618": state.fib618 if state.fib618 is not None else None,
+            "range": candle["high"] - candle["low"],
+        }
+        extra = {
+            "pattern_timeframe": timeframe,
+            "direction": state.direction,
+        }
+        bias_timeframe = "15m" if timeframe == "1m" else "30m"
+        extra["trend_bias"] = self._trend_bias.get(bias_timeframe) or "neutral"
+        self._submit_order(
+            side="BUY" if state.direction == "long" else "SELL",
+            entry=entry_price,
+            stop=stop_price,
+            target=take_profit,
+            candle=candle,
+            reason=f"brr_{state.direction}_entry",
+            metrics=metrics,
+            extra_tags=extra,
+        )
+
+    def _check_cooldown(self) -> bool:
+        if self.cooldown_seconds <= 0:
+            return True
+        now = time.monotonic()
+        if now - self._last_signal_monotonic < self.cooldown_seconds:
+            return False
+        return True
+
+    def _submit_order(
+        self,
+        *,
+        side: str,
+        entry: float,
+        stop: Optional[float],
+        target: Optional[float],
+        candle: Mapping[str, Any],
+        reason: str,
+        metrics: Mapping[str, Optional[float]],
+        extra_tags: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        risk_manager = getattr(self, "risk_manager", None)
+        if risk_manager is not None:
+            checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
+            if callable(checker):
+                try:
+                    ok, reason_text = checker()
+                except Exception:
+                    self.logger.exception("Risk manager check failed")
+                    return
+                if not ok:
+                    message = "Risk breaker blocked order"
+                    if reason_text:
+                        message = f"{message}: {reason_text}"
+                    self.logger.warning(
+                        message,
+                        extra={
+                            "event": "strategy.signal.risk_blocked",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": side,
+                        },
+                    )
+                    return
+        quantity = self._determine_quantity(entry)
+        if quantity <= 0:
+            return
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        metadata: Dict[str, Any] = {
+            "entry_price": float(entry),
+            "interval_end": candle["end"].isoformat(),
+        }
+        if stop is not None and stop > 0:
+            metadata["stop_loss"] = float(stop)
+        if target is not None and target > 0:
+            metadata["take_profit"] = float(target)
+        for key, value in metrics.items():
+            if value is None:
+                continue
+            metadata[key] = float(value)
+        if extra_tags:
+            for key, value in extra_tags.items():
+                metadata[key] = value
+        order_payload = {
+            "side": side,
+            "quantity": float(quantity),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": reason,
+            "metadata": metadata,
+        }
+        if not self.queue_order(order_payload):
+            self.logger.warning(
+                "Failed to queue BRR order",
+                extra={
+                    "event": "strategy.order.queue_failed",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": side,
+                    "quantity": quantity,
+                },
+            )
+            return
+        self._last_signal_monotonic = time.monotonic()
+        self._last_signal_bar = candle["end"]
+        log_extra = {
+            "event": "strategy.order.signal",
+            "strategy": self.name,
+            "symbol": self.symbol,
+            "side": side,
+            "quantity": float(quantity),
+            "entry_price": float(entry),
+        }
+        if stop is not None and stop > 0:
+            log_extra["stop_loss"] = float(stop)
+        if target is not None and target > 0:
+            log_extra["take_profit"] = float(target)
+        self.logger.info("BRR order queued", extra=log_extra)
+
+    def _determine_quantity(self, price: float) -> int:
+        return max(1, int(self.default_quantity))
+
+    def _resolve_instrument(self, symbol: str) -> tuple[str, str]:
+        base = (symbol or "").upper()
+        if base in DEFAULT_INSTRUMENT_DETAILS:
+            details = DEFAULT_INSTRUMENT_DETAILS[base]
+            return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        for key, details in DEFAULT_INSTRUMENT_DETAILS.items():
+            if base.startswith(key):
+                return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        return "SMART", "STK"
+
