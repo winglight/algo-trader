@@ -67,6 +67,7 @@ class DummyBootstrapper:
         timeframe: str | None,
         throttles,
         *,
+        source,
         streams,
         metadata,
         channels,
