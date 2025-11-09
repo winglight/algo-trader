@@ -781,7 +781,7 @@ class MarketSubscriptionCoordinator:
         canonical_topics = set(requested_topic_map.keys())
 
         owner_id = self._owner_id(client_id)
-        to_release: list[tuple[str, str]] = []
+        to_release: list[tuple[str, str, str]] = []
         async with self._lock:
             client_topics = self._client_topics.get(client_id)
             if not client_topics:
@@ -842,19 +842,19 @@ class MarketSubscriptionCoordinator:
                     self._subscription_index.pop(record.subscription_id, None)
                     release_subscription = True
                 if release_subscription:
-                    to_release.append((record.subscription_id, owner_id))
+                    to_release.append((record.subscription_id, record.symbol, owner_id))
 
             if not client_keys:
                 self._client_keys.pop(client_id, None)
 
         await self._stop_subscriptions(to_release)
-        return [subscription_id for subscription_id, _ in to_release]
+        return [subscription_id for subscription_id, _, _ in to_release]
 
     async def release_client(self, client_id: str) -> None:
         """Release all subscriptions associated with a disconnected client."""
 
         owner_id = self._owner_id(client_id)
-        to_release: list[tuple[str, str]] = []
+        to_release: list[tuple[str, str, str]] = []
         async with self._lock:
             keys = self._client_keys.pop(client_id, set())
             self._client_topics.pop(client_id, None)
@@ -891,7 +891,7 @@ class MarketSubscriptionCoordinator:
                     self._subscription_index.pop(record.subscription_id, None)
                     release_subscription = True
                 if release_subscription:
-                    to_release.append((record.subscription_id, owner_id))
+                    to_release.append((record.subscription_id, record.symbol, owner_id))
 
         await self._stop_subscriptions(to_release)
 
@@ -932,12 +932,13 @@ class MarketSubscriptionCoordinator:
         return 1
 
     async def _stop_subscriptions(
-        self, releases: Sequence[tuple[str, str]]
+        self, releases: Sequence[tuple[str, str, str]]
     ) -> None:
-        for subscription_id, owner_id in releases:
+        for subscription_id, symbol, owner_id in releases:
             try:
                 request = MarketDataSubscriptionStopRequest(
                     subscription_id=subscription_id,
+                    symbol=symbol,
                     owner_id=owner_id,
                     source=owner_id,
                     enable_dom=False,

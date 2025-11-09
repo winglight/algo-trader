@@ -552,7 +552,13 @@ class MarketDataSubscriptionBootstrapper:
         symbol: str,
         streams: FrozenSet[str],
         subscription_id: str | None = None,
+        throttles: Mapping[str, float | None] | None = None,
+        channels: Mapping[str, str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> MarketDataSubscriptionStartRequest:
+        throttle_map = throttles or {}
+        channel_map = channels or {}
+        metadata_map = dict(metadata) if isinstance(metadata, Mapping) else None
         return MarketDataSubscriptionStartRequest(
             subscription_id=subscription_id,
             owner_id=owner_id,
@@ -561,6 +567,13 @@ class MarketDataSubscriptionBootstrapper:
             enable_dom="dom" in streams,
             enable_ticker="ticker" in streams,
             enable_bars="bar" in streams,
+            dom_throttle_seconds=throttle_map.get("dom"),
+            ticker_throttle_seconds=throttle_map.get("ticker"),
+            bar_throttle_seconds=throttle_map.get("bar"),
+            dom_channel=channel_map.get("dom"),
+            ticker_channel=channel_map.get("ticker"),
+            bar_channel=channel_map.get("bar"),
+            metadata=metadata_map,
         )
 
     @staticmethod
@@ -569,10 +582,12 @@ class MarketDataSubscriptionBootstrapper:
         owner_id: str,
         source: str,
         subscription_id: str,
+        symbol: str,
         streams_to_disable: FrozenSet[str],
     ) -> MarketDataSubscriptionStopRequest:
         return MarketDataSubscriptionStopRequest(
             subscription_id=subscription_id,
+            symbol=symbol,
             owner_id=owner_id,
             source=source,
             enable_dom=False if "dom" in streams_to_disable else None,
@@ -628,6 +643,14 @@ class MarketDataSubscriptionBootstrapper:
         if not requested_streams:
             raise ValueError("At least one market data stream must be enabled")
 
+        normalised_throttles = (
+            _select_throttles(requested_streams, throttles or {}) if throttles else {}
+        )
+        normalised_channels = _select_channels(
+            requested_streams, _normalise_channels(channels)
+        )
+        metadata_payload = dict(metadata) if isinstance(metadata, Mapping) else None
+
         async with self._lock:
             record = self._subscriptions.get(subscription_key)
             if record is not None:
@@ -652,6 +675,9 @@ class MarketDataSubscriptionBootstrapper:
                         source=normalized_source,
                         symbol=normalized_symbol,
                         streams=requested_streams,
+                        throttles=normalised_throttles,
+                        channels=normalised_channels,
+                        metadata=metadata_payload,
                     )
                     return await self._client.start_subscription(request)
 
@@ -728,6 +754,9 @@ class MarketDataSubscriptionBootstrapper:
                 source=normalized_source,
                 symbol=normalized_symbol,
                 streams=requested_streams,
+                throttles=normalised_throttles,
+                channels=normalised_channels,
+                metadata=metadata_payload,
             )
             return await self._client.start_subscription(request)
 
@@ -872,6 +901,7 @@ class MarketDataSubscriptionBootstrapper:
                 async def _partial_stop() -> _T:
                     request = self._build_stop_request(
                         subscription_id=record.subscription_id,
+                        symbol=normalized_symbol,
                         owner_id=owner_id,
                         source=normalized_source,
                         streams_to_disable=streams_to_disable,
@@ -943,6 +973,7 @@ class MarketDataSubscriptionBootstrapper:
 
         stop_request = self._build_stop_request(
             subscription_id=restore_record.subscription_id,
+            symbol=normalized_symbol,
             owner_id=owner_id,
             source=normalized_source,
             streams_to_disable=streams_to_disable,
@@ -957,6 +988,7 @@ class MarketDataSubscriptionBootstrapper:
                     raise
                 return await self._client.stop_subscription(
                     restore_record.subscription_id,
+                    symbol=normalized_symbol,
                     owner_id=owner_id,
                     source=normalized_source,
                 )
