@@ -289,38 +289,40 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         payload["timeframe"] = record.timeframe
     if record.metadata:
         payload["metadata"] = dict(record.metadata)
-    if details.snapshots:
-        payload["snapshot"] = _json_safe(details.snapshots)
+    canonical_streams: Mapping[str, Any] = {}
+    if details.streams:
+        payload["streams"] = _json_safe(details.streams)
+        if isinstance(details.streams, Mapping):
+            canonical_streams = details.streams
     if record.subscribers:
         payload["subscribers"] = [
             _json_safe(entry) for entry in record.subscribers
         ]
 
-    snapshots: dict[str, Any] = {}
-    snapshots_payload = details.snapshots or {}
-
-    def _prepare_snapshot(snapshot_key: str) -> dict[str, Any] | None:
-        snapshot = snapshots_payload.get(snapshot_key)
-        if snapshot is None:
+    def _prepare_stream(stream_key: str) -> dict[str, Any] | None:
+        stream_entry = canonical_streams.get(stream_key)
+        if stream_entry is None:
             return None
         metadata: dict[str, Any] = {}
-        payload: Any = None
-        if isinstance(snapshot, Mapping):
-            entry_payload = snapshot.get("payload")
-            if isinstance(entry_payload, Mapping):
-                payload = dict(entry_payload)
-            elif entry_payload is not None:
-                payload = entry_payload
+        payload_value: Any
+        if isinstance(stream_entry, Mapping):
+            payload_value = stream_entry.get("payload")
+            if isinstance(payload_value, Mapping):
+                prepared_payload: Any = dict(payload_value)
+            elif payload_value is not None:
+                prepared_payload = payload_value
             else:
-                payload = {key: snapshot[key] for key in snapshot.keys() if key != "metadata"}
-            entry_metadata = snapshot.get("metadata")
+                prepared_payload = {
+                    key: stream_entry[key] for key in stream_entry.keys() if key != "metadata"
+                }
+            entry_metadata = stream_entry.get("metadata")
             if isinstance(entry_metadata, Mapping):
                 metadata.update(entry_metadata)
         else:
-            payload = snapshot
-        if not isinstance(payload, Mapping):
+            prepared_payload = stream_entry
+        if not isinstance(prepared_payload, Mapping):
             return None
-        prepared = dict(payload)
+        prepared = dict(prepared_payload)
         raw_metadata = prepared.get("metadata")
         if isinstance(raw_metadata, Mapping):
             metadata.update(raw_metadata)
@@ -338,36 +340,36 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         }
         for key, value in identity_fields.items():
             if value is not None:
-                prepared[key] = value
+                prepared.setdefault(key, value)
         return prepared
 
-    base_snapshots: dict[str, Any] = {}
+    base_streams: dict[str, Any] = {}
 
-    dom_snapshot = _prepare_snapshot("dom")
-    if dom_snapshot is not None:
-        base_snapshots["market.dom"] = _ensure_market_payload_normalized(
+    dom_stream = _prepare_stream("dom")
+    if dom_stream is not None:
+        base_streams["market.dom"] = _ensure_market_payload_normalized(
             "market.dom",
-            dom_snapshot,
+            dom_stream,
         )
-        base_snapshots["market.depth"] = _ensure_market_payload_normalized(
+        base_streams["market.depth"] = _ensure_market_payload_normalized(
             "market.depth",
-            dom_snapshot,
+            dom_stream,
         )
 
-    ticker_snapshot = _prepare_snapshot("ticker")
-    if ticker_snapshot is not None:
-        base_snapshots["market.ticker"] = _ensure_market_payload_normalized(
+    ticker_stream = _prepare_stream("ticker")
+    if ticker_stream is not None:
+        base_streams["market.ticker"] = _ensure_market_payload_normalized(
             "market.ticker",
-            ticker_snapshot,
+            ticker_stream,
         )
 
-    bar_snapshot = _prepare_snapshot("bars")
-    if bar_snapshot is not None:
-        base_snapshots["market.bar"] = _ensure_market_payload_normalized(
+    bar_stream = _prepare_stream("bars")
+    if bar_stream is not None:
+        base_streams["market.bar"] = _ensure_market_payload_normalized(
             "market.bar",
-            bar_snapshot,
+            bar_stream,
         )
-        bar_payload = base_snapshots.get("market.bar")
+        bar_payload = base_streams.get("market.bar")
         if isinstance(bar_payload, Mapping):
             bar_metadata = bar_payload.get("metadata")
         else:
@@ -398,8 +400,8 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             normalized_entries.append(scaled)
         return normalized_entries
 
-    history = snapshots_payload.get("historical") or snapshots_payload.get("historical_bars")
-    history_snapshot: Any | None = None
+    history = canonical_streams.get("historical") or canonical_streams.get("historical_bars")
+    history_stream: Any | None = None
     if history is not None:
         history_metadata: dict[str, Any] = {}
         if isinstance(record.metadata, Mapping):
@@ -440,46 +442,48 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             bars = normalized_history.get("bars")
             if isinstance(bars, Sequence):
                 symbol = (
-                    base_snapshots.get("market.bar", {}).get("symbol")
-                    if isinstance(base_snapshots.get("market.bar"), Mapping)
+                    base_streams.get("market.bar", {}).get("symbol")
+                    if isinstance(base_streams.get("market.bar"), Mapping)
                     else record.symbol
                 )
                 sec_type = (
-                    base_snapshots.get("market.bar", {}).get("sec_type")
-                    if isinstance(base_snapshots.get("market.bar"), Mapping)
+                    base_streams.get("market.bar", {}).get("sec_type")
+                    if isinstance(base_streams.get("market.bar"), Mapping)
                     else record.sec_type
                 )
-                history_snapshot = _normalize_history_bars(
+                history_stream = _normalize_history_bars(
                     bars,
                     symbol=symbol if isinstance(symbol, str) else record.symbol,
                     sec_type=sec_type if isinstance(sec_type, str) else record.sec_type,
                     metadata=history_metadata,
                 )
             else:
-                history_snapshot = history
+                history_stream = history
         else:
-            history_snapshot = history
+            history_stream = history
 
-    topic_snapshots: dict[str, Any] = {}
+    topic_streams: dict[str, Any] = {}
     if details.topic_map:
         for topic in sorted(details.topic_map):
             base_topic = details.topic_map[topic]
-            snapshot_payload = base_snapshots.get(base_topic)
-            if snapshot_payload is None:
+            stream_payload = base_streams.get(base_topic)
+            if stream_payload is None:
                 continue
-            topic_snapshots[topic] = snapshot_payload
-    if history_snapshot is not None:
-        topic_snapshots["historical_bars"] = history_snapshot
+            topic_streams[topic] = stream_payload
+    if history_stream is not None:
+        topic_streams["historical_bars"] = history_stream
 
     payload["topics"] = sorted(details.topics)
 
-    if topic_snapshots:
-        payload["snapshots"] = _json_safe(topic_snapshots)
+    if topic_streams:
+        payload["topic_streams"] = _json_safe(topic_streams)
         LOGGER.info(
-            "Including snapshot keys for subscription %s: %s",
+            "Including stream keys for subscription %s: %s",
             record.subscription_id,
-            ", ".join(sorted(topic_snapshots.keys())),
+            ", ".join(sorted(topic_streams.keys())),
         )
+
+    return payload
 
     return payload
 

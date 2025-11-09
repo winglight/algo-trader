@@ -130,7 +130,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert first.record.subscription_id == "ES"
     assert first.record.enable_ticker is True
     assert first.record.enable_bars is False
-    assert first.snapshots["ticker"]["payload"]["last"] == pytest.approx(100.5)
+    assert first.streams["ticker"]["payload"]["last"] == pytest.approx(100.5)
     assert first.topics == {"market.ticker-ES"}
     assert first.topic_map == {"market.ticker-ES": "market.ticker"}
     assert first.record.subscribers
@@ -142,9 +142,9 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     ack_first = _build_subscription_ack(first)
     assert ack_first["topics"] == ["market.ticker-ES"]
     assert ack_first["subscribers"][0]["source"] == "websocket"
-    assert ack_first["snapshot"]["ticker"]["payload"]["last"] == pytest.approx(100.5)
-    ticker_snapshot = ack_first["snapshots"]["market.ticker-ES"]
-    assert ticker_snapshot["symbol"] == "ES"
+    assert ack_first["streams"]["ticker"]["payload"]["last"] == pytest.approx(100.5)
+    ticker_stream = ack_first["topic_streams"]["market.ticker-ES"]
+    assert ticker_stream["symbol"] == "ES"
 
     second = await coordinator.subscribe(
         "client-b",
@@ -170,8 +170,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     ack_second = _build_subscription_ack(second)
     assert ack_second["topics"] == ["market.bar-ES"]
     assert ack_second["subscribers"][0]["owner_id"] == "ws:client-b"
-    assert ack_second["snapshot"]["bars"]["payload"]["open"] == pytest.approx(100.0)
-    assert ack_second["snapshots"]["market.bar-ES"]["symbol"] == "ES"
+    assert ack_second["streams"]["bars"]["payload"]["open"] == pytest.approx(100.0)
+    assert ack_second["topic_streams"]["market.bar-ES"]["symbol"] == "ES"
 
     await coordinator.unsubscribe("client-a", ["market.ticker-ES"])
     assert calls["stop"] == 1
@@ -386,9 +386,9 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
         topics=["market.dom-MNQ", "market.ticker-MNQ", "market.bar-MNQ"],
     )
     assert details is not None
-    assert details.snapshots["dom"]["payload"]["symbol"] == "MNQ"
-    assert details.snapshots["ticker"]["payload"]["last"] == pytest.approx(20500.0)
-    assert details.snapshots["bars"]["payload"]["close"] == pytest.approx(20505.0)
+    assert details.streams["dom"]["payload"]["symbol"] == "MNQ"
+    assert details.streams["ticker"]["payload"]["last"] == pytest.approx(20500.0)
+    assert details.streams["bars"]["payload"]["close"] == pytest.approx(20505.0)
     assert details.topics == {
         "market.dom-MNQ",
         "market.ticker-MNQ",
@@ -400,11 +400,12 @@ async def test_coordinator_fetches_streams_when_missing() -> None:
         "market.dom-MNQ",
         "market.ticker-MNQ",
     ]
+    assert ack_details["streams"]["ticker"]["payload"]["last"] == pytest.approx(20500.0)
     assert {
         "market.bar-MNQ",
         "market.dom-MNQ",
         "market.ticker-MNQ",
-    } <= set(ack_details["snapshots"].keys())
+    } <= set(ack_details["topic_streams"].keys())
 
     await coordinator.release_client("client-x")
     assert calls["stop"] == 1

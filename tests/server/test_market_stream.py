@@ -27,12 +27,12 @@ class DummyHub:
 
 class DummyCoordinator:
     def __init__(self) -> None:
-        self.snapshots: dict[str, dict[str, Any]] = {}
+        self.streams: dict[str, dict[str, Any]] = {}
 
-    async def update_snapshots(
-        self, subscription_id: str, snapshots: dict[str, Any]
+    async def update_streams(
+        self, subscription_id: str, streams: dict[str, Any]
     ) -> None:
-        self.snapshots[subscription_id] = dict(snapshots)
+        self.streams[subscription_id] = dict(streams)
 
 
 @pytest.fixture
@@ -167,7 +167,7 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
     details = SubscriptionDetails(
         record=record,
         topics={"market.dom-ES", "market.ticker-ES", "market.bar-ES"},
-        snapshots={},
+        streams={},
         topic_map={
             "market.dom-ES": "market.dom",
             "market.ticker-ES": "market.ticker",
@@ -191,15 +191,15 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
         "market.bar-ES",
     }
     assert (
-        coordinator.snapshots["ES-1M"]["dom"]["payload"]["subscription_id"]
+        coordinator.streams["ES-1M"]["dom"]["payload"]["subscription_id"]
         == "ES-1M"
     )
     assert (
-        coordinator.snapshots["ES-1M"]["ticker"]["payload"]["subscription_id"]
+        coordinator.streams["ES-1M"]["ticker"]["payload"]["subscription_id"]
         == "ES-1M"
     )
     assert (
-        coordinator.snapshots["ES-1M"]["bars"]["payload"]["subscription_id"]
+        coordinator.streams["ES-1M"]["bars"]["payload"]["subscription_id"]
         == "ES-1M"
     )
 
@@ -233,7 +233,7 @@ async def test_stream_manager_stops_when_topics_removed(
     details = SubscriptionDetails(
         record=record,
         topics={"market.dom-MNQ"},
-        snapshots={},
+        streams={},
         topic_map={"market.dom-MNQ": "market.dom"},
     )
 
@@ -241,14 +241,14 @@ async def test_stream_manager_stops_when_topics_removed(
     await client.wait_for_dom_poll()
     client.reset_dom_event()
     dom_calls = client.calls[("dom", "MNQ-1M")]
-    first_snapshot = coordinator.snapshots["MNQ-1M"]["dom"]
+    first_snapshot = coordinator.streams["MNQ-1M"]["dom"]
     initial_event_count = len(hub.events)
 
     await manager.remove_topics("client-b", {"market.dom-MNQ"})
     await asyncio.sleep(0.15)
 
     assert client.calls[("dom", "MNQ-1M")] == dom_calls
-    assert coordinator.snapshots["MNQ-1M"]["dom"] is first_snapshot
+    assert coordinator.streams["MNQ-1M"]["dom"] is first_snapshot
     assert len(hub.events) == initial_event_count
 
     # Ensure releasing the client does not raise and no lingering streams remain.
@@ -289,7 +289,7 @@ async def test_stream_manager_adapts_poll_interval(
     details = SubscriptionDetails(
         record=record,
         topics={"market.dom-CL", "market.ticker-CL", "market.bar-CL"},
-        snapshots={},
+        streams={},
         topic_map={
             "market.dom-CL": "market.dom",
             "market.ticker-CL": "market.ticker",
