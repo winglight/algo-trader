@@ -264,11 +264,10 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
             MarketDataServiceUnavailable("timeout", retryable=True),
             MarketDataSubscriptionStopResponse(
                 subscription_id="ES-sub",
+                symbol="ES",
                 enable_dom=False,
                 enable_ticker=False,
                 enable_bars=False,
-                subscribers=[],
-                dom_subscribers=[],
             ),
         ],
     )
