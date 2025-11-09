@@ -71,6 +71,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     "owner_id": payload.get("owner_id", "unknown"),
                     "source": "websocket",
                     "reference_count": 1,
+                    "metadata": {"source": "websocket"},
                 }
 
             if ticker_enabled:
@@ -101,6 +102,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                     subscribers=subscriber_entries,
                     ticker_subscribers=ticker_entries or None,
                     bar_subscribers=bar_entries or None,
+                    enable_ticker=ticker_enabled,
+                    enable_bars=bar_enabled,
                 ),
             )
         if path == "/market/subscription/stop":
@@ -112,10 +115,14 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                 202,
                 json={
                     "subscription_id": "ES",
+                    "symbol": "ES",
                     "status": "stopped",
                     "enable_dom": False,
                     "enable_ticker": False,
                     "enable_bars": False,
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
