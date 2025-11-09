@@ -329,7 +329,7 @@ class StrategyControlClient:
     ) -> BacktestModeContext:
         strategy = self._manager.get(strategy_id)
         patcher = StrategyParamPatcher(strategy)
-        final_orders_url = orders_url or self._backtest_orders_url
+        final_orders_url = self._resolve_orders_url(run_id, orders_url)
         if mode == "backtest" and not final_orders_url:
             raise ValueError("Backtest mode requires a backtest orders URL")
         return BacktestModeContext(
@@ -342,3 +342,13 @@ class StrategyControlClient:
             orders_resolver=self._orders_resolver,
             patcher=patcher,
         )
+
+    def _resolve_orders_url(self, run_id: str, override: str | None) -> str | None:
+        candidate = override or self._backtest_orders_url
+        if candidate is None:
+            return None
+        try:
+            resolved = candidate.format(run_id=run_id)
+        except Exception:  # pragma: no cover - defensive formatting
+            resolved = candidate
+        return resolved.rstrip("/")
