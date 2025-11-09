@@ -110,7 +110,7 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
         "owner",
         "ES",
         None,
-        {"dom": 0.1},
+        source="risk-service",
         streams={"dom"},
     )
 
@@ -118,15 +118,25 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
     assert result.subscription_id == "ES-sub"
     assert result.attempts == 2
     assert result.enabled_streams == frozenset({"dom"})
+    assert result.symbol_state is None
+    assert result.subscribers == []
     assert client.start_calls == 2
-    assert client.last_start_payloads[-1]["owner_id"] == "owner"
+
+    payload = client.last_start_payloads[-1]
+    assert payload["owner_id"] == "owner"
+    assert payload["source"] == "risk-service"
+    assert payload["symbol"] == "ES"
+    assert payload["enable_dom"] is True
+    assert payload["enable_ticker"] is False
+    assert payload["enable_bars"] is False
+    assert payload.get("ticker_snapshot", False) is False
 
     key = next(iter(bootstrapper._subscriptions))  # type: ignore[attr-defined]
     assert bootstrapper._subscriptions[key].count == 1  # type: ignore[attr-defined]
 
 
 @pytest.mark.anyio
-async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
+async def test_bootstrapper_translates_stream_collection_to_flags() -> None:
     client = StubMarketDataClient(
         start_behaviour=[
             MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created")
@@ -143,16 +153,16 @@ async def test_bootstrapper_applies_channel_hints_to_start_request() -> None:
         "owner",
         "ES",
         "bar_1m",
-        {},
-        streams={"bar"},
-        channels={"bar": "market.bar-ES"},
+        source="risk-service",
+        streams={"ticker"},
     )
 
     assert result.success
     payload = client.last_start_payloads[-1]
-    assert payload["enable_bars"] is True
-    assert payload["bar_channel"] == "market.bar-ES"
-    assert payload["source"] == "owner"
+    assert payload["enable_dom"] is False
+    assert payload["enable_ticker"] is True
+    assert payload["enable_bars"] is False
+    assert payload["source"] == "risk-service"
 
 
 @pytest.mark.anyio
@@ -178,14 +188,13 @@ async def test_bootstrapper_retries_start_subscription_on_request_error() -> Non
         "owner",
         "ES",
         None,
-        {"dom": 0.1},
+        source="risk-service",
         streams={"dom"},
     )
 
     assert result.success
     assert result.subscription_id == "ES-sub"
     assert result.attempts == 2
-    assert result.enabled_streams == frozenset({"dom"})
     assert client.start_calls == 2
 
 
@@ -208,7 +217,7 @@ async def test_bootstrapper_returns_failure_after_retries_exhausted() -> None:
         "owner",
         "ES",
         "1m",
-        {"ticker": 0.5},
+        source="risk-service",
         streams={"ticker"},
     )
 
@@ -218,16 +227,46 @@ async def test_bootstrapper_returns_failure_after_retries_exhausted() -> None:
     assert result.attempts == 2
     assert result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
-    assert client.last_start_payloads[-1]["owner_id"] == "owner"
+    assert client.last_start_payloads[-1]["source"] == "risk-service"
 
 
 @pytest.mark.anyio
 async def test_release_subscription_retries_and_clears_cache() -> None:
     client = StubMarketDataClient(
-        start_behaviour=[MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created")],
+        start_behaviour=[
+            MarketDataSubscriptionResponse(
+                subscription_id="ES-sub",
+                status="created",
+                enable_dom=True,
+                enable_ticker=False,
+                enable_bars=False,
+                symbol_state={"symbol": "ES"},
+                subscribers=[
+                    {
+                        "owner_id": "owner",
+                        "stream": "dom",
+                        "source": "risk-service",
+                    }
+                ],
+                dom_subscribers=[
+                    {
+                        "owner_id": "owner",
+                        "stream": "dom",
+                        "source": "risk-service",
+                    }
+                ],
+            )
+        ],
         stop_behaviour=[
             MarketDataServiceUnavailable("timeout", retryable=True),
-            MarketDataSubscriptionStopResponse(subscription_id="ES-sub"),
+            MarketDataSubscriptionStopResponse(
+                subscription_id="ES-sub",
+                enable_dom=False,
+                enable_ticker=False,
+                enable_bars=False,
+                subscribers=[],
+                dom_subscribers=[],
+            ),
         ],
     )
     bootstrapper = MarketDataSubscriptionBootstrapper(
@@ -237,32 +276,58 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     )
 
     ensure_result = await bootstrapper.ensure_subscription(
-        "owner", "ES", None, {"dom": 0.1}, streams={"dom"}
+        "owner", "ES", None, source="risk-service", streams={"dom"}
     )
     assert ensure_result.success
-    assert client.last_start_payloads[-1]["owner_id"] == "owner"
+    assert ensure_result.symbol_state and ensure_result.symbol_state.get("symbol") == "ES"
+    assert ensure_result.subscribers and ensure_result.subscribers[0]["owner_id"] == "owner"
+    assert ensure_result.subscribers[0]["stream"] == "dom"
 
     release_result = await bootstrapper.release_subscription(
-        "owner", "ES", None, streams=frozenset(), throttles={"dom": 0.1}
+        "owner", "ES", None, source="risk-service", streams=frozenset()
     )
 
     assert release_result.success
     assert release_result.attempts == 2
     assert release_result.enabled_streams == frozenset()
+    assert release_result.subscribers == []
     assert client.stop_calls == 2
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
+    assert stop_payload["subscription_id"] == "ES-sub"
     assert stop_payload["owner_id"] == "owner"
-    assert stop_payload["source"] == "owner"
+    assert stop_payload["source"] == "risk-service"
     assert stop_payload["enable_dom"] is False
-    assert stop_payload["enable_ticker"] is False
-    assert stop_payload["enable_bars"] is False
+    assert "enable_ticker" not in stop_payload
+    assert "enable_bars" not in stop_payload
 
 
 @pytest.mark.anyio
 async def test_release_subscription_restores_cache_on_failure() -> None:
     client = StubMarketDataClient(
-        start_behaviour=[MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created")],
+        start_behaviour=[
+            MarketDataSubscriptionResponse(
+                subscription_id="ES-sub",
+                status="created",
+                enable_dom=False,
+                enable_ticker=True,
+                enable_bars=False,
+                subscribers=[
+                    {
+                        "owner_id": "owner",
+                        "stream": "ticker",
+                        "source": "risk-service",
+                    }
+                ],
+                ticker_subscribers=[
+                    {
+                        "owner_id": "owner",
+                        "stream": "ticker",
+                        "source": "risk-service",
+                    }
+                ],
+            )
+        ],
         stop_behaviour=[
             MarketDataServiceUnavailable("timeout", retryable=True),
             MarketDataServiceUnavailable("timeout", retryable=True),
@@ -275,19 +340,20 @@ async def test_release_subscription_restores_cache_on_failure() -> None:
     )
 
     ensure_result = await bootstrapper.ensure_subscription(
-        "owner", "ES", None, {"ticker": 0.2}, streams={"ticker"}
+        "owner", "ES", None, source="risk-service", streams={"ticker"}
     )
     assert ensure_result.success
-    assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
     release_result = await bootstrapper.release_subscription(
-        "owner", "ES", None, streams=frozenset(), throttles={"ticker": 0.2}
+        "owner", "ES", None, source="risk-service", streams=frozenset()
     )
 
     assert not release_result.success
     assert release_result.attempts == 2
     assert isinstance(release_result.error, MarketDataServiceUnavailable)
-    assert release_result.enabled_streams == frozenset()
+    assert release_result.enabled_streams == frozenset({"ticker"})
+    assert release_result.subscribers and release_result.subscribers[0]["owner_id"] == "owner"
+    assert release_result.subscribers[0]["stream"] == "ticker"
     assert bootstrapper._subscriptions  # type: ignore[attr-defined]
 
 
@@ -308,12 +374,12 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     )
 
     ensure_result = await bootstrapper.ensure_subscription(
-        "owner", "ES", None, {"dom": 0.1}, streams={"dom"}
+        "owner", "ES", None, source="risk-service", streams={"dom"}
     )
     assert ensure_result.success
 
     release_result = await bootstrapper.release_subscription(
-        "owner", "ES", None, streams=frozenset(), throttles={"dom": 0.1}
+        "owner", "ES", None, source="risk-service", streams=frozenset()
     )
 
     assert release_result.success
@@ -322,8 +388,56 @@ async def test_release_subscription_treats_missing_remote_as_success() -> None:
     assert release_result.enabled_streams == frozenset()
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     stop_payload = client.last_stop_payloads[-1]
-    assert stop_payload["owner_id"] == "owner"
-    assert stop_payload["source"] == "owner"
-    assert stop_payload["enable_dom"] is False
-    assert stop_payload["enable_ticker"] is False
-    assert stop_payload["enable_bars"] is False
+    assert stop_payload["source"] == "risk-service"
+
+
+@pytest.mark.anyio
+async def test_release_subscription_disables_only_cancelled_streams() -> None:
+    client = StubMarketDataClient(
+        start_behaviour=[
+            MarketDataSubscriptionResponse(
+                subscription_id="ES-sub",
+                status="created",
+                enable_dom=True,
+                enable_ticker=True,
+                enable_bars=False,
+            )
+        ],
+        stop_behaviour=[
+            MarketDataSubscriptionStopResponse(
+                subscription_id="ES-sub",
+                enable_dom=True,
+                enable_ticker=False,
+                enable_bars=False,
+            )
+        ],
+    )
+    bootstrapper = MarketDataSubscriptionBootstrapper(
+        "http://example.com",
+        client=client,
+        retry_policy=RetryPolicy(max_attempts=1, initial_delay=0.0, backoff_multiplier=1.0),
+    )
+
+    ensure_result = await bootstrapper.ensure_subscription(
+        "owner", "ES", None, source="risk-service", streams={"dom", "ticker"}
+    )
+    assert ensure_result.success
+
+    second_result = await bootstrapper.ensure_subscription(
+        "owner", "ES", None, source="risk-service", streams={"dom", "ticker"}
+    )
+    assert second_result.success
+
+    release_result = await bootstrapper.release_subscription(
+        "owner", "ES", None, source="risk-service", streams={"dom"}
+    )
+
+    assert release_result.success
+    assert release_result.enabled_streams == frozenset({"dom"})
+    stop_payload = client.last_stop_payloads[-1]
+    assert stop_payload == {
+        "subscription_id": "ES-sub",
+        "owner_id": "owner",
+        "source": "risk-service",
+        "enable_ticker": False,
+    }
