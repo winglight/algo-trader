@@ -1155,7 +1155,7 @@ class _SubscriptionHandle:
             try:
                 contract = await self.ensure_contract()
                 async with aclosing(
-                    client.stream_historical_bars(
+                    await client.stream_historical_bars(
                         contract,
                         end_datetime="",
                         duration=self.config.resolved_bar_duration(self.service.settings),
@@ -1219,7 +1219,7 @@ class _SubscriptionHandle:
                 try:
                     contract = await self.ensure_contract()
                     async with aclosing(
-                        client.stream_market_depth(contract, depth=depth)
+                        await client.stream_market_depth(contract, depth=depth)
                     ) as stream:
                         self.dom_request_id = getattr(stream, "req_id", None)
                         try:
@@ -1303,7 +1303,7 @@ class _SubscriptionHandle:
             try:
                 contract = await self.ensure_contract()
                 async with aclosing(
-                    client.stream_real_time_price(contract, snapshot=snapshot_flag)
+                    await client.stream_real_time_price(contract, snapshot=snapshot_flag)
                 ) as stream:
                     self.ticker_request_id = getattr(stream, "req_id", None)
                     try:
@@ -2689,7 +2689,7 @@ class MarketDataService:
         client = await self._ensure_ib_client()
         try:
             async with aclosing(
-                client.stream_market_depth(
+                await client.stream_market_depth(
                     contract,
                     depth=snapshot_config.depth_rows
                     or self.settings.default_depth_rows,
@@ -2809,7 +2809,7 @@ class MarketDataService:
         )
         client = await self._ensure_ib_client()
         async with aclosing(
-            client.stream_real_time_price(
+            await client.stream_real_time_price(
                 contract,
                 snapshot=snapshot_config.ticker_snapshot,
             )
