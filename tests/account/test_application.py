@@ -99,12 +99,9 @@ class RecordingMarketDataHelper:
         owner_id: str,
         symbol: str,
         timeframe: str | None,
-        throttles: Mapping[str, float | None],
         *,
         source: str,
         streams: Sequence[str] | str | None,
-        metadata: Mapping[str, Any] | None = None,
-        channels: Mapping[str, str] | None = None,
     ) -> SubscriptionEnsureResult:
         stream_values: tuple[str, ...]
         if streams is None:
@@ -118,9 +115,7 @@ class RecordingMarketDataHelper:
             "symbol": symbol,
             "timeframe": timeframe,
             "streams": stream_values,
-            "throttles": dict(throttles or {}),
-            "channels": dict(channels or {}),
-            "metadata": dict(metadata or {}),
+            "source": source,
         }
         self.ensure_calls.append(record)
         return SubscriptionEnsureResult(
@@ -128,6 +123,9 @@ class RecordingMarketDataHelper:
             subscription_id=f"sub-{symbol}",
             attempts=1,
             enabled_streams=frozenset(stream_values),
+            symbol_state={"symbol": symbol, "status": "enabled"},
+            subscribers=[{"owner_id": owner_id, "source": source}],
+            ticker_subscribers=[{"owner_id": owner_id, "source": source}],
         )
 
     async def release_subscription(
@@ -138,8 +136,6 @@ class RecordingMarketDataHelper:
         *,
         source: str,
         streams: Sequence[str] | str | None = None,
-        throttles: Mapping[str, float | None] | None = None,
-        channels: Mapping[str, str] | None = None,
     ) -> SubscriptionReleaseResult:
         stream_values: tuple[str, ...]
         if streams is None:
@@ -153,8 +149,7 @@ class RecordingMarketDataHelper:
             "symbol": symbol,
             "timeframe": timeframe,
             "streams": stream_values,
-            "throttles": dict(throttles or {}),
-            "channels": dict(channels or {}),
+            "source": source,
         }
         self.release_calls.append(record)
         return SubscriptionReleaseResult(
@@ -162,6 +157,7 @@ class RecordingMarketDataHelper:
             subscription_id=f"sub-{symbol}",
             attempts=1,
             enabled_streams=frozenset(),
+            symbol_state={"symbol": symbol, "status": "disabled"},
         )
 
 
@@ -494,9 +490,8 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
     service.configure_market_data_helper(
         helper,
         owner_id="account-service",
-        throttles={"ticker": 0.25},
-        channels={"ticker": settings.market_data_ticker_channel or ""},
         channel_prefix=settings.market_data_channel_prefix,
+        ticker_channel=settings.market_data_ticker_channel,
     )
 
     assert service._ticker_channel_prefix == "prod.market.ticker"
@@ -507,30 +502,17 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
     assert len(helper.ensure_calls) == 2
     ensured_symbols = {call["symbol"] for call in helper.ensure_calls}
     assert ensured_symbols == {"ES", "AAPL"}
-    assert all(
-        call["channels"].get("ticker") == "market.ticker"
-        for call in helper.ensure_calls
-    )
-    es_call = next(call for call in helper.ensure_calls if call["symbol"] == "ES")
-    aapl_call = next(call for call in helper.ensure_calls if call["symbol"] == "AAPL")
-    assert es_call["metadata"]["symbol"] == "ES"
-    assert es_call["metadata"]["sec_type"] == "FUT"
-    assert es_call["metadata"]["exchange"] == "CME"
-    assert es_call["metadata"]["currency"] == "USD"
-    assert es_call["metadata"]["contract_id"] == 1
-    assert es_call["metadata"]["con_id"] == 1
-    assert es_call["metadata"]["local_symbol"] == "ESZ4"
-    assert es_call["metadata"]["primary_exchange"] == "GLOBEX"
-    assert es_call["metadata"]["trading_class"] == "ES"
-    assert aapl_call["metadata"]["symbol"] == "AAPL"
-    assert aapl_call["metadata"]["sec_type"] == "STK"
-    assert aapl_call["metadata"]["exchange"] == "NASDAQ"
-    assert aapl_call["metadata"]["currency"] == "USD"
-    assert aapl_call["metadata"]["contract_id"] == 2
-    assert aapl_call["metadata"]["con_id"] == 2
-    assert aapl_call["metadata"]["local_symbol"] == "AAPL"
-    assert aapl_call["metadata"]["primary_exchange"] == "NASDAQ"
-    assert aapl_call["metadata"]["trading_class"] == "NMS"
+    assert all(call["streams"] == ("ticker",) for call in helper.ensure_calls)
+    assert all(call["source"] == "account-service" for call in helper.ensure_calls)
+
+    subscription_snapshot = service.get_market_data_subscriptions()
+    assert subscription_snapshot["count"] == 2
+    payload_map = {item["symbol"]: item for item in subscription_snapshot["items"]}
+    assert payload_map["ES"]["symbol_state"]["symbol"] == "ES"
+    assert payload_map["ES"]["symbol_state"]["status"] == "enabled"
+    assert payload_map["ES"]["ticker_subscribers"][0]["owner_id"] == "account-service"
+    assert payload_map["AAPL"]["symbol_state"]["symbol"] == "AAPL"
+    assert payload_map["AAPL"]["ticker_subscribers"][0]["source"] == "account-service"
 
     await service.refresh()
     assert len(helper.ensure_calls) == 2  # no duplicate ensures
@@ -539,10 +521,11 @@ async def test_refresh_bootstraps_market_data_subscriptions(account_settings_fac
     await service.refresh()
     released_symbols = {call["symbol"] for call in helper.release_calls}
     assert released_symbols == {"ES", "AAPL"}
-    assert all(
-        call["channels"].get("ticker") == "market.ticker"
-        for call in helper.release_calls
-    )
+    assert all(call["streams"] == ("ticker",) for call in helper.release_calls)
+    assert all(call["source"] == "account-service" for call in helper.release_calls)
+
+    subscription_snapshot = service.get_market_data_subscriptions()
+    assert subscription_snapshot["count"] == 0
 
     await service.shutdown()
 
