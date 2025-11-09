@@ -97,13 +97,24 @@ await (async () => {
   await user.click(screen.getByRole('button', { name: '编辑' }));
   await user.click(screen.getByRole('button', { name: '添加过滤条件' }));
 
+  assert(
+    screen.getByText('请输入至少 2 个字符检索过滤字段。'),
+    'new filter row should prompt for combobox search guidance'
+  );
+
   const comboboxes = screen.getAllByRole('combobox');
   const filterCombobox = comboboxes[comboboxes.length - 1];
+  const datalistId = filterCombobox.getAttribute('list');
+  assert(datalistId, 'filter combobox should expose datalist suggestions');
+
   await user.clear(filterCombobox);
   await user.type(filterCombobox, 'se');
 
   const sectorOption = await screen.findByText('行业分类');
   await user.click(sectorOption);
+
+  const datalist = window.document.getElementById(datalistId!);
+  assert(datalist?.querySelector('option[value="sector"]'), 'datalist should include sector key');
 
   const sectorSelect = screen.getByLabelText('行业分类 选项');
   await user.selectOptions(sectorSelect, 'technology');
