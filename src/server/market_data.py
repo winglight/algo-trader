@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
@@ -2493,29 +2494,48 @@ class MarketDataServiceClient:
                 if isinstance(cached_sec_type, str) and cached_sec_type:
                     entry["sec_type"] = cached_sec_type
                 entry["symbol_state"] = dict(symbol_state)
-            features = normalized.get("features")
-            if isinstance(features, Mapping):
-                entry["features"] = {
-                    key: self._clone_snapshot_structure(val)
-                    for key, val in features.items()
-                }
+
+            raw_streams_payload = normalized.get("streams")
+            streams_payload = (
+                raw_streams_payload if isinstance(raw_streams_payload, Mapping) else None
+            )
+            if streams_payload is not None:
+                entry["streams"] = deepcopy(streams_payload)
+            else:
+                entry.pop("streams", None)
+
+            raw_features_payload = normalized.get("features")
+            features_payload = (
+                raw_features_payload if isinstance(raw_features_payload, Mapping) else None
+            )
+            if features_payload is not None:
+                entry["features"] = deepcopy(features_payload)
+            elif "features" in entry:
+                entry.pop("features", None)
+
             subscribers_payload = normalized.get("subscribers")
-            if isinstance(subscribers_payload, Sequence) and not isinstance(
-                subscribers_payload, (str, bytes, bytearray)
+            serialized_subscribers, subscriber_streams = self._serialize_subscribers(
+                subscribers_payload
+            )
+            if subscribers_payload is not None:
+                entry["subscribers"] = serialized_subscribers
+            elif "subscribers" in entry:
+                entry.pop("subscribers", None)
+
+            active_streams = self._derive_active_streams(
+                streams_payload,
+                subscriber_streams=subscriber_streams,
+                feature_payload=features_payload if isinstance(features_payload, Mapping) else None,
+            )
+            if (
+                streams_payload is not None
+                or subscribers_payload is not None
+                or features_payload is not None
             ):
-                serialized: list[Any] = []
-                for subscriber in subscribers_payload:
-                    if hasattr(subscriber, "model_dump"):
-                        try:
-                            serialized.append(subscriber.model_dump())
-                            continue
-                        except Exception:
-                            pass
-                    if isinstance(subscriber, Mapping):
-                        serialized.append(dict(subscriber))
-                    else:
-                        serialized.append(subscriber)
-                entry["subscribers"] = serialized
+                entry["active_streams"] = sorted(active_streams)
+            elif "active_streams" in entry:
+                entry.pop("active_streams", None)
+
             stop_allowed = normalized.get("stop_allowed")
             if isinstance(stop_allowed, bool):
                 entry["stop_allowed"] = stop_allowed
@@ -2573,66 +2593,86 @@ class MarketDataServiceClient:
         )
         result = MarketDataSubscriptionStopResponse.model_validate(response)
         subscription_id = result.subscription_id
+        if not subscription_id:
+            request_subscription_id = request_model.subscription_id
+            if isinstance(request_subscription_id, str) and request_subscription_id.strip():
+                subscription_id = request_subscription_id
 
-        def _extract_toggles() -> tuple[dict[str, Any], bool]:
-            normalized_features: dict[str, Any] = {}
-            toggles: dict[str, bool] = {}
-
-            features_payload = result.features
-            if isinstance(features_payload, Mapping):
-                normalized_features = {
-                    key: self._clone_snapshot_structure(val)
-                    for key, val in features_payload.items()
-                }
-            for stream_name, attr in (
-                ("dom", result.enable_dom),
-                ("ticker", result.enable_ticker),
-                ("bars", result.enable_bars),
-            ):
-                if attr is None:
-                    entry = normalized_features.get(stream_name)
-                    if isinstance(entry, Mapping):
-                        enabled = entry.get("enabled")
-                        if isinstance(enabled, bool):
-                            toggles[stream_name] = enabled
-                    elif isinstance(entry, bool):
-                        toggles[stream_name] = entry
-                    continue
-                toggles[stream_name] = bool(attr)
-                entry = normalized_features.get(stream_name)
-                if isinstance(entry, Mapping):
-                    cloned_entry = dict(entry)
+        symbol_hint = result.symbol or request_model.symbol
+        streams_payload = (
+            result.streams if isinstance(result.streams, Mapping) else None
+        )
+        features_payload = (
+            result.features if isinstance(result.features, Mapping) else None
+        )
+        serialized_subscribers, subscriber_streams = self._serialize_subscribers(
+            result.subscribers
+        )
+        active_streams = self._derive_active_streams(
+            streams_payload,
+            subscriber_streams=subscriber_streams,
+            feature_payload=features_payload,
+        )
+        for stream_name, toggle in (
+            ("dom", result.enable_dom),
+            ("ticker", result.enable_ticker),
+            ("bars", result.enable_bars),
+        ):
+            if isinstance(toggle, bool):
+                if toggle:
+                    active_streams.add(stream_name)
                 else:
-                    cloned_entry = {}
-                cloned_entry["enabled"] = bool(attr)
-                normalized_features[stream_name] = cloned_entry
+                    active_streams.discard(stream_name)
 
-            active = any(toggles.values())
-            return normalized_features, active
+        has_active_stream = bool(active_streams)
 
-        normalized_features, has_active_stream = _extract_toggles()
+        def _apply_updates(cache_entry: dict[str, Any]) -> None:
+            nonlocal symbol_hint
+            if symbol_hint:
+                cache_entry.setdefault("symbol", symbol_hint)
+            request_sec_type = request_model.sec_type
+            if request_sec_type and "sec_type" not in cache_entry:
+                cache_entry["sec_type"] = request_sec_type
+            if result.symbol_state is not None:
+                symbol_state_dump = result.symbol_state.model_dump()
+                cache_entry["symbol_state"] = symbol_state_dump
+                state_symbol = result.symbol_state.symbol
+                if state_symbol:
+                    cache_entry["symbol"] = state_symbol
+                    symbol_hint = state_symbol
+                state_sec_type = result.symbol_state.sec_type
+                if state_sec_type:
+                    cache_entry["sec_type"] = state_sec_type
+            if streams_payload is not None:
+                cache_entry["streams"] = deepcopy(streams_payload)
+            if features_payload is not None:
+                cache_entry["features"] = deepcopy(features_payload)
+            cache_entry["subscribers"] = serialized_subscribers
+            cache_entry["active_streams"] = sorted(active_streams)
+            if isinstance(result.stop_allowed, bool):
+                cache_entry["stop_allowed"] = result.stop_allowed
 
         if subscription_id:
             if has_active_stream:
                 cache_entry = self._subscription_cache.setdefault(subscription_id, {})
-                if normalized_features:
-                    cache_entry["features"] = normalized_features
+                _apply_updates(cache_entry)
             else:
                 self._subscription_cache.pop(subscription_id, None)
-        elif result.symbol:
-            matching_keys = [
-                cache_key
-                for cache_key, entry in self._subscription_cache.items()
-                if entry.get("symbol") == result.symbol
-            ]
-            if has_active_stream:
-                for cache_key in matching_keys:
-                    cache_entry = self._subscription_cache.setdefault(cache_key, {})
-                    if normalized_features:
-                        cache_entry["features"] = normalized_features
-            else:
-                for cache_key in matching_keys:
-                    self._subscription_cache.pop(cache_key, None)
+        else:
+            lookup_symbol = symbol_hint
+            if isinstance(lookup_symbol, str) and lookup_symbol:
+                matching_keys = [
+                    cache_key
+                    for cache_key, entry in self._subscription_cache.items()
+                    if entry.get("symbol") == lookup_symbol
+                ]
+                if has_active_stream:
+                    for cache_key in matching_keys:
+                        cache_entry = self._subscription_cache.setdefault(cache_key, {})
+                        _apply_updates(cache_entry)
+                else:
+                    for cache_key in matching_keys:
+                        self._subscription_cache.pop(cache_key, None)
         return result
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
@@ -2659,18 +2699,35 @@ class MarketDataServiceClient:
                 cache_entry["sec_type"] = config.symbol_state.sec_type
             if config.symbol_state:
                 cache_entry["symbol_state"] = config.symbol_state.model_dump()
-            if config.features:
-                cache_entry["features"] = {
-                    key: self._clone_snapshot_structure(val)
-                    for key, val in config.features.items()
-                }
-            if config.subscribers:
-                cache_entry["subscribers"] = [
-                    subscriber.model_dump()
-                    if hasattr(subscriber, "model_dump")
-                    else subscriber
-                    for subscriber in config.subscribers
-                ]
+            streams_payload = (
+                config.streams if isinstance(config.streams, Mapping) else None
+            )
+            if streams_payload is not None:
+                cache_entry["streams"] = deepcopy(streams_payload)
+
+            features_payload = config.features if isinstance(config.features, Mapping) else None
+            if features_payload is not None:
+                cache_entry["features"] = deepcopy(features_payload)
+
+            serialized_subscribers, subscriber_streams = self._serialize_subscribers(
+                config.subscribers
+            )
+            cache_entry["subscribers"] = serialized_subscribers
+
+            active_streams = self._derive_active_streams(
+                streams_payload,
+                subscriber_streams=subscriber_streams,
+                feature_payload=features_payload,
+            )
+            for stream_name, toggle in (
+                ("dom", config.enable_dom),
+                ("ticker", config.enable_ticker),
+                ("bars", config.enable_bars),
+            ):
+                if toggle:
+                    active_streams.add(stream_name)
+
+            cache_entry["active_streams"] = sorted(active_streams)
             cache_entry["stop_allowed"] = config.stop_allowed
             self._subscription_cache[config.subscription_id] = cache_entry
         return configs
@@ -2910,6 +2967,98 @@ class MarketDataServiceClient:
 
         return data
 
+    def _normalize_symbol_state(
+        self,
+        payload: Any,
+        *,
+        subscription_id: str | None,
+        symbol_hint: str | None,
+        sec_type_hint: str | None,
+        request_mapping: Mapping[str, Any],
+        latest_payloads: Sequence[Mapping[str, Any]] | None,
+    ) -> dict[str, Any] | None:
+        state: dict[str, Any]
+        if isinstance(payload, MarketDataSymbolState):
+            state = payload.model_dump()
+        elif isinstance(payload, Mapping):
+            state = dict(payload)
+        else:
+            state = {}
+
+        def _clean(value: Any) -> str | None:
+            if isinstance(value, str):
+                stripped = value.strip()
+                if stripped:
+                    return stripped
+            return None
+
+        symbol_candidates: list[str] = []
+        existing_symbol = _clean(state.get("symbol"))
+        if existing_symbol:
+            symbol_candidates.append(existing_symbol)
+        hint_symbol = _clean(symbol_hint)
+        if hint_symbol:
+            symbol_candidates.append(hint_symbol)
+        request_symbol = _clean(request_mapping.get("symbol"))
+        if request_symbol:
+            symbol_candidates.append(request_symbol)
+
+        if latest_payloads:
+            for payload_entry in latest_payloads:
+                if not isinstance(payload_entry, Mapping):
+                    continue
+                candidate = _clean(payload_entry.get("symbol"))
+                if candidate:
+                    symbol_candidates.append(candidate)
+
+        if subscription_id:
+            inferred_symbol = self._infer_symbol_from_subscription(subscription_id)
+            if inferred_symbol:
+                symbol_candidates.append(inferred_symbol)
+
+        symbol_value = next((item for item in symbol_candidates if item), None)
+        if symbol_value:
+            state["symbol"] = symbol_value
+
+        sec_type_candidates: list[str] = []
+        existing_sec_type = _clean(state.get("sec_type"))
+        if existing_sec_type:
+            sec_type_candidates.append(existing_sec_type)
+        hint_sec_type = _clean(sec_type_hint)
+        if hint_sec_type:
+            sec_type_candidates.append(hint_sec_type)
+        request_sec_type = _clean(request_mapping.get("sec_type"))
+        if request_sec_type:
+            sec_type_candidates.append(request_sec_type)
+        if latest_payloads:
+            for payload_entry in latest_payloads:
+                if not isinstance(payload_entry, Mapping):
+                    continue
+                candidate = _clean(payload_entry.get("sec_type"))
+                if candidate:
+                    sec_type_candidates.append(candidate)
+
+        sec_type_value = next((item for item in sec_type_candidates if item), None)
+        if sec_type_value:
+            state["sec_type"] = sec_type_value
+
+        for key in ("exchange", "currency", "local_symbol"):
+            if _clean(state.get(key)):
+                continue
+            hint = _clean(request_mapping.get(key))
+            if hint:
+                state[key] = hint
+
+        simplified = _clean(state.get("simplified"))
+        if not simplified and symbol_value:
+            simplified_symbol = self._simplify_identifier(symbol_value)
+            if simplified_symbol:
+                state["simplified"] = simplified_symbol
+
+        state.pop("subscription_id", None)
+
+        return state or None
+
     @staticmethod
     def _normalize_stream_key(value: Any) -> str | None:
         if not isinstance(value, str):
@@ -2941,17 +3090,150 @@ class MarketDataServiceClient:
         return mapping.get(token, token)
 
     @staticmethod
-    def _clone_snapshot_structure(value: Any) -> Any:
+    def _serialize_subscribers(value: Any) -> tuple[list[Any], set[str]]:
+        if isinstance(value, MarketDataSubscriptionSubscriber):  # pragma: no cover - fast path
+            serialized = value.model_dump()
+            stream = serialized.get("stream")
+            streams = {stream} if isinstance(stream, str) and stream else set()
+            return [serialized], streams
+
         if isinstance(value, Mapping):
-            return {
-                key: MarketDataServiceClient._clone_snapshot_structure(val)
-                for key, val in value.items()
-            }
-        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            return [
-                MarketDataServiceClient._clone_snapshot_structure(item) for item in value
-            ]
-        return value
+            iterable: Sequence[Any] = [value]
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            iterable = value
+        elif value is None:
+            return [], set()
+        else:
+            iterable = [value]
+
+        serialized: list[Any] = []
+        streams: set[str] = set()
+        for item in iterable:
+            if item is None:
+                continue
+            payload: Mapping[str, Any] | None = None
+            if hasattr(item, "model_dump"):
+                try:
+                    raw_dump = item.model_dump()
+                except Exception:  # pragma: no cover - defensive
+                    raw_dump = None
+                if isinstance(raw_dump, Mapping):
+                    payload = dict(raw_dump)
+            if payload is None and isinstance(item, Mapping):
+                payload = dict(item)
+
+            if payload is not None:
+                stream_name = payload.get("stream")
+                if isinstance(stream_name, str) and stream_name:
+                    streams.add(stream_name)
+                serialized.append(payload)
+            else:
+                serialized.append(item)
+
+        return serialized, streams
+
+    def _normalize_subscribers(self, value: Any) -> list[dict[str, Any]]:
+        serialized, _ = self._serialize_subscribers(value)
+        normalized: list[dict[str, Any]] = []
+        for item in serialized:
+            if isinstance(item, Mapping):
+                normalized.append(dict(item))
+            elif hasattr(item, "model_dump"):
+                try:
+                    raw_dump = item.model_dump()
+                except Exception:  # pragma: no cover - defensive
+                    normalized.append({"value": item})
+                else:
+                    if isinstance(raw_dump, Mapping):
+                        normalized.append(dict(raw_dump))
+                    else:
+                        normalized.append({"value": raw_dump})
+            else:
+                normalized.append({"value": item})
+        return normalized
+
+    @staticmethod
+    def _interpret_feature_flag(value: Any) -> bool | None:
+        if isinstance(value, Mapping):
+            for key in ("enabled", "active"):
+                flag = value.get(key)
+                if isinstance(flag, bool):
+                    return flag
+        elif isinstance(value, bool):
+            return value
+        return None
+
+    @staticmethod
+    def _is_stream_marked_active(entry: Any) -> bool | None:
+        if not isinstance(entry, Mapping):
+            return None
+
+        for key in ("active", "enabled", "subscribed"):
+            flag = entry.get(key)
+            if isinstance(flag, bool):
+                return flag
+
+        status = entry.get("status")
+        if isinstance(status, Mapping):
+            for key in ("active", "enabled"):
+                flag = status.get(key)
+                if isinstance(flag, bool):
+                    return flag
+            state = status.get("state")
+            if isinstance(state, str):
+                normalized_state = state.strip().lower()
+                if normalized_state in {"active", "enabled", "running"}:
+                    return True
+                if normalized_state in {"inactive", "disabled", "stopped"}:
+                    return False
+
+        metadata = entry.get("metadata")
+        if isinstance(metadata, Mapping):
+            for key in ("active", "enabled"):
+                flag = metadata.get(key)
+                if isinstance(flag, bool):
+                    return flag
+
+        subscribers = entry.get("subscribers")
+        if isinstance(subscribers, Sequence) and not isinstance(
+            subscribers, (str, bytes, bytearray)
+        ):
+            return len(subscribers) > 0
+
+        return None
+
+    @staticmethod
+    def _derive_active_streams(
+        streams_payload: Mapping[str, Any] | None,
+        *,
+        subscriber_streams: Iterable[str] | None = None,
+        feature_payload: Mapping[str, Any] | None = None,
+    ) -> set[str]:
+        active: set[str] = set()
+        if subscriber_streams:
+            for stream_name in subscriber_streams:
+                if isinstance(stream_name, str) and stream_name:
+                    active.add(stream_name)
+
+        if isinstance(streams_payload, Mapping):
+            for stream_name, entry in streams_payload.items():
+                flag = MarketDataServiceClient._is_stream_marked_active(entry)
+                if flag is True and isinstance(stream_name, str) and stream_name:
+                    active.add(stream_name)
+                elif flag is False and stream_name in active:
+                    active.discard(stream_name)
+
+        if isinstance(feature_payload, Mapping):
+            for stream_name, value in feature_payload.items():
+                if not isinstance(stream_name, str) or not stream_name:
+                    continue
+                flag = MarketDataServiceClient._interpret_feature_flag(value)
+                if flag is True:
+                    active.add(stream_name)
+                elif flag is False and stream_name in active:
+                    active.discard(stream_name)
+
+        return {name for name in active if isinstance(name, str) and name}
 
     def _normalize_streams_payload(
         self,
@@ -3028,10 +3310,7 @@ class MarketDataServiceClient:
         payload_kind = "bar" if stream_key == "bars" else stream_key
 
         if isinstance(entry, Mapping):
-            data = {
-                key: self._clone_snapshot_structure(val)
-                for key, val in entry.items()
-            }
+            data = deepcopy(dict(entry))
         else:
             normalized_payload = self._normalize_snapshot_payload(
                 entry,
@@ -3194,19 +3473,6 @@ class MarketDataServiceClient:
             "history": "historical",
         }
         return mapping.get(token, token)
-
-    @staticmethod
-    def _clone_snapshot_structure(value: Any) -> Any:
-        if isinstance(value, Mapping):
-            return {
-                key: MarketDataServiceClient._clone_snapshot_structure(val)
-                for key, val in value.items()
-            }
-        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            return [
-                MarketDataServiceClient._clone_snapshot_structure(item) for item in value
-            ]
-        return value
 
     @staticmethod
     def _extract_metadata_value(payload: Mapping[str, Any], *keys: str) -> str | None:
@@ -3411,10 +3677,7 @@ class MarketDataServiceClient:
 
             block_features = merged.get("features")
             if isinstance(block_features, Mapping):
-                data["features"] = {
-                    key: self._clone_snapshot_structure(val)
-                    for key, val in block_features.items()
-                }
+                data["features"] = deepcopy(block_features)
 
             data.pop("subscription", None)
 
@@ -3477,10 +3740,7 @@ class MarketDataServiceClient:
 
         features_payload = data.get("features")
         if isinstance(features_payload, Mapping):
-            data["features"] = {
-                key: self._clone_snapshot_structure(val)
-                for key, val in features_payload.items()
-            }
+            data["features"] = deepcopy(features_payload)
         elif features_payload is not None:
             data["features"] = {}
 
