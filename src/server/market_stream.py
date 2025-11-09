@@ -101,7 +101,7 @@ class MarketSubscriptionStreamManager:
         if not topics and details.topic_map:
             topics.update(details.topic_map.keys())
         record = details.record
-        streams_payload = (
+        stream_states = (
             dict(details.streams)
             if isinstance(details.streams, Mapping)
             else {}
@@ -109,15 +109,14 @@ class MarketSubscriptionStreamManager:
         pending_initial_fetch: set[str] = set()
         handle: _StreamHandle | None
 
-        def _extract_snapshot(entry: Mapping[str, Any]) -> dict[str, Any]:
-            payload = entry.get("payload")
-            if isinstance(payload, Mapping):
-                return dict(payload)
-            return {
-                key: value
-                for key, value in entry.items()
-                if key != "metadata"
-            }
+        def _resolve_enabled(stream: str, fallback: bool) -> bool:
+            entry = stream_states.get(stream)
+            if isinstance(entry, Mapping):
+                enabled_flag = entry.get("enabled")
+                if isinstance(enabled_flag, bool):
+                    return enabled_flag
+            return fallback
+
         async with self._lock:
             handle = self._handles.get(record.subscription_id)
             if handle is None:
@@ -125,9 +124,11 @@ class MarketSubscriptionStreamManager:
                     subscription_id=record.subscription_id,
                     symbol=record.symbol,
                     timeframe=record.timeframe,
-                    enable_dom=record.enable_dom,
-                    enable_ticker=record.enable_ticker,
-                    enable_bars=record.enable_bars,
+                    enable_dom=_resolve_enabled("dom", record.dom_stream_enabled or record.enable_dom),
+                    enable_ticker=_resolve_enabled(
+                        "ticker", record.ticker_stream_enabled or record.enable_ticker
+                    ),
+                    enable_bars=_resolve_enabled("bars", record.bar_stream_enabled or record.enable_bars),
                     current_interval=self._default_interval,
                     min_interval=self._min_interval,
                     max_interval=self._max_interval,
@@ -140,9 +141,13 @@ class MarketSubscriptionStreamManager:
             else:
                 handle.symbol = record.symbol
                 handle.timeframe = record.timeframe
-                handle.enable_dom = record.enable_dom
-                handle.enable_ticker = record.enable_ticker
-                handle.enable_bars = record.enable_bars
+                handle.enable_dom = _resolve_enabled("dom", record.dom_stream_enabled or record.enable_dom)
+                handle.enable_ticker = _resolve_enabled(
+                    "ticker", record.ticker_stream_enabled or record.enable_ticker
+                )
+                handle.enable_bars = _resolve_enabled(
+                    "bars", record.bar_stream_enabled or record.enable_bars
+                )
                 handle.min_interval = self._min_interval
                 handle.max_interval = self._max_interval
                 if handle.current_interval <= 0:
@@ -153,6 +158,25 @@ class MarketSubscriptionStreamManager:
 
             if details.topic_map:
                 handle.topic_map.update(details.topic_map)
+
+            if handle.enable_dom:
+                if handle.last_dom is None:
+                    pending_initial_fetch.add("dom")
+            else:
+                handle.last_dom = None
+                handle.last_depth = None
+
+            if handle.enable_ticker:
+                if handle.last_ticker is None:
+                    pending_initial_fetch.add("ticker")
+            else:
+                handle.last_ticker = None
+
+            if handle.enable_bars:
+                if handle.last_bar is None:
+                    pending_initial_fetch.add("bars")
+            else:
+                handle.last_bar = None
 
             # Update topic reference counts for the client
             key = (client_id, record.subscription_id)
@@ -168,64 +192,29 @@ class MarketSubscriptionStreamManager:
                 record.subscription_id
             )
 
-            dom_entry = streams_payload.get("dom")
-            if isinstance(dom_entry, Mapping):
-                dom_snapshot = _extract_snapshot(dom_entry)
-                handle.last_dom = dom_snapshot
-                handle.last_depth = dict(dom_snapshot)
-            elif record.enable_dom:
-                pending_initial_fetch.add("dom")
-
-            ticker_entry = streams_payload.get("ticker")
-            if isinstance(ticker_entry, Mapping):
-                handle.last_ticker = _extract_snapshot(ticker_entry)
-            elif record.enable_ticker:
-                pending_initial_fetch.add("ticker")
-
-            bar_entry = streams_payload.get("bars")
-            if isinstance(bar_entry, Mapping):
-                handle.last_bar = _extract_snapshot(bar_entry)
-            elif record.enable_bars:
-                pending_initial_fetch.add("bars")
-
             if handle.task is None or handle.task.done():
                 handle.stop_event.clear()
                 handle.task = asyncio.create_task(self._run_stream(handle))
 
         if pending_initial_fetch:
-            initial_updates: dict[str, Any] = {}
+            initial_updates: dict[str, Mapping[str, Any]] = {}
             for feature in sorted(pending_initial_fetch):
                 try:
                     if feature == "dom":
                         dom_snapshot = await self._client.fetch_latest_dom(
                             record.subscription_id
                         )
-                        dom_payload = dom_snapshot.model_dump()
-                        dom_metadata = dom_payload.pop("metadata", None)
-                        entry: dict[str, Any] = {"payload": dom_payload}
-                        if isinstance(dom_metadata, Mapping):
-                            entry["metadata"] = dict(dom_metadata)
-                        initial_updates["dom"] = entry
+                        initial_updates["dom"] = dom_snapshot.model_dump()
                     elif feature == "ticker":
                         ticker_snapshot = await self._client.fetch_latest_ticker(
                             record.subscription_id
                         )
-                        ticker_payload = ticker_snapshot.model_dump()
-                        ticker_metadata = ticker_payload.pop("metadata", None)
-                        entry = {"payload": ticker_payload}
-                        if isinstance(ticker_metadata, Mapping):
-                            entry["metadata"] = dict(ticker_metadata)
-                        initial_updates["ticker"] = entry
+                        initial_updates["ticker"] = ticker_snapshot.model_dump()
                     elif feature == "bars":
                         bar_snapshot = await self._client.fetch_latest_bar(
                             record.subscription_id
                         )
-                        bar_payload = bar_snapshot.model_dump()
-                        bar_metadata = bar_payload.pop("metadata", None)
-                        entry = {"payload": bar_payload}
-                        if isinstance(bar_metadata, Mapping):
-                            entry["metadata"] = dict(bar_metadata)
-                        initial_updates["bars"] = entry
+                        initial_updates["bars"] = bar_snapshot.model_dump()
                 except MarketDataServiceError as exc:
                     LOGGER.debug(
                         "Unable to obtain initial %s snapshot for %s: %s",
@@ -240,16 +229,14 @@ class MarketSubscriptionStreamManager:
                     if handle is not None:
                         dom_entry = initial_updates.get("dom")
                         if isinstance(dom_entry, Mapping):
-                            dom_snapshot = _extract_snapshot(dom_entry)
-                            handle.last_dom = dom_snapshot
-                            handle.last_depth = dict(dom_snapshot)
+                            handle.last_dom = dict(dom_entry)
+                            handle.last_depth = dict(dom_entry)
                         ticker_entry = initial_updates.get("ticker")
                         if isinstance(ticker_entry, Mapping):
-                            handle.last_ticker = _extract_snapshot(ticker_entry)
+                            handle.last_ticker = dict(ticker_entry)
                         bar_entry = initial_updates.get("bars")
                         if isinstance(bar_entry, Mapping):
-                            handle.last_bar = _extract_snapshot(bar_entry)
-
+                            handle.last_bar = dict(bar_entry)
 
     async def remove_topics(
         self,
@@ -347,7 +334,6 @@ class MarketSubscriptionStreamManager:
                 if topic_groups is None:
                     return
                 updates: list[tuple[str, Mapping[str, Any]]] = []
-                streams: dict[str, Mapping[str, Any]] = {}
                 error: Exception | None = None
                 start = loop.time()
                 try:
@@ -361,12 +347,6 @@ class MarketSubscriptionStreamManager:
                             updates.append(("market.dom", dom_broadcast))
                         if topic_groups.get("market.depth"):
                             updates.append(("market.depth", dom_broadcast))
-                        dom_entry_payload = dict(dom_payload)
-                        dom_metadata = dom_entry_payload.pop("metadata", None)
-                        entry: dict[str, Any] = {"payload": dom_entry_payload}
-                        if isinstance(dom_metadata, Mapping):
-                            entry["metadata"] = dict(dom_metadata)
-                        streams["dom"] = entry
                     if fetch_ticker:
                         ticker_snapshot = await self._client.fetch_latest_ticker(
                             handle.subscription_id
@@ -374,12 +354,6 @@ class MarketSubscriptionStreamManager:
                         ticker_payload = ticker_snapshot.model_dump()
                         ticker_broadcast = dict(ticker_payload)
                         updates.append(("market.ticker", ticker_broadcast))
-                        ticker_entry_payload = dict(ticker_payload)
-                        ticker_metadata = ticker_entry_payload.pop("metadata", None)
-                        entry = {"payload": ticker_entry_payload}
-                        if isinstance(ticker_metadata, Mapping):
-                            entry["metadata"] = dict(ticker_metadata)
-                        streams["ticker"] = entry
                     if fetch_bar:
                         bar_snapshot = await self._client.fetch_latest_bar(
                             handle.subscription_id
@@ -387,12 +361,6 @@ class MarketSubscriptionStreamManager:
                         bar_payload = bar_snapshot.model_dump()
                         bar_broadcast = dict(bar_payload)
                         updates.append(("market.bar", bar_broadcast))
-                        bar_entry_payload = dict(bar_payload)
-                        bar_metadata = bar_entry_payload.pop("metadata", None)
-                        entry = {"payload": bar_entry_payload}
-                        if isinstance(bar_metadata, Mapping):
-                            entry["metadata"] = dict(bar_metadata)
-                        streams["bars"] = entry
                 except MarketDataServiceError as exc:
                     error = exc
                     LOGGER.debug(
@@ -412,7 +380,6 @@ class MarketSubscriptionStreamManager:
                     applied = await self._commit_updates(
                         handle.subscription_id,
                         updates,
-                        streams,
                         topic_groups,
                         symbol,
                         timeframe,
@@ -479,7 +446,6 @@ class MarketSubscriptionStreamManager:
         self,
         subscription_id: str,
         updates: list[tuple[str, Mapping[str, Any]]],
-        streams: Mapping[str, Mapping[str, Any]],
         topic_groups: Mapping[str, set[str]],
         symbol: str,
         timeframe: str | None,
