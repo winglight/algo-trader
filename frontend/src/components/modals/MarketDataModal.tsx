@@ -27,7 +27,8 @@ import {
   stopMarketSubscription,
   type ActiveSubscriptionSummaryPayload,
   type MarketSubscriptionStreamPayload,
-  type MarketSubscriptionStreamSubscriberPayload
+  type MarketSubscriptionStreamSubscriberPayload,
+  type MarketSubscriptionStreamType
 } from '@services/marketApi';
 
 interface MarketDataModalProps {
@@ -218,8 +219,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
   const [stoppingKey, setStoppingKey] = useState<string | null>(null);
   const stopKeyFor = useCallback(
-    (subscriptionId: string, ownerId?: string | null) =>
-      `${subscriptionId}::${ownerId ?? ''}`,
+    (
+      subscriptionId: string,
+      streamType: MarketSubscriptionStreamType,
+      ownerId?: string | null
+    ) => `${subscriptionId}:${streamType}:${ownerId ?? ''}`,
     []
   );
   const progressSubscriptionRef = useRef<WebSocketSubscription | null>(null);
@@ -635,7 +639,13 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   }, [loadCoverage, selectedSymbol]);
 
   const handleStopSubscription = useCallback(
-    async (subscriptionId: string, ownerId?: string | null) => {
+    async (
+      subscriptionId: string,
+      symbol: string,
+      streamType: MarketSubscriptionStreamType,
+      ownerId?: string | null,
+      source?: string | null
+    ) => {
       if (!token) {
         dispatch(
           addToast({
@@ -645,10 +655,16 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         );
         return;
       }
-      const stopKey = stopKeyFor(subscriptionId, ownerId);
+      const stopKey = stopKeyFor(subscriptionId, streamType, ownerId);
       try {
         setStoppingKey(stopKey);
-        await stopMarketSubscription(token, subscriptionId, ownerId ?? null);
+        await stopMarketSubscription(token, {
+          subscriptionId,
+          symbol,
+          ownerId: ownerId ?? null,
+          source: source ?? undefined,
+          streams: [streamType]
+        });
         dispatch(
           addToast({
             message: `已停止订阅：${subscriptionId}`,
@@ -1077,6 +1093,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                 {subscriptionRows.map((row) => {
                   const stopKey = stopKeyFor(
                     row.stream.subscriptionId,
+                    row.stream.streamType,
                     row.subscriber?.ownerId ?? null
                   );
                   return (
@@ -1100,7 +1117,10 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                           onClick={() =>
                             handleStopSubscription(
                               row.stream.subscriptionId,
-                              row.subscriber?.ownerId ?? null
+                              row.symbol,
+                              row.stream.streamType,
+                              row.subscriber?.ownerId ?? null,
+                              row.subscriber?.source ?? extractStreamSource(row.stream)
                             )
                           }
                           disabled={!row.subscriber || stoppingKey === stopKey}

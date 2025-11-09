@@ -2881,58 +2881,14 @@ function StrategyDetailPanel({
     try {
       const payload: MarketSubscriptionStartPayload = {
         symbol: resubscribeSymbol,
-        enable_dom: true
+        enableDom: true,
+        enableTicker: true,
+        enableBars: true
       };
-      if (resubscribeInstrument.secType) {
-        payload.secType = resubscribeInstrument.secType;
-      }
-      if (resubscribeInstrument.exchange) {
-        payload.exchange = resubscribeInstrument.exchange;
-      }
-      if (resubscribeInstrument.currency) {
-        payload.currency = resubscribeInstrument.currency;
-      }
-      if (resubscribeInstrument.primaryExchange) {
-        payload.primaryExchange = resubscribeInstrument.primaryExchange;
-      }
-      if (resubscribeInstrument.localSymbol) {
-        payload.localSymbol = resubscribeInstrument.localSymbol;
-      }
-      if (resubscribeInstrument.tradingClass) {
-        payload.tradingClass = resubscribeInstrument.tradingClass;
-      }
-      if (resubscribeInstrument.contractMonth) {
-        payload.contractMonth = resubscribeInstrument.contractMonth;
-      }
-      if (resubscribeInstrument.lastTradeDateOrContractMonth) {
-        payload.lastTradeDateOrContractMonth =
-          resubscribeInstrument.lastTradeDateOrContractMonth;
-      }
-      if (resubscribeInstrument.multiplier !== null) {
-        payload.multiplier = resubscribeInstrument.multiplier;
-      }
-      if (resubscribeInstrument.metadata) {
-        payload.metadata = resubscribeInstrument.metadata;
-      }
-      const candidateConId = normalizeConIdValue(resubscribeConId);
-      if (candidateConId !== null) {
-        payload.conId = candidateConId;
-      } else if (resubscribeInstrument.conId !== null) {
-        payload.conId = resubscribeInstrument.conId;
-      }
-      if (resubscribeInstrument.contract) {
-        payload.contract = resubscribeInstrument.contract;
-      }
       if (clientId) {
         payload.ownerId = `ws:${clientId}`;
       }
       await startMarketSubscription(authToken, payload);
-      if (payload.conId !== undefined && payload.conId !== null) {
-        setResubscribeConId(formatConIdDisplay(payload.conId));
-        setResubscribeConIdDirty(false);
-      } else if (!resubscribeConIdDirty) {
-        setResubscribeConId(baselineResubscribeConId);
-      }
       dispatch(
         addToast({
           message: `已重新请求 DOM 订阅：${resubscribeSymbol}`,
