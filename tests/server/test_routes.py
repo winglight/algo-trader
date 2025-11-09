@@ -488,6 +488,11 @@ def _build_market_transport() -> httpx.MockTransport:
                     "enable_dom": bool(body.get("enable_dom") is True),
                     "enable_ticker": False,
                     "enable_bars": False,
+                    "subscribers": [],
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
+                    "status": "stopped",
                 },
             )
         if request.url.path == "/market/subscription":
@@ -651,6 +656,11 @@ async def test_market_data_client_subscription_methods() -> None:
                     "enable_dom": bool(body.get("enable_dom") is True),
                     "enable_ticker": False,
                     "enable_bars": False,
+                    "subscribers": [],
+                    "dom_subscribers": [],
+                    "ticker_subscribers": [],
+                    "bar_subscribers": [],
+                    "status": "stopped",
                 },
             )
         if path == "/market/subscription":
@@ -772,10 +782,10 @@ async def test_market_data_client_subscription_methods() -> None:
         enable_bars=False,
     )
     stop_response = await client.stop_subscription(stop_request)
-    assert stop_response.subscription_id == "ES"
-    assert stop_response.enable_dom is False
-    assert stop_response.enable_ticker is False
-    assert stop_response.enable_bars is False
+    assert stop_response.subscription.subscription_id == "ES"
+    assert stop_response.subscription.enable_dom is False
+    assert stop_response.subscription.enable_ticker is False
+    assert stop_response.subscription.enable_bars is False
 
     await client.aclose()
 
@@ -1445,6 +1455,7 @@ def strategy_subscription_app_factory() -> Callable[[Any], tuple[TestClient, Str
             scanner_profile=None,
             scanner_schedule=None,
             scanner_filter_definitions=None,
+            scanner_tag_filters=None,
             child_strategy_type=None,
             child_parameters={},
             max_children=None,
@@ -2056,6 +2067,8 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
             f"{base}/subscription/stop",
             json={
                 "subscription_id": subscription_id,
+                "symbol": "ES",
+                "owner_id": "api",
                 "source": "api",
                 "enable_dom": False,
                 "enable_ticker": False,
