@@ -109,6 +109,13 @@ def build_subscription_start_payload(
     streams: Mapping[str, Any] | None = None,
     symbol_state: Mapping[str, Any] | None = None,
     snapshot_kwargs: Mapping[str, Any] | None = None,
+    enable_dom: bool | None = None,
+    enable_ticker: bool | None = None,
+    enable_bars: bool | None = None,
+    dom_subscribers: Sequence[Mapping[str, Any]] | None = None,
+    ticker_subscribers: Sequence[Mapping[str, Any]] | None = None,
+    bar_subscribers: Sequence[Mapping[str, Any]] | None = None,
+    metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a mock response payload for subscription start requests."""
 
@@ -121,14 +128,36 @@ def build_subscription_start_payload(
     else:
         stream_block = dict(streams)
 
-    payload = {
+    payload: dict[str, Any] = {
         "subscription_id": subscription_id,
         "status": status,
         "symbol_state": dict(symbol_state or _default_symbol_state(symbol)),
         "stop_allowed": stop_allowed,
-        "streams": stream_block,
         "subscribers": list(subscribers or []),
     }
+    if stream_block is not None:
+        payload["streams"] = stream_block
+
+    enable_mapping: dict[str, bool] = {}
+    for key, flag in (("dom", enable_dom), ("ticker", enable_ticker), ("bars", enable_bars)):
+        if flag is None:
+            continue
+        resolved = bool(flag)
+        enable_mapping[key] = resolved
+        payload[f"enable_{key}"] = resolved
+    if enable_mapping:
+        payload["enable"] = enable_mapping
+
+    if dom_subscribers is not None:
+        payload["dom_subscribers"] = [dict(item) for item in dom_subscribers]
+    if ticker_subscribers is not None:
+        payload["ticker_subscribers"] = [dict(item) for item in ticker_subscribers]
+    if bar_subscribers is not None:
+        payload["bar_subscribers"] = [dict(item) for item in bar_subscribers]
+
+    if metadata is not None:
+        payload["metadata"] = dict(metadata)
+
     return payload
 
 
