@@ -179,6 +179,7 @@ class RedisDomService:
                 symbol,
                 None,
                 throttles,
+                source=self._owner_id,
                 streams={"dom"},
                 metadata=normalized_config.metadata,
             )
@@ -210,6 +211,7 @@ class RedisDomService:
                 self._owner_id,
                 symbol_key,
                 None,
+                source=self._owner_id,
             )
             if result.success:
                 LOGGER.info(

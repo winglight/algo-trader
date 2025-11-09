@@ -50,6 +50,7 @@ class _StubBootstrapper:
         timeframe: str | None,
         throttles,
         *,
+        source,
         streams,
         metadata=None,
     ) -> SubscriptionEnsureResult:
@@ -71,6 +72,7 @@ class _StubBootstrapper:
         symbol: str,
         timeframe: str | None,
         *,
+        source,
         streams=None,
         throttles=None,
     ) -> SubscriptionReleaseResult:
