@@ -132,7 +132,7 @@ async def backtest_environment():
         manager,
         session_manager,
         resolver,
-        backtest_orders_url="http://backtest/orders",
+        backtest_orders_url="http://backtest/orders/{run_id}",
     )
     publisher = RecordingPublisher()
     task_registry = BacktestTaskRegistry()
@@ -178,7 +178,8 @@ async def test_start_run_switches_orders_and_restores(backtest_environment) -> N
             strategy = manager.get(record.strategy_id)
             assert strategy.cooldown_seconds == 1.0
             assert strategy.signal_frequency_seconds == 0.0
-            assert orders_client.base_url == "http://backtest/orders"
+            assert orders_client.base_url.startswith("http://backtest/orders/")
+            assert record.run_id in orders_client.base_url
         finally:
             completion.set()
 
