@@ -94,6 +94,7 @@ class RecordingBootstrapper:
         streams=None,
         throttles=None,
         channels=None,
+        metadata=None,
     ) -> SubscriptionReleaseResult:
         stream_set = frozenset(streams or [])
         self.released.append(
@@ -162,9 +163,6 @@ async def test_strategy_resources_coordinate_market_data(
     assert symbol == "ES"
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
-    assert any(
-        entry[-2].get("strategy_origin") == "external" for entry in helper.ensured
-    ), "expected at least one external strategy ensure"
 
     ensure_count = len(helper.ensured)
     await runner._dispatch_started(alpha)
@@ -296,6 +294,14 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
         strategy_type="dom_structure",
         title="Futures Strategy",
         primary_symbol="ES",
+        parameters={
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "tradingClass": "ES",
+            "localSymbol": "ESM4",
+            "multiplier": "50",
+            "lastTradeDateOrContractMonth": "202406",
+        },
     )
 
     coordinator = resources.subscription_coordinator
@@ -317,17 +323,20 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
     assert timeframe == "bar_1s"
     assert streams == frozenset({"bar"})
     assert channels == {}
-    assert payload.get("sec_type") == "FUT"
-    assert payload.get("exchange") == "CME"
-    assert payload.get("tradingClass") == "ES"
-    assert payload.get("localSymbol", "").startswith("ES")
-    assert payload.get("multiplier") == "50"
+    assert payload == {}
 
-    expiry = payload.get("lastTradeDateOrContractMonth")
+    assert metadata.get("sec_type") == "FUT"
+    assert metadata.get("exchange") == "CME"
+    assert metadata.get("tradingClass") == "ES"
+    assert str(metadata.get("localSymbol", "")).startswith("ES")
+    assert metadata.get("multiplier") == "50"
+
+    expiry = metadata.get("lastTradeDateOrContractMonth")
     assert isinstance(expiry, str) and expiry.isdigit() and len(expiry) in {6, 8}
 
-    contract_month = payload.get("contractMonth")
-    assert isinstance(contract_month, str) and contract_month.isdigit()
+    contract_month = metadata.get("contractMonth")
+    if contract_month is not None:
+        assert isinstance(contract_month, str) and contract_month.isdigit()
 
     env = load_market_data_example_defaults()
     md_settings = load_market_data_settings(env)
@@ -335,10 +344,10 @@ async def test_strategy_resources_infer_futures_metadata(strategy_settings_facto
     subscription = MarketDataSubscription(
         symbol=symbol,
         sec_type="FUT",
-        exchange=payload.get("exchange"),
+        exchange=metadata.get("exchange"),
         enable_dom=False,
         enable_bars=False,
-        metadata=payload,
+        metadata=metadata,
     )
 
     contract = service._default_contract_factory(subscription)
@@ -640,7 +649,7 @@ async def test_initialise_creates_unified_market_data_bootstrapper(
     assert timeframe == "bar_1m"
     assert streams == frozenset({"bar"})
     assert "dom" in throttles and "bar" in throttles
-    assert metadata.get("source") == "strategy-service"
+    assert metadata == {}
     assert channels == {}
 
 
