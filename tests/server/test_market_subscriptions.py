@@ -626,17 +626,6 @@ async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
 
 @pytest.mark.anyio("asyncio")
 async def test_start_subscription_caches_stream_activity_metadata() -> None:
-    streams_payload = {
-        "ticker": {
-            "stream": "ticker",
-            "status": {"active": True},
-            "payload": {"symbol": "AAPL", "last": 125.0},
-        },
-        "bars": {
-            "stream": "bars",
-            "payload": {"symbol": "AAPL", "close": 124.0},
-        },
-    }
     subscribers = [
         {
             "stream": "bars",
@@ -645,15 +634,15 @@ async def test_start_subscription_caches_stream_activity_metadata() -> None:
             "reference_count": 1,
         }
     ]
-    features = {"dom": {"enabled": True}}
 
     start_payload = build_subscription_start_payload(
         subscription_id="AAPL",
         symbol="AAPL",
-        streams=streams_payload,
         subscribers=subscribers,
+        enable_dom=True,
+        enable_ticker=True,
+        enable_bars=True,
     )
-    start_payload["features"] = features
 
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/market/subscription/start":
@@ -674,37 +663,28 @@ async def test_start_subscription_caches_stream_activity_metadata() -> None:
     )
 
     # Mutate the original payload to ensure cached values are independent copies.
-    streams_payload["ticker"]["status"]["active"] = False
-    features["dom"]["enabled"] = False
+    subscribers[0]["reference_count"] = 99
 
     cache_entry = client._subscription_cache["AAPL"]
-    assert cache_entry["streams"]["ticker"]["status"]["active"] is True
-    assert cache_entry["features"]["dom"]["enabled"] is True
-    assert cache_entry["subscribers"] == subscribers
+    assert cache_entry["enable_dom"] is True
+    assert cache_entry["enable_ticker"] is True
+    assert cache_entry["enable_bars"] is True
+    assert cache_entry["subscribers"][0]["reference_count"] == 1
+    assert cache_entry["bar_subscribers"][0]["owner_id"] == "alpha"
     assert cache_entry["stop_allowed"] is True
     assert cache_entry["symbol"] == "AAPL"
-    assert cache_entry["active_streams"] == ["bars", "dom", "ticker"]
+    assert "streams" not in cache_entry
+    assert "features" not in cache_entry
+    assert "active_streams" not in cache_entry
 
     await client.aclose()
 
 
 @pytest.mark.anyio("asyncio")
 async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
-    start_streams = {
-        "ticker": {
-            "stream": "ticker",
-            "status": {"active": True},
-            "payload": {"symbol": "AAPL", "last": 120.5},
-        },
-        "bars": {
-            "stream": "bars",
-            "payload": {"symbol": "AAPL", "close": 119.8},
-        },
-    }
     start_payload = build_subscription_start_payload(
         subscription_id="AAPL",
         symbol="AAPL",
-        streams=start_streams,
         subscribers=[
             {
                 "stream": "bars",
@@ -713,17 +693,25 @@ async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
                 "reference_count": 1,
             }
         ],
+        enable_dom=True,
+        enable_ticker=True,
+        enable_bars=True,
     )
 
-    stop_streams = {
-        "ticker": {"stream": "ticker", "status": {"active": True}},
-        "bars": {"stream": "bars", "status": {"active": False}},
-    }
     stop_payload = {
         "subscription_id": "AAPL",
-        "streams": stop_streams,
-        "features": {"ticker": {"enabled": True}, "bars": {"enabled": False}},
+        "enable_dom": False,
+        "enable_ticker": True,
+        "enable_bars": False,
         "subscribers": [
+            {
+                "stream": "ticker",
+                "owner_id": "alpha",
+                "source": "api",
+                "reference_count": 2,
+            }
+        ],
+        "ticker_subscribers": [
             {
                 "stream": "ticker",
                 "owner_id": "alpha",
@@ -764,19 +752,16 @@ async def test_stop_subscription_updates_cache_with_stream_markers() -> None:
         )
     )
 
-    stop_streams["ticker"]["status"]["active"] = False
-
     cache_entry = client._subscription_cache["AAPL"]
-    assert cache_entry["streams"]["ticker"]["status"]["active"] is True
-    assert cache_entry["features"]["bars"]["enabled"] is False
-    subscribers_entry = cache_entry["subscribers"]
-    assert isinstance(subscribers_entry, list) and subscribers_entry
-    first_subscriber = subscribers_entry[0]
-    assert first_subscriber["stream"] == "ticker"
-    assert first_subscriber["owner_id"] == "alpha"
-    assert first_subscriber["source"] == "api"
-    assert first_subscriber.get("reference_count") == 2
-    assert cache_entry["active_streams"] == ["ticker"]
+    assert cache_entry["enable_dom"] is False
+    assert cache_entry["enable_ticker"] is True
+    assert cache_entry["enable_bars"] is False
+    assert cache_entry["subscribers"][0]["stream"] == "ticker"
+    assert cache_entry["subscribers"][0]["reference_count"] == 2
+    assert cache_entry["ticker_subscribers"][0]["owner_id"] == "alpha"
+    assert "streams" not in cache_entry
+    assert "features" not in cache_entry
+    assert "active_streams" not in cache_entry
 
     await client.aclose()
 
