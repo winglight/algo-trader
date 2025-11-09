@@ -26,6 +26,7 @@ from src.market_data.service import (
     _infer_future_expiry,
     _normalise_index_future_exchange,
     _format_ib_timestamp,
+    SubscriptionFeatureState,
     SubscriptionNotFoundError,
 )
 from src.ib.client import _build_realtime_price
@@ -198,6 +199,51 @@ def make_base_contract(symbol: str, sec_type: str, *, exchange: str = "", curren
     contract = Contract(symbol=symbol, secType=sec_type, exchange=exchange, currency=currency)
     contract.conId = next(_CONTRACT_IDS)
     return contract
+
+
+def test_subscription_feature_state_tracks_multi_source_references() -> None:
+    state = SubscriptionFeatureState()
+    ticker_config = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=True,
+        enable_bars=False,
+        metadata={"source": "alpha"},
+    )
+    bars_config = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        metadata={"source": "beta"},
+    )
+
+    state.add_reference("owner", ticker_config)
+    state.add_reference("owner", bars_config)
+
+    assert state.reference_count == 2
+    assert state.ticker == 1
+    assert state.bars == 1
+    assert state.dom == 0
+    metadata_sources = {item.get("source") for item in state.metadata_items()}
+    assert metadata_sources == {"alpha", "beta"}
+
+    disabled = state.disable_streams(["ticker"], source="alpha")
+    assert disabled is True
+    assert state.ticker == 0
+    assert state.bars == 1
+    assert state.reference_count == 1
+    remaining_metadata = list(state.metadata_items())
+    assert remaining_metadata == [{"source": "beta"}]
+
+    removed = state.remove_reference(source="beta")
+    assert removed is not None
+    assert state.is_empty
+    assert state.reference_count == 0
 
 
 class UnsupportedDepthIBClient:
@@ -1037,6 +1083,89 @@ async def test_remove_subscription_respects_source_selector(
     assert alpha_config.subscription_id not in service._subscriptions
     passive_record = service._passive_configs.get(alpha_config.subscription_id)
     assert passive_record is not None
+    assert passive_record.owners == {}
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_remove_subscription_disables_streams_for_specific_source(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    contract = make_stock_contract("AAPL", "NASDAQ")
+
+    ticker_config = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        contract=contract,
+        enable_dom=False,
+        enable_ticker=True,
+        enable_bars=False,
+        metadata={"source": "ws-a"},
+    )
+    await service.upsert_subscription(ticker_config, owner_id="owner")
+    await asyncio.wait_for(fake_ib.wait_for_price(contract), timeout=1)
+
+    bars_config = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        contract=contract,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        metadata={"source": "ws-b"},
+    )
+    await service.upsert_subscription(bars_config, owner_id="owner")
+    await asyncio.wait_for(fake_ib.wait_for_bars(contract), timeout=1)
+
+    owners = service._subscription_owners[ticker_config.subscription_id]
+    owner_state = owners["owner"]
+    assert owner_state.reference_count == 2
+    assert owner_state.ticker == 1
+    assert owner_state.bars == 1
+
+    await service.remove_subscription(
+        ticker_config.subscription_id,
+        owner_id="owner",
+        streams=("ticker",),
+        source="ws-a",
+    )
+
+    owners_after_ticker = service._subscription_owners[ticker_config.subscription_id]
+    owner_state_after_ticker = owners_after_ticker["owner"]
+    assert owner_state_after_ticker.reference_count == 1
+    assert owner_state_after_ticker.ticker == 0
+    assert owner_state_after_ticker.bars == 1
+    latest_attachment = owner_state_after_ticker.latest_attachment
+    assert latest_attachment is not None and latest_attachment.source == "ws-b"
+
+    handle = service._subscriptions[ticker_config.subscription_id]
+    assert handle.config.enable_ticker is False
+    assert handle.config.enable_bars is True
+
+    await service.remove_subscription(
+        ticker_config.subscription_id,
+        owner_id="owner",
+        streams=("bars",),
+        source="ws-b",
+    )
+
+    assert ticker_config.subscription_id not in service._subscriptions
+    assert ticker_config.subscription_id in service._passive_configs
+    passive_record = service._passive_configs[ticker_config.subscription_id]
+    assert passive_record.config.enable_bars is False
+    assert passive_record.config.enable_ticker is False
     assert passive_record.owners == {}
 
     await service.shutdown()

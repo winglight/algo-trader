@@ -479,12 +479,13 @@ def _build_market_transport() -> httpx.MockTransport:
         if request.url.path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
+            assert body["source"] == body["owner_id"]
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": body["subscription_id"],
-                    "status": "stopped",
-                    "enable_dom": False,
+                    "symbol": body.get("symbol", "ES"),
+                    "enable_dom": bool(body.get("enable_dom") is True),
                     "enable_ticker": False,
                     "enable_bars": False,
                 },
@@ -641,12 +642,13 @@ async def test_market_data_client_subscription_methods() -> None:
         if path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
+            assert body["source"] == body["owner_id"]
             return httpx.Response(
                 202,
                 json={
                     "subscription_id": body["subscription_id"],
-                    "status": "stopped",
-                    "enable_dom": False,
+                    "symbol": body.get("symbol", "ES"),
+                    "enable_dom": bool(body.get("enable_dom") is True),
                     "enable_ticker": False,
                     "enable_bars": False,
                 },
