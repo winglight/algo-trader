@@ -1658,9 +1658,55 @@ class MarketDataSubscriptionResponse(BaseModel):
                     if source is None:
                         continue
                     stream_value = source.get("stream")
-                    if isinstance(stream_value, str) and stream_value.strip().lower() == stream:
+                    normalized = _normalize_stream_key(stream_value)
+                    if normalized is None and isinstance(stream_value, str):
+                        token = stream_value.strip().lower()
+                        if token.endswith(f".{stream}"):
+                            normalized = stream
+                    if normalized == stream:
                         filtered.append(dict(source))
                 return filtered
+
+            def _finalize_subscribers(
+                items: Sequence[Any], default_stream: str | None
+            ) -> list[dict[str, Any]]:
+                finalized: list[dict[str, Any]] = []
+                for entry in items:
+                    if isinstance(entry, MarketDataSubscriptionSubscriber):
+                        payload = entry.model_dump(mode="python", exclude_unset=True)
+                    elif isinstance(entry, Mapping):
+                        payload = dict(entry)
+                    else:
+                        continue
+
+                    stream_value = payload.get("stream")
+                    normalized_stream = _normalize_stream_key(stream_value)
+                    if normalized_stream is None and isinstance(stream_value, str):
+                        token = stream_value.strip().lower()
+                        if token.endswith(".dom"):
+                            normalized_stream = "dom"
+                        elif token.endswith(".ticker"):
+                            normalized_stream = "ticker"
+                        elif token.endswith(".bars") or token.endswith(".bar"):
+                            normalized_stream = "bars"
+                    if normalized_stream:
+                        payload["stream"] = normalized_stream
+                    elif default_stream:
+                        payload["stream"] = default_stream
+                    elif "stream" in payload and payload["stream"] is None:
+                        payload.pop("stream", None)
+
+                    owner_value = payload.get("owner_id")
+                    if isinstance(owner_value, str):
+                        owner_token = owner_value.strip()
+                        payload["owner_id"] = owner_token or owner_value
+                    source_value = payload.get("source")
+                    if isinstance(source_value, str):
+                        source_token = source_value.strip()
+                        payload["source"] = source_token or source_value
+
+                    finalized.append(payload)
+                return finalized
 
             if not dom_subscribers and subscribers_value:
                 dom_subscribers = _filter_by_stream(subscribers_value, "dom")
@@ -1669,6 +1715,10 @@ class MarketDataSubscriptionResponse(BaseModel):
             if not bar_subscribers and subscribers_value:
                 bar_subscribers = _filter_by_stream(subscribers_value, "bars")
 
+            dom_subscribers = _finalize_subscribers(dom_subscribers, "dom")
+            ticker_subscribers = _finalize_subscribers(ticker_subscribers, "ticker")
+            bar_subscribers = _finalize_subscribers(bar_subscribers, "bars")
+
             if not subscribers_value:
                 combined_subscribers = (
                     list(dom_subscribers)
@@ -1676,6 +1726,10 @@ class MarketDataSubscriptionResponse(BaseModel):
                     + list(bar_subscribers)
                 )
                 data["subscribers"] = combined_subscribers
+            else:
+                data["subscribers"] = _finalize_subscribers(
+                    subscribers_value, default_stream=None
+                )
 
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
@@ -1808,7 +1862,9 @@ class MarketDataSubscriptionSubscriber(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    stream: str = Field(..., description="Stream identifier this subscriber is attached to")
+    stream: str | None = Field(
+        None, description="Stream identifier this subscriber is attached to"
+    )
     owner_id: str = Field(..., description="Subscriber owner identifier")
     source: str = Field(..., description="Resolved subscriber source identifier")
     reference_count: int | None = Field(
@@ -2087,11 +2143,55 @@ class MarketDataSubscriptionConfig(BaseModel):
                     else:
                         continue
                     stream_value = source.get("stream")
-                    if isinstance(stream_value, str):
+                    normalized = _normalize_stream_key(stream_value)
+                    if normalized is None and isinstance(stream_value, str):
                         token = stream_value.strip().lower()
-                        if token == stream or token.endswith(f".{stream}"):
-                            filtered.append(dict(source))
+                        if token.endswith(f".{stream}"):
+                            normalized = stream
+                    if normalized == stream:
+                        filtered.append(dict(source))
                 return filtered
+
+            def _finalize_subscribers(
+                items: Sequence[Any], default_stream: str | None
+            ) -> list[dict[str, Any]]:
+                finalized: list[dict[str, Any]] = []
+                for entry in items:
+                    if isinstance(entry, MarketDataSubscriptionSubscriber):
+                        payload = entry.model_dump(mode="python", exclude_unset=True)
+                    elif isinstance(entry, Mapping):
+                        payload = dict(entry)
+                    else:
+                        continue
+
+                    stream_value = payload.get("stream")
+                    normalized_stream = _normalize_stream_key(stream_value)
+                    if normalized_stream is None and isinstance(stream_value, str):
+                        token = stream_value.strip().lower()
+                        if token.endswith(".dom"):
+                            normalized_stream = "dom"
+                        elif token.endswith(".ticker"):
+                            normalized_stream = "ticker"
+                        elif token.endswith(".bars") or token.endswith(".bar"):
+                            normalized_stream = "bars"
+                    if normalized_stream:
+                        payload["stream"] = normalized_stream
+                    elif default_stream:
+                        payload["stream"] = default_stream
+                    elif "stream" in payload and payload["stream"] is None:
+                        payload.pop("stream", None)
+
+                    owner_value = payload.get("owner_id")
+                    if isinstance(owner_value, str):
+                        owner_token = owner_value.strip()
+                        payload["owner_id"] = owner_token or owner_value
+                    source_value = payload.get("source")
+                    if isinstance(source_value, str):
+                        source_token = source_value.strip()
+                        payload["source"] = source_token or source_value
+
+                    finalized.append(payload)
+                return finalized
 
             if not dom_subscribers:
                 dom_subscribers = subscriber_map.get("dom", [])
@@ -2107,6 +2207,10 @@ class MarketDataSubscriptionConfig(BaseModel):
             if not bar_subscribers and combined_subscribers:
                 bar_subscribers = _filter_by_stream(combined_subscribers, "bars")
 
+            dom_subscribers = _finalize_subscribers(dom_subscribers, "dom")
+            ticker_subscribers = _finalize_subscribers(ticker_subscribers, "ticker")
+            bar_subscribers = _finalize_subscribers(bar_subscribers, "bars")
+
             if not combined_subscribers:
                 combined_subscribers = (
                     list(dom_subscribers)
@@ -2114,6 +2218,10 @@ class MarketDataSubscriptionConfig(BaseModel):
                     + list(bar_subscribers)
                 )
                 data["subscribers"] = combined_subscribers
+            else:
+                data["subscribers"] = _finalize_subscribers(
+                    combined_subscribers, default_stream=None
+                )
 
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
