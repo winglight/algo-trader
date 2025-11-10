@@ -155,3 +155,17 @@ def test_infer_future_expiry_handles_met_monthly_contracts() -> None:
     # For monthly crypto futures, we infer YYYYMM
     expiry = _infer_future_expiry("MET", metadata, today=date(2024, 5, 1))
     assert expiry == "202405"
+
+
+def test_crypto_pair_ethusdt_normalizes_to_crypto_paxos_usd() -> None:
+    factory = IBContractFactory()
+    params = ContractParams(symbol="ETHUSDT")
+
+    result = factory.build(params)
+
+    contract = result.contract
+    assert result.sec_type == "CRYPTO"
+    assert contract.secType == "CRYPTO"
+    assert contract.symbol == "ETH"
+    assert getattr(contract, "exchange", None) == "PAXOS"
+    assert getattr(contract, "currency", None) == "USD"
