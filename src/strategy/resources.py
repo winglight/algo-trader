@@ -75,6 +75,7 @@ from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import (
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
+    MarketDataServiceResponseError,
     MarketDataSubscriptionStartRequest,
 )
 from ..server.account import AccountServiceClient
@@ -1485,6 +1486,43 @@ class StrategyMarketDataCoordinator:
                 streams=desired_streams,
                 channels=desired_channels,
             )
+        except MarketDataServiceResponseError as exc:
+            state.total = previous_total
+            state.stream_counts.clear()
+            state.stream_counts.update(previous_counts)
+            state.active_streams = previous_active
+            state.channels.clear()
+            state.channels.update(previous_channels)
+            if previous_total == 0:
+                self._subscription_counts.pop(key, None)
+            state.subscribers = previous_subscribers
+            state.symbol_state = previous_symbol_state
+            state.dom_subscribers = list(previous_dom_subscribers)
+            state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.bar_subscribers = list(previous_bar_subscribers)
+            self._metrics.record_failure()
+            timestamp = datetime.now(timezone.utc)
+            self._record_failure_locked(strategy_id, timestamp)
+            self._last_failure_at = timestamp
+            self._notify_state_change_from_sync()
+            LOGGER.warning(
+                "Failed to ensure strategy market data for %s (%s): %s",
+                symbol,
+                timeframe,
+                exc,
+                extra={
+                    "event": "strategy.market_data.subscription_failure",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": "rejected",
+                },
+            )
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/rejected",
+                message=str(exc),
+            )
         except MarketDataServiceUnavailable as exc:
             state.total = previous_total
             state.stream_counts.clear()
@@ -1578,6 +1616,11 @@ class StrategyMarketDataCoordinator:
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
             self._notify_state_change_from_sync()
+            _reason = (
+                "unavailable"
+                if isinstance(result.error, MarketDataServiceUnavailable)
+                else "rejected"
+            )
             LOGGER.warning(
                 "Failed to ensure strategy market data for %s (%s): %s",
                 symbol,
@@ -1588,12 +1631,12 @@ class StrategyMarketDataCoordinator:
                     "strategy_id": strategy_id,
                     "symbol": symbol,
                     "timeframe": timeframe or "",
-                    "reason": "rejected",
+                    "reason": _reason,
                 },
             )
             return StrategyMarketDataCoordinator.EnsureOutcome(
                 success=False,
-                cause_code="market_data/rejected",
+                cause_code=f"market_data/{_reason}",
                 message=str(result.error or "subscription rejected"),
             )
 
