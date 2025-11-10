@@ -934,6 +934,26 @@ async def update_scanner_schedule(
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
+@router.post(
+    "/{strategy_id}/subscription/resync",
+    summary="Trigger a strategy market data subscription refresh",
+)
+async def resync_strategy_subscription(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.resync_subscription(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
 
 @router.api_route(
     "/{strategy_id}/scanner/child-config",
@@ -1517,6 +1537,16 @@ async def legacy_stop_strategy(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     return await stop_strategy(strategy_id=strategy_id, request=request, user=user)
+
+@legacy_router.post("/{strategy_id}/subscription/resync")
+async def legacy_resync_strategy_subscription(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await resync_strategy_subscription(
+        strategy_id=strategy_id, request=request, user=user
+    )
 
 
 @legacy_router.post("/{strategy_id}/parameters")
