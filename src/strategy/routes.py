@@ -3355,6 +3355,109 @@ async def get_performance(
     }
 
 
+@router.get("/{strategy_id:int}/performance/summary", summary="Fetch strategy performance summary")
+async def get_performance_summary(
+    strategy_id: int,
+    request: Request,
+    period: str = Query("day", description="Period filter"),
+) -> dict[str, Any]:
+    """Retrieve strategy performance summary data."""
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    summary = await performance.summarize(record.id, period)
+
+    return {
+        "strategy_id": strategy_id,
+        "id": record.id,
+        "name": record.name,
+        "summary": summary,
+        "period": period,
+        "market_timezone": performance.market_timezone_name(),
+    }
+
+
+@router.get("/{strategy_id:int}/performance/orders", summary="Fetch strategy orders")
+async def get_performance_orders(
+    strategy_id: int,
+    request: Request,
+    period: str = Query("day", description="Period filter"),
+    page: int = Query(1, description="Page number"),
+    page_size: int = Query(10, description="Page size"),
+    start_date: Optional[datetime] = Query(None, description="Start date for filtering orders (ISO format)"),
+    end_date: Optional[datetime] = Query(None, description="End date for filtering orders (ISO format)"),
+) -> dict[str, Any]:
+    """Retrieve strategy orders with optional date range filtering."""
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    
+    # Get orders data from the performance service with date filtering
+    orders_data = await performance.list_orders(
+        record.id, period, page=page, page_size=page_size,
+        start_date=start_date, end_date=end_date
+    )
+    
+    return {
+        "strategy_id": strategy_id,
+        "id": record.id,
+        "name": record.name,
+        "orders": orders_data,
+        "period": period,
+        "page": page,
+        "page_size": page_size,
+        "market_timezone": performance.market_timezone_name(),
+    }
+
+
+@router.get("/{strategy_id:int}/performance/charts", summary="Fetch strategy performance charts")
+async def get_performance_charts(
+    strategy_id: int,
+    request: Request,
+    period: str = Query("day", description="Period filter"),
+) -> dict[str, Any]:
+    """Retrieve strategy performance charts data."""
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    charts = await performance.get_visual_metrics(record.id, period)
+
+    return {
+        "strategy_id": strategy_id,
+        "id": record.id,
+        "name": record.name,
+        "charts": charts,
+        "period": period,
+        "market_timezone": performance.market_timezone_name(),
+    }
+
+
+@router.get("/{strategy_id:int}/performance/calendar", summary="Fetch strategy performance calendar")
+async def get_performance_calendar(
+    strategy_id: int,
+    request: Request,
+    period: str = Query("day", description="Period filter"),
+) -> dict[str, Any]:
+    """Retrieve strategy performance calendar data."""
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await _require_strategy_record(repository, strategy_id)
+    calendar = await performance.get_pnl_calendar(record.id, period)
+
+    return {
+        "strategy_id": strategy_id,
+        "id": record.id,
+        "name": record.name,
+        "calendar": calendar,
+        "period": period,
+        "market_timezone": performance.market_timezone_name(),
+    }
+
+
 @router.get("/{strategy_id:int}/metrics", summary="Fetch latest realtime metrics")
 async def get_realtime_metrics(
     strategy_id: int,

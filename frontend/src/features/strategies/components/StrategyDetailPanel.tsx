@@ -24,6 +24,10 @@ import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadStrategyPerformance,
+  loadStrategyPerformanceSummary,
+  loadStrategyPerformanceOrders,
+  loadStrategyPerformanceCharts,
+  loadStrategyPerformanceCalendar,
   loadStrategyMetrics,
   loadStrategyDetail,
   loadStrategyRuntime,
@@ -2333,15 +2337,50 @@ function StrategyDetailPanel({
       setSectionErrors((prev) => ({ ...prev, [section]: null }));
 
       try {
-        await dispatch(
-          loadStrategyPerformance({
-            strategyId: strategy.id,
-            period: selectedPeriod,
-            sections: [section],
-            page: resolvedPage,
-            pageSize: resolvedPageSize
-          })
-        ).unwrap();
+        // Use individual thunks based on section
+        let thunk;
+        let payload: any;
+        
+        switch (section) {
+          case 'summary':
+            thunk = loadStrategyPerformanceSummary;
+            payload = { strategyId: strategy.id, period: selectedPeriod };
+            break;
+          case 'orders':
+            thunk = loadStrategyPerformanceOrders;
+            // Use calendar dates if available, otherwise use period-based filtering
+            const calendarData = performance?.calendar;
+            payload = { 
+              strategyId: strategy.id, 
+              period: selectedPeriod,
+              page: resolvedPage,
+              pageSize: resolvedPageSize,
+              // Include calendar start/end dates if available for proper date filtering
+              ...(calendarData?.start && { startDate: calendarData.start }),
+              ...(calendarData?.end && { endDate: calendarData.end })
+            };
+            break;
+          case 'charts':
+            thunk = loadStrategyPerformanceCharts;
+            payload = { strategyId: strategy.id, period: selectedPeriod };
+            break;
+          case 'calendar':
+            thunk = loadStrategyPerformanceCalendar;
+            payload = { strategyId: strategy.id, period: selectedPeriod };
+            break;
+          default:
+            // Fallback to original thunk for unknown sections
+            thunk = loadStrategyPerformance;
+            payload = {
+              strategyId: strategy.id,
+              period: selectedPeriod,
+              sections: [section],
+              page: resolvedPage,
+              pageSize: resolvedPageSize
+            };
+        }
+
+        await dispatch(thunk(payload)).unwrap();
 
         setLoadedSections((prev) => ({ ...prev, [section]: true }));
       } catch (error) {
@@ -2356,7 +2395,7 @@ function StrategyDetailPanel({
         setSectionLoading((prev) => ({ ...prev, [section]: false }));
       }
     },
-    [dispatch, strategy?.id, selectedPeriod]
+    [dispatch, strategy?.id, selectedPeriod, performance?.calendar]
   );
 
   useEffect(() => {
