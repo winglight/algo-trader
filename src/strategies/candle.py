@@ -197,11 +197,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _bar_stream_missing: bool = field(default=False, init=False, repr=False)
     _bar_stream_refresh_inflight: bool = field(default=False, init=False, repr=False)
+    _health_check_task: asyncio.Task[None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _health_check_interval: float = field(default=30.0, init=False, repr=False)
+    _health_check_enabled: bool = field(default=True, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
         "max_loss_streak": 3,
         "signal_frequency_seconds": 120.0,
+        "health_check_interval": 30.0,
     }
 
     COMMON_PARAMETER_DEFINITIONS: ClassVar[Mapping[str, Mapping[str, Any]]] = {
@@ -231,6 +237,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
             "label": "Execution Frequency (s)",
             "step": 60.0,
             "description": "Minimum wall-clock spacing between queued orders.",
+        },
+        "health_check_interval": {
+            "type": "float",
+            "default": 30.0,
+            "min": 10.0,
+            "max": 300.0,
+            "label": "Health Check Interval (s)",
+            "step": 10.0,
+            "description": "Seconds between periodic health checks for bar stream.",
         },
     }
 
@@ -283,6 +298,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
         except (TypeError, ValueError):
             streak_value = int(defaults.get("max_loss_streak", 1))
         self.max_loss_streak = max(1, streak_value)
+        try:
+            health_check_interval_value = float(getattr(self, "health_check_interval", 30.0))
+        except (TypeError, ValueError):
+            health_check_interval_value = float(defaults.get("health_check_interval", 30.0))
+        self._health_check_interval = max(10.0, health_check_interval_value)
         self.loss_streak = 0
         self.breaker_tripped = False
         self._cooldown_until = 0.0
@@ -311,6 +331,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return max(0.0, float(value))
         if name == "max_loss_streak":
             return max(1, int(value))
+        if name == "health_check_interval":
+            return max(10.0, float(value))
         return super()._normalise_parameter_value(name, value)
 
     # ------------------------------------------------------------------
@@ -646,6 +668,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def stop(self) -> bool:
         stopped = super().stop()
         if stopped:
+            self._cancel_periodic_health_check()
             if self._use_unified_data:
                 self._cancel_retry_thread()
                 self._teardown_unified_subscription()
@@ -1549,6 +1572,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             event_pattern=pattern,
         )
         self._run_coro(self._check_bar_stream_health())
+        if self._health_check_enabled:
+            self._schedule_periodic_health_check()
 
     # ------------------------------------------------------------------
     def _teardown_unified_subscription(self) -> None:
@@ -1945,6 +1970,73 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if facade is not None:
             return facade
         return self._market_data_subscription_health
+
+    # ------------------------------------------------------------------
+    def _schedule_periodic_health_check(self) -> None:
+        """Schedule periodic health checks for the bar stream."""
+        if not self._health_check_enabled:
+            return
+        
+        loop = self._loop
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self.logger.warning("Cannot schedule periodic health check: no event loop available")
+                return
+        
+        if not loop.is_running():
+            self.logger.warning("Cannot schedule periodic health check: event loop not running")
+            return
+        
+        self._cancel_periodic_health_check()
+        
+        async def periodic_health_check() -> None:
+            """Run periodic health checks while strategy is active."""
+            while self.active and self.enabled and self._health_check_enabled:
+                try:
+                    await asyncio.sleep(self._health_check_interval)
+                    if self.active and self.enabled and self._health_check_enabled:
+                        await self._check_bar_stream_health()
+                except asyncio.CancelledError:
+                    self.logger.debug("Periodic health check cancelled")
+                    break
+                except Exception as exc:
+                    self.logger.exception("Periodic health check failed: %s", exc)
+                    self._telemetry_log(
+                        f"Periodic health check failed: {exc}",
+                        level="ERROR",
+                        tone="negative",
+                        phase=self._PHASE_SUBSCRIPTION,
+                    )
+        
+        try:
+            self._health_check_task = loop.create_task(
+                periodic_health_check(),
+                name=f"{self.name}-periodic-health-check"
+            )
+            self.logger.info(
+                "Scheduled periodic health checks every %.1f seconds for %s",
+                self._health_check_interval,
+                self.symbol,
+            )
+            self._telemetry_log(
+                f"Scheduled periodic health checks every {self._health_check_interval:.1f}s",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_SUBSCRIPTION,
+            )
+        except Exception as exc:
+            self.logger.exception("Failed to schedule periodic health check: %s", exc)
+
+    # ------------------------------------------------------------------
+    def _cancel_periodic_health_check(self) -> None:
+        """Cancel the periodic health check task."""
+        task = self._health_check_task
+        if task is not None and not task.done():
+            task.cancel()
+            self._health_check_task = None
+            self.logger.debug("Cancelled periodic health check task")
 
     async def _check_bar_stream_health(self) -> None:
         facade = self._coordinator_facade()
