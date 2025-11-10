@@ -224,6 +224,29 @@ class IBContractFactory:
         sec_id_type = params.sec_id_type or metadata.get("sec_id_type") or metadata.get("secIdType")
         sec_id = params.sec_id or metadata.get("sec_id") or metadata.get("secId")
 
+        # Normalize common crypto pair inputs before computing exchange defaults
+        # Examples: BTCUSD, ETHUSDT, BTC/USDC, ETH-USD -> CRYPTO on PAXOS with USD
+        if sec_type == "CRYPTO":
+            # Try to extract base/quote parts from the symbol
+            m = re.match(r"^([A-Z]{2,6})(?:USD|USDT|USDC)$", symbol)
+            m_sep = re.match(r"^([A-Z]{2,6})[-/]?(USD|USDT|USDC)$", symbol)
+            base_symbol = None
+            quote = None
+            if m:
+                base_symbol = m.group(1)
+                quote = "USD"
+            elif m_sep:
+                base_symbol = m_sep.group(1)
+                quote = "USD"
+            if base_symbol:
+                symbol = base_symbol
+            # IB crypto contracts quote in USD; coerce USDT/USDC to USD when unspecified
+            if not currency:
+                currency = quote or "USD"
+            # IB does not support SMART routing for CRYPTO; default to PAXOS
+            if not exchange or exchange == "SMART":
+                exchange = "PAXOS"
+
         requested_exchange = exchange
         builder_exchange = exchange or self._default_exchange_for(sec_type)
         if isinstance(builder_exchange, str):
@@ -414,6 +437,8 @@ class IBContractFactory:
             return self._defaults.index_exchange or self._defaults.stock_exchange
         if sec_type_upper in {"CASH", "FX"}:
             return self._defaults.forex_exchange
+        if sec_type_upper == "CRYPTO":
+            return "PAXOS"
         return self._defaults.stock_exchange
 
     def _default_currency_for(self, sec_type: str) -> str | None:
@@ -426,6 +451,8 @@ class IBContractFactory:
             return self._defaults.index_currency or self._defaults.stock_currency
         if sec_type_upper in {"CASH", "FX"}:
             return self._defaults.forex_currency
+        if sec_type_upper == "CRYPTO":
+            return "USD"
         return self._defaults.stock_currency
 
 
@@ -518,6 +545,14 @@ def _infer_security_type(symbol: str, sec_type: str | None, metadata: Mapping[st
     root = _resolve_future_root(symbol, metadata)
     if root and root in VIX_FUTURE_ROOTS:
         return "FUT"
+
+    # Heuristics: common crypto USD pairs like BTCUSD/ETHUSDT should map to CRYPTO.
+    symbol_key = _string_upper(symbol) or ""
+    if symbol_key and (
+        re.match(r"^[A-Z]{2,6}(?:USD|USDT|USDC)$", symbol_key)
+        or re.match(r"^[A-Z]{2,6}[-/](?:USD|USDT|USDC)$", symbol_key)
+    ):
+        return "CRYPTO"
 
     local_symbol = _extract_local_symbol(metadata)
     if local_symbol and FUTURE_SYMBOL_CODE_PATTERN.match(local_symbol):

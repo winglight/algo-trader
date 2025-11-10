@@ -622,6 +622,20 @@ class StrategyServiceClient:
             )
         return StrategyRecordPayload.model_validate(record)
 
+    async def resync_subscription(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/subscription/resync",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
     async def get_performance(
         self,
         strategy_id: StrategyIdentifier,
