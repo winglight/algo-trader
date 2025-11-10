@@ -2887,6 +2887,86 @@ export const fetchStrategyPerformance = async (
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
+export interface StrategyPerformanceSummaryParams {
+  strategyId: number | string;
+  period?: string;
+}
+
+export interface StrategyPerformanceOrdersParams {
+  strategyId: number | string;
+  period?: string;
+  page?: number;
+  pageSize?: number;
+  startDate?: string; // ISO date string
+  endDate?: string; // ISO date string
+}
+
+export interface StrategyPerformanceChartsParams {
+  strategyId: number | string;
+  period?: string;
+}
+
+export interface StrategyPerformanceCalendarParams {
+  strategyId: number | string;
+  period?: string;
+}
+
+export const fetchStrategyPerformanceSummary = async (
+  token: string,
+  params: StrategyPerformanceSummaryParams
+): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'summary' | 'period' | 'market_timezone'>> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  searchParams.set('period', params.period ?? 'day');
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/performance/summary${query ? `?${query}` : ''}`;
+  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'summary' | 'period' | 'market_timezone'>>(endpoint, token);
+};
+
+export const fetchStrategyPerformanceOrders = async (
+  token: string,
+  params: StrategyPerformanceOrdersParams
+): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'orders' | 'period' | 'page' | 'page_size' | 'market_timezone'>> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  searchParams.set('period', params.period ?? 'day');
+  searchParams.set('page', String(params.page ?? 1));
+  searchParams.set('page_size', String(params.pageSize ?? 10));
+  if (params.startDate) {
+    searchParams.set('start_date', params.startDate);
+  }
+  if (params.endDate) {
+    searchParams.set('end_date', params.endDate);
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/performance/orders${query ? `?${query}` : ''}`;
+  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'orders' | 'period' | 'page' | 'page_size' | 'market_timezone'>>(endpoint, token);
+};
+
+export const fetchStrategyPerformanceCharts = async (
+  token: string,
+  params: StrategyPerformanceChartsParams
+): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'charts' | 'period' | 'market_timezone'>> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  searchParams.set('period', params.period ?? 'day');
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/performance/charts${query ? `?${query}` : ''}`;
+  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'charts' | 'period' | 'market_timezone'>>(endpoint, token);
+};
+
+export const fetchStrategyPerformanceCalendar = async (
+  token: string,
+  params: StrategyPerformanceCalendarParams
+): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'calendar' | 'period' | 'market_timezone'>> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const searchParams = new URLSearchParams();
+  searchParams.set('period', params.period ?? 'day');
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/performance/calendar${query ? `?${query}` : ''}`;
+  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'calendar' | 'period' | 'market_timezone'>>(endpoint, token);
+};
+
 export const fetchStrategyCandles = async (
   token: string,
   params: StrategyCandlesParams

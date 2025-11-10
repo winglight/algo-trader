@@ -121,6 +121,110 @@ export const loadStrategyPerformance = createAsyncThunk<
   return { id, period, performance, metrics };
 });
 
+export const loadStrategyPerformanceSummary = createAsyncThunk<
+  {
+    id: string;
+    period: string;
+    summary: StrategyPerformanceSnapshot['summary'];
+  },
+  {
+    strategyId: string | number;
+    period?: string;
+  },
+  { state: RootState }
+>('strategies/loadPerformanceSummary', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略绩效摘要');
+  }
+  const { fetchStrategyPerformanceSummary } = await import('@services/strategyApi');
+  const response = await fetchStrategyPerformanceSummary(token, params);
+  const id = normalizeStrategyId(response.strategy_id ?? response.id);
+  const period = response.period ?? params.period ?? 'day';
+  return { id, period, summary: response.summary };
+});
+
+export const loadStrategyPerformanceOrders = createAsyncThunk<
+  {
+    id: string;
+    period: string;
+    orders: StrategyPerformanceSnapshot['orders'];
+    page: number;
+    pageSize: number;
+  },
+  {
+    strategyId: string | number;
+    period?: string;
+    page?: number;
+    pageSize?: number;
+    startDate?: string; // ISO date string
+    endDate?: string; // ISO date string
+  },
+  { state: RootState }
+>('strategies/loadPerformanceOrders', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略订单');
+  }
+  const { fetchStrategyPerformanceOrders } = await import('@services/strategyApi');
+  const response = await fetchStrategyPerformanceOrders(token, params);
+  const id = normalizeStrategyId(response.strategy_id ?? response.id);
+  const period = response.period ?? params.period ?? 'day';
+  return {
+    id,
+    period,
+    orders: response.orders,
+    page: response.page ?? params.page ?? 1,
+    pageSize: response.page_size ?? params.pageSize ?? 10
+  };
+});
+
+export const loadStrategyPerformanceCharts = createAsyncThunk<
+  {
+    id: string;
+    period: string;
+    charts: StrategyPerformanceSnapshot['charts'];
+  },
+  {
+    strategyId: string | number;
+    period?: string;
+  },
+  { state: RootState }
+>('strategies/loadPerformanceCharts', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略图表');
+  }
+  const { fetchStrategyPerformanceCharts } = await import('@services/strategyApi');
+  const response = await fetchStrategyPerformanceCharts(token, params);
+  const id = normalizeStrategyId(response.strategy_id ?? response.id);
+  const period = response.period ?? params.period ?? 'day';
+  return { id, period, charts: response.charts };
+});
+
+export const loadStrategyPerformanceCalendar = createAsyncThunk<
+  {
+    id: string;
+    period: string;
+    calendar: StrategyPerformanceSnapshot['calendar'];
+  },
+  {
+    strategyId: string | number;
+    period?: string;
+  },
+  { state: RootState }
+>('strategies/loadPerformanceCalendar', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略日历');
+  }
+  const { fetchStrategyPerformanceCalendar } = await import('@services/strategyApi');
+  const response = await fetchStrategyPerformanceCalendar(token, params);
+  const id = normalizeStrategyId(response.strategy_id ?? response.id);
+  const period = response.period ?? params.period ?? 'day';
+  return { id, period, calendar: response.calendar };
+});
+
 export const loadStrategyDetail = createAsyncThunk<
   { id: string; detail: StrategyDetailSummary; runtime: StrategyRuntimeDetail; risk: StrategyRiskSettings },
   { strategyId: string },

@@ -114,7 +114,7 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> FillQueryResult:
-        where_sql, params = await self._build_filters(strategy_id, start=start)
+        where_sql, params = await self._build_filters(strategy_id, start=start, end=None)
         sql = "SELECT * FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -192,10 +192,12 @@ class StrategyPerformanceRepository:
         strategy_id: int | str,
         *,
         start: datetime | None = None,
+        end: datetime | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> OrderPageResult:
-        where_sql, params = await self._build_filters(strategy_id, start=start)
+        where_sql, params = await self._build_filters(strategy_id, start=start, end=end)
+        
         base_sql = "SELECT * FROM orders"
         if where_sql:
             base_sql += f" WHERE {where_sql}"
@@ -257,7 +259,7 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> datetime | None:
-        where_sql, params = await self._build_filters(strategy_id, start=start)
+        where_sql, params = await self._build_filters(strategy_id, start=start, end=None)
         sql = "SELECT executed_at, created_at FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -276,6 +278,7 @@ class StrategyPerformanceRepository:
         strategy_id: int | str,
         *,
         start: datetime | None,
+        end: datetime | None = None,
     ) -> tuple[str, list[Any]]:
         strategy_value = _normalise_strategy(strategy_id)
         query = OrderQuery(
@@ -284,6 +287,7 @@ class StrategyPerformanceRepository:
             include_deleted=False,
         )
         where_sql, params = await self._orders._build_filters(query)  # type: ignore[attr-defined]
+        
         conditions: list[str] = []
         if where_sql:
             conditions.append(where_sql)
@@ -292,6 +296,14 @@ class StrategyPerformanceRepository:
             conditions.append(
                 "((executed_at IS NOT NULL AND executed_at >= ?)"
                 " OR (executed_at IS NULL AND created_at >= ?))"
+            )
+            params.extend([formatted, formatted])
+        
+        if end is not None:
+            formatted = _format_datetime(end)
+            conditions.append(
+                "((executed_at IS NOT NULL AND executed_at <= ?)"
+                " OR (executed_at IS NULL AND created_at <= ?))"
             )
             params.extend([formatted, formatted])
         combined = " AND ".join(conditions)

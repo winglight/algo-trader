@@ -361,8 +361,31 @@ class StrategyPerformanceService:
         }
 
     async def list_orders(
-        self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50
+        self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50,
+        start_date: datetime | None = None, end_date: datetime | None = None
     ) -> Mapping[str, Any]:
+        # If explicit date range is provided, use it instead of period-based filtering
+        if start_date is not None or end_date is not None:
+            # For date-based queries, don't use caching as it's more dynamic
+            start_dt = self._ensure_timezone(start_date) if start_date else None
+            end_dt = self._ensure_timezone(end_date) if end_date else None
+            page_result = await self._repository.fetch_orders_page(
+                strategy_id,
+                start=start_dt,
+                end=end_dt,
+                page=page,
+                page_size=page_size,
+            )
+            payload = {
+                "items": list(page_result.items),
+                "total": int(page_result.total),
+                "page": page_result.page,
+                "page_size": page_result.page_size,
+                "has_next": page_result.page * page_result.page_size < page_result.total,
+            }
+            return payload
+        
+        # Original period-based logic with caching
         snapshot = await self._ensure_period_snapshot(strategy_id, period)
         latest_marker = self._parse_cached_timestamp(snapshot.get("last_updated_at"))
         cached = await self._store.get_order_page(strategy_id, period, page, page_size)
