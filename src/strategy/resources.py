@@ -70,6 +70,7 @@ from ..common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
     SubscriptionReleaseResult,
+    _compose_metadata_payload,
 )
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import (
@@ -1069,6 +1070,32 @@ class StrategyMarketDataCoordinator:
         if not isinstance(client, MarketDataServiceClient):
             return False
         symbol, timeframe = key
+
+        # Compose a metadata payload that includes current subscribers snapshot
+        metadata_payload: Mapping[str, Any] | None = None
+        try:
+            async with self._lock:
+                state = self._subscription_counts.get(key)
+                subscriber_entries: list[dict[str, Any]] = []
+                if state is not None and state.subscribers:
+                    for sid, info in state.subscribers.items():
+                        entry: dict[str, Any] = {"strategy_id": str(sid)}
+                        if info.streams:
+                            entry["streams"] = list(info.streams)
+                        if info.metadata:
+                            entry["metadata"] = dict(info.metadata)
+                        subscriber_entries.append(entry)
+                # Build full payload using common helper to align shape
+                metadata_payload = _compose_metadata_payload(
+                    self._owner_id,
+                    timeframe,
+                    desired_streams,
+                    {"subscribers": subscriber_entries} if subscriber_entries else None,
+                )
+        except Exception:
+            # Defensive: if composing payload fails, continue without metadata
+            metadata_payload = None
+
         request = MarketDataSubscriptionBootstrapper._build_start_request(
             subscription_id=subscription_id,
             owner_id=self._owner_id,
@@ -1077,7 +1104,7 @@ class StrategyMarketDataCoordinator:
             streams=desired_streams,
             throttles=self._throttles,
             channels=channels,
-            metadata=None,
+            metadata=metadata_payload,
         )
         try:
             await client.start_subscription(request)
@@ -1473,7 +1500,7 @@ class StrategyMarketDataCoordinator:
 
         subscribers_snapshot = dict(state.subscribers)
         subscribers_snapshot[strategy_id] = StrategyMarketDataCoordinator._SubscriberInfo(
-            streams=frozenset(demand.streams), metadata={}
+            streams=frozenset(demand.streams), metadata=dict(metadata or {})
         )
 
         try:
@@ -1485,6 +1512,7 @@ class StrategyMarketDataCoordinator:
                 source=self._owner_id,
                 streams=desired_streams,
                 channels=desired_channels,
+                metadata=metadata,
             )
         except MarketDataServiceResponseError as exc:
             state.total = previous_total
