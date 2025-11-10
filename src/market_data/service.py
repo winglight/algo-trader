@@ -1155,15 +1155,17 @@ class _SubscriptionHandle:
             try:
                 contract = await self.ensure_contract()
                 async with aclosing(
-                    await client.stream_historical_bars(
-                        contract,
-                        end_datetime="",
-                        duration=self.config.resolved_bar_duration(self.service.settings),
-                        bar_size=self.config.resolved_bar_size(self.service.settings),
-                        what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
-                        use_rth=self.config.resolved_bar_use_rth(self.service.settings),
-                        keep_up_to_date=self.config.keep_up_to_date,
-                        emit_history=False,
+                    await _resolve_async_iterator(
+                        client.stream_historical_bars(
+                            contract,
+                            end_datetime="",
+                            duration=self.config.resolved_bar_duration(self.service.settings),
+                            bar_size=self.config.resolved_bar_size(self.service.settings),
+                            what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
+                            use_rth=self.config.resolved_bar_use_rth(self.service.settings),
+                            keep_up_to_date=self.config.keep_up_to_date,
+                            emit_history=False,
+                        )
                     )
                 ) as stream:
                     self.bar_request_id = getattr(stream, "req_id", None)
@@ -1219,7 +1221,9 @@ class _SubscriptionHandle:
                 try:
                     contract = await self.ensure_contract()
                     async with aclosing(
-                        await client.stream_market_depth(contract, depth=depth)
+                        await _resolve_async_iterator(
+                            client.stream_market_depth(contract, depth=depth)
+                        )
                     ) as stream:
                         self.dom_request_id = getattr(stream, "req_id", None)
                         try:
@@ -1303,7 +1307,9 @@ class _SubscriptionHandle:
             try:
                 contract = await self.ensure_contract()
                 async with aclosing(
-                    await client.stream_real_time_price(contract, snapshot=snapshot_flag)
+                    await _resolve_async_iterator(
+                        client.stream_real_time_price(contract, snapshot=snapshot_flag)
+                    )
                 ) as stream:
                     self.ticker_request_id = getattr(stream, "req_id", None)
                     try:
@@ -2689,10 +2695,12 @@ class MarketDataService:
         client = await self._ensure_ib_client()
         try:
             async with aclosing(
-                await client.stream_market_depth(
-                    contract,
-                    depth=snapshot_config.depth_rows
-                    or self.settings.default_depth_rows,
+                await _resolve_async_iterator(
+                    client.stream_market_depth(
+                        contract,
+                        depth=snapshot_config.depth_rows
+                        or self.settings.default_depth_rows,
+                    )
                 )
             ) as stream:
                 try:
@@ -2809,9 +2817,11 @@ class MarketDataService:
         )
         client = await self._ensure_ib_client()
         async with aclosing(
-            await client.stream_real_time_price(
-                contract,
-                snapshot=snapshot_config.ticker_snapshot,
+            await _resolve_async_iterator(
+                client.stream_real_time_price(
+                    contract,
+                    snapshot=snapshot_config.ticker_snapshot,
+                )
             )
         ) as stream:
             try:
@@ -3638,3 +3648,13 @@ def _format_qualifiers(
     if not parts:
         return ""
     return " (" + ", ".join(parts) + ")"
+async def _resolve_async_iterator(value: Any) -> Any:
+    """Normalize a stream provider that may be an awaitable or an async iterator.
+
+    Some client implementations return an awaitable that resolves to an async iterator,
+    while test doubles may return an async generator directly. This helper provides a
+    unified interface so callers can consistently pass an async iterator into aclosing.
+    """
+    if inspect.isawaitable(value):
+        return await value
+    return value

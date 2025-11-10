@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import logging
 
-__all__ = ["IBError300Filter", "IBCancelMktDepthFilter"]
+__all__ = [
+    "IBError300Filter",
+    "IBCancelMktDepthFilter",
+    "IBHistoricalCancelFilter",
+]
 
 
 class IBError300Filter(logging.Filter):
@@ -86,3 +90,49 @@ class IBCancelMktDepthFilter(logging.Filter):
                 return False
 
         return any(pattern in text for pattern in cls.error_patterns)
+
+
+class IBHistoricalCancelFilter(logging.Filter):
+    """Filter out IB error 162 'API historical data query cancelled' noise.
+
+    When historical data requests are intentionally cancelled (e.g. closing
+    an async iterator), IB emits error code 162 via the ``ib_async.wrapper``
+    logger. This is expected behaviour and should not be treated as an error
+    in our logs; we filter these records to reduce noise.
+    """
+
+    target_logger = "ib_async.wrapper"
+    error_code = "162"
+    error_message = "API historical data query cancelled"
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401 - inherited
+        if record.name != self.target_logger:
+            return True
+
+        if self._matches(record.getMessage()):
+            return False
+
+        # Also inspect other attributes for structured logs
+        for key, value in record.__dict__.items():
+            if key in {"msg", "args"}:
+                continue
+            if self._matches(value):
+                return False
+
+        return True
+
+    @classmethod
+    def _matches(cls, value: object) -> bool:
+        if value is None:
+            return False
+
+        if isinstance(value, str):
+            text = value
+        else:
+            try:
+                text = str(value)
+            except Exception:
+                return False
+
+        # Match either "Error 162" + message or direct message text
+        return ("Error " + cls.error_code) in text and cls.error_message in text

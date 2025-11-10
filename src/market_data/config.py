@@ -1027,7 +1027,17 @@ class MarketDataSubscription:
         return self.bar_duration or settings.default_bar_duration
 
     def resolved_bar_what_to_show(self, settings: MarketDataServiceSettings) -> str:
-        return self.bar_what_to_show or settings.default_bar_what_to_show
+        # Prefer explicit value if provided
+        if isinstance(self.bar_what_to_show, str) and self.bar_what_to_show.strip():
+            return self.bar_what_to_show.strip().upper()
+
+        # Use AGGTRADES for crypto instruments when unspecified
+        sec_type = (self.sec_type or "").strip().upper()
+        if sec_type == "CRYPTO":
+            return "AGGTRADES"
+
+        # Fallback to global default
+        return settings.default_bar_what_to_show
 
     def resolved_bar_use_rth(self, settings: MarketDataServiceSettings) -> bool:
         return self.bar_use_rth if self.bar_use_rth is not None else settings.default_bar_use_rth
