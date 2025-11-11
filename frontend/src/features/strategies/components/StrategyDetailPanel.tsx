@@ -2513,46 +2513,43 @@ function StrategyDetailPanel({
     if (ordersSectionLoading) {
       return;
     }
-    const ordersLoadedForPeriod =
-      !!loadedSections.orders && performance?.period === selectedPeriod;
-    if (performancePage === ordersPage && !ordersSectionError && ordersLoadedForPeriod) {
+    
+    // Simple logic: load orders if not loaded or if page changed
+    const shouldLoadOrders = !loadedSections.orders || 
+                            performance?.period !== selectedPeriod ||
+                            (loadedSections.orders && pendingOrdersPageRef.current !== ordersPage);
+    
+    if (!shouldLoadOrders) {
       return;
     }
-    if (
-      performancePage != null &&
-      performancePage !== ordersPage &&
-      !ordersSectionError &&
-      pendingOrdersPageRef.current === null
-    ) {
-      return;
-    }
-    if (pendingOrdersPageRef.current !== ordersPage) {
-      pendingOrdersPageRef.current = ordersPage;
-    }
+    
+    // Update pending page reference
+    pendingOrdersPageRef.current = ordersPage;
+    
     void requestPerformanceSection('orders', { page: ordersPage, pageSize: ORDERS_PAGE_SIZE });
   }, [
     strategy?.id,
     activeTab,
     ordersPage,
     ordersSectionLoading,
-    ordersSectionError,
-    performancePage,
     loadedSections.orders,
     performance?.period,
     selectedPeriod,
     requestPerformanceSection
   ]);
 
-  useEffect(() => {
-    setLoadedSections((prev) => {
-      if (!prev.orders) {
-        return prev;
-      }
-      const next = { ...prev };
-      delete next.orders;
-      return next;
-    });
-  }, [ordersPage]);
+  // REMOVED: This effect was causing unnecessary reloads on page changes
+  // Pagination should be handled by the orders loading effect directly
+  // useEffect(() => {
+  //   setLoadedSections((prev) => {
+  //     if (!prev.orders) {
+  //       return prev;
+  //     }
+  //     const next = { ...prev };
+  //     delete next.orders;
+  //     return next;
+  //   });
+  // }, [ordersPage]);
 
   useEffect(() => {
     if (!ordersSectionError) {
@@ -2601,22 +2598,24 @@ function StrategyDetailPanel({
       });
   }, [dispatch, strategy?.id, activeTab, loadedRisk]);
 
-  useEffect(() => {
-    if (!performancePage || ordersSectionLoading) {
-      return;
-    }
-    const pendingPage = pendingOrdersPageRef.current;
-    if (pendingPage != null) {
-      if (performancePage === pendingPage) {
-        pendingOrdersPageRef.current = null;
-      } else {
-        return;
-      }
-    }
-    if (performancePage !== ordersPage) {
-      setOrdersPage(performancePage);
-    }
-  }, [performancePage, ordersPage, ordersSectionLoading]);
+  // REMOVED: This effect was causing infinite loops
+  // The ordersPage should only be updated by user interaction or explicit pagination
+  // useEffect(() => {
+  //   if (!performancePage || ordersSectionLoading) {
+  //     return;
+  //   }
+  //   const pendingPage = pendingOrdersPageRef.current;
+  //   if (pendingPage != null) {
+  //     if (performancePage === pendingPage) {
+  //       pendingOrdersPageRef.current = null;
+  //     } else {
+  //       return;
+  //     }
+  //   }
+  //   if (performancePage !== ordersPage && pendingPage === null) {
+  //     setOrdersPage(performancePage);
+  //   }
+  // }, [performancePage, ordersPage, ordersSectionLoading]);
 
   useEffect(() => {
     if (!strategy?.id || activeTab !== 'candles') {

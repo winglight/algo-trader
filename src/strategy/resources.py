@@ -1503,13 +1503,17 @@ class StrategyMarketDataCoordinator:
             streams=frozenset(demand.streams), metadata=dict(metadata or {})
         )
 
+        # Extract strategy name from metadata for source parameter
+        strategy_name = metadata.get("strategy_name") if metadata else None
+        source = strategy_name or self._owner_id
+
         try:
             result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
                 symbol,
                 timeframe,
                 self._throttles,
-                source=self._owner_id,
+                source=source,
                 streams=desired_streams,
                 channels=desired_channels,
                 metadata=metadata,
@@ -1754,12 +1758,16 @@ class StrategyMarketDataCoordinator:
             state.bar_subscribers = list(previous_bar_subscribers)
 
         if state.total == 0 or not desired_streams:
+            # Extract strategy name from metadata for source parameter
+            strategy_name = metadata.get("strategy_name") if metadata else None
+            source = strategy_name or self._owner_id
+            
             try:
                 result = await self._bootstrapper.release_subscription(
                     self._owner_id,
                     symbol,
                     timeframe,
-                    source=self._owner_id,
+                    source=source,
                     streams=frozenset(),
                     throttles=self._throttles,
                     channels={},
@@ -1796,12 +1804,16 @@ class StrategyMarketDataCoordinator:
             )
             return
 
+        # Extract strategy name from metadata for source parameter
+        strategy_name = metadata.get("strategy_name") if metadata else None
+        source = strategy_name or self._owner_id
+        
         try:
             result = await self._bootstrapper.release_subscription(
                 self._owner_id,
                 symbol,
                 timeframe,
-                source=self._owner_id,
+                source=source,
                 streams=desired_streams,
                 throttles=self._throttles,
                 channels=desired_channels,
