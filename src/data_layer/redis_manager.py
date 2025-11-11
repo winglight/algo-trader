@@ -26,6 +26,7 @@ from ..server.market_data import (
     MarketDataRangeResponse,
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
+    MarketDataServiceResponseError,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -318,6 +319,10 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
             )
         except MarketDataServiceUnavailable as exc:
             raise DataSourceError("Market data service unavailable") from exc
+        except MarketDataServiceResponseError as exc:
+            # Preserve actionable details from the downstream service in the unified error
+            message = str(exc.detail) if exc.detail is not None else "Historical market data request failed"
+            raise DataSourceError(message) from exc
         except Exception as exc:  # pragma: no cover - defensive guard
             raise DataSourceError("Failed to load historical market data") from exc
         if not isinstance(response, MarketDataRangeResponse):
