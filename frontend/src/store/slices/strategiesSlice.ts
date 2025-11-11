@@ -46,7 +46,11 @@ import {
   saveScannerProfile,
   saveScannerChildConfig,
   loadScannerMetadata,
-  runScannerChildStrategies
+  runScannerChildStrategies,
+  loadStrategyPerformanceSummary,
+  loadStrategyPerformanceOrders,
+  loadStrategyPerformanceCharts,
+  loadStrategyPerformanceCalendar
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -976,6 +980,86 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.candlesStatus[id] = 'failed';
         state.candlesError[id] = action.error.message;
+      })
+      // 性能摘要加载成功后合并到缓存，并更新列表项快照
+      .addCase(loadStrategyPerformanceSummary.fulfilled, (state, action) => {
+        const { id, period, summary } = action.payload;
+        const key = period ?? 'day';
+        if (!state.performance[id]) {
+          state.performance[id] = {};
+        }
+        const existing = state.performance[id][key] ?? null;
+        const merged: StrategyPerformanceSnapshot = existing
+          ? { ...existing, period: key, summary }
+          : { period: key, summary };
+        state.performance[id][key] = merged;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            performanceSnapshot: merged
+          });
+        }
+      })
+      // 订单分页加载成功后合并到对应周期的性能快照
+      .addCase(loadStrategyPerformanceOrders.fulfilled, (state, action) => {
+        const { id, period, orders, page, pageSize } = action.payload;
+        const key = period ?? 'day';
+        if (!state.performance[id]) {
+          state.performance[id] = {};
+        }
+        const existing = state.performance[id][key] ?? null;
+        const merged: StrategyPerformanceSnapshot = existing
+          ? { ...existing, period: key, orders, page, pageSize }
+          : { period: key, orders, page, pageSize };
+        state.performance[id][key] = merged;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            performanceSnapshot: merged
+          });
+        }
+      })
+      // 图表数据加载成功后合并到对应周期的性能快照
+      .addCase(loadStrategyPerformanceCharts.fulfilled, (state, action) => {
+        const { id, period, charts } = action.payload;
+        const key = period ?? 'day';
+        if (!state.performance[id]) {
+          state.performance[id] = {};
+        }
+        const existing = state.performance[id][key] ?? null;
+        const merged: StrategyPerformanceSnapshot = existing
+          ? { ...existing, period: key, charts }
+          : { period: key, charts };
+        state.performance[id][key] = merged;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            performanceSnapshot: merged
+          });
+        }
+      })
+      // 日历数据加载成功后合并到对应周期的性能快照
+      .addCase(loadStrategyPerformanceCalendar.fulfilled, (state, action) => {
+        const { id, period, calendar } = action.payload;
+        const key = period ?? 'day';
+        if (!state.performance[id]) {
+          state.performance[id] = {};
+        }
+        const existing = state.performance[id][key] ?? null;
+        const merged: StrategyPerformanceSnapshot = existing
+          ? { ...existing, period: key, calendar }
+          : { period: key, calendar };
+        state.performance[id][key] = merged;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            performanceSnapshot: merged
+          });
+        }
       })
       .addCase(loadScannerChildren.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
