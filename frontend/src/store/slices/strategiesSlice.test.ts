@@ -1,4 +1,5 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
+import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import reducer, {
   setMarketDataSubscriptions,
   setMarketDataSubscriptionsStatus,
@@ -69,7 +70,7 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
   const nextState = reducer(
     baseState,
     setMarketDataSubscriptions({
-      items: subscriptions,
+      items: subscriptions as ActiveSubscriptionSummaryPayload[],
       telemetry,
       updatedAt,
       error: null

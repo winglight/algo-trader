@@ -18,8 +18,18 @@ import type {
 } from '@features/dashboard/types';
 import type { RootState } from '@store/index';
 import {
+  fetchStrategies,
+  fetchStrategyPerformanceSummary,
+  fetchStrategyPerformanceOrders,
+  fetchStrategyPerformanceCharts,
+  fetchStrategyPerformanceCalendar,
+  fetchStrategyDetail,
+  fetchStrategyRuntimeDetail,
+  fetchStrategyRiskLogs,
+  fetchScannerMetadata,
+  getStrategyDetailSnapshot,
+  getStrategyRuntimeSnapshot,
   getStrategyMetricsSnapshot,
-  getStrategyPerformanceSnapshot,
   listStrategiesMapped,
   listStrategyTemplatesMapped,
   listStrategyFilesMapped,
@@ -36,8 +46,6 @@ import {
   type StrategyRecordPayload,
   type StrategyMutationPayload,
   type StrategyMutationWarningPayload,
-  getStrategyDetailSnapshot,
-  getStrategyRuntimeSnapshot,
   updateStrategySummary,
   getStrategyRiskSettings,
   saveStrategyRiskSettingsRequest,
@@ -53,7 +61,6 @@ import {
   getScannerChildrenSnapshot,
   getScannerSummarySnapshot,
   syncScannerChildrenRequest,
-  fetchStrategyRiskLogs,
   type StrategyRiskLogsParams,
   updateScannerSchedule,
   updateScannerProfile,
@@ -61,7 +68,6 @@ import {
   type ScannerScheduleUpdateParams,
   type ScannerProfileUpdateParams,
   type ScannerChildConfigUpdateParams,
-  fetchScannerMetadata,
   type ScannerMetadataPayload,
   StrategyApiError,
   runScannerChildStrategiesRequest
@@ -90,36 +96,8 @@ export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: Ro
   }
 );
 
-export const loadStrategyPerformance = createAsyncThunk<
-  {
-    id: string;
-    period: string;
-    performance: StrategyPerformanceSnapshot;
-    metrics: StrategyMetricsSnapshot | null;
-  },
-  StrategyPerformanceParams,
-  { state: RootState }
->('strategies/loadPerformance', async (params, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法加载策略绩效');
-  }
-  const id = normalizeStrategyId(params.strategyId);
-  const period = params.period ?? 'day';
-  const existing = thunkAPI.getState().strategies.performance[id]?.[period] ?? null;
-  const nextParams: StrategyPerformanceParams = {
-    ...params,
-    pageSize: params.pageSize ?? 10
-  };
-  const sections = nextParams.sections;
-  const { performance, metrics } = await getStrategyPerformanceSnapshot(
-    token,
-    nextParams,
-    existing,
-    sections
-  );
-  return { id, period, performance, metrics };
-});
+// 已废弃：使用独立的标签页加载函数替代
+// export const loadStrategyPerformance = createAsyncThunk<...>
 
 export const loadStrategyPerformanceSummary = createAsyncThunk<
   {
@@ -130,6 +108,8 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
   {
     strategyId: string | number;
     period?: string;
+    page?: number;
+    pageSize?: number;
   },
   { state: RootState }
 >('strategies/loadPerformanceSummary', async (params, thunkAPI) => {
@@ -139,9 +119,16 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
   }
   const { fetchStrategyPerformanceSummary } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceSummary(token, params);
-  const id = normalizeStrategyId(response.strategy_id ?? response.id);
-  const period = response.period ?? params.period ?? 'day';
-  return { id, period, summary: response.summary };
+  // Ensure strategy_id/id is properly typed as string | number
+  const strategyId = (response.strategy_id ?? response.id) as string | number;
+  const id = normalizeStrategyId(strategyId);
+  // Ensure period is a string, not an empty object
+  const responsePeriod = typeof response.period === 'string' ? response.period : undefined;
+  const paramsPeriod = typeof params.period === 'string' ? params.period : undefined;
+  const period = responsePeriod ?? paramsPeriod ?? 'day';
+  // Cast summary to the correct type
+  const summary = response.summary as StrategyPerformanceSnapshot['summary'];
+  return { id, period, summary };
 });
 
 export const loadStrategyPerformanceOrders = createAsyncThunk<
@@ -168,14 +155,23 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
   }
   const { fetchStrategyPerformanceOrders } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceOrders(token, params);
-  const id = normalizeStrategyId(response.strategy_id ?? response.id);
-  const period = response.period ?? params.period ?? 'day';
+  // Ensure strategy_id/id is properly typed as string | number
+  const strategyId = (response.strategy_id ?? response.id) as string | number;
+  const id = normalizeStrategyId(strategyId);
+  // Ensure period is a string, not an empty object
+  const responsePeriod = typeof response.period === 'string' ? response.period : undefined;
+  const paramsPeriod = typeof params.period === 'string' ? params.period : undefined;
+  const period = responsePeriod ?? paramsPeriod ?? 'day';
+  // Cast orders to the correct type
+  const orders = response.orders as StrategyPerformanceSnapshot['orders'];
+  const page = (response.page ?? params.page ?? 1) as number;
+  const pageSize = (response.page_size ?? params.pageSize ?? 10) as number;
   return {
     id,
     period,
-    orders: response.orders,
-    page: response.page ?? params.page ?? 1,
-    pageSize: response.page_size ?? params.pageSize ?? 10
+    orders,
+    page,
+    pageSize
   };
 });
 
@@ -197,9 +193,16 @@ export const loadStrategyPerformanceCharts = createAsyncThunk<
   }
   const { fetchStrategyPerformanceCharts } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceCharts(token, params);
-  const id = normalizeStrategyId(response.strategy_id ?? response.id);
-  const period = response.period ?? params.period ?? 'day';
-  return { id, period, charts: response.charts };
+  // Ensure strategy_id/id is properly typed as string | number
+  const strategyId = (response.strategy_id ?? response.id) as string | number;
+  const id = normalizeStrategyId(strategyId);
+  // Ensure period is a string, not an empty object
+  const responsePeriod = typeof response.period === 'string' ? response.period : undefined;
+  const paramsPeriod = typeof params.period === 'string' ? params.period : undefined;
+  const period = responsePeriod ?? paramsPeriod ?? 'day';
+  // Use the charts data directly from the response - it should already be in the correct format
+  const charts = response.charts as StrategyPerformanceSnapshot['charts'];
+  return { id, period, charts };
 });
 
 export const loadStrategyPerformanceCalendar = createAsyncThunk<
@@ -220,9 +223,16 @@ export const loadStrategyPerformanceCalendar = createAsyncThunk<
   }
   const { fetchStrategyPerformanceCalendar } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceCalendar(token, params);
-  const id = normalizeStrategyId(response.strategy_id ?? response.id);
-  const period = response.period ?? params.period ?? 'day';
-  return { id, period, calendar: response.calendar };
+  // Ensure strategy_id/id is properly typed as string | number
+  const strategyId = (response.strategy_id ?? response.id) as string | number;
+  const id = normalizeStrategyId(strategyId);
+  // Ensure period is a string, not an empty object
+  const responsePeriod = typeof response.period === 'string' ? response.period : undefined;
+  const paramsPeriod = typeof params.period === 'string' ? params.period : undefined;
+  const period = responsePeriod ?? paramsPeriod ?? 'day';
+  // Use the calendar data directly from the response - it should already be in the correct format
+  const calendar = response.calendar as StrategyPerformanceSnapshot['calendar'];
+  return { id, period, calendar };
 });
 
 export const loadStrategyDetail = createAsyncThunk<

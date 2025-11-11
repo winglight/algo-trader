@@ -52,6 +52,11 @@ _MARKET_DATA_API_BASELINE: Mapping[str, object] = {
     "service_registry_restart_mode": None,
     "service_registry_docker_container": None,
     "service_registry_docker_host": None,
+    "ib_connection_required": True,
+    "ib_connection_timeout": 30.0,
+    "ib_connection_retry_attempts": 3,
+    "ib_connection_retry_delay": 2.0,
+    "allow_degraded_mode": False,
 }
 
 
@@ -99,6 +104,11 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "service_registry_restart_mode": None,
     "service_registry_docker_container": None,
     "service_registry_docker_host": None,
+    "ib_connection_required": True,
+    "ib_connection_timeout": 30.0,
+    "ib_connection_retry_attempts": 3,
+    "ib_connection_retry_delay": 2.0,
+    "allow_degraded_mode": False,
 }
 
 
@@ -167,6 +177,11 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER": "",
         "MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST": "",
         "MARKET_DATA_PRICE_NORMALIZATION_RULES": "",
+        "MARKET_DATA_IB_CONNECTION_REQUIRED": "true",
+        "MARKET_DATA_IB_CONNECTION_TIMEOUT": "30.0",
+        "MARKET_DATA_IB_CONNECTION_RETRY_ATTEMPTS": "3",
+        "MARKET_DATA_IB_CONNECTION_RETRY_DELAY": "2.0",
+        "MARKET_DATA_ALLOW_DEGRADED_MODE": "false",
     }
 
 
@@ -306,6 +321,28 @@ def _resolve_market_data_api_settings(
         or None
     )
 
+    # IB connection settings
+    ib_connection_required = _coerce_bool(
+        env.get("MARKET_DATA_IB_CONNECTION_REQUIRED"),
+        default=bool(defaults["ib_connection_required"])
+    )
+    ib_connection_timeout = _coerce_float(
+        env.get("MARKET_DATA_IB_CONNECTION_TIMEOUT"),
+        default=float(defaults["ib_connection_timeout"])
+    )
+    ib_connection_retry_attempts = _coerce_int(
+        env.get("MARKET_DATA_IB_CONNECTION_RETRY_ATTEMPTS"),
+        default=int(defaults["ib_connection_retry_attempts"])
+    )
+    ib_connection_retry_delay = _coerce_float(
+        env.get("MARKET_DATA_IB_CONNECTION_RETRY_DELAY"),
+        default=float(defaults["ib_connection_retry_delay"])
+    )
+    allow_degraded_mode = _coerce_bool(
+        env.get("MARKET_DATA_ALLOW_DEGRADED_MODE"),
+        default=bool(defaults["allow_degraded_mode"])
+    )
+
     return {
         "app_name": app_name,
         "version": version,
@@ -331,6 +368,11 @@ def _resolve_market_data_api_settings(
         "service_registry_restart_mode": service_registry_restart_mode,
         "service_registry_docker_container": service_registry_docker_container,
         "service_registry_docker_host": service_registry_docker_host,
+        "ib_connection_required": ib_connection_required,
+        "ib_connection_timeout": ib_connection_timeout,
+        "ib_connection_retry_attempts": ib_connection_retry_attempts,
+        "ib_connection_retry_delay": ib_connection_retry_delay,
+        "allow_degraded_mode": allow_degraded_mode,
     }
 
 
@@ -516,6 +558,28 @@ def _resolve_market_data_service_settings(
         or None
     )
 
+    # IB connection settings
+    ib_connection_required = _coerce_bool(
+        env.get("MARKET_DATA_IB_CONNECTION_REQUIRED"),
+        default=bool(defaults["ib_connection_required"])
+    )
+    ib_connection_timeout = _coerce_float(
+        env.get("MARKET_DATA_IB_CONNECTION_TIMEOUT"),
+        default=float(defaults["ib_connection_timeout"])
+    )
+    ib_connection_retry_attempts = _coerce_int(
+        env.get("MARKET_DATA_IB_CONNECTION_RETRY_ATTEMPTS"),
+        default=int(defaults["ib_connection_retry_attempts"])
+    )
+    ib_connection_retry_delay = _coerce_float(
+        env.get("MARKET_DATA_IB_CONNECTION_RETRY_DELAY"),
+        default=float(defaults["ib_connection_retry_delay"])
+    )
+    allow_degraded_mode = _coerce_bool(
+        env.get("MARKET_DATA_ALLOW_DEGRADED_MODE"),
+        default=bool(defaults["allow_degraded_mode"])
+    )
+
     return {
         "redis_dom_channel": redis_dom_channel,
         "redis_ticker_channel": redis_ticker_channel,
@@ -545,6 +609,11 @@ def _resolve_market_data_service_settings(
         "service_registry_restart_mode": service_registry_restart_mode,
         "service_registry_docker_container": service_registry_docker_container,
         "service_registry_docker_host": service_registry_docker_host,
+        "ib_connection_required": ib_connection_required,
+        "ib_connection_timeout": ib_connection_timeout,
+        "ib_connection_retry_attempts": ib_connection_retry_attempts,
+        "ib_connection_retry_delay": ib_connection_retry_delay,
+        "allow_degraded_mode": allow_degraded_mode,
     }
 
 
@@ -710,6 +779,21 @@ class MarketDataApiSettings:
         default_factory=lambda: _market_data_api_defaults().get(
             "service_registry_docker_host"
         )
+    )
+    ib_connection_required: bool = field(
+        default_factory=lambda: bool(_market_data_api_defaults()["ib_connection_required"])
+    )
+    ib_connection_timeout: float = field(
+        default_factory=lambda: float(_market_data_api_defaults()["ib_connection_timeout"])
+    )
+    ib_connection_retry_attempts: int = field(
+        default_factory=lambda: int(_market_data_api_defaults()["ib_connection_retry_attempts"])
+    )
+    ib_connection_retry_delay: float = field(
+        default_factory=lambda: float(_market_data_api_defaults()["ib_connection_retry_delay"])
+    )
+    allow_degraded_mode: bool = field(
+        default_factory=lambda: bool(_market_data_api_defaults()["allow_degraded_mode"])
     )
 
 
@@ -889,6 +973,21 @@ class MarketDataServiceSettings:
         default_factory=lambda: _market_data_service_defaults().get(
             "service_registry_docker_host"
         )
+    )
+    ib_connection_required: bool = field(
+        default_factory=lambda: bool(_market_data_service_defaults()["ib_connection_required"])
+    )
+    ib_connection_timeout: float = field(
+        default_factory=lambda: float(_market_data_service_defaults()["ib_connection_timeout"])
+    )
+    ib_connection_retry_attempts: int = field(
+        default_factory=lambda: int(_market_data_service_defaults()["ib_connection_retry_attempts"])
+    )
+    ib_connection_retry_delay: float = field(
+        default_factory=lambda: float(_market_data_service_defaults()["ib_connection_retry_delay"])
+    )
+    allow_degraded_mode: bool = field(
+        default_factory=lambda: bool(_market_data_service_defaults()["allow_degraded_mode"])
     )
 
     def channel_name(self, base: str) -> str:

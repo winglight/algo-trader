@@ -1158,6 +1158,160 @@ async def get_strategy_performance(
 
 
 @router.get(
+    "/{strategy_id}/performance/summary",
+    summary="Retrieve strategy performance summary (compatibility endpoint)",
+)
+async def get_strategy_performance_summary(
+    strategy_id: str,
+    request: Request,
+    period: str = Query("day", description="Performance period to summarise"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Compatibility endpoint that returns performance summary in the format expected by the frontend."""
+    client = _get_strategy_client(request)
+    try:
+        # Call the strategy service's performance/summary endpoint directly
+        response = await client._request(
+            "GET",
+            f"/strategies/{strategy_id}/performance/summary",
+            params={"period": period}
+        )
+        return response
+    except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=performance.summary strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/performance/orders",
+    summary="Retrieve strategy performance orders (compatibility endpoint)",
+)
+async def get_strategy_performance_orders(
+    strategy_id: str,
+    request: Request,
+    period: str = Query("day", description="Performance period to summarise"),
+    page: int = Query(1, ge=1, description="Page number for order history"),
+    page_size: int = Query(50, ge=1, le=500, description="Page size for order history"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Compatibility endpoint that returns performance orders in the format expected by the frontend."""
+    client = _get_strategy_client(request)
+    try:
+        # Call the strategy service's performance/orders endpoint directly
+        response = await client._request(
+            "GET",
+            f"/strategies/{strategy_id}/performance/orders",
+            params={"period": period, "page": page, "page_size": page_size}
+        )
+        return response
+    except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=performance.orders strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/performance/charts",
+    summary="Retrieve strategy performance charts (compatibility endpoint)",
+)
+async def get_strategy_performance_charts(
+    strategy_id: str,
+    request: Request,
+    period: str = Query("day", description="Performance period to summarise"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Compatibility endpoint that returns performance charts in the format expected by the frontend."""
+    client = _get_strategy_client(request)
+    try:
+        # Call the strategy service's performance/charts endpoint directly
+        response = await client._request(
+            "GET",
+            f"/strategies/{strategy_id}/performance/charts",
+            params={"period": period}
+        )
+        return response
+    except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=performance.charts strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/performance/calendar",
+    summary="Retrieve strategy performance calendar (compatibility endpoint)",
+)
+async def get_strategy_performance_calendar(
+    strategy_id: str,
+    request: Request,
+    period: str = Query("day", description="Performance period to summarise"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Compatibility endpoint that returns performance calendar in the format expected by the frontend."""
+    client = _get_strategy_client(request)
+    try:
+        # Call the strategy service's performance/calendar endpoint directly
+        response = await client._request(
+            "GET",
+            f"/strategies/{strategy_id}/performance/calendar",
+            params={"period": period}
+        )
+        return response
+    except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=performance.calendar strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
     "/{strategy_id}/metrics",
     response_model=StrategyMetricsPayload,
     summary="Fetch latest realtime metrics",

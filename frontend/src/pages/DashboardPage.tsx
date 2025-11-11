@@ -51,7 +51,7 @@ import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
 import {
   loadStrategies,
   loadStrategyMetrics,
-  loadStrategyPerformance,
+  loadStrategyPerformanceSummary,
   loadStrategyTemplates,
   loadStrategyFiles,
   startStrategy,
@@ -905,7 +905,7 @@ function DashboardPage() {
       setStrategyDetailId(strategy.id);
       setStrategyModalOpen(true);
       dispatch(selectStrategy(strategy.id));
-      void dispatch(loadStrategyPerformance({ strategyId: strategy.id, period: 'day', page: 1, pageSize: 50 }));
+      void dispatch(loadStrategyPerformanceSummary({ strategyId: strategy.id, period: 'day', page: 1, pageSize: 50 }));
       void dispatch(loadStrategyMetrics({ strategyId: strategy.id, period: 'day' }));
     },
     [dispatch]

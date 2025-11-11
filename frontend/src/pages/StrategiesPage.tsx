@@ -12,7 +12,7 @@ import type { RootState } from '@store/index';
 import {
   loadStrategies,
   loadStrategyMetrics,
-  loadStrategyPerformance,
+  loadStrategyPerformanceSummary,
   loadStrategyTemplates,
   loadStrategyFiles,
   startStrategy,
@@ -136,12 +136,11 @@ function StrategiesPage() {
       return;
     }
     void dispatch(
-      loadStrategyPerformance({
+      loadStrategyPerformanceSummary({
         strategyId: selectedId,
         period: 'day',
         page: 1,
-        pageSize: 10,
-        sections: ['summary']
+        pageSize: 10
       })
     );
     void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
@@ -315,7 +314,7 @@ function StrategiesPage() {
               if (!selectedId) {
                 return;
               }
-              void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
+              void dispatch(loadStrategyPerformanceSummary({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
               void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
             }
           }

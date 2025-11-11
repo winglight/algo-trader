@@ -63,6 +63,11 @@ class AccountServiceSettings:
     market_data_ticker_throttle_seconds: float | None = 0.25
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
+    ib_connection_required: bool = True
+    ib_connection_timeout: float = 30.0
+    ib_connection_retry_attempts: int = 3
+    ib_connection_retry_delay: float = 5.0
+    allow_degraded_mode: bool = True
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -160,6 +165,11 @@ def load_account_example_defaults() -> dict[str, str]:
     baseline["ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"] = "" if throttle is None else throttle
     baseline["ACCOUNT_SERVICE_DISCOVERY_ENABLED"] = defaults.service_discovery_enabled
     baseline["ACCOUNT_SERVICE_DISCOVERY_KEY"] = defaults.service_discovery_registry_key
+    baseline["ACCOUNT_IB_CONNECTION_REQUIRED"] = defaults.ib_connection_required
+    baseline["ACCOUNT_IB_CONNECTION_TIMEOUT"] = defaults.ib_connection_timeout
+    baseline["ACCOUNT_IB_CONNECTION_RETRY_ATTEMPTS"] = defaults.ib_connection_retry_attempts
+    baseline["ACCOUNT_IB_CONNECTION_RETRY_DELAY"] = defaults.ib_connection_retry_delay
+    baseline["ACCOUNT_ALLOW_DEGRADED_MODE"] = defaults.allow_degraded_mode
 
     if defaults.price_normalization_rules:
         baseline["ACCOUNT_PRICE_NORMALIZATION_RULES"] = ",".join(
@@ -356,6 +366,38 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         defaults.service_discovery_registry_key,
     )
 
+    ib_connection_required = _coerce_bool(
+        env_map.get("ACCOUNT_IB_CONNECTION_REQUIRED"),
+        default=defaults.ib_connection_required,
+    )
+    ib_connection_timeout = _coerce_optional_float(
+        env_map.get("ACCOUNT_IB_CONNECTION_TIMEOUT"),
+        default=defaults.ib_connection_timeout,
+    )
+    if ib_connection_timeout is None or ib_connection_timeout <= 0:
+        ib_connection_timeout = defaults.ib_connection_timeout
+
+    ib_connection_retry_attempts = int(
+        env_map.get(
+            "ACCOUNT_IB_CONNECTION_RETRY_ATTEMPTS",
+            str(defaults.ib_connection_retry_attempts),
+        )
+    )
+    if ib_connection_retry_attempts < 0:
+        ib_connection_retry_attempts = defaults.ib_connection_retry_attempts
+
+    ib_connection_retry_delay = _coerce_optional_float(
+        env_map.get("ACCOUNT_IB_CONNECTION_RETRY_DELAY"),
+        default=defaults.ib_connection_retry_delay,
+    )
+    if ib_connection_retry_delay is None or ib_connection_retry_delay < 0:
+        ib_connection_retry_delay = defaults.ib_connection_retry_delay
+
+    allow_degraded_mode = _coerce_bool(
+        env_map.get("ACCOUNT_ALLOW_DEGRADED_MODE"),
+        default=defaults.allow_degraded_mode,
+    )
+
     return AccountServiceSettings(
         app_name=app_name,
         version=version,
@@ -397,6 +439,11 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         market_data_ticker_throttle_seconds=market_data_ticker_throttle_seconds,
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
+        ib_connection_required=ib_connection_required,
+        ib_connection_timeout=ib_connection_timeout,
+        ib_connection_retry_attempts=ib_connection_retry_attempts,
+        ib_connection_retry_delay=ib_connection_retry_delay,
+        allow_degraded_mode=allow_degraded_mode,
     )
 
 

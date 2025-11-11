@@ -2,9 +2,62 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
+import type { TypedUseSelectorHook } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { JSDOM } from 'jsdom';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+
+// Custom vi mock implementation for Node.js test environment
+interface MockFunction {
+  (...args: any[]): any;
+  calls: any[][];
+  mockReturnValue: (value: any) => MockFunction;
+}
+
+interface ViNamespace {
+  fn: (impl?: (...args: any[]) => any) => MockFunction;
+  mock: (path: string, factory?: () => any) => void;
+  getMockedModule: (path: string) => any;
+}
+
+const vi: ViNamespace = {
+  fn: (impl?: (...args: any[]) => any): MockFunction => {
+    const mockFn = ((...args: any[]) => {
+      mockFn.calls.push(args);
+      return impl ? impl(...args) : undefined;
+    }) as MockFunction;
+    mockFn.calls = [] as any[][];
+    mockFn.mockReturnValue = (value: any) => {
+      const newFn = ((...args: any[]) => {
+        newFn.calls.push(args);
+        return value;
+      }) as MockFunction;
+      newFn.calls = mockFn.calls;
+      newFn.mockReturnValue = mockFn.mockReturnValue;
+      return newFn;
+    };
+    return mockFn;
+  },
+  mock: (path: string, factory?: () => any) => {
+    // Mock implementation for modules
+    if (factory) {
+      const mockExport = factory();
+      // Store the mock for later use
+      (globalThis as any).__viMocks = (globalThis as any).__viMocks || {};
+      (globalThis as any).__viMocks[path] = mockExport;
+    }
+  },
+  getMockedModule: (path: string) => {
+    return (globalThis as any).__viMocks?.[path];
+  }
+};
 import StrategyDetailPanel, { RiskLogList } from './StrategyDetailPanel';
+
+// Mock the store hooks before importing the component
+vi.mock('@store/hooks', () => ({
+  useAppSelector: vi.fn(),
+  useAppDispatch: vi.fn()
+}));
 import type { RiskLogView } from './StrategyDetailPanel';
 import strategiesReducer, {
   setStrategies,
@@ -29,7 +82,7 @@ import {
   loadScannerSelections,
   submitScannerOverrides,
   loadStrategyDetail,
-  loadStrategyPerformance,
+  loadStrategyPerformanceSummary,
   loadStrategyTemplates,
   saveScannerSchedule,
   saveScannerProfile,
@@ -38,6 +91,7 @@ import {
   runScannerChildStrategies
 } from '@store/thunks/strategies';
 import { addToast } from '@store/slices/toastSlice';
+import { useAppSelector, useAppDispatch } from '@store/hooks';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
 import type { ScannerScheduleUpdatePayload } from '@services/strategyApi';
@@ -188,6 +242,37 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       auth: authReducer
     }
   });
+
+  // Setup store type
+  type TestRootState = ReturnType<typeof store.getState>;
+  type TestAppDispatch = typeof store.dispatch;
+
+  // Mock useAppSelector and useAppDispatch
+  (useAppSelector as any).mockImplementation((selector: (state: TestRootState) => unknown) => {
+    const state = store.getState();
+    // 提供完整的state结构，包括realtime等缺失的slice
+    const fullState = {
+      ...state,
+      realtime: { clientId: null },
+      ui: {},
+      account: {},
+      orders: {},
+      notifications: {},
+      notificationSettings: {},
+      market: {},
+      optimizer: {},
+      optimizerPlans: {},
+      documentation: {},
+      system: {},
+      logs: {},
+      monitor: {},
+      toast: {},
+      backtest: {},
+      risk: {}
+    } as unknown as TestRootState;
+    return selector(fullState);
+  });
+  (useAppDispatch as any).mockReturnValue(store.dispatch);
 
   const strategyId = 'orders-guard';
   const strategy: StrategyItem = {
@@ -540,7 +625,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
 
     if (typeof action === 'object' && action && 'type' in action) {
       const type = (action as { type: string }).type;
-      if (type === loadStrategyPerformance.pending.type) {
+      if (type === loadStrategyPerformanceSummary.pending.type) {
         const sections = (action as { meta?: { arg?: { sections?: string[] } } }).meta?.arg?.sections;
         if (Array.isArray(sections) && sections.includes('orders')) {
           ordersPendingCount += 1;
@@ -1907,7 +1992,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     assert(snapshot !== null, 'Orders snapshot should be saved after fetching data');
     assert(
       ordersPendingCount === 1,
-      'Orders tab should dispatch loadStrategyPerformance exactly once while idle'
+      'Orders tab should dispatch loadStrategyPerformanceSummary exactly once while idle'
     );
     console.log('Strategy detail panel orders tab throttling test passed');
   } finally {
@@ -2322,6 +2407,38 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     }
   });
 
+  // Setup store type for second test case
+  type TestRootState2 = ReturnType<typeof storeBase.getState>;
+  type TestAppDispatch2 = typeof storeBase.dispatch;
+
+  // Mock useAppSelector and useAppDispatch for second test case
+  (useAppSelector as any).mockImplementation((selector: (state: TestRootState2) => unknown) => {
+    const state = storeBase.getState();
+    // 提供完整的state结构，包括realtime等缺失的slice
+    const fullState = {
+      ...state,
+      realtime: { clientId: null },
+      ui: {},
+      account: {},
+      orders: {},
+      notifications: {},
+      notificationSettings: {},
+      market: {},
+      optimizer: {},
+      optimizerPlans: {},
+      documentation: {},
+      system: {},
+      logs: {},
+      monitor: {},
+      toast: {},
+      backtest: {},
+      risk: {},
+      auth: {}
+    } as unknown as TestRootState2;
+    return selector(fullState);
+  });
+  (useAppDispatch as any).mockReturnValue(storeBase.dispatch);
+
   storeBase.dispatch(setStrategies([baseStrategy]));
   storeBase.dispatch(selectStrategy(canonicalId));
   storeBase.dispatch(
@@ -2448,6 +2565,12 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   const { subscribeWebSocket, invocations } = dependenciesFactory();
   let performanceRefreshes = 0;
 
+  // 创建自定义的getStrategyPerformanceSummary函数，用于计数
+  const getStrategyPerformanceSummary = async () => {
+    performanceRefreshes++;
+    return updatedPerformance;
+  };
+
   const client = new StrategyRealtimeClient({
     dispatch: storeBase.dispatch as unknown as AppDispatch,
     tokenProvider: () => 'token-123',
@@ -2455,10 +2578,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     dependencies: {
       subscribeWebSocket,
       listStrategiesMapped: async () => storeBase.getState().strategies.items,
-      getStrategyPerformanceSnapshot: async () => {
-        performanceRefreshes += 1;
-        return { performance: updatedPerformance, metrics: updatedMetrics };
-      },
+      getStrategyPerformanceSummary,
       getStrategyMetricsSnapshot: async () => updatedMetrics,
       getStrategyCandlesSnapshot: async () => updatedCandles
     }

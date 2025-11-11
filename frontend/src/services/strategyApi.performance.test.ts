@@ -53,6 +53,11 @@ const baseSnapshot = {
 };
 
 const ordersOnlyPayload = {
+  strategy_id: 'alpha',
+  id: 'alpha-id',
+  name: 'Alpha',
+  period: 'day',
+  market_timezone: 'UTC',
   orders: {
     items: [
       {
@@ -92,6 +97,11 @@ assert(mergedOrders.hasNext === true, 'hasNext should follow response payload');
 assert(mergedOrders.updatedAt === '2024-05-01T01:05:00Z', 'updatedAt should refresh when provided');
 
 const summaryOnlyPayload = {
+  strategy_id: 'alpha',
+  id: 'alpha-id',
+  name: 'Alpha',
+  period: 'day',
+  market_timezone: 'UTC',
   summary: { totalPnl: 360, dailyPnl: 40 },
   updated_at: '2024-05-01T02:00:00Z'
 };
@@ -117,6 +127,11 @@ const otherPeriodSnapshot = {
 };
 
 const resetPayload = {
+  strategy_id: 'alpha',
+  id: 'alpha-id',
+  name: 'Alpha',
+  period: 'day',
+  market_timezone: 'UTC',
   summary: { totalPnl: 900 },
   orders: null,
   updated_at: '2024-05-02T00:00:00Z'

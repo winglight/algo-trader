@@ -262,6 +262,13 @@ export interface ScannerChildConfigUpdateParams {
 }
 
 export interface StrategyPerformanceResponse {
+  strategy_id: number | string;
+  id: number | string;
+  name: string;
+  period: string;
+  market_timezone: string;
+  page?: number;
+  page_size?: number;
   summary?: Record<string, unknown> | null;
   orders?: {
     items?: StrategyOrderPayload[] | null;
@@ -274,7 +281,6 @@ export interface StrategyPerformanceResponse {
   updated_at?: string | null;
   charts?: Record<string, unknown> | null;
   calendar?: Record<string, unknown> | null;
-  market_timezone?: string | null;
 }
 
 export interface StrategyMetricsResponse {
@@ -2870,22 +2876,8 @@ export const fetchStrategies = async (token: string): Promise<StrategyListRespon
   return requestJson<StrategyListResponse>('/strategy', token);
 };
 
-export const fetchStrategyPerformance = async (
-  token: string,
-  params: StrategyPerformanceParams
-): Promise<StrategyPerformanceResponse> => {
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const searchParams = new URLSearchParams();
-  searchParams.set('period', params.period ?? 'day');
-  searchParams.set('page', String(params.page ?? 1));
-  searchParams.set('page_size', String(params.pageSize ?? 10));
-  if (params.sections && params.sections.length > 0) {
-    searchParams.set('sections', params.sections.join(','));
-  }
-  const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/performance${query ? `?${query}` : ''}`;
-  return requestJson<StrategyPerformanceResponse>(endpoint, token);
-};
+// 已废弃：使用独立的标签页API替代
+// export const fetchStrategyPerformance = async (...) => { ... }
 
 export interface StrategyPerformanceSummaryParams {
   strategyId: number | string;
@@ -2914,19 +2906,19 @@ export interface StrategyPerformanceCalendarParams {
 export const fetchStrategyPerformanceSummary = async (
   token: string,
   params: StrategyPerformanceSummaryParams
-): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'summary' | 'period' | 'market_timezone'>> => {
+): Promise<StrategyPerformanceResponse> => {
   const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
   const endpoint = `/strategy/${strategyKey}/performance/summary${query ? `?${query}` : ''}`;
-  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'summary' | 'period' | 'market_timezone'>>(endpoint, token);
+  return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
 export const fetchStrategyPerformanceOrders = async (
   token: string,
   params: StrategyPerformanceOrdersParams
-): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'orders' | 'period' | 'page' | 'page_size' | 'market_timezone'>> => {
+): Promise<StrategyPerformanceResponse> => {
   const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
@@ -2940,31 +2932,31 @@ export const fetchStrategyPerformanceOrders = async (
   }
   const query = searchParams.toString();
   const endpoint = `/strategy/${strategyKey}/performance/orders${query ? `?${query}` : ''}`;
-  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'orders' | 'period' | 'page' | 'page_size' | 'market_timezone'>>(endpoint, token);
+  return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
 export const fetchStrategyPerformanceCharts = async (
   token: string,
   params: StrategyPerformanceChartsParams
-): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'charts' | 'period' | 'market_timezone'>> => {
+): Promise<StrategyPerformanceResponse> => {
   const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
   const endpoint = `/strategy/${strategyKey}/performance/charts${query ? `?${query}` : ''}`;
-  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'charts' | 'period' | 'market_timezone'>>(endpoint, token);
+  return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
 export const fetchStrategyPerformanceCalendar = async (
   token: string,
   params: StrategyPerformanceCalendarParams
-): Promise<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'calendar' | 'period' | 'market_timezone'>> => {
+): Promise<StrategyPerformanceResponse> => {
   const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
   const endpoint = `/strategy/${strategyKey}/performance/calendar${query ? `?${query}` : ''}`;
-  return requestJson<Pick<StrategyPerformanceResponse, 'strategy_id' | 'id' | 'name' | 'calendar' | 'period' | 'market_timezone'>>(endpoint, token);
+  return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
 export const fetchStrategyCandles = async (
@@ -3715,31 +3707,8 @@ export const runScannerChildStrategiesRequest = async (
   return mapScannerChildrenSnapshotPayload(response, strategyKey);
 };
 
-export const getStrategyPerformanceSnapshot = async (
-  token: string,
-  params: StrategyPerformanceParams,
-  existing?: StrategyPerformanceSnapshot | null,
-  sectionsOverride?: StrategyPerformanceSection[]
-): Promise<{ performance: StrategyPerformanceSnapshot; metrics: StrategyMetricsSnapshot | null }> => {
-  const payload = await fetchStrategyPerformance(token, params);
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const sections = sectionsOverride ?? params.sections;
-  const performance = mapStrategyPerformance(
-    strategyKey,
-    payload,
-    params.period ?? 'day',
-    existing,
-    sections
-  );
-  const metrics = payload.realtime
-    ? mapStrategyMetrics({
-        metrics: payload.realtime,
-        period: params.period ?? 'day',
-        updated_at: payload.updated_at ?? null
-      } as StrategyMetricsResponse)
-    : null;
-  return { performance, metrics };
-};
+// 已废弃：使用独立的标签页API替代
+// export const getStrategyPerformanceSnapshot = async (...) => { ... }
 
 export const getStrategyMetricsSnapshot = async (
   token: string,

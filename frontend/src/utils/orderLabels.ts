@@ -1,5 +1,5 @@
 import type { OrderItem } from '@features/dashboard/types';
-import i18n from '@i18n';
+import i18n from '../i18n';
 
 const AUTO_STOP_REASON_PREFIX = 'auto_stop:';
 
