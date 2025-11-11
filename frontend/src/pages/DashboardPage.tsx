@@ -502,9 +502,7 @@ function DashboardPage() {
     const client = new StrategyRealtimeClient({
       dispatch,
       tokenProvider: () => store.getState().auth.token,
-      stateProvider: () => store.getState(),
-      pollIntervalMs: 30000,
-      forceHttpPolling: true
+      stateProvider: () => store.getState()
     });
     strategyRealtimeRef.current = client;
     void client.connect();
