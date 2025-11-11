@@ -3134,7 +3134,14 @@ class MarketDataServiceClient:
         text = base_url.strip()
         if not text:
             return None
-        cleaned = text.rstrip("/")
+        # Add a default scheme if missing, aligning with discovery helpers.
+        normalized = text
+        if "://" not in normalized:
+            stripped = normalized.lstrip("/")
+            if not stripped:
+                return None
+            normalized = f"http://{stripped}"
+        cleaned = normalized.rstrip("/")
         # Some environments register a base URL ending with '/api'. Since this client
         # uses absolute paths like '/market/...', httpx will ignore any base path
         # segment. To avoid mismatches (e.g. 'https://host/api' + '/market/...'
@@ -3918,18 +3925,55 @@ class MarketDataServiceClient:
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:
+        """Return a human-friendly error string, preserving reason and hint when present.
+
+        The downstream service often returns a JSON payload with a "detail" field
+        that can be either a string or a mapping. When it's a mapping, we look for
+        "message", "reason", and "hint" keys to construct a concise message so
+        callers can surface actionable context (e.g., invalid timeframe).
+        """
         try:
             payload = response.json()
         except ValueError:
             return response.text or None
+
+        def _compose(detail_obj: Mapping[str, Any]) -> str | None:
+            base = detail_obj.get("message")
+            base_text = base if isinstance(base, str) and base.strip() else None
+            reason = detail_obj.get("reason")
+            hint = detail_obj.get("hint")
+            extras: list[str] = []
+            if isinstance(reason, str) and reason.strip():
+                extras.append(f"reason={reason.strip()}")
+            if hint is not None:
+                # Render hint compactly for readability; avoid introducing heavy parsing.
+                hint_text = hint if isinstance(hint, str) else str(hint)
+                hint_text = hint_text.strip() if isinstance(hint_text, str) else hint_text
+                if hint_text:
+                    extras.append(f"hint={hint_text}")
+            if base_text and extras:
+                return f"{base_text} ({'; '.join(extras)})"
+            if base_text:
+                return base_text
+            # Fall back to any extras if no base message was provided
+            if extras:
+                return "; ".join(extras)
+            return None
+
         if isinstance(payload, Mapping):
             detail = payload.get("detail")
             if isinstance(detail, str):
                 return detail
             if isinstance(detail, Mapping):
-                message = detail.get("message")
-                if isinstance(message, str):
-                    return message
+                composed = _compose(detail)
+                if composed:
+                    return composed
+            # Some services may place message/reason/hint at the top level
+            composed = _compose(payload)
+            if composed:
+                return composed
+            return response.text or None
+
         return response.text or None
 
     def _normalize_subscription_response(
