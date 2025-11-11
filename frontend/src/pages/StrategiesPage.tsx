@@ -153,7 +153,9 @@ function StrategiesPage() {
     const client = new StrategyRealtimeClient({
       dispatch,
       tokenProvider: () => store.getState().auth.token,
-      stateProvider: () => store.getState()
+      stateProvider: () => store.getState(),
+      pollIntervalMs: 30000,
+      forceHttpPolling: true
     });
     realtimeRef.current = client;
     void client.connect();

@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import ServiceStatusPanel from '@features/dashboard/components/ServiceStatusPanel';
 import { useAppSelector } from '@store/hooks';
 import { useMemo } from 'react';
+import { useThrottledValue } from '../../hooks/useThrottledValue';
 import styles from './TopBar.module.css';
 import { useTranslation } from 'react-i18next';
 import { setLanguage } from '../../i18n';
@@ -22,17 +23,20 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
   );
   const { t, i18n } = useTranslation();
 
+  // 节流订阅数据以减少顶部按钮文本频繁刷新造成的闪烁
+  const throttledSubscriptions = useThrottledValue(subscriptions, 1000);
+
   const domCount = useMemo(
-    () => subscriptions.filter((subscription) => subscription.enableDom).length,
-    [subscriptions]
+    () => throttledSubscriptions.filter((subscription) => subscription.enableDom).length,
+    [throttledSubscriptions]
   );
   const klineCount = useMemo(
-    () => subscriptions.filter((subscription) => subscription.enableBars).length,
-    [subscriptions]
+    () => throttledSubscriptions.filter((subscription) => subscription.enableBars).length,
+    [throttledSubscriptions]
   );
   const tickCount = useMemo(
-    () => subscriptions.filter((subscription) => subscription.enableTicker).length,
-    [subscriptions]
+    () => throttledSubscriptions.filter((subscription) => subscription.enableTicker).length,
+    [throttledSubscriptions]
   );
 
   const roleLabel = user?.roles?.length ? user.roles.join(', ') : '';
