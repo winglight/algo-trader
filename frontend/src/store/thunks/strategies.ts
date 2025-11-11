@@ -4,6 +4,7 @@ import type {
   StrategyItem,
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot,
+  StrategyOrderItem,
   StrategyParameterConfig,
   StrategyScheduleWindow,
   StrategyTemplateItem,
@@ -138,6 +139,9 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
     orders: StrategyPerformanceSnapshot['orders'];
     page: number;
     pageSize: number;
+    totalOrders: number;
+    hasNext: boolean;
+    marketTimezone?: string | null;
   },
   {
     strategyId: string | number;
@@ -153,7 +157,7 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法加载策略订单');
   }
-  const { fetchStrategyPerformanceOrders } = await import('@services/strategyApi');
+  const { fetchStrategyPerformanceOrders, mapStrategyPerformance } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceOrders(token, params);
   // Ensure strategy_id/id is properly typed as string | number
   const strategyId = (response.strategy_id ?? response.id) as string | number;
@@ -162,16 +166,23 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
   const responsePeriod = typeof response.period === 'string' ? response.period : undefined;
   const paramsPeriod = typeof params.period === 'string' ? params.period : undefined;
   const period = responsePeriod ?? paramsPeriod ?? 'day';
-  // Cast orders to the correct type
-  const orders = response.orders as StrategyPerformanceSnapshot['orders'];
-  const page = (response.page ?? params.page ?? 1) as number;
-  const pageSize = (response.page_size ?? params.pageSize ?? 10) as number;
+  // Use shared mapper to ensure correct order item shape and pagination fields
+  const mapped = mapStrategyPerformance(id, response, period, undefined, ['orders']);
+  const orders = (mapped.orders ?? []) as StrategyOrderItem[];
+  const page = (mapped.page ?? response.orders?.page ?? response.page ?? params.page ?? 1) as number;
+  const pageSize = (mapped.pageSize ?? response.orders?.page_size ?? response.page_size ?? params.pageSize ?? (orders.length || 0)) as number;
+  const totalOrders = (mapped.totalOrders ?? response.orders?.total ?? orders.length) as number;
+  const hasNext = Boolean(mapped.hasNext ?? response.orders?.has_next);
+  const marketTimezone = mapped.marketTimezone ?? null;
   return {
     id,
     period,
     orders,
     page,
-    pageSize
+    pageSize,
+    totalOrders,
+    hasNext,
+    marketTimezone
   };
 });
 
