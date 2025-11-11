@@ -1003,15 +1003,15 @@ const strategiesSlice = createSlice({
       })
       // 订单分页加载成功后合并到对应周期的性能快照
       .addCase(loadStrategyPerformanceOrders.fulfilled, (state, action) => {
-        const { id, period, orders, page, pageSize } = action.payload;
+        const { id, period, orders, page, pageSize, totalOrders, hasNext, marketTimezone } = action.payload;
         const key = period ?? 'day';
         if (!state.performance[id]) {
           state.performance[id] = {};
         }
         const existing = state.performance[id][key] ?? null;
         const merged: StrategyPerformanceSnapshot = existing
-          ? { ...existing, period: key, orders, page, pageSize }
-          : { period: key, orders, page, pageSize };
+          ? { ...existing, period: key, orders, page, pageSize, totalOrders, hasNext, marketTimezone: marketTimezone ?? existing.marketTimezone ?? null }
+          : { period: key, orders, page, pageSize, totalOrders, hasNext, marketTimezone: marketTimezone ?? null };
         state.performance[id][key] = merged;
         const index = state.items.findIndex((strategy) => strategy.id === id);
         if (index !== -1) {
