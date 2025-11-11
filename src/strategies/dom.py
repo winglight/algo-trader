@@ -541,6 +541,19 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 event = self._build_dom_event(snapshot)
                 try:
                     await dispatcher(event)
+                    self._telemetry_log(
+                        "DOM event dispatched",
+                        level="INFO",
+                        tone="positive",
+                        deduplicate=False,
+                        details={
+                            "timestamp": event.get("timestamp"),
+                            "symbol": event.get("symbol"),
+                            "depth": event.get("depth"),
+                            "bid_volume": event.get("bid_volume"),
+                            "ask_volume": event.get("ask_volume"),
+                        },
+                    )
                 except Exception:  # pragma: no cover - downstream errors
                     self.logger.exception("DOM event dispatch failed")
                     self._telemetry_log(

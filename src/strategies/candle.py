@@ -748,6 +748,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     continue
                 try:
                     await dispatcher(event)
+                    self._telemetry_log(
+                        "Candle event dispatched",
+                        level="INFO",
+                        tone="positive",
+                        phase=self._PHASE_DISPATCH,
+                        deduplicate=False,
+                        details={
+                            "end": event.get("end"),
+                            "close": event.get("close"),
+                            "volume": event.get("volume"),
+                            "is_closed": bool(event.get("is_closed")),
+                        },
+                    )
                 except Exception:  # pragma: no cover - downstream failures
                     self.logger.exception("Candle event dispatch failed")
                     self._telemetry_log(
@@ -1011,6 +1024,18 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         try:
             await dispatcher(payload)
+            self._telemetry_log(
+                "Closed candle dispatched",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_DISPATCH,
+                deduplicate=False,
+                details={
+                    "end": payload.get("end"),
+                    "close": payload.get("close"),
+                    "volume": payload.get("volume"),
+                },
+            )
         except Exception:  # pragma: no cover - downstream failures
             self.logger.exception("Failed to dispatch closed candle for %s", self.symbol)
             self._telemetry_log(
@@ -1679,6 +1704,18 @@ class CandleSubscriptionStrategy(BaseStrategy):
         coroutine = dispatcher(dict(candle))
         if asyncio.iscoroutine(coroutine):
             self._schedule_coroutine(coroutine)
+            self._telemetry_log(
+                "Unified candle queued for dispatch",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_DISPATCH,
+                deduplicate=False,
+                details={
+                    "end": self._telemetry_format_value(candle.get("end")),
+                    "close": candle.get("close"),
+                    "volume": candle.get("volume"),
+                },
+            )
 
     # ------------------------------------------------------------------
     def _schedule_coroutine(self, coro: Awaitable[Any]) -> None:
