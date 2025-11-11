@@ -10,6 +10,8 @@
     "incremental": false,
     "types": ["vite/client"],
     "paths": {
+      "@i18n": ["i18n/index.ts"],
+      "@i18n/*": ["i18n/*"],
       "@components/*": ["components/*"],
       "@features/*": ["features/*"],
       "@pages/*": ["pages/*"],

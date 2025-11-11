@@ -1151,8 +1151,22 @@ class _SubscriptionHandle:
     async def _run_bar_stream(self) -> None:
         while True:
             self.bar_request_id = None
-            client = await self.service._ensure_ib_client()
             try:
+                client = await self.service._ensure_ib_client()
+                if client is None:
+                    if self.service.settings.allow_degraded_mode:
+                        LOGGER.warning(
+                            "IB client unavailable, bar stream disabled for %s in degraded mode",
+                            self.config.subscription_id
+                        )
+                        # In degraded mode, we'll just wait and retry periodically
+                        await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                        continue
+                    else:
+                        raise MarketDataServiceError(
+                            f"IB client unavailable for bar stream {self.config.subscription_id}"
+                        )
+                
                 contract = await self.ensure_contract()
                 async with aclosing(
                     await _resolve_async_iterator(
@@ -1217,8 +1231,22 @@ class _SubscriptionHandle:
             had_data = False
             while True:
                 self.dom_request_id = None
-                client = await self.service._ensure_ib_client()
                 try:
+                    client = await self.service._ensure_ib_client()
+                    if client is None:
+                        if self.service.settings.allow_degraded_mode:
+                            LOGGER.warning(
+                                "IB client unavailable, DOM stream disabled for %s in degraded mode",
+                                self.config.subscription_id
+                            )
+                            # In degraded mode, we'll just wait and retry periodically
+                            await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                            continue
+                        else:
+                            raise MarketDataServiceError(
+                                f"IB client unavailable for DOM stream {self.config.subscription_id}"
+                            )
+                    
                     contract = await self.ensure_contract()
                     async with aclosing(
                         await _resolve_async_iterator(
@@ -1303,8 +1331,22 @@ class _SubscriptionHandle:
         snapshot_flag = False
         while True:
             self.ticker_request_id = None
-            client = await self.service._ensure_ib_client()
             try:
+                client = await self.service._ensure_ib_client()
+                if client is None:
+                    if self.service.settings.allow_degraded_mode:
+                        LOGGER.warning(
+                            "IB client unavailable, price stream disabled for %s in degraded mode",
+                            self.config.subscription_id
+                        )
+                        # In degraded mode, we'll just wait and retry periodically
+                        await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                        continue
+                    else:
+                        raise MarketDataServiceError(
+                            f"IB client unavailable for price stream {self.config.subscription_id}"
+                        )
+                
                 contract = await self.ensure_contract()
                 async with aclosing(
                     await _resolve_async_iterator(
@@ -2261,25 +2303,76 @@ class MarketDataService:
             payload = self._serialize_bar_snapshot(handle, combined_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
 
+    async def _try_connect_ib(self) -> Any:
+        """Try to connect to IB with retry logic and timeout."""
+        if self._ib_client_factory is None:
+            if self.settings.ib_connection_required:
+                raise MarketDataServiceError("IB client factory is not configured")
+            else:
+                LOGGER.warning("IB client factory not configured, operating in degraded mode")
+                return None
+
+        client = self._ib_client_factory()
+        connect = getattr(client, "connect", None)
+        if connect is None:
+            raise MarketDataServiceError(
+                "IB client factory returned object without connect()"
+            )
+
+        # Try to connect with retries
+        for attempt in range(self.settings.ib_connection_retry_attempts):
+            try:
+                LOGGER.info(
+                    "Attempting IB connection (attempt %d/%d)",
+                    attempt + 1,
+                    self.settings.ib_connection_retry_attempts
+                )
+                await asyncio.wait_for(
+                    connect(),
+                    timeout=self.settings.ib_connection_timeout
+                )
+                LOGGER.info("IB connection established successfully")
+                return client
+            except asyncio.TimeoutError:
+                LOGGER.warning(
+                    "IB connection attempt %d timed out after %.1f seconds",
+                    attempt + 1,
+                    self.settings.ib_connection_timeout
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "IB connection attempt %d failed: %s",
+                    attempt + 1,
+                    exc
+                )
+            
+            if attempt < self.settings.ib_connection_retry_attempts - 1:
+                await asyncio.sleep(self.settings.ib_connection_retry_delay)
+
+        # All attempts failed
+        if self.settings.ib_connection_required:
+            raise MarketDataServiceError(
+                f"Failed to connect to IB after {self.settings.ib_connection_retry_attempts} attempts"
+            )
+        else:
+            LOGGER.error(
+                "Failed to connect to IB after %d attempts, operating in degraded mode",
+                self.settings.ib_connection_retry_attempts
+            )
+            return None
+
     async def _ensure_ib_client(self) -> Any:
         client = self._ib_client
         if client is not None:
             return client
-        if self._ib_client_factory is None:
-            raise MarketDataServiceError("IB client factory is not configured")
+        
         async with self._ib_lock:
             if self._ib_client is None:
-                client = self._ib_client_factory()
-                connect = getattr(client, "connect", None)
-                if connect is None:
-                    raise MarketDataServiceError(
-                        "IB client factory returned object without connect()"
-                    )
-                await connect()
+                client = await self._try_connect_ib()
                 self._ib_client = client
             else:
                 client = self._ib_client
-        assert client is not None
+        
         return client
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
@@ -2306,79 +2399,117 @@ class MarketDataService:
 
         needs_qualification = not getattr(contract_candidate, "conId", None)
         if needs_qualification:
-            client = await self._ensure_ib_client()
-            qualifier = getattr(client, "qualify_contract", None)
-            if qualifier is None:
-                LOGGER.debug(
-                    "IB client does not expose qualify_contract; using contract as-is for %s",
-                    config.subscription_id,
-                )
-            else:
-                candidates = _build_contract_qualification_candidates(contract_candidate)
-                snapshots = [
-                    _contract_debug_snapshot(candidate) for candidate in candidates
-                ]
-                resolved_contract: Contract | None = None
-                last_exc: Exception | None = None
-
-                for candidate, snapshot in zip(candidates, snapshots):
-                    try:
-                        qualified_payload = await qualifier(candidate)
-                    except Exception as exc:
-                        last_exc = exc
+            try:
+                client = await self._ensure_ib_client()
+                if client is None:
+                    if self.settings.allow_degraded_mode:
                         LOGGER.warning(
-                            "Contract qualification attempt failed for %s: %s",
+                            "IB client unavailable, using unqualified contract for %s in degraded mode",
+                            config.subscription_id
+                        )
+                        config.contract = contract_candidate
+                        return contract_candidate
+                    else:
+                        raise MarketDataServiceError(
+                            f"IB client unavailable and contract qualification required for {config.subscription_id}"
+                        )
+                
+                qualifier = getattr(client, "qualify_contract", None)
+                if qualifier is None:
+                    LOGGER.debug(
+                        "IB client does not expose qualify_contract; using contract as-is for %s",
+                        config.subscription_id,
+                    )
+                else:
+                    candidates = _build_contract_qualification_candidates(contract_candidate)
+                    snapshots = [
+                        _contract_debug_snapshot(candidate) for candidate in candidates
+                    ]
+                    resolved_contract: Contract | None = None
+                    last_exc: Exception | None = None
+
+                    for candidate, snapshot in zip(candidates, snapshots):
+                        try:
+                            qualified_payload = await qualifier(candidate)
+                        except Exception as exc:
+                            last_exc = exc
+                            LOGGER.warning(
+                                "Contract qualification attempt failed for %s: %s",
+                                config.subscription_id,
+                                exc,
+                                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                                extra={
+                                    "event": "market_data.contract.qualification_attempt_failed",
+                                    "subscription_id": config.subscription_id,
+                                    "snapshot": snapshot,
+                                },
+                            )
+                            continue
+
+                        resolved_contract = _select_qualified_contract(qualified_payload)
+                        if resolved_contract is not None:
+                            contract_candidate = resolved_contract
+                            break
+
+                        payload_type = type(qualified_payload).__name__
+                        LOGGER.warning(
+                            "IB client returned no usable contract during qualification for %s (payload type=%s)",
                             config.subscription_id,
-                            exc,
-                            exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                            payload_type,
                             extra={
-                                "event": "market_data.contract.qualification_attempt_failed",
+                                "event": "market_data.contract.qualification_empty",
                                 "subscription_id": config.subscription_id,
                                 "snapshot": snapshot,
                             },
                         )
-                        continue
 
-                    resolved_contract = _select_qualified_contract(qualified_payload)
-                    if resolved_contract is not None:
-                        contract_candidate = resolved_contract
-                        break
-
-                    payload_type = type(qualified_payload).__name__
+                    if resolved_contract is None:
+                        if self.settings.allow_degraded_mode:
+                            LOGGER.warning(
+                                "Unable to qualify contract for %s; using unqualified contract in degraded mode",
+                                config.subscription_id,
+                                extra={
+                                    "event": "market_data.contract.qualification_failure_degraded",
+                                    "subscription_id": config.subscription_id,
+                                    "snapshots": snapshots,
+                                },
+                            )
+                            config.contract = contract_candidate
+                            return contract_candidate
+                        else:
+                            LOGGER.error(
+                                "Unable to qualify contract for %s; attempted payloads=%s",
+                                config.subscription_id,
+                                snapshots,
+                                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                                extra={
+                                    "event": "market_data.contract.qualification_failure",
+                                    "subscription_id": config.subscription_id,
+                                    "snapshots": snapshots,
+                                },
+                            )
+                            message = (
+                                "Unable to qualify contract for "
+                                f"{config.subscription_id}; IB did not return a conId"
+                            )
+                            if config.enable_dom or config.enable_ticker or config.enable_bars:
+                                message += (
+                                    " (required for DOM/ticker/bar subscriptions)"
+                                )
+                            if last_exc is not None:
+                                raise ContractQualificationError(message) from last_exc
+                            raise ContractQualificationError(message)
+            except Exception as exc:
+                if self.settings.allow_degraded_mode:
                     LOGGER.warning(
-                        "IB client returned no usable contract during qualification for %s (payload type=%s)",
+                        "Contract qualification failed for %s due to IB error; using unqualified contract in degraded mode: %s",
                         config.subscription_id,
-                        payload_type,
-                        extra={
-                            "event": "market_data.contract.qualification_empty",
-                            "subscription_id": config.subscription_id,
-                            "snapshot": snapshot,
-                        },
+                        exc
                     )
-
-                if resolved_contract is None:
-                    LOGGER.error(
-                        "Unable to qualify contract for %s; attempted payloads=%s",
-                        config.subscription_id,
-                        snapshots,
-                        exc_info=LOGGER.isEnabledFor(logging.DEBUG),
-                        extra={
-                            "event": "market_data.contract.qualification_failure",
-                            "subscription_id": config.subscription_id,
-                            "snapshots": snapshots,
-                        },
-                    )
-                    message = (
-                        "Unable to qualify contract for "
-                        f"{config.subscription_id}; IB did not return a conId"
-                    )
-                    if config.enable_dom or config.enable_ticker or config.enable_bars:
-                        message += (
-                            " (required for DOM/ticker/bar subscriptions)"
-                        )
-                    if last_exc is not None:
-                        raise ContractQualificationError(message) from last_exc
-                    raise ContractQualificationError(message)
+                    config.contract = contract_candidate
+                    return contract_candidate
+                else:
+                    raise
 
         config.contract = contract_candidate
         return contract_candidate
@@ -2529,6 +2660,30 @@ class MarketDataService:
         )
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
+        
+        if client is None:
+            if self.settings.allow_degraded_mode:
+                LOGGER.warning(
+                    "IB client unavailable, using placeholder snapshot for %s in degraded mode",
+                    snapshot_config.subscription_id
+                )
+                placeholder = self._build_placeholder_snapshot(
+                    snapshot_config,
+                    kind="bar",
+                    reason="ib_unavailable",
+                )
+                async with self._state_lock:
+                    self._historical_bars[snapshot_config.subscription_id] = []
+                    self._latest_bar[snapshot_config.subscription_id] = dict(placeholder)
+                if not is_active:
+                    await self._store_passive_config(snapshot_config)
+                return placeholder
+            else:
+                raise RealTimeDataUnavailableError(
+                    "IB client unavailable for historical bars",
+                    reason="ib_unavailable",
+                )
+        
         try:
             bars = await client.get_historical_data(
                 contract,
@@ -2621,6 +2776,16 @@ class MarketDataService:
 
         contract = await self._resolve_contract(config)
         client = await self._ensure_ib_client()
+        
+        if client is None:
+            if self.settings.allow_degraded_mode:
+                LOGGER.warning(
+                    "IB client unavailable, returning empty bars for %s in degraded mode",
+                    symbol
+                )
+                return []
+            else:
+                raise MarketDataServiceError("IB client unavailable for historical bars")
 
         duration = _duration_from_bounds(fetch_start, end_utc)
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
@@ -2693,6 +2858,29 @@ class MarketDataService:
             snapshot_config.depth_rows = depth_rows
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
+        
+        if client is None:
+            if self.settings.allow_degraded_mode:
+                LOGGER.warning(
+                    "IB client unavailable, using placeholder DOM snapshot for %s in degraded mode",
+                    snapshot_config.subscription_id
+                )
+                placeholder = self._build_placeholder_snapshot(
+                    snapshot_config,
+                    kind="dom",
+                    reason="ib_unavailable",
+                )
+                async with self._state_lock:
+                    self._latest_dom[snapshot_config.subscription_id] = dict(placeholder)
+                if not is_active:
+                    await self._store_passive_config(snapshot_config)
+                return placeholder
+            else:
+                raise RealTimeDataUnavailableError(
+                    "IB client unavailable for DOM snapshot",
+                    reason="ib_unavailable",
+                )
+        
         try:
             async with aclosing(
                 await _resolve_async_iterator(
@@ -2816,6 +3004,29 @@ class MarketDataService:
             extra=log_extra,
         )
         client = await self._ensure_ib_client()
+        
+        if client is None:
+            if self.settings.allow_degraded_mode:
+                LOGGER.warning(
+                    "IB client unavailable, using placeholder ticker snapshot for %s in degraded mode",
+                    snapshot_config.subscription_id
+                )
+                placeholder = self._build_placeholder_snapshot(
+                    snapshot_config,
+                    kind="ticker",
+                    reason="ib_unavailable",
+                )
+                async with self._state_lock:
+                    self._latest_ticker[snapshot_config.subscription_id] = dict(placeholder)
+                if not is_active:
+                    await self._store_passive_config(snapshot_config)
+                return placeholder
+            else:
+                raise RealTimeDataUnavailableError(
+                    "IB client unavailable for ticker snapshot",
+                    reason="ib_unavailable",
+                )
+        
         async with aclosing(
             await _resolve_async_iterator(
                 client.stream_real_time_price(

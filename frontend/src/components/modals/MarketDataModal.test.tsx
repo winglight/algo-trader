@@ -3,40 +3,11 @@ import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { JSDOM } from 'jsdom';
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
-const { window } = dom;
+import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
+import MarketDataModal from './MarketDataModal';
+import strategiesReducer, { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } from '../../store/slices/strategiesSlice';
 
-(globalThis as unknown as Record<string, unknown>).window = window;
-(globalThis as unknown as Record<string, unknown>).document = window.document;
-(globalThis as unknown as Record<string, unknown>).navigator = window.navigator;
-(globalThis as unknown as Record<string, unknown>).HTMLElement = window.HTMLElement;
-(globalThis as unknown as Record<string, unknown>).Node = window.Node;
-(globalThis as unknown as Record<string, unknown>).getComputedStyle = window.getComputedStyle.bind(window);
-(globalThis as unknown as Record<string, unknown>).requestAnimationFrame =
-  window.requestAnimationFrame?.bind(window) ?? ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16));
-(globalThis as unknown as Record<string, unknown>).cancelAnimationFrame =
-  window.cancelAnimationFrame?.bind(window) ?? ((id: number) => clearTimeout(id));
-
-const docWithLegacyEvents = window.document as typeof window.document & {
-  attachEvent?: ((type: string, listener: EventListener) => void) | undefined;
-  detachEvent?: ((type: string, listener: EventListener) => void) | undefined;
-};
-docWithLegacyEvents.attachEvent ??= () => undefined;
-docWithLegacyEvents.detachEvent ??= () => undefined;
-
-const inputPrototype = window.HTMLInputElement.prototype as typeof window.HTMLInputElement.prototype & {
-  attachEvent?: ((type: string, listener: EventListener) => void) | undefined;
-  detachEvent?: ((type: string, listener: EventListener) => void) | undefined;
-};
-inputPrototype.attachEvent ??= () => undefined;
-inputPrototype.detachEvent ??= () => undefined;
-
-const { marketBackfillRealtimeDependencies } = await import('../../services/marketBackfillRealtime');
-const { default: MarketDataModal } = await import('./MarketDataModal');
-const strategiesModule = await import('../../store/slices/strategiesSlice');
-const strategiesReducer = strategiesModule.default;
-const { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } = strategiesModule;
+const { marketBackfillRealtimeDependencies } = await import('../../services/marketBackfillRealtime.js');
 
 interface FetchCall {
   url: string;
@@ -581,7 +552,7 @@ await (async () => {
     }
   });
 
-  const sampleSubscriptions = [
+  const sampleSubscriptions: ActiveSubscriptionSummaryPayload[] = [
     {
       subscriptionId: 'sub-dom',
       symbol: 'ES',
@@ -689,16 +660,21 @@ await (async () => {
     if (rows.length !== 4) {
       throw new Error('Expected subscription rows for each stream subscriber');
     }
-    const firstRow = rows[0];
-    if (!firstRow || !firstRow.textContent?.includes('Strategy Alpha')) {
-      throw new Error('Subscriber display should include the provided name');
+    
+    // Find the row containing Strategy Alpha (should be the ES/dom row)
+    const strategyAlphaRow = Array.from(rows).find(row => 
+      row.textContent?.includes('Strategy Alpha')
+    );
+    if (!strategyAlphaRow) {
+      throw new Error('Subscriber display should include the provided name "Strategy Alpha"');
     }
-    if (!firstRow.textContent.includes('req-dom-1')) {
+    if (!strategyAlphaRow.textContent?.includes('req-dom-1')) {
       throw new Error('Stream request identifier should be visible in the listing');
     }
-    if (!firstRow.textContent.includes('2023')) {
+    if (!strategyAlphaRow.textContent?.includes('2023')) {
       throw new Error('Subscriber subscription time should be formatted in the listing');
     }
+    
     const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
     if (empty) {
       throw new Error('Empty state should be hidden once subscriptions are available');
@@ -744,6 +720,15 @@ await (async () => {
     })
   );
   store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+
+  // Switch to subscriptions tab to see telemetry
+  const user = userEvent.setup({ document: window.document });
+  const subscriptionsTab = Array.from(document.querySelectorAll('button')).find((element) =>
+    element.textContent === '实时订阅'
+  );
+  if (subscriptionsTab) {
+    await user.click(subscriptionsTab);
+  }
 
   await waitFor(() => {
     const source = document.querySelector('[data-testid="market-data-subs-source"]');

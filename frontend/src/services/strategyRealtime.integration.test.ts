@@ -32,7 +32,7 @@ import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashbo
 import strategiesReducer from '@store/slices/strategiesSlice';
 import { StrategyRealtimeClient } from './strategyRealtime';
 
-type StrategyPerformanceSnapshotFetcher = typeof import('@services/strategyApi').getStrategyPerformanceSnapshot;
+type StrategyPerformanceSnapshotFetcher = () => Promise<StrategyPerformanceSnapshot>;
 type StrategyCandlesSnapshotFetcher = typeof import('@services/strategyApi').getStrategyCandlesSnapshot;
 
 interface CloseEventLike {
@@ -324,36 +324,31 @@ const runSelectedStrategyRefreshScenario = async () => {
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
-      getStrategyPerformanceSnapshot: async () => {
-        performanceCalls += 1;
-        return {
-          performance: {
-            summary: { totalPnl: 840 },
-            orders: [],
-            totalOrders: 0,
-            page: 2,
-            pageSize: 25,
-            hasNext: false,
-            updatedAt: '2024-05-01T00:01:00Z',
-            period: 'month',
-            charts: {
-              cumulativePnl: [
-                { timestamp: '2024-05-01T00:00:00Z', value: 0 },
-                { timestamp: '2024-05-01T00:05:00Z', value: 100 }
-              ],
-              drawdown: [],
-              distribution: [],
-              winLoss: []
-            },
-            calendar: null
-          },
-          metrics: {
-            metrics: { sharpe: 1.2 },
-            updatedAt: '2024-05-01T00:01:00Z',
-            period: 'month'
-          }
-        };
-      },
+      getStrategyPerformanceSummary: async () => ({
+        summary: { totalPnl: 840 },
+        orders: [],
+        totalOrders: 0,
+        page: 2,
+        pageSize: 25,
+        hasNext: false,
+        updatedAt: '2024-05-01T00:01:00Z',
+        period: 'month',
+        charts: {
+          cumulativePnl: [
+            { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+            { timestamp: '2024-05-01T00:05:00Z', value: 100 }
+          ],
+          drawdown: [],
+          distribution: [],
+          winLoss: []
+        },
+        calendar: null
+      }),
+      getStrategyMetricsSnapshot: async () => ({
+        metrics: { sharpe: 1.2 },
+        updatedAt: '2024-05-01T00:01:00Z',
+        period: 'month'
+      }),
       getStrategyCandlesSnapshot: async () => {
         candlesCalls += 1;
         return {
@@ -374,7 +369,6 @@ const runSelectedStrategyRefreshScenario = async () => {
           signals: []
         };
       },
-      getStrategyMetricsSnapshot: async (_token, _params) => null,
       listStrategiesMapped: async () => {
         listCalls += 1;
         return state.strategies.items;
@@ -530,36 +524,29 @@ const runDashboardModalRefreshScenario = async () => {
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
-      getStrategyPerformanceSnapshot: async () => {
-        performanceCalls += 1;
-        return {
-          performance: {
-            summary: { totalPnl: 360 },
-            orders: [],
-            totalOrders: 0,
-            page: 1,
-            pageSize: 50,
-            hasNext: false,
-            updatedAt: '2024-05-01T00:02:00Z',
-            period: 'day',
-            charts: {
-              cumulativePnl: [
-                { timestamp: '2024-05-01T00:00:00Z', value: 0 },
-                { timestamp: '2024-05-01T00:01:00Z', value: 240 }
-              ],
-              drawdown: [],
-              distribution: [],
-              winLoss: []
-            },
-            calendar: null
-          },
-          metrics: null
-        };
-      },
+      getStrategyPerformanceSummary: async () => ({
+        summary: { totalPnl: 360 },
+        orders: [],
+        totalOrders: 0,
+        page: 1,
+        pageSize: 50,
+        hasNext: false,
+        updatedAt: '2024-05-01T00:02:00Z',
+        period: 'day',
+        charts: {
+          cumulativePnl: [
+            { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+            { timestamp: '2024-05-01T00:01:00Z', value: 240 }
+          ],
+          drawdown: [],
+          distribution: [],
+          winLoss: []
+        },
+        calendar: null
+      }),
       getStrategyCandlesSnapshot: async () => {
         throw new Error('candles should not be fetched when no request exists');
       },
-      getStrategyMetricsSnapshot: async (_token, _params) => null,
       listStrategiesMapped: async () => state.strategies.items
     }
   });
@@ -802,9 +789,8 @@ const runScannerResultsRetentionScenario = async () => {
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
-      getStrategyPerformanceSnapshot: (async () => null) as unknown as StrategyPerformanceSnapshotFetcher,
+      getStrategyPerformanceSummary: async () => null,
       getStrategyCandlesSnapshot: (async () => null) as unknown as StrategyCandlesSnapshotFetcher,
-      getStrategyMetricsSnapshot: async () => null,
       listStrategiesMapped: async () => state.strategies.items
     }
   });

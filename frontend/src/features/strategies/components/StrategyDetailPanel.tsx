@@ -23,7 +23,6 @@ import type {
 import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
-  loadStrategyPerformance,
   loadStrategyPerformanceSummary,
   loadStrategyPerformanceOrders,
   loadStrategyPerformanceCharts,
@@ -2338,7 +2337,11 @@ function StrategyDetailPanel({
 
       try {
         // Use individual thunks based on section
-        let thunk;
+        let thunk: 
+          | typeof loadStrategyPerformanceSummary
+          | typeof loadStrategyPerformanceOrders
+          | typeof loadStrategyPerformanceCharts
+          | typeof loadStrategyPerformanceCalendar;
         let payload: any;
         
         switch (section) {
@@ -2350,14 +2353,69 @@ function StrategyDetailPanel({
             thunk = loadStrategyPerformanceOrders;
             // Use calendar dates if available, otherwise use period-based filtering
             const calendarData = performance?.calendar;
+            
+            // If calendar data is available, use it for date filtering
+            // Otherwise, calculate date range based on selected period to ensure proper filtering
+            let startDate: string | undefined;
+            let endDate: string | undefined;
+            
+            if (calendarData?.start && calendarData?.end) {
+              // Use calendar dates if available
+              startDate = calendarData.start;
+              endDate = calendarData.end;
+            } else {
+              // Calculate date range based on selected period to avoid showing all historical orders
+              const now = new Date();
+              const marketTimezone = performance?.marketTimezone || 'UTC';
+              
+              switch (selectedPeriod) {
+                case 'day':
+                  // Show orders from today
+                  startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+                  break;
+                case 'week':
+                  // Show orders from start of this week (Monday)
+                  const dayOfWeek = now.getDay();
+                  const startOfWeek = new Date(now);
+                  startOfWeek.setDate(now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1));
+                  startOfWeek.setHours(0, 0, 0, 0);
+                  startDate = startOfWeek.toISOString();
+                  break;
+                case 'month':
+                  // Show orders from start of this month
+                  startDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+                  break;
+                case 'year':
+                case 'ytd':
+                  // Show orders from start of this year
+                  startDate = new Date(now.getFullYear(), 0, 1).toISOString();
+                  break;
+                default:
+                  // For custom periods like '7d', '30d', etc., show recent orders
+                  if (selectedPeriod.endsWith('d')) {
+                    const days = parseInt(selectedPeriod.slice(0, -1));
+                    const startDateObj = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+                    startDate = startDateObj.toISOString();
+                  } else if (selectedPeriod.endsWith('w')) {
+                    const weeks = parseInt(selectedPeriod.slice(0, -1));
+                    const startDateObj = new Date(now.getTime() - weeks * 7 * 24 * 60 * 60 * 1000);
+                    startDate = startDateObj.toISOString();
+                  }
+                  break;
+              }
+              
+              // Set end date to now to avoid showing future orders
+              endDate = now.toISOString();
+            }
+            
             payload = { 
               strategyId: strategy.id, 
               period: selectedPeriod,
               page: resolvedPage,
               pageSize: resolvedPageSize,
-              // Include calendar start/end dates if available for proper date filtering
-              ...(calendarData?.start && { startDate: calendarData.start }),
-              ...(calendarData?.end && { endDate: calendarData.end })
+              // Include calculated date range for proper filtering
+              ...(startDate && { startDate }),
+              ...(endDate && { endDate })
             };
             break;
           case 'charts':
@@ -2369,18 +2427,12 @@ function StrategyDetailPanel({
             payload = { strategyId: strategy.id, period: selectedPeriod };
             break;
           default:
-            // Fallback to original thunk for unknown sections
-            thunk = loadStrategyPerformance;
-            payload = {
-              strategyId: strategy.id,
-              period: selectedPeriod,
-              sections: [section],
-              page: resolvedPage,
-              pageSize: resolvedPageSize
-            };
+            // Fallback - should not reach here with current sections
+            throw new Error(`Unknown section: ${section}`);
         }
 
-        await dispatch(thunk(payload)).unwrap();
+        // Use type assertion to handle union type issue
+        await (dispatch(thunk(payload) as any)).unwrap();
 
         setLoadedSections((prev) => ({ ...prev, [section]: true }));
       } catch (error) {
