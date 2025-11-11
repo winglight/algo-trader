@@ -21,7 +21,6 @@ import type {
 } from '@features/dashboard/types';
 import {
   getStrategyMetricsSnapshot,
-  getStrategyPerformanceSnapshot,
   getStrategyCandlesSnapshot,
   listStrategiesMapped,
   mapStrategyRecord,
@@ -57,8 +56,8 @@ interface StrategyRealtimeClientDependencies {
   subscribeWebSocket: typeof subscribeWebSocket;
   listStrategiesMapped: typeof listStrategiesMapped;
   getStrategyMetricsSnapshot: typeof getStrategyMetricsSnapshot;
-  getStrategyPerformanceSnapshot: typeof getStrategyPerformanceSnapshot;
   getStrategyCandlesSnapshot: typeof getStrategyCandlesSnapshot;
+  getStrategyPerformanceSummary?: (token: string | null, params: { strategyId: string; period?: string }) => Promise<StrategyPerformanceSnapshot | null>;
 }
 
 interface WebSocketEnvelope {
@@ -178,7 +177,6 @@ export class StrategyRealtimeClient {
       subscribeWebSocket,
       listStrategiesMapped,
       getStrategyMetricsSnapshot,
-      getStrategyPerformanceSnapshot,
       getStrategyCandlesSnapshot
     };
     this.dependencies = { ...defaultDependencies, ...options.dependencies };
@@ -1141,28 +1139,6 @@ export class StrategyRealtimeClient {
       const state = this.stateProvider();
       const selectedId = state.strategies.selectedId;
       if (selectedId) {
-        try {
-          const performanceEntry = state.strategies.performance[selectedId];
-          const { period, snapshot: selectedPerformance } = pickPerformanceSnapshot(performanceEntry);
-          const page = selectedPerformance?.page ?? 1;
-          const pageSize = selectedPerformance?.pageSize ?? 10;
-          const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(
-            token,
-            {
-              strategyId: selectedId,
-              period,
-              page,
-              pageSize
-            },
-            selectedPerformance ?? null
-          );
-          this.dispatch(setStrategyPerformance({ id: selectedId, period, performance }));
-          if (metrics) {
-            this.dispatch(setStrategyMetrics({ id: selectedId, metrics }));
-          }
-        } catch (error) {
-          console.warn('获取策略绩效失败：', selectedId, error);
-        }
         const refreshedState = this.stateProvider();
         const candlesRequest = refreshedState.strategies.candlesRequest[selectedId];
         if (candlesRequest) {
@@ -1222,54 +1198,26 @@ export class StrategyRealtimeClient {
     if (selectedId !== id && !hasPerformanceEntry && !hasDetailEntry) {
       return;
     }
-    const currentPerformanceEntry = state.strategies.performance[id];
-    const { period, snapshot: currentPerformance } = pickPerformanceSnapshot(
-      currentPerformanceEntry
-    );
-    const page = currentPerformance?.page ?? 1;
-    const pageSize = currentPerformance?.pageSize ?? 10;
-    try {
-      const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(
-        token,
-        {
-          strategyId: id,
-          period,
-          page,
-          pageSize
-        },
-        currentPerformance ?? null
-      );
-      this.dispatch(setStrategyPerformance({ id, period, performance }));
-      if (metrics) {
-        this.dispatch(setStrategyMetrics({ id, metrics }));
-      }
-    } catch (error) {
-      console.warn('刷新策略绩效快照失败：', id, error);
-    }
 
     const refreshedState = this.stateProvider();
-    const candlesRequest = refreshedState.strategies.candlesRequest[id];
-    if (!candlesRequest) {
-      return;
+    
+    // 获取性能摘要（如果依赖项存在）
+    if (this.dependencies.getStrategyPerformanceSummary) {
+      try {
+        const performance = await this.dependencies.getStrategyPerformanceSummary(token, {
+          strategyId: id,
+          period: 'day'
+        });
+        if (performance) {
+          this.dispatch(setStrategyPerformance({ id, performance }));
+        }
+      } catch (error) {
+        console.warn('刷新策略性能摘要失败：', id, error);
+      }
     }
-    try {
-      const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
-        strategyId: id,
-        interval: candlesRequest.interval
-      });
-      this.dispatch(
-        setStrategyCandles({
-          id,
-          candles,
-          request: {
-            interval: candlesRequest.interval,
-            intervalSeconds: candles.intervalSeconds ?? candlesRequest.intervalSeconds ?? null
-          }
-        })
-      );
-    } catch (error) {
-      console.warn('刷新策略蜡烛数据失败：', id, error);
-    }
+
+    // 注意：getStrategyDetailSnapshot 不存在于依赖项中
+    // 详情数据应该通过其他方式获取，比如通过 thunk 或已存在的数据
   }
 
   private send(message: Record<string, unknown>) {

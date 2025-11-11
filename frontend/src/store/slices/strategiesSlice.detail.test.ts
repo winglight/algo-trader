@@ -39,7 +39,7 @@ import {
   updateStrategySummarySettings,
   saveStrategyRiskSettings,
   loadStrategyCandles,
-  loadStrategyPerformance,
+  loadStrategyPerformanceSummary,
   updateStrategyParameters,
   saveScannerSchedule
 } from '../thunks/strategies';
@@ -242,8 +242,8 @@ assertDeepEqual(
 
 const weekLoaded = reducer(
   seededWithPerformance,
-  loadStrategyPerformance.fulfilled(
-    { id: canonicalId, period: 'week', performance: weekPerformance, metrics: null },
+  loadStrategyPerformanceSummary.fulfilled(
+    { id: canonicalId, period: 'week', summary: weekPerformance.summary },
     'req-perf',
     { strategyId: canonicalId, period: 'week' }
   )

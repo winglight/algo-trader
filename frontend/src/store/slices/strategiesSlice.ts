@@ -22,7 +22,7 @@ import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
   loadStrategies,
   loadStrategyMetrics,
-  loadStrategyPerformance,
+
   loadStrategyTemplates,
   loadStrategyFiles,
   startStrategy,
@@ -1313,27 +1313,7 @@ const strategiesSlice = createSlice({
         state.parameterStatus[id] = 'failed';
         state.parameterError[id] = action.error.message ?? '更新策略参数失败';
       })
-      .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
-        const { id, period, performance, metrics } = action.payload;
-        if (!state.performance[id]) {
-          state.performance[id] = {};
-        }
-        state.performance[id][period] = performance;
-        const index = state.items.findIndex((strategy) => strategy.id === id);
-        if (index !== -1) {
-          state.items[index] = mergeStrategyItem(state.items[index], {
-            id,
-            performanceSnapshot: performance,
-            metricsSnapshot: metrics ?? state.items[index].metricsSnapshot ?? null
-          });
-        }
-        if (metrics) {
-          state.metrics[id] = metrics;
-        }
-      })
-      .addCase(loadStrategyPerformance.rejected, (state, action) => {
-        state.error = action.error.message;
-      })
+
       .addCase(loadStrategyMetrics.fulfilled, (state, action) => {
         state.metrics[action.payload.id] = action.payload.metrics;
         const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
