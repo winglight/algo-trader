@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useThrottledValue } from '../../hooks/useThrottledValue';
 import clsx from 'clsx';
 import Modal from './Modal';
 import styles from './MarketDataModal.module.css';
@@ -25,11 +26,12 @@ import {
 import type { WebSocketSubscription } from '@services/websocketHub';
 import {
   stopMarketSubscription,
-  type ActiveSubscriptionSummaryPayload,
+  listActiveSubscriptions,
   type MarketSubscriptionStreamPayload,
   type MarketSubscriptionStreamSubscriberPayload,
   type MarketSubscriptionStreamType
 } from '@services/marketApi';
+import { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } from '@store/slices/strategiesSlice';
 
 interface MarketDataModalProps {
   open: boolean;
@@ -50,28 +52,15 @@ const formatTimestamp = (value: string | null | undefined): string => {
   return new Date(parsed).toLocaleString();
 };
 
-const formatDurationFrom = (value: string | null | undefined): string => {
-  if (!value) {
-    return '—';
+// 安全读取 metadata.source 字段，避免 any 类型
+const getMetadataSource = (metadata: unknown): string => {
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    const candidate = (metadata as Record<string, unknown>)['source'];
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
   }
-  const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) {
-    return '—';
-  }
-  const diffMs = Math.max(0, Date.now() - parsed);
-  const totalMinutes = Math.floor(diffMs / 60000);
-  const days = Math.floor(totalMinutes / (60 * 24));
-  const hours = Math.floor((totalMinutes - days * 24 * 60) / 60);
-  const minutes = totalMinutes % 60;
-  const parts: string[] = [];
-  if (days > 0) {
-    parts.push(`${days}天`);
-  }
-  if (hours > 0) {
-    parts.push(`${hours}小时`);
-  }
-  parts.push(`${minutes}分钟`);
-  return parts.join('');
+  return '';
 };
 
 const formatOwnerId = (value: string | null | undefined): string => {
@@ -197,7 +186,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const dispatch = useAppDispatch();
   const token = useAppSelector((state) => state.auth.token);
   const storeSymbols = useAppSelector((state) => state.market.symbols);
-  const [activeTab, setActiveTab] = useState<'coverage' | 'subscriptions'>('coverage');
+  const [activeTab, setActiveTab] = useState<'coverage' | 'subscriptions'>('subscriptions');
   const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
   const [coverage, setCoverage] = useState<MarketDataCoverageResult | null>(null);
@@ -354,9 +343,12 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return backfilling ? '提交中…' : '确认';
   }, [backfillJob, backfilling]);
 
+  // 对订阅项做节流，避免订阅列表与统计在高频更新时出现闪烁
+  const throttledSubscriptions = useThrottledValue(subscriptionItems, 800);
+
   const streamCounts = useMemo(() => {
     const counts = { dom: 0, bars: 0, ticker: 0 };
-    for (const item of subscriptionItems) {
+    for (const item of throttledSubscriptions) {
       const streams = Array.isArray(item.streams) ? item.streams : [];
       for (const stream of streams) {
         if (stream.streamType === 'dom') {
@@ -369,7 +361,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       }
     }
     return counts;
-  }, [subscriptionItems]);
+  }, [throttledSubscriptions]);
 
   const subscriptionRows = useMemo(() => {
     type Row = {
@@ -381,30 +373,43 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       subscriber: MarketSubscriptionStreamSubscriberPayload | null;
     };
     const rows: Row[] = [];
-    for (const item of subscriptionItems) {
+    const seen = new Set<string>();
+    for (const item of throttledSubscriptions) {
       const streams = Array.isArray(item.streams) ? item.streams : [];
       for (const stream of streams) {
         const subscriptionIdForStream = stream.subscriptionId || item.subscriptionId;
+        const requestToken = stream.requestId != null ? String(stream.requestId).trim() : '';
         if (!stream.subscribers.length) {
+          const key = `${item.symbol}:${subscriptionIdForStream}:${stream.streamType}:__empty__:${requestToken}`;
+          if (seen.has(key)) {
+            continue;
+          }
           rows.push({
-            key: `${subscriptionIdForStream}:${stream.streamType}:__empty__`,
+            key,
             symbol: item.symbol,
             secType: item.secType ?? null,
             stream: { ...stream, subscriptionId: subscriptionIdForStream },
             streamType: stream.streamType,
             subscriber: null
           });
+          seen.add(key);
           continue;
         }
         for (const subscriber of stream.subscribers) {
+          const ownerToken = subscriber.ownerId ?? '';
+          const key = `${item.symbol}:${subscriptionIdForStream}:${stream.streamType}:${ownerToken}:${requestToken}`;
+          if (seen.has(key)) {
+            continue;
+          }
           rows.push({
-            key: `${subscriptionIdForStream}:${stream.streamType}:${subscriber.ownerId}`,
+            key,
             symbol: item.symbol,
             secType: item.secType ?? null,
             stream: { ...stream, subscriptionId: subscriptionIdForStream },
             streamType: stream.streamType,
             subscriber
           });
+          seen.add(key);
         }
       }
     }
@@ -419,10 +424,21 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       }
       const ownerA = a.subscriber?.ownerId ?? '';
       const ownerB = b.subscriber?.ownerId ?? '';
-      return ownerA.localeCompare(ownerB);
+      const ownerCompare = ownerA.localeCompare(ownerB);
+      if (ownerCompare !== 0) {
+        return ownerCompare;
+      }
+      const reqA = a.stream.requestId != null ? String(a.stream.requestId) : '';
+      const reqB = b.stream.requestId != null ? String(b.stream.requestId) : '';
+      if (reqA !== reqB) {
+        return reqA.localeCompare(reqB);
+      }
+      const srcA = (a.subscriber?.source ?? '') || getMetadataSource(a.stream.metadata) || '';
+      const srcB = (b.subscriber?.source ?? '') || getMetadataSource(b.stream.metadata) || '';
+      return String(srcA).localeCompare(String(srcB));
     });
     return rows;
-  }, [subscriptionItems]);
+  }, [throttledSubscriptions]);
 
   const formatStreamLabel = useCallback((stream: MarketSubscriptionStreamPayload) => {
     let baseLabel: string;
@@ -583,6 +599,30 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const isSubscriptionsEmpty = subscriptionRows.length === 0;
   const isSubscriptionsLoading = subscriptionStatus === 'updating' && isSubscriptionsEmpty;
 
+  const refreshSubscriptions = useCallback(async () => {
+    if (!token) {
+      dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: '当前会话缺少认证信息' }));
+      return;
+    }
+    dispatch(setMarketDataSubscriptionsStatus({ status: 'updating', error: null }));
+    try {
+      const items = await listActiveSubscriptions(token);
+      const updatedAt = new Date().toISOString();
+      dispatch(
+        setMarketDataSubscriptions({
+          items,
+          updatedAt,
+          telemetry: { source: 'rest' },
+          error: null
+        })
+      );
+      dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '刷新订阅列表失败';
+      dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: message }));
+    }
+  }, [dispatch, token]);
+
   useEffect(() => {
     if (!open) {
       setConfirmOpen(false);
@@ -592,6 +632,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       setBackfilling(false);
     }
   }, [clearProgressSubscription, open]);
+
+  // 订阅列表改为手动刷新：移除自动刷新
 
   useEffect(() => {
     if (!confirmOpen) {
@@ -671,6 +713,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             variant: 'success'
           })
         );
+        // Refresh current subscriptions list to reflect the change
+        await refreshSubscriptions();
       } catch (err) {
         const message = err instanceof Error ? err.message : '停止订阅失败';
         dispatch(
@@ -683,7 +727,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         setStoppingKey(null);
       }
     },
-    [dispatch, stopKeyFor, token]
+    [dispatch, stopKeyFor, token, refreshSubscriptions]
   );
 
   const handleDirectoryRefresh = useCallback(() => {
@@ -1033,6 +1077,16 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                   {subscriptionsSummaryText}
                 </span>
               </div>
+            </div>
+            <div className={styles.buttonGroup}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => void refreshSubscriptions()}
+                disabled={subscriptionStatus === 'updating' || !token}
+              >
+                {subscriptionStatus === 'updating' ? '同步中…' : '刷新订阅'}
+              </button>
             </div>
           </div>
         )}
