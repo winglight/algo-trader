@@ -5787,11 +5787,7 @@ function StrategyDetailPanel({
                           <td>{formatNumber(resolvedQuantity, 4)}</td>
                           <td>{formatNumber(resolvedPrice, 4)}</td>
                           <td>{resolvedStatus}</td>
-                          <td>
-                            {formatTimestamp(resolvedTimestamp, {
-                              timezone: performanceMarketTimezone
-                            })}
-                          </td>
+                          <td>{formatTimestamp(resolvedTimestamp)}</td>
                           <td className={clsx(pnlClass)}>
                             {resolvedPnl === null || resolvedPnl === undefined
                               ? '—'
