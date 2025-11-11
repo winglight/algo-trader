@@ -49,6 +49,7 @@ interface StrategyRealtimeClientOptions {
   tokenProvider: () => string | null;
   stateProvider: () => RootState;
   pollIntervalMs?: number;
+  forceHttpPolling?: boolean;
   dependencies?: Partial<StrategyRealtimeClientDependencies>;
 }
 
@@ -138,28 +139,13 @@ const DEFAULT_POLL_INTERVAL = 20000;
 const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval'> =
   typeof window !== 'undefined' ? window : globalThis;
 
-const pickPerformanceSnapshot = (
-  performanceByPeriod: Record<string, StrategyPerformanceSnapshot | null> | undefined,
-  fallbackPeriod = 'day'
-): { period: string; snapshot: StrategyPerformanceSnapshot | null } => {
-  if (!performanceByPeriod) {
-    return { period: fallbackPeriod, snapshot: null };
-  }
-  if (Object.prototype.hasOwnProperty.call(performanceByPeriod, fallbackPeriod)) {
-    return { period: fallbackPeriod, snapshot: performanceByPeriod[fallbackPeriod] ?? null };
-  }
-  const [firstPeriod] = Object.keys(performanceByPeriod);
-  if (firstPeriod) {
-    return { period: firstPeriod, snapshot: performanceByPeriod[firstPeriod] ?? null };
-  }
-  return { period: fallbackPeriod, snapshot: null };
-};
 
 export class StrategyRealtimeClient {
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
   private readonly stateProvider: () => RootState;
   private readonly pollIntervalMs: number;
+  private readonly forceHttpPolling: boolean;
   private readonly dependencies: StrategyRealtimeClientDependencies;
   private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -167,12 +153,18 @@ export class StrategyRealtimeClient {
   private started = false;
   private metricsRefreshPromises = new Map<string, Promise<void>>();
   private detailRefreshPromises = new Map<string, Promise<void>>();
+  private subscriptionsAccumulator = new Map<string, ActiveSubscriptionSummaryPayload>();
+  private subscriptionsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  private subscriptionsEmptyClearTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly EMPTY_CLEAR_DELAY_MS = 1200;
+  private readonly COALESCE_DELAY_MS = 180;
 
   constructor(options: StrategyRealtimeClientOptions) {
     this.dispatch = options.dispatch;
     this.tokenProvider = options.tokenProvider;
     this.stateProvider = options.stateProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
+    this.forceHttpPolling = options.forceHttpPolling ?? false;
     const defaultDependencies: StrategyRealtimeClientDependencies = {
       subscribeWebSocket,
       listStrategiesMapped,
@@ -187,7 +179,12 @@ export class StrategyRealtimeClient {
       return;
     }
     this.started = true;
-    this.openSocket();
+    if (this.forceHttpPolling) {
+      this.dispatch(setStrategyFallbackMode('http-polling'));
+      this.startPolling();
+    } else {
+      this.openSocket();
+    }
     await this.prefetchInitialMetrics();
   }
 
@@ -465,9 +462,9 @@ export class StrategyRealtimeClient {
       this.dispatch(
         setMarketDataSubscriptionsStatus({ status: 'idle', error: errorMessage })
       );
+      // 保持已有订阅列表不变，只更新时间戳与错误，避免 UI 列表闪烁被清空
       this.dispatch(
         setMarketDataSubscriptions({
-          items: [],
           updatedAt: timestamp ?? null,
           error: errorMessage
         })
@@ -475,29 +472,129 @@ export class StrategyRealtimeClient {
       return;
     }
     const updatedAt = normalized.updatedAt ?? timestamp ?? null;
+    const telemetry = normalized.telemetry;
     this.dispatch(
       setMarketDataSubscriptionsStatus({
         status: normalized.status,
         error: normalized.error ?? null
       })
     );
-    const nextUpdate: {
-      items?: ActiveSubscriptionSummaryPayload[];
-      updatedAt?: string | null;
-      telemetry?: Record<string, unknown>;
-      error?: string | null;
-    } = {};
-    if (normalized.items !== undefined) {
-      nextUpdate.items = normalized.items;
+
+    if (normalized.items === undefined) {
+      this.dispatch(
+        setMarketDataSubscriptions({
+          updatedAt,
+          telemetry,
+          error: normalized.error ?? null
+        })
+      );
+      return;
     }
-    nextUpdate.updatedAt = updatedAt;
-    if (normalized.telemetry !== undefined) {
-      nextUpdate.telemetry = normalized.telemetry;
+
+    if (normalized.items.length === 0) {
+      if (this.subscriptionsCoalesceTimer) {
+        clearTimeout(this.subscriptionsCoalesceTimer);
+        this.subscriptionsCoalesceTimer = null;
+      }
+      if (this.subscriptionsEmptyClearTimer) {
+        clearTimeout(this.subscriptionsEmptyClearTimer);
+      }
+      this.subscriptionsEmptyClearTimer = setTimeout(() => {
+        this.subscriptionsEmptyClearTimer = null;
+        if (!this.subscriptionsCoalesceTimer) {
+          this.subscriptionsAccumulator.clear();
+          this.dispatch(
+            setMarketDataSubscriptions({
+              items: [],
+              updatedAt,
+              telemetry,
+              error: normalized.error ?? null
+            })
+          );
+        }
+      }, this.EMPTY_CLEAR_DELAY_MS);
+      this.dispatch(
+        setMarketDataSubscriptions({
+          updatedAt,
+          telemetry,
+          error: normalized.error ?? null
+        })
+      );
+      return;
     }
-    if (normalized.error !== undefined) {
-      nextUpdate.error = normalized.error;
+
+    if (this.subscriptionsEmptyClearTimer) {
+      clearTimeout(this.subscriptionsEmptyClearTimer);
+      this.subscriptionsEmptyClearTimer = null;
     }
-    this.dispatch(setMarketDataSubscriptions(nextUpdate));
+
+    for (const item of normalized.items) {
+      const key = item.subscriptionId;
+      const existing = this.subscriptionsAccumulator.get(key);
+      if (!existing) {
+        this.subscriptionsAccumulator.set(key, item);
+      } else {
+        const merged: ActiveSubscriptionSummaryPayload = { ...existing, ...item };
+        const collectStreams = [
+          ...(existing.streams ?? []),
+          ...(item.streams ?? [])
+        ];
+        const byType = new Map<string, MarketSubscriptionStreamPayload>();
+        for (const st of collectStreams) {
+          const typeKey = st.streamType;
+          const prev = byType.get(typeKey);
+          if (!prev) {
+            byType.set(typeKey, { ...st, subscribers: [...st.subscribers] });
+          } else {
+            const enabled = prev.enabled || st.enabled;
+            const ownerCount = Math.max(prev.ownerCount ?? 0, st.ownerCount ?? 0);
+            const uniq = new Map<string, MarketSubscriptionStreamSubscriberPayload>();
+            for (const s of [...prev.subscribers, ...st.subscribers]) {
+              const k = `${s.stream}|${s.ownerId}|${s.source ?? ''}`;
+              if (!uniq.has(k)) uniq.set(k, s);
+            }
+            byType.set(typeKey, {
+              ...prev,
+              enabled,
+              ownerCount,
+              subscribers: Array.from(uniq.values())
+            });
+          }
+        }
+        merged.streams = Array.from(byType.values());
+        this.subscriptionsAccumulator.set(key, merged);
+      }
+    }
+
+    if (this.subscriptionsCoalesceTimer) {
+      clearTimeout(this.subscriptionsCoalesceTimer);
+    }
+    this.subscriptionsCoalesceTimer = setTimeout(() => {
+      this.subscriptionsCoalesceTimer = null;
+      const list = Array.from(this.subscriptionsAccumulator.values());
+      list.sort((a, b) => {
+        const sym = (a.symbol ?? '').localeCompare(b.symbol ?? '');
+        if (sym !== 0) return sym;
+        return a.subscriptionId.localeCompare(b.subscriptionId);
+      });
+      this.dispatch(
+        setMarketDataSubscriptions({
+          items: list,
+          updatedAt,
+          telemetry,
+          error: normalized.error ?? null
+        })
+      );
+      this.subscriptionsAccumulator.clear();
+    }, this.COALESCE_DELAY_MS);
+
+    this.dispatch(
+      setMarketDataSubscriptions({
+        updatedAt,
+        telemetry,
+        error: normalized.error ?? null
+      })
+    );
   }
 
   private normalizeMarketDataEvent(
@@ -513,8 +610,8 @@ export class StrategyRealtimeClient {
       return null;
     }
     const record = payload as StrategyMarketDataEventPayload & Record<string, unknown>;
-    const rawSubscriptions =
-      record.subscriptions ?? (record as Record<string, unknown>)['items'];
+    // 仅使用 subscriptions 字段，避免误将其他事件的 items 作为订阅列表导致被清空
+    const rawSubscriptions = record.subscriptions;
     let items: ActiveSubscriptionSummaryPayload[] | undefined;
     if (Array.isArray(rawSubscriptions)) {
       items = rawSubscriptions
@@ -523,9 +620,11 @@ export class StrategyRealtimeClient {
           (entry): entry is ActiveSubscriptionSummaryPayload => entry !== null
         );
     } else if (rawSubscriptions === null) {
+      // 明确的空列表信号：保留为空数组
       items = [];
-    } else if (rawSubscriptions !== undefined) {
-      items = [];
+    } else {
+      // 未提供 subscriptions 字段：不要更新 items，保持现有订阅列表稳定
+      items = undefined;
     }
     const telemetryCandidate = record.telemetry;
     const telemetry =
@@ -1199,8 +1298,6 @@ export class StrategyRealtimeClient {
       return;
     }
 
-    const refreshedState = this.stateProvider();
-    
     // 获取性能摘要（如果依赖项存在）
     if (this.dependencies.getStrategyPerformanceSummary) {
       try {
