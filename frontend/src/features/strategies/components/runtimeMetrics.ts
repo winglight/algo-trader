@@ -1628,6 +1628,10 @@ export const buildDomRuntimeMetrics = (
   const stopLevels = snapshot?.stop_levels ?? null;
   const getStopLevelValue = (key: string): unknown => (stopLevels ? stopLevels[key] : undefined);
   const logsSource = Array.isArray(snapshot?.logs) ? (snapshot?.logs as unknown[]) : undefined;
+  // Also surface kline batch aggregation logs in the top-level data feed log
+  // so users can see bar processing results alongside DOM subscription events.
+  const batchPhaseRecord = findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS.batch_aggregation);
+  const batchPhaseLogs = collectPhaseLogs(batchPhaseRecord, { phaseKey: 'batch_aggregation' });
 
   const isReceivingData = pickBoolean(
     getSummaryValue('is_receiving_data'),
@@ -1741,6 +1745,7 @@ export const buildDomRuntimeMetrics = (
   );
 
   const dataFeedLogsRaw = parseDataFeedLogs(
+    batchPhaseLogs,
     logsSource,
     snapshot?.data_push_logs,
     getDataPushValue('logs'),

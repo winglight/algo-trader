@@ -2808,10 +2808,13 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     signalEventMatches.length === 10,
     '信号事件渲染数量应限制为最新的 10 条'
   );
-  const orderItemMatches = normalizedKlineMarkup.match(/data-testid="order-execution-item"/g) ?? [];
-  assert(orderItemMatches.length === 10, '订单列表渲染数量应限制为最新的 10 条');
-  assert(normalizedKlineMarkup.includes('订单列表'), '执行阶段应显示订单列表标题');
-  assert(normalizedKlineMarkup.includes('ETHUSDT'), '订单项应包含标的代码');
+  assert(!normalizedKlineMarkup.includes('订单列表'), '执行阶段不再显示订单列表标题');
+  assert(
+    normalizedKlineMarkup.includes('阶段日志'),
+    '执行阶段应显示阶段日志标题'
+  );
+  const orderExecLogMatches = normalizedKlineMarkup.match(/Order sent|Order retry scheduled/g) ?? [];
+  assert(orderExecLogMatches.length > 0, '执行阶段应显示订单执行相关日志');
   const expectedLatestTimestamp = new Date(
     signalRuntimeEvents[signalRuntimeEvents.length - 1]!.timestamp
   ).toLocaleString('zh-CN', { hour12: false });
