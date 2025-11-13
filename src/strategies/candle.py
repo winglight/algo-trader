@@ -202,6 +202,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _health_check_interval: float = field(default=30.0, init=False, repr=False)
     _health_check_enabled: bool = field(default=True, init=False, repr=False)
+    _subscription_retry_attempts: int = field(default=0, init=False, repr=False)
+    _last_retry_started_at: datetime | None = field(default=None, init=False, repr=False)
+    _last_retry_completed_at: datetime | None = field(default=None, init=False, repr=False)
+    _subscription_connected_at: datetime | None = field(default=None, init=False, repr=False)
+    _subscription_heartbeat_task: asyncio.Task[None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _subscription_heartbeat_interval: float = field(
+        default=15.0, init=False, repr=False
+    )
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -466,6 +476,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._reset_runtime_counters()
         self._history_backfill_failed = False
         self._reset_unified_bucket()
+        self._subscription_retry_attempts = 0
+        self._last_retry_started_at = None
+        self._last_retry_completed_at = None
+        self._subscription_connected_at = None
+        self._stop_subscription_heartbeat()
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -552,11 +567,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         deduplicate=False,
                     )
                 else:
-                    self._telemetry_set_phase_status(
-                        self._PHASE_SUBSCRIPTION,
-                        status="connected",
-                        status_code="subscribed",
-                    )
                     self._telemetry_log(
                         "Unified candle subscription established",
                         level="INFO",
@@ -669,6 +679,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         stopped = super().stop()
         if stopped:
             self._cancel_periodic_health_check()
+            self._stop_subscription_heartbeat()
             if self._use_unified_data:
                 self._cancel_retry_thread()
                 self._teardown_unified_subscription()
@@ -1599,6 +1610,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._run_coro(self._check_bar_stream_health())
         if self._health_check_enabled:
             self._schedule_periodic_health_check()
+        self._on_subscription_connected(
+            reason="Unified candle subscription established",
+            cause="Unified candle subscription active",
+            cause_code="subscription_connected",
+            details={
+                "history_replay_count": total_replayed,
+                "subscription_channel": request.channel,
+            },
+        )
 
     # ------------------------------------------------------------------
     def _teardown_unified_subscription(self) -> None:
@@ -1619,10 +1639,33 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.logger.debug("Failed to cancel candle data subscription", exc_info=True)
         self._data_layer_subscription = None
         self._event_bus_token = None
+        disconnected_at = datetime.now(timezone.utc)
+        connected_since = self._subscription_connected_at
+        self._subscription_connected_at = None
+        self._stop_subscription_heartbeat()
         self._telemetry_set_phase_status(
             self._PHASE_SUBSCRIPTION,
             status="disconnected",
             status_code="stopped",
+            status_reason="Unified candle subscription torn down",
+            status_cause="Strategy stopped or symbol configuration updated",
+            status_cause_code="subscription_stopped",
+            status_details={
+                "disconnected_at": self._telemetry_format_value(disconnected_at),
+                "connected_since": self._telemetry_format_value(connected_since),
+                "last_retry_started_at": self._telemetry_format_value(
+                    self._last_retry_started_at
+                ),
+                "last_retry_completed_at": self._telemetry_format_value(
+                    self._last_retry_completed_at
+                ),
+            },
+            timestamp=disconnected_at,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            connected_since=None,
+            last_heartbeat=None,
         )
         self._telemetry_log(
             "Unified candle subscription torn down",
@@ -1748,10 +1791,32 @@ class CandleSubscriptionStrategy(BaseStrategy):
             daemon=True,
         )
         self._subscription_retry_thread = thread
+        self._subscription_retry_attempts = 0
+        self._last_retry_started_at = None
+        self._last_retry_completed_at = None
+        self._subscription_connected_at = None
+        self._stop_subscription_heartbeat()
+        now = datetime.now(timezone.utc)
         self._telemetry_set_phase_status(
             self._PHASE_SUBSCRIPTION,
             status="waiting",
             status_code="retrying",
+            status_reason="Waiting for IBKR connection to restore candle subscription",
+            status_cause="Unified candle subscription disconnected; awaiting reconnect",
+            status_cause_code="subscription_retry_waiting",
+            status_details={
+                "retry_attempt": 0,
+                "retry_started_at": self._telemetry_format_value(now),
+                "last_retry_completed_at": self._telemetry_format_value(
+                    self._last_retry_completed_at
+                ),
+            },
+            timestamp=now,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            connected_since=None,
+            last_heartbeat=None,
         )
         self._telemetry_log(
             "Waiting for IBKR connection to restore candle subscription",
@@ -1780,6 +1845,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
         while not self._subscription_retry_stop.is_set():
             if not self.active or not self.enabled:
                 break
+            attempt = self._subscription_retry_attempts + 1
+            attempt_started_at = datetime.now(timezone.utc)
+            self._subscription_retry_attempts = attempt
+            self._last_retry_started_at = attempt_started_at
             manager = self._connection_manager
             is_connected = False
             if manager is not None:
@@ -1787,18 +1856,55 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     is_connected = bool(manager.is_connected())
                 except Exception:  # pragma: no cover - defensive
                     is_connected = False
-            if manager is None or is_connected:
+            awaiting_connection = manager is not None and not is_connected
+            status_details: dict[str, Any] = {
+                "retry_attempt": attempt,
+                "retry_started_at": self._telemetry_format_value(attempt_started_at),
+                "last_retry_completed_at": self._telemetry_format_value(
+                    self._last_retry_completed_at
+                ),
+            }
+            status_cause = (
+                "Attempting to resubscribe to unified candle feed"
+                if not awaiting_connection
+                else "Awaiting IBKR connection before retrying"
+            )
+            status_code = "retrying"
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="waiting",
+                status_code=status_code,
+                status_reason=f"Retrying unified candle subscription (attempt {attempt})",
+                status_cause=status_cause,
+                status_cause_code="subscription_retry_pending",
+                status_details=status_details,
+                timestamp=attempt_started_at,
+            )
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                retry_attempt=attempt,
+                last_retry_started_at=attempt_started_at,
+                last_retry_completed_at=self._last_retry_completed_at,
+            )
+            if manager is None or not awaiting_connection:
                 try:
                     self._ensure_unified_subscription()
+                    completed_at = datetime.now(timezone.utc)
+                    self._last_retry_completed_at = completed_at
+                    status_details["retry_completed_at"] = self._telemetry_format_value(
+                        completed_at
+                    )
                     self.logger.info(
                         "Candle subscription restored after IBKR connection became available symbol=%s interval=%s",
                         self.symbol,
                         self.interval,
                     )
-                    self._telemetry_set_phase_status(
-                        self._PHASE_SUBSCRIPTION,
-                        status="connected",
-                        status_code="subscribed",
+                    self._on_subscription_connected(
+                        reason="Unified candle subscription restored",
+                        cause=f"Subscription restored after retry attempt {attempt}",
+                        cause_code="subscription_reconnected",
+                        details=status_details,
+                        timestamp=completed_at,
                     )
                     self._telemetry_log(
                         "Unified candle subscription restored",
@@ -1807,27 +1913,50 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
                     return
                 except DataSourceError as exc:
-                    if not self._is_connection_unavailable_error(exc):
-                        self.logger.error(
-                            "Failed to restore candle subscription after reconnect: %s",
-                            exc,
-                        )
-                        failure_message = f"Failed to restore candle subscription: {exc}"
+                    completed_at = datetime.now(timezone.utc)
+                    self._last_retry_completed_at = completed_at
+                    status_details["retry_completed_at"] = self._telemetry_format_value(
+                        completed_at
+                    )
+                    if self._is_connection_unavailable_error(exc):
                         self._telemetry_set_phase_status(
                             self._PHASE_SUBSCRIPTION,
-                            status="failed",
-                            status_code="error",
-                            status_reason="Failed to restore candle subscription",
-                            status_cause=failure_message,
-                            status_cause_code="subscription_failed",
+                            status="waiting",
+                            status_code="awaiting_connection",
+                            status_reason="IBKR connection unavailable during retry",
+                            status_cause=str(exc),
+                            status_cause_code="subscription_retry_connection_wait",
+                            status_details=status_details,
+                            timestamp=completed_at,
                         )
-                        self._telemetry_log(
-                            failure_message,
-                            level="ERROR",
-                            tone="negative",
-                        )
-                        return
+                        continue
+                    self.logger.error(
+                        "Failed to restore candle subscription after reconnect: %s",
+                        exc,
+                    )
+                    failure_message = f"Failed to restore candle subscription: {exc}"
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="failed",
+                        status_code="error",
+                        status_reason="Failed to restore candle subscription",
+                        status_cause=failure_message,
+                        status_cause_code="subscription_failed",
+                        status_details=status_details,
+                        timestamp=completed_at,
+                    )
+                    self._telemetry_log(
+                        failure_message,
+                        level="ERROR",
+                        tone="negative",
+                    )
+                    return
                 except Exception as exc:
+                    completed_at = datetime.now(timezone.utc)
+                    self._last_retry_completed_at = completed_at
+                    status_details["retry_completed_at"] = self._telemetry_format_value(
+                        completed_at
+                    )
                     self.logger.exception(
                         "Unexpected error while restoring candle subscription: %s",
                         exc,
@@ -1840,6 +1969,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         status_reason=failure_message,
                         status_cause=failure_message,
                         status_cause_code="subscription_error",
+                        status_details=status_details,
+                        timestamp=completed_at,
                     )
                     self._telemetry_log(
                         failure_message,
@@ -1851,11 +1982,121 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 break
             delay = min(delay * 1.5, 30.0)
         self._subscription_retry_thread = None
+        now = datetime.now(timezone.utc)
         self._telemetry_set_phase_status(
             self._PHASE_SUBSCRIPTION,
             status="waiting",
             status_code="retrying",
+            status_reason="Subscription retry loop exited before reconnect",
+            status_cause="Retry loop cancelled or strategy stopped",
+            status_cause_code="subscription_retry_cancelled",
+            status_details={
+                "retry_attempt": self._subscription_retry_attempts,
+                "last_retry_started_at": self._telemetry_format_value(
+                    self._last_retry_started_at
+                ),
+                "last_retry_completed_at": self._telemetry_format_value(
+                    self._last_retry_completed_at
+                ),
+            },
+            timestamp=now,
         )
+
+    # ------------------------------------------------------------------
+    def _on_subscription_connected(
+        self,
+        *,
+        reason: str,
+        cause: str,
+        cause_code: str,
+        details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
+        connected_at = timestamp or datetime.now(timezone.utc)
+        self._subscription_connected_at = connected_at
+        self._subscription_retry_attempts = 0
+        self._last_retry_started_at = None
+        self._last_retry_completed_at = connected_at
+        detail_payload: dict[str, Any] = {
+            "connected_at": self._telemetry_format_value(connected_at),
+            "last_retry_completed_at": self._telemetry_format_value(
+                self._last_retry_completed_at
+            ),
+        }
+        if details:
+            detail_payload.update(details)
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="connected",
+            status_code="subscribed",
+            status_reason=reason,
+            status_cause=cause,
+            status_cause_code=cause_code,
+            status_details=detail_payload,
+            timestamp=connected_at,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            connected_since=connected_at,
+            last_heartbeat=connected_at,
+        )
+        self._start_subscription_heartbeat()
+
+    # ------------------------------------------------------------------
+    def _start_subscription_heartbeat(self) -> None:
+        task = self._subscription_heartbeat_task
+        if task is not None and not task.done():
+            return
+        loop = self._loop
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self.logger.debug(
+                    "Cannot schedule subscription heartbeat: no running loop"
+                )
+                return
+            self._loop = loop
+        if not loop.is_running():
+            self.logger.debug(
+                "Cannot schedule subscription heartbeat: event loop not running"
+            )
+            return
+
+        async def heartbeat() -> None:
+            while (
+                self.active
+                and self.enabled
+                and self._data_layer_subscription is not None
+                and self._subscription_connected_at is not None
+            ):
+                now = datetime.now(timezone.utc)
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    connected_since=self._subscription_connected_at,
+                    last_heartbeat=now,
+                )
+                try:
+                    await asyncio.sleep(self._subscription_heartbeat_interval)
+                except asyncio.CancelledError:
+                    break
+
+        try:
+            self._subscription_heartbeat_task = loop.create_task(
+                heartbeat(),
+                name=f"{self.name}-subscription-heartbeat",
+            )
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to start subscription heartbeat task")
+
+    # ------------------------------------------------------------------
+    def _stop_subscription_heartbeat(self) -> None:
+        task = self._subscription_heartbeat_task
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        self._subscription_heartbeat_task = None
 
     # ------------------------------------------------------------------
     def _reset_runtime_counters(self) -> None:
