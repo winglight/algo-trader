@@ -37,9 +37,14 @@ server_market_data.MarketDataServiceClient = object
 server_market_data.MarketDataServiceError = type(
     "MarketDataServiceError", (Exception,), {}
 )
+server_market_data.MarketDataServiceResponseError = type(
+    "MarketDataServiceResponseError", (Exception,), {}
+)
 server_market_data.MarketDataServiceUnavailable = type(
     "MarketDataServiceUnavailable", (Exception,), {}
 )
+server_market_data.MarketDataSubscriptionStartRequest = object
+server_market_data.MarketDataSubscriptionStopRequest = object
 server_module.market_data = server_market_data
 sys.modules["src.server.market_data"] = server_market_data
 
@@ -125,6 +130,9 @@ def test_publish_stage_update_reports_zero_volume_ratio() -> None:
     phase, snapshot = telemetry_calls[-1]
     assert phase == "signals"
     assert snapshot[f"{stage.name}.volume_ratio"] == 0.0
+    assert snapshot["stage"] == stage.name
+    assert snapshot["pipeline_status"] == "awaiting_breakout"
+    assert stage.last_metrics == snapshot
 
 
 def test_publish_stage_update_skips_indicator_only_logs() -> None:
@@ -165,6 +173,9 @@ def test_publish_stage_update_skips_indicator_only_logs() -> None:
 
     assert len(log_calls) == 1
     assert telemetry_calls
+    first_log = log_calls[0]
+    assert first_log["details"]["status_code"] == "stage_completed"
+    assert first_log["details"]["cause_code"].endswith("_complete")
 
     stage.atr_ratio = 1.2
     stage.volume_ratio = 1.1
@@ -188,6 +199,8 @@ def test_publish_stage_update_skips_indicator_only_logs() -> None:
 
     assert len(log_calls) == 2
     assert log_calls[-1]["details"]["breakouts_up"] == stage.breakout_up
+    assert log_calls[-1]["details"]["status_code"] == "breakout_up"
+    assert log_calls[-1]["details"]["cause_code"].endswith("breakout_up")
 
 
 def test_publish_stage_update_logs_on_position_change() -> None:
