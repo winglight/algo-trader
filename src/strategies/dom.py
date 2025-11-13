@@ -42,6 +42,18 @@ class DomServiceSubscriptionMixin:
         self._dom_subscription_metadata_tag = None
         self._dom_subscription_metadata = None
 
+    @staticmethod
+    def _dom_exception_cause_code(exc: Exception) -> str:
+        name = exc.__class__.__name__ if exc.__class__.__name__ else "error"
+        return f"market_data/{name.lower()}"
+
+    def _dom_set_subscription_status(self, **kwargs: Any) -> None:
+        setter = getattr(self, "_telemetry_set_phase_status", None)
+        if not callable(setter):
+            return
+        phase = getattr(self, "_PHASE_SUBSCRIPTION", "subscription")
+        setter(phase, **kwargs)
+
     # ------------------------------------------------------------------
     def start_dom_subscription(
         self,
@@ -136,6 +148,19 @@ class DomServiceSubscriptionMixin:
             attempt = self._dom_subscription_retry_attempts + 1
             self._dom_subscription_retry_attempts = attempt
             delay = min(60.0, 2.0 ** (attempt - 1))
+            cause_code = self._dom_exception_cause_code(exc)
+            self._dom_set_subscription_status(
+                status="waiting",
+                status_code="awaiting_service",
+                status_reason="DOM service unavailable; scheduling retry",
+                status_cause=str(exc),
+                status_cause_code=cause_code,
+                status_details={
+                    "retry_delay_seconds": delay,
+                    "retry_attempt": attempt,
+                    "symbol": symbol,
+                },
+            )
             self._telemetry_log(
                 "DOM subscription unavailable via market data service; scheduling retry",
                 level="WARN",
@@ -167,6 +192,19 @@ class DomServiceSubscriptionMixin:
             attempt = self._dom_subscription_retry_attempts + 1
             self._dom_subscription_retry_attempts = attempt
             delay = min(60.0, 2.0 ** (attempt - 1))
+            cause_code = self._dom_exception_cause_code(exc)
+            self._dom_set_subscription_status(
+                status="waiting",
+                status_code="retrying",
+                status_reason="DOM subscription failed; scheduling retry",
+                status_cause=str(exc),
+                status_cause_code=cause_code,
+                status_details={
+                    "retry_delay_seconds": delay,
+                    "retry_attempt": attempt,
+                    "symbol": symbol,
+                },
+            )
             self._telemetry_log(
                 "DOM subscription failed due to service error; scheduling retry",
                 level="ERROR",
@@ -194,6 +232,17 @@ class DomServiceSubscriptionMixin:
             attempts = self._dom_subscription_retry_attempts
             self._dom_subscription_retry_attempts = 0
             self._telemetry_clear_status()
+            self._dom_set_subscription_status(
+                status="connected",
+                status_code="subscribed",
+                status_reason="DOM subscription established",
+                status_cause="DOM service confirmed subscription",
+                status_cause_code="dom_subscription_established",
+                status_details={
+                    "retry_attempt": attempts,
+                    "symbol": symbol,
+                },
+            )
             self._telemetry_log(
                 "DOM subscription established",
                 level="INFO",
@@ -312,6 +361,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     dom_metadata_tag: str | None = None
 
     strategy_type: ClassVar[str] = "DOMSubscriptionStrategy"
+    _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
     parameter_definitions: ClassVar[Mapping[str, Mapping[str, Any]]] = {
         "symbol": {
             "type": "str",
@@ -486,10 +536,38 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 "DOM subscription requires Redis pubsub and event dispatcher dependencies"
             )
             self.logger.warning(message)
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="failed",
+                status_code="error",
+                status_reason=message,
+                status_cause=message,
+                status_cause_code="dom_subscription_missing_dependencies",
+            )
             raise StrategyError(message)
         self._telemetry_start_session()
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="initialising",
+            status_code="starting",
+            status_reason="Initialising DOM subscription",
+            status_cause="Strategy starting",
+            status_cause_code="dom_subscription_starting",
+        )
         if self.symbol and self._dom_service is not None:
             metadata_tag = self.dom_metadata_tag or self.name
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="connecting",
+                status_code="initialising",
+                status_reason="Requesting DOM service subscription",
+                status_cause="Awaiting DOM service confirmation",
+                status_cause_code="dom_subscription_requesting",
+                status_details={
+                    "symbol": self.symbol,
+                    "depth_levels": self.depth_levels,
+                },
+            )
             self.start_dom_subscription(
                 symbol=self.symbol,
                 depth_levels=self.depth_levels,
@@ -508,6 +586,14 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             self._cancel_listener()
             if self._dom_service is not None and self.symbol:
                 self.stop_dom_subscription(symbol=self.symbol)
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="stopped",
+                status_code="stopped",
+                status_reason="DOM subscription stopped",
+                status_cause="Strategy stopped",
+                status_cause_code="dom_subscription_stopped",
+            )
             self._telemetry_stop_session("DOM subscription stopped")
         return stopped
 
@@ -848,6 +934,49 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         if last_error is not None:
             self._telemetry_warn_missing_session(
                 candidates, "logging telemetry event"
+            )
+
+    def _telemetry_set_phase_status(
+        self,
+        phase: str,
+        *,
+        status: str | None,
+        status_code: str | None = None,
+        status_reason: str | None = None,
+        status_cause: str | None = None,
+        status_cause_code: str | None = None,
+        status_details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        candidates = self._telemetry_identifier_candidates()
+        last_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry.set_phase_status(
+                    candidate,
+                    phase,
+                    status=status,
+                    status_code=status_code,
+                    status_reason=status_reason,
+                    status_cause=status_cause,
+                    status_cause_code=status_cause_code,
+                    status_details=status_details,
+                    timestamp=timestamp,
+                )
+            except KeyError as exc:
+                last_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to set telemetry phase status")
+                return
+            else:
+                return
+        if last_error is not None:
+            self._telemetry_warn_missing_session(
+                candidates, "setting telemetry phase status"
             )
 
     def _telemetry_clear_status(self) -> None:
