@@ -865,13 +865,17 @@ class IBAsyncClient:
         end_value = _coerce_ib_datetime(end_datetime)
 
         async def fetch(ib: IB) -> list[HistoricalBar]:
-            bars = await ib.reqHistoricalDataAsync(
-                contract,
-                endDateTime=end_value,
-                durationStr=duration,
-                barSizeSetting=bar_size,
-                whatToShow=what_to_show,
-                useRTH=use_rth,
+            timeout = getattr(self._settings, "historical_timeout", 15.0)
+            bars = await asyncio.wait_for(
+                ib.reqHistoricalDataAsync(
+                    contract,
+                    endDateTime=end_value,
+                    durationStr=duration,
+                    barSizeSetting=bar_size,
+                    whatToShow=what_to_show,
+                    useRTH=use_rth,
+                ),
+                timeout=timeout,
             )
             result: list[HistoricalBar] = []
             for bar in bars:
@@ -899,14 +903,18 @@ class IBAsyncClient:
         end_value = _coerce_ib_datetime(end_datetime)
 
         async def fetch(ib: IB) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
-            ticks = await ib.reqHistoricalTicksAsync(  # type: ignore[attr-defined]
-                contract,
-                start_value,
-                end_value,
-                number_of_ticks,
-                what_to_show,
-                useRth=use_rth,
-                ignoreSize=ignore_size,
+            timeout = getattr(self._settings, "historical_timeout", 15.0)
+            ticks = await asyncio.wait_for(
+                ib.reqHistoricalTicksAsync(  # type: ignore[attr-defined]
+                    contract,
+                    start_value,
+                    end_value,
+                    number_of_ticks,
+                    what_to_show,
+                    useRth=use_rth,
+                    ignoreSize=ignore_size,
+                ),
+                timeout=timeout,
             )
             result: list[HistoricalTickBidAsk | HistoricalTickLast] = []
             for tick in ticks:
@@ -945,14 +953,18 @@ class IBAsyncClient:
         end_value = _coerce_ib_datetime(end_datetime)
 
         async def subscribe(ib: IB) -> Any:
-            return await ib.reqHistoricalDataAsync(
-                contract,
-                endDateTime=end_value,
-                durationStr=duration,
-                barSizeSetting=bar_size,
-                whatToShow=what_to_show,
-                useRTH=use_rth,
-                keepUpToDate=keep_up_to_date,
+            timeout = getattr(self._settings, "historical_timeout", 15.0)
+            return await asyncio.wait_for(
+                ib.reqHistoricalDataAsync(
+                    contract,
+                    endDateTime=end_value,
+                    durationStr=duration,
+                    barSizeSetting=bar_size,
+                    whatToShow=what_to_show,
+                    useRTH=use_rth,
+                    keepUpToDate=keep_up_to_date,
+                ),
+                timeout=timeout,
             )
 
         bars: Any | None = None
