@@ -20,6 +20,8 @@ class IBGatewaySettings:
     account: str | None = None
     market_data_depth_rows: int = 10
     market_data_queue_size: int = 64
+    # Timeout for historical data requests (bars/ticks) in seconds
+    historical_timeout: float = 15.0
 
     def validate(self) -> None:
         """Validate settings to guard against invalid configuration."""
@@ -43,6 +45,8 @@ class IBGatewaySettings:
             raise ValueError("Market depth rows must be positive")
         if self.market_data_queue_size <= 0:
             raise ValueError("Market data queue size must be positive")
+        if self.historical_timeout <= 0:
+            raise ValueError("Historical request timeout must be positive")
 
     @classmethod
     def from_env(
@@ -62,6 +66,7 @@ class IBGatewaySettings:
             "account": str,
             "market_data_depth_rows": int,
             "market_data_queue_size": int,
+            "historical_timeout": float,
         }
 
         kwargs: dict[str, object] = {}
