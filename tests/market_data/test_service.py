@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import count
 
 from types import SimpleNamespace
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import pytest
 
@@ -46,6 +46,45 @@ class RecordingPublisher:
     async def publish(self, channel: str, message: dict[str, Any]) -> int:
         self.messages.append((channel, message))
         return 1
+
+
+class ExplodingPersistenceWorker:
+    """Persistence stub that raises when enqueueing records."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.shutdown_called = False
+        self.bar_calls = 0
+        self.dom_calls = 0
+        self.metrics_calls = 0
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def shutdown(self) -> None:
+        self.shutdown_called = True
+
+    async def enqueue_bars(
+        self,
+        subscription: MarketDataSubscription,
+        bars: Iterable[Mapping[str, Any]],
+        *,
+        timeframe: str,
+    ) -> None:
+        self.bar_calls += 1
+        raise RuntimeError("bar persistence unavailable")
+
+    async def enqueue_dom(
+        self, subscription: MarketDataSubscription, payload: Mapping[str, Any]
+    ) -> None:
+        self.dom_calls += 1
+        raise RuntimeError("dom persistence unavailable")
+
+    async def enqueue_dom_metrics(
+        self, subscription: MarketDataSubscription, metrics: Mapping[str, Any]
+    ) -> None:
+        self.metrics_calls += 1
+        raise RuntimeError("dom metrics persistence unavailable")
 
 
 _STOP = object()
@@ -1297,6 +1336,133 @@ async def test_market_data_service_publishes_depth_and_price(
     latest_price = await service.get_latest_price(price_id)
     assert latest_dom == dom_payload
     assert latest_price == price_payload
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_dom_publication_continues_when_persistence_fails(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX": "md.",
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_DOM_THROTTLE_SECONDS": 0.0,
+        }
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    persistence = ExplodingPersistenceWorker()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+        persistence=persistence,
+    )
+
+    es_contract = make_future_contract("ES", "CME")
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        contract=es_contract,
+        depth_rows=2,
+    )
+
+    result = await service.upsert_subscription(subscription)
+    sub_id = result.subscription_id
+
+    await asyncio.wait_for(fake_ib.wait_for_depth(es_contract), timeout=1)
+
+    snapshot = DOMSnapshot(
+        bids=(DOMLevel(price=4800.0, size=1.0, market_maker="MM1", position=0),),
+        asks=(DOMLevel(price=4800.5, size=1.5, market_maker="MM2", position=0),),
+        timestamp=datetime(2024, 6, 1, tzinfo=timezone.utc),
+    )
+    await fake_ib.push_depth(es_contract, snapshot)
+
+    async def wait_for_dom_message() -> None:
+        while not publisher.messages:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_dom_message(), timeout=0.5)
+
+    assert len(publisher.messages) == 1
+    channel, payload = publisher.messages[0]
+    assert channel == subscription.dom_channel_name(settings)
+    assert payload["subscription_id"] == sub_id
+    assert payload["symbol"] == "ES"
+    assert service.persistence_degraded is True
+    assert persistence.dom_calls == 1
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_bar_publication_continues_when_persistence_fails(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX": "md.",
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_BAR_THROTTLE_SECONDS": 0.0,
+        }
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    persistence = ExplodingPersistenceWorker()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+        persistence=persistence,
+    )
+
+    cl_contract = make_future_contract("CL", "NYMEX")
+    subscription = MarketDataSubscription(
+        symbol="CL",
+        sec_type="FUT",
+        exchange="NYMEX",
+        contract=cl_contract,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+    )
+
+    result = await service.upsert_subscription(subscription)
+    sub_id = result.subscription_id
+
+    await asyncio.wait_for(fake_ib.wait_for_bars(cl_contract), timeout=1)
+
+    bar = HistoricalBar(
+        time=datetime(2024, 6, 1, 12, 0, tzinfo=timezone.utc),
+        open=70.0,
+        high=71.0,
+        low=69.5,
+        close=70.5,
+        volume=1500,
+        wap=70.2,
+        count=10,
+    )
+    await fake_ib.push_bar(cl_contract, bar)
+
+    async def wait_for_bar_message() -> None:
+        while not publisher.messages:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_bar_message(), timeout=0.5)
+
+    assert len(publisher.messages) == 1
+    channel, payload = publisher.messages[0]
+    assert channel == subscription.bar_channel_name(settings)
+    assert payload["subscription_id"] == sub_id
+    assert payload["bar"]["close"] == pytest.approx(70.5)
+    assert service.persistence_degraded is True
+    assert persistence.bar_calls == 1
 
     await service.shutdown()
 
