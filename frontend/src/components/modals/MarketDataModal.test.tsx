@@ -694,6 +694,58 @@ await (async () => {
 console.log('MarketDataModal subscriptions state test passed');
 
 await (async () => {
+  const store = createStore();
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+
+  const subscriptionsTab = await waitFor(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('实时订阅')
+    );
+    if (!button) {
+      throw new Error('Subscriptions tab button should be available');
+    }
+    return button as HTMLButtonElement;
+  });
+  await user.click(subscriptionsTab);
+
+  const toggle = await waitFor(() => {
+    const element = document.querySelector('[data-testid="market-data-streaming-toggle"]');
+    if (!element) {
+      throw new Error('Streaming toggle button should render inside the subscriptions tab');
+    }
+    return element as HTMLButtonElement;
+  });
+  if (!toggle.textContent?.includes('Streaming 模式')) {
+    throw new Error('Streaming toggle should default to the streaming label');
+  }
+
+  await user.click(toggle);
+
+  await waitFor(() => {
+    if (!toggle.textContent?.includes('手动模式')) {
+      throw new Error('Streaming toggle should reflect manual mode after clicking');
+    }
+  });
+
+  await waitFor(() => {
+    const manualBanner = document.querySelector('[data-testid="market-data-subs-manual-banner"]');
+    if (!manualBanner) {
+      throw new Error('Manual mode banner should appear when streaming is disabled');
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal streaming toggle test passed');
+
+await (async () => {
   fetchCalls.length = 0;
   directoryResponseItems = mockDirectoryItems;
   directoryPreferredSymbol = null;
