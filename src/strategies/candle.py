@@ -1730,22 +1730,32 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if normalised is None:
             return
         self._telemetry_record_unified_candle(normalised)
-        self._telemetry_log(
-            "Unified candle processed",
-            level="INFO",
-            tone="positive",
-            phase=self._PHASE_AGGREGATION,
-            deduplicate=False,
-            details={
-                "end": normalised.get("end"),
-                "close": normalised.get("close"),
-                "volume": normalised.get("volume"),
-            },
-        )
+        log_entry = self._format_unified_candle_log(normalised)
+        if log_entry is not None:
+            message, details = log_entry
+            log_details: Mapping[str, Any] | None = None
+            if isinstance(details, Mapping):
+                log_details = dict(details)
+            self._telemetry_log(
+                message,
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_AGGREGATION,
+                deduplicate=False,
+                details=log_details,
+            )
         with self._candles_lock:
             self._candles.append(normalised)
         self._last_event_ts = envelope.ts_ns
         self._invoke_candle_handlers(normalised)
+
+    # ------------------------------------------------------------------
+    def _format_unified_candle_log(
+        self, candle: Mapping[str, Any]
+    ) -> tuple[str, Mapping[str, Any] | None] | None:
+        """Return optional aggregation log details for a closed unified candle."""
+
+        return None
 
     # ------------------------------------------------------------------
     def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
