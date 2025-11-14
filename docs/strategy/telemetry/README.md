@@ -11,10 +11,12 @@ strategy took.
 Candle-based strategies split their runtime instrumentation across the
 following phases:
 
-- **Aggregation phase** – emits a `"Unified candle processed"` log for each
-  closed bar that is normalised from the unified data layer. The log includes
-  the bar end time, closing price, and traded volume so operators can follow
-  bar-by-bar processing without looking at the dispatch buffer.
+- **Aggregation phase** – now only emits logs when a strategy provides a
+  summary via the `_format_unified_candle_log` hook. The base implementation
+  returns `None`, so there is no automatic "one log per bar" entry; strategies
+  that need bar-level visibility should return a message/details payload with
+  whatever context is useful (for example bar close, end time, custom signal
+  annotations, etc.).
 - **Dispatch phase** – now only logs when a candle dispatch triggers actual
   execution work (queued orders or signals). The log entry
   `"Dispatching candle with queued orders"` includes the bar context along with
