@@ -908,6 +908,21 @@ def create_app(
             app.state.child_strategy_controller = child_controller
         if strategy_hierarchy is not None:
             app.state.strategy_hierarchy = strategy_hierarchy
+
+        async def _seed_scanner_metadata() -> None:
+            try:
+                await resources.refresh_scanner_metadata_snapshot(logger=LOGGER)
+            except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                raise
+            except Exception:  # pragma: no cover - defensive safeguard
+                LOGGER.exception("Background scanner metadata refresh failed")
+
+        if ib_scanner_client is not None:
+            task = asyncio.create_task(
+                _seed_scanner_metadata(),
+                name="scanner-metadata-refresh",
+            )
+            background_tasks.append(task)
         scanner_event_publisher: ScannerEventPublisher | None = None
         pubsub_channel = resources.pubsub_channel
         if pubsub_channel is not None:
