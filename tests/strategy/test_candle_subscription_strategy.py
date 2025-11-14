@@ -376,6 +376,54 @@ def test_unified_handler_logs_aggregation_phase_and_legacy_unchanged() -> None:
     )
 
 
+def test_dispatch_phase_logs_only_on_order_execution_events() -> None:
+    telemetry = DomRuntimeTelemetryService(stale_after=timedelta(seconds=10), max_logs=5)
+    events: List[Mapping[str, Any]] = []
+
+    async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+        events.append(dict(payload))
+
+    strategy = RecordingCandleStrategy(name="dispatch-telemetry", symbol="ES")
+    strategy.set_dependencies(event_dispatcher=dispatcher, runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    candle_end = datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc)
+    candle_payload = {
+        "symbol": "ES",
+        "interval": "1m",
+        "start": candle_end - timedelta(minutes=1),
+        "end": candle_end,
+        "close": 101.0,
+        "volume": 8.0,
+        "is_closed": True,
+    }
+
+    strategy._invoke_candle_handlers(candle_payload)
+    strategy_id = strategy._telemetry_strategy_id()
+    snapshot = telemetry.snapshot(strategy_id)
+    dispatch_phase = next(
+        (phase for phase in snapshot["phases"] if phase["name"] == "dispatch"),
+        None,
+    )
+    if dispatch_phase is not None:
+        assert not dispatch_phase["logs"], "dispatch logs should be suppressed without orders"
+
+    order_payload = {"symbol": "ES", "side": "BUY", "quantity": 2, "type": "MKT"}
+    assert strategy.queue_order(order_payload) is True
+
+    strategy._invoke_candle_handlers(candle_payload)
+    assert events, "dispatcher coroutine should have been scheduled"
+    snapshot = telemetry.snapshot(strategy_id)
+    dispatch_phase = _phase(snapshot, "dispatch")
+    assert dispatch_phase["logs"], "expected execution log when orders are queued"
+    log_entry = dispatch_phase["logs"][-1]
+    assert log_entry["message"] == "Dispatching candle with queued orders"
+    details = log_entry["details"]
+    assert details["queued_orders"] == 1
+    assert details["last_order_side"] == "BUY"
+    assert details["last_order_quantity"] == pytest.approx(2)
+
+
 def test_unified_subscription_requests_refresh_when_bar_stream_missing(monkeypatch):
     async def _run() -> None:
         monkeypatch.setenv("DATA_LAYER_MODE", "unified")

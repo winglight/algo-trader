@@ -1759,6 +1759,34 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         coroutine = dispatcher(dict(snapshot))
         if asyncio.iscoroutine(coroutine):
+            queued_orders = 0
+            last_order_side: str | None = None
+            last_order_quantity: float | int | None = None
+            last_order_type: str | None = None
+            with self._pending_orders_lock:
+                queued_orders = len(self._pending_orders)
+                if queued_orders:
+                    last_order = self._pending_orders[-1]
+                    if isinstance(last_order, Mapping):
+                        last_order_side = last_order.get("side")
+                        last_order_quantity = last_order.get("quantity")
+                        last_order_type = last_order.get("type")
+            if queued_orders:
+                self._telemetry_log(
+                    "Dispatching candle with queued orders",
+                    level="INFO",
+                    tone="positive",
+                    phase=self._PHASE_DISPATCH,
+                    deduplicate=False,
+                    details={
+                        "end": snapshot.get("end"),
+                        "close": snapshot.get("close"),
+                        "queued_orders": queued_orders,
+                        "last_order_side": last_order_side,
+                        "last_order_quantity": last_order_quantity,
+                        "last_order_type": last_order_type,
+                    },
+                )
             self._schedule_coroutine(coroutine)
 
     # ------------------------------------------------------------------
