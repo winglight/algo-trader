@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from math import ceil
+import time
 from typing import Any, Mapping
 
 from ...redis_client.manager import RedisClientManager
@@ -28,12 +30,22 @@ class RedisMetricsStore(StrategyMetricsStore):
         redis_manager: RedisClientManager,
         *,
         prefix: str = "strategy:performance",
+        expire_after_seconds: float | None = 10.0,
     ) -> None:
         self._redis_manager = redis_manager
         self._prefix = prefix.rstrip(":")
         self._realtime: dict[str, dict[str, Any]] = {}
         self._runtime: dict[str, dict[str, Any]] = {}
         self._periods: dict[tuple[str, str], dict[str, Any]] = {}
+        self._realtime_expiry: dict[str, float] = {}
+        self._runtime_expiry: dict[str, float] = {}
+        ttl_seconds = None
+        expire_seconds = None
+        if expire_after_seconds is not None and expire_after_seconds > 0:
+            ttl_seconds = float(expire_after_seconds)
+            expire_seconds = max(1, int(ceil(expire_after_seconds)))
+        self._ttl_seconds = ttl_seconds
+        self._expire_seconds = expire_seconds
 
     async def set_realtime_metrics(
         self, strategy_id: int | str, metrics: Mapping[str, Any]
@@ -42,7 +54,8 @@ class RedisMetricsStore(StrategyMetricsStore):
         payload = json.dumps(dict(metrics))
         client = await self._redis_manager.get_client()
         await client.hset(key, mapping={"realtime": payload})
-        self._realtime[key] = dict(metrics)
+        await self._touch_expiry(client, key)
+        self._cache_entry(self._realtime, self._realtime_expiry, key, metrics)
 
     async def get_realtime_metrics(
         self, strategy_id: int | str
@@ -52,7 +65,7 @@ class RedisMetricsStore(StrategyMetricsStore):
         raw = await client.hget(key, "realtime")
         if raw is not None:
             return json.loads(_decode(raw))
-        return self._realtime.get(key)
+        return self._cached_entry(self._realtime, self._realtime_expiry, key)
 
     async def set_runtime_snapshot(
         self, strategy_id: int | str, snapshot: Mapping[str, Any]
@@ -61,7 +74,8 @@ class RedisMetricsStore(StrategyMetricsStore):
         payload = json.dumps(dict(snapshot))
         client = await self._redis_manager.get_client()
         await client.hset(key, mapping={"runtime": payload})
-        self._runtime[key] = dict(snapshot)
+        await self._touch_expiry(client, key)
+        self._cache_entry(self._runtime, self._runtime_expiry, key, snapshot)
 
     async def get_runtime_snapshot(
         self, strategy_id: int | str
@@ -71,7 +85,15 @@ class RedisMetricsStore(StrategyMetricsStore):
         raw = await client.hget(key, "runtime")
         if raw is not None:
             return json.loads(_decode(raw))
-        return self._runtime.get(key)
+        return self._cached_entry(self._runtime, self._runtime_expiry, key)
+
+    async def clear_runtime_snapshot(
+        self, strategy_id: int | str
+    ) -> None:
+        key = self._base_key(strategy_id)
+        client = await self._redis_manager.get_client()
+        await client.hdel(key, "runtime")
+        self._drop_cached_entry(self._runtime, self._runtime_expiry, key)
 
     async def set_period_snapshot(
         self,
@@ -156,3 +178,52 @@ class RedisMetricsStore(StrategyMetricsStore):
     @staticmethod
     def _order_page_field(page: int, page_size: int) -> str:
         return f"page={page}:size={page_size}"
+
+    async def _touch_expiry(self, client, key: str) -> None:
+        if self._expire_seconds is None:
+            return
+        try:
+            await client.expire(key, self._expire_seconds)
+        except Exception:
+            # Failure to apply TTL should not block metrics writes.
+            return
+
+    def _cache_entry(
+        self,
+        cache: dict[str, dict[str, Any]],
+        expiry_map: dict[str, float],
+        key: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        cache[key] = dict(payload)
+        if self._ttl_seconds is None:
+            expiry_map.pop(key, None)
+            return
+        expiry_map[key] = time.monotonic() + self._ttl_seconds
+
+    def _cached_entry(
+        self,
+        cache: dict[str, dict[str, Any]],
+        expiry_map: dict[str, float],
+        key: str,
+    ) -> Mapping[str, Any] | None:
+        entry = cache.get(key)
+        if entry is None:
+            return None
+        if self._ttl_seconds is None:
+            return dict(entry)
+        expires_at = expiry_map.get(key)
+        if expires_at is None or expires_at <= time.monotonic():
+            cache.pop(key, None)
+            expiry_map.pop(key, None)
+            return None
+        return dict(entry)
+
+    def _drop_cached_entry(
+        self,
+        cache: dict[str, dict[str, Any]],
+        expiry_map: dict[str, float],
+        key: str,
+    ) -> None:
+        cache.pop(key, None)
+        expiry_map.pop(key, None)
