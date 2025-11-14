@@ -1213,18 +1213,28 @@ class StrategyMarketDataCoordinator:
                 stream_set.add("ticker")
             if bar_owned:
                 stream_set.add("bar")
+
             for entry in combined_owned:
-                stream_name = entry.get("stream")
-                canonical = _canonical_stream_name(stream_name)
-                if not canonical:
-                    continue
-                stream_set.add(canonical)
-                if canonical == "dom":
-                    dom_owned.append(entry)
-                elif canonical == "ticker":
-                    ticker_owned.append(entry)
-                elif canonical == "bar":
-                    bar_owned.append(entry)
+                entry_streams = entry.get("streams")
+                if isinstance(entry_streams, Sequence) and not isinstance(entry_streams, (str, bytes)):
+                    stream_names = list(entry_streams) or [entry.get("stream")]
+                else:
+                    stream_names = [entry.get("stream")]
+                for stream_name in stream_names:
+                    canonical = _canonical_stream_name(stream_name)
+                    if not canonical:
+                        continue
+                    stream_set.add(canonical)
+                    target_entry = entry
+                    if canonical != entry.get("stream"):
+                        target_entry = self._clone_subscriber_entry(entry)
+                        target_entry["stream"] = canonical
+                    if canonical == "dom":
+                        dom_owned.append(target_entry)
+                    elif canonical == "ticker":
+                        ticker_owned.append(target_entry)
+                    elif canonical == "bar":
+                        bar_owned.append(target_entry)
 
             key = (symbol, timeframe)
             actual[key] = frozenset(stream_set)
@@ -1515,6 +1525,7 @@ class StrategyMarketDataCoordinator:
         strategy_name = metadata.get("strategy_name") if metadata else None
         source = strategy_name or self._owner_id
 
+        metadata_payload: Mapping[str, Any] | None = None
         try:
             result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
@@ -1524,7 +1535,7 @@ class StrategyMarketDataCoordinator:
                 source=source,
                 streams=desired_streams,
                 channels=desired_channels,
-                metadata=metadata,
+                metadata=metadata_payload,
             )
         except MarketDataServiceResponseError as exc:
             state.total = previous_total
@@ -1748,6 +1759,8 @@ class StrategyMarketDataCoordinator:
 
         remaining_subscribers = dict(state.subscribers)
         remaining_subscribers.pop(strategy_id, None)
+        subscriber_info = previous_subscribers.get(strategy_id)
+        metadata = dict(subscriber_info.metadata) if subscriber_info else None
 
         def _restore_state() -> None:
             state.total = previous_total
@@ -4116,9 +4129,9 @@ class StrategyServiceResources:
                         "failure_reason": coordinator_outcome.message,
                     },
                 )
-        # Coordinator-only refresh path: strategies consume DOM directly from Redis
-        else:
-            success = False
+        dom_refresh_success = True
+        if dom_service is None:
+            dom_refresh_success = False
             _emit_telemetry(
                 "DOM service unavailable for refresh",
                 level="ERROR",
@@ -4126,6 +4139,37 @@ class StrategyServiceResources:
                 cause_code="strategy/dom_service_unavailable",
                 cause_category="strategy",
             )
+        else:
+            try:
+                refreshed = await dom_service.refresh_symbol(symbol or "")
+            except Exception as exc:
+                dom_refresh_success = False
+                LOGGER.warning(
+                    "DOM service refresh failed for strategy %s (%s): %s",
+                    strategy.name,
+                    symbol or "unknown",
+                    exc,
+                )
+                _emit_telemetry(
+                    "DOM service refresh failed",
+                    level="ERROR",
+                    tone="negative",
+                    cause_code="strategy/dom_refresh_error",
+                    cause_category="strategy",
+                    extra={"failure_reason": str(exc)},
+                )
+            else:
+                if not refreshed:
+                    dom_refresh_success = False
+                    _emit_telemetry(
+                        "DOM service declined refresh request",
+                        level="WARN",
+                        tone="warning",
+                        cause_code="strategy/dom_refresh_rejected",
+                        cause_category="strategy",
+                    )
+
+        success = success and dom_refresh_success
 
         if success:
             LOGGER.info(
