@@ -449,17 +449,40 @@ class StrategyPerformanceService:
                 "Runtime snapshot observer failed for strategy %s", strategy_id
             )
 
-    async def refresh_runtime_snapshot(self, strategy_id: int | str) -> Mapping[str, Any]:
+    async def refresh_runtime_snapshot(
+        self,
+        strategy_id: int | str,
+        *,
+        preserve_keys: Sequence[str] | None = None,
+    ) -> Mapping[str, Any]:
+        previous_snapshot = await self.get_runtime_snapshot(strategy_id)
+        preserved_sections: Dict[str, Any] = {}
+        if isinstance(previous_snapshot, Mapping):
+            preserved_sections = {
+                key: copy.deepcopy(value)
+                for key, value in previous_snapshot.items()
+                if key not in {"summary", "refreshed_at"}
+            }
+            if preserve_keys:
+                for key in preserve_keys:
+                    if key in preserved_sections:
+                        continue
+                    if key in previous_snapshot:
+                        preserved_sections[key] = copy.deepcopy(previous_snapshot[key])
+
         summary = await self.summarize(strategy_id, "day")
         refreshed_at = self.current_time()
         if refreshed_at.tzinfo is None:
             refreshed_at = refreshed_at.replace(tzinfo=timezone.utc)
         else:
             refreshed_at = refreshed_at.astimezone(timezone.utc)
-        snapshot = {
-            "summary": dict(summary),
-            "refreshed_at": refreshed_at.isoformat(),
-        }
+        snapshot = dict(preserved_sections)
+        snapshot.update(
+            {
+                "summary": dict(summary),
+                "refreshed_at": refreshed_at.isoformat(),
+            }
+        )
         await self.publish_runtime_snapshot(strategy_id, snapshot)
         return snapshot
 
