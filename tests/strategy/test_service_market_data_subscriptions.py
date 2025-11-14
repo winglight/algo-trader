@@ -822,6 +822,7 @@ async def test_refresh_dom_stream_logs_coordinator_failure() -> None:
     )
     resources = StrategyServiceResources()
     resources.runtime_telemetry = telemetry
+    resources.market_data_throttles = {"dom": 0.05}
 
     class _Coordinator:
         async def ensure(self, *args, **kwargs):
@@ -881,6 +882,9 @@ async def test_refresh_dom_stream_logs_dom_service_failure() -> None:
             return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
 
     class _DomService:
+        def __init__(self) -> None:
+            self._bootstrapper = object()
+
         async def refresh_symbol(self, symbol: str) -> bool:
             raise RuntimeError("dom refresh failed")
 
@@ -932,6 +936,9 @@ async def test_refresh_dom_stream_logs_success() -> None:
             return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
 
     class _DomService:
+        def __init__(self) -> None:
+            self._bootstrapper = object()
+
         async def refresh_symbol(self, symbol: str) -> bool:
             return True
 
@@ -957,3 +964,56 @@ async def test_refresh_dom_stream_logs_success() -> None:
     assert success_details["cause_code"] == "dom/refresh_success"
     assert success_details["cause_category"] == "dom_service"
     assert success_details["refresh_reason"] == "manual testing"
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_dom_refresh_waits_for_helper_then_succeeds() -> None:
+    telemetry = DomRuntimeTelemetryService(
+        clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    resources = StrategyServiceResources()
+    resources.runtime_telemetry = telemetry
+    resources.market_data_throttles = {"dom": 0.05}
+
+    class _DomService:
+        def __init__(self) -> None:
+            self._bootstrapper = None
+            self.refresh_calls: list[tuple[str, str | None]] = []
+
+        def set_bootstrapper(self, bootstrapper) -> None:  # type: ignore[override]
+            self._bootstrapper = bootstrapper
+
+        async def refresh_symbol(self, symbol: str, timeframe: str | None = None) -> bool:
+            self.refresh_calls.append((symbol, timeframe))
+            return True
+
+    dom_service = _DomService()
+    resources.dom_service = dom_service
+
+    helper = RecordingBootstrapper()
+    dom_strategy = DOMSubscriptionStrategy(name="LateHelper", symbol="ES")
+    dom_strategy.timeframe = "1m"
+    dom_strategy.identifier = 900
+    dom_strategy.set_dependencies(runtime_telemetry=telemetry)
+    dom_strategy._telemetry_start_session()
+    resources.manager.register(dom_strategy, auto_start=False)
+    resources._strategy_configs["LateHelper"] = StrategyConfigModel(
+        strategy_id="LateHelper",
+        strategy_type="dom_strategy",
+        title="LateHelper",
+        primary_symbol="ES",
+        strategy_origin="internal",
+    )
+
+    initial_result = await resources.refresh_dom_stream(dom_strategy, reason="initial probe")
+    assert initial_result is False
+    assert dom_service.refresh_calls == []
+
+    resources.set_market_data_dependencies(bootstrapper=helper)
+    assert resources.subscription_coordinator is not None
+    assert await resources.seed_market_data_subscriptions() is True
+    assert helper.ensured, "expected helper to be seeded once wired"
+
+    final_result = await resources.refresh_dom_stream(dom_strategy, reason="post-helper")
+    assert final_result is True
+    assert dom_service.refresh_calls[-1] == ("ES", "bar_1m")
