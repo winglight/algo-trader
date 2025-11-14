@@ -54,6 +54,7 @@ class OrderSubmissionPayload(BaseModel):
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
+    metrics_owner_id: str | None = None
 
     model_config = ConfigDict(use_enum_values=False, extra="allow")
 
@@ -137,6 +138,9 @@ async def list_orders(
     symbol: str | None = Query(None, description="Filter by symbol"),
     status: list[OrderStatus] = Query(default_factory=list, description="Filter by status"),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
+    metrics_owner_id: str | None = Query(
+        None, description="Filter by metrics owner identifier"
+    ),
     order_source: OrderSource | None = Query(
         None,
         description="Filter by order source",
@@ -160,6 +164,7 @@ async def list_orders(
         symbol=symbol,
         statuses=statuses or None,
         strategy=strategy,
+        metrics_owner_id=metrics_owner_id,
         order_source=order_source,
         rule_id=rule_id,
         account=account,

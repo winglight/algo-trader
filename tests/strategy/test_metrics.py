@@ -75,6 +75,7 @@ async def _insert_order(
     strategy_name: str,
     commission: float = 0.0,
     order_source: str = "strategy",
+    metrics_owner_id: str | None = None,
 ) -> None:
     created_at = executed_at - timedelta(minutes=1)
     order_timestamp = created_at - timedelta(seconds=30)
@@ -96,6 +97,7 @@ async def _insert_order(
         "order_source": order_source,
         "strategy": str(strategy_id),
         "strategy_name": strategy_name,
+        "metrics_owner_id": metrics_owner_id,
         "commission": commission,
         "pnl": pnl,
         "realized_pnl": pnl,
@@ -241,6 +243,46 @@ def test_refresh_from_database_updates_cached_summary():
     assert abs(summary["total_pnl"] - 7.5) < 1e-9
     assert orders["total"] == 2
     assert snapshot["summary"]["trade_count"] == 2
+
+
+def test_parent_and_child_metrics_use_metrics_owner_identifier():
+    base_time = datetime(2024, 5, 3, 9, 0, 0, tzinfo=timezone.utc)
+
+    async def scenario():
+        engine, session_factory, repository = await _create_repository()
+        try:
+            await _insert_order(
+                session_factory,
+                executed_at=base_time - timedelta(minutes=15),
+                quantity=1,
+                price=100.0,
+                pnl=5.0,
+                strategy_id=200,
+                strategy_name="parent",
+                metrics_owner_id="200",
+            )
+            await _insert_order(
+                session_factory,
+                executed_at=base_time - timedelta(minutes=5),
+                quantity=1,
+                price=101.0,
+                pnl=2.0,
+                strategy_id=201,
+                strategy_name="child",
+                metrics_owner_id="200",
+            )
+            store = InMemoryMetricsStore()
+            service = StrategyPerformanceService(store, repository, clock=lambda: base_time)
+            parent_summary = await service.summarize(200, "day")
+            child_summary = await service.summarize(201, "day")
+            return parent_summary, child_summary
+        finally:
+            await engine.dispose()
+
+    parent_summary, child_summary = asyncio.run(scenario())
+
+    assert parent_summary["trade_count"] == 2
+    assert child_summary["trade_count"] == 1
 
 
 def test_market_timezone_boundaries_filter_fills():

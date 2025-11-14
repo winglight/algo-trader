@@ -159,6 +159,8 @@ class StrategyPerformanceRepository:
                 "commission": record.commission,
                 "order_source": record.order_source.value if record.order_source else None,
             }
+            if record.metrics_owner_id is not None:
+                metadata["metrics_owner_id"] = record.metrics_owner_id
             raw_payload = row.get("raw_payload")
             payload = _load_json(raw_payload)
             if payload:
@@ -240,6 +242,7 @@ class StrategyPerformanceRepository:
                 "strategy_name": record.strategy_name,
                 "commission": record.commission,
                 "order_source": record.order_source.value if record.order_source else None,
+                "metrics_owner_id": record.metrics_owner_id,
             }
             raw_payload = _load_json(row.get("raw_payload"))
             if raw_payload is not None:
@@ -283,6 +286,7 @@ class StrategyPerformanceRepository:
         strategy_value = _normalise_strategy(strategy_id)
         query = OrderQuery(
             strategy=strategy_value,
+            metrics_owner_id=strategy_value,
             statuses=[OrderStatus.FILLED],
             include_deleted=False,
         )
