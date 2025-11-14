@@ -260,7 +260,7 @@ class StrategyTemplate(BaseStrategy):
 
 
 @dataclass
-class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, StrategyTemplate):
+class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     """Structure-aware DOM strategy orchestrated via the DOM service."""
 
     name: str = "DOM Structure Strategy"
@@ -863,7 +863,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
     def set_dependencies(
         self,
         *,
-        dom_service: Any | None = None,
         risk_engine: Any | None = None,
         position_provider: Callable[[str], float] | None = None,
         runtime_telemetry: DomRuntimeTelemetryService | None = None,
@@ -873,15 +872,12 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
         **dependencies: Any,
     ) -> None:
         super().set_dependencies(position_provider=position_provider, **dependencies)
-        if dom_service is not None:
-            self._dom_service = dom_service
         if risk_engine is not None:
             self._risk_engine = risk_engine
         if runtime_telemetry is not None:
             self.runtime_telemetry = runtime_telemetry
         if event_dispatcher is not None:
             self.event_dispatcher = event_dispatcher
-        # Wire market data coordinator facade for DOM stream health checks
         facade = dependencies.get("market_data_subscription_health") or getattr(
             self, "market_data_subscription_health", None
         )
@@ -894,9 +890,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
         if not self.symbol:
             self.logger.warning("DomStructureStrategy requires a symbol parameter")
             return False
-        if self._dom_service is None:
-            self.logger.warning("DomStructureStrategy missing dom_service dependency")
-            return False
         dispatcher = self.event_dispatcher or getattr(self, "event_dispatcher", None)
         if dispatcher is None or not callable(dispatcher):
             self.logger.warning("DomStructureStrategy missing event_dispatcher dependency")
@@ -905,14 +898,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
         if not started:
             return False
         self._telemetry_start_session()
-        self._listener_remove = self._dom_service.register_listener(
-            self._on_dom_snapshot
-        )
-        self.start_dom_subscription(
-            symbol=self.symbol,
-            depth_levels=self.depth_levels,
-            metadata_tag=self.name,
-        )
         return True
 
     # ------------------------------------------------------------------
@@ -920,8 +905,6 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
         stopped = super().stop()
         if not stopped:
             return False
-        self._teardown_listener()
-        self.stop_dom_subscription()
         self._telemetry_stop_session("DOM structure strategy stopped")
         return True
 
@@ -1528,6 +1511,69 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
         self.logger.info("DOM structure strategy stopped")
 
     # ------------------------------------------------------------------
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        if event.get("type") not in {None, "dom"}:
+            return
+        if not self.active:
+            return
+        symbol = str(event.get("symbol") or "").strip().upper()
+        if symbol and self.symbol and symbol != self.symbol:
+            return
+        snapshot_mapping = event.get("snapshot") or {}
+        bids_raw = snapshot_mapping.get("bids") or []
+        asks_raw = snapshot_mapping.get("asks") or []
+        from decimal import Decimal
+        from datetime import datetime, timezone
+        from src.dom.service import DomLevel, DomSnapshot as _DomSnapshot
+        def _to_decimal(x: Any) -> Decimal:
+            try:
+                return Decimal(str(x))
+            except Exception:
+                return Decimal("0")
+        bids = tuple(
+            DomLevel(price=_to_decimal(level.get("price")), size=_to_decimal(level.get("size")))
+            for level in (item for item in bids_raw if isinstance(item, Mapping))
+        )
+        asks = tuple(
+            DomLevel(price=_to_decimal(level.get("price")), size=_to_decimal(level.get("size")))
+            for level in (item for item in asks_raw if isinstance(item, Mapping))
+        )
+        ts_raw = event.get("timestamp") or snapshot_mapping.get("timestamp")
+        if isinstance(ts_raw, datetime):
+            received_at = ts_raw.astimezone(timezone.utc) if ts_raw.tzinfo else ts_raw.replace(tzinfo=timezone.utc)
+        elif isinstance(ts_raw, (int, float)):
+            received_at = datetime.fromtimestamp(float(ts_raw), tz=timezone.utc)
+        elif isinstance(ts_raw, str):
+            text = ts_raw.strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                parsed = datetime.now(timezone.utc)
+            received_at = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        else:
+            received_at = datetime.now(timezone.utc)
+        # compose metadata with metrics from event
+        metadata = {k: v for k, v in snapshot_mapping.items() if k not in {"bids", "asks", "symbol"}}
+        metrics: dict[str, Any] = {}
+        for key in ("mid_price", "spread", "total_bid_size", "total_ask_size", "best_bid", "best_ask", "depth"):
+            value = event.get(key)
+            if value is not None:
+                metrics[key] = value
+        if metrics:
+            metadata.setdefault("metrics", {})
+            metadata["metrics"].update(metrics)
+        dom_snapshot = _DomSnapshot(
+            symbol=symbol or (snapshot_mapping.get("symbol") or self.symbol or "").strip().upper(),
+            bids=bids,
+            asks=asks,
+            received_at=received_at,
+            metadata=metadata,
+        )
+        await self._on_dom_snapshot(dom_snapshot)
+
+    # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
         pending_signals = len(self._signals)
         if not pending_signals:
@@ -1546,10 +1592,7 @@ class DomStructureStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin, St
 
     # ------------------------------------------------------------------
     def _teardown_listener(self) -> None:
-        remover = self._listener_remove
-        if remover is not None:
-            remover()
-            self._listener_remove = None
+        pass
 
     # ------------------------------------------------------------------
     def _extract_mid_price(self, snapshot: DomSnapshot) -> float | None:
