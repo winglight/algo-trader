@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import time
-from typing import Any, Mapping
+from datetime import datetime, time, timezone
+from typing import Any, Literal, Mapping
 
 from urllib.parse import quote
 import logging
@@ -423,6 +423,15 @@ class ScannerMetadataResponse(BaseModel):
         default_factory=list,
         description="Structured filter definitions supported by the scanner",
     )
+    source: Literal["live", "cache"] = Field(
+        default="cache",
+        description="Indicates whether the payload was sourced from IB or the fallback cache",
+    )
+    fetched_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        alias="fetchedAt",
+        description="UTC timestamp when the metadata snapshot was generated",
+    )
 
 
 class ScannerSummaryResponse(BaseModel):
@@ -720,6 +729,14 @@ class StrategyServiceClient:
 
     async def get_scanner_metadata(self) -> ScannerMetadataResponse:
         payload = await self._request("GET", "/strategy/scanner/metadata")
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return ScannerMetadataResponse.model_validate(payload)
+
+    async def refresh_scanner_metadata(self) -> ScannerMetadataResponse:
+        payload = await self._request("POST", "/strategy/scanner/metadata/refresh")
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
                 502, "Strategy service returned an unexpected payload"

@@ -44,3 +44,8 @@
   - 5 分钟内 `scanner.scheduler.tick` 失败率 > 5% 触发调度异常告警；
   - 如启用 IB 扫描器，`ib.api.call` P95 超过 2 秒时提示底层 API 响应缓慢；
   - `scanner.child.reclaim` 单次耗时超过 30 秒或连续失败，提示回收线程卡死。
+
+## 7. 扫描器元数据缓存
+- Strategy 服务启动后会在后台调用 `IBScannerClient.fetch_scanner_metadata()`，一旦 IB 连接可用就把最新的枚举写入 `config/scanner_metadata_fallback.json`。该文件正是 UI 与服务在 IB 不可达时使用的兜底缓存，运维侧只需备份或挂载该路径即可与多实例共享。 【F:src/strategy/scanner/metadata_fallback.py†L20-L35】【F:src/strategy/resources.py†L3470-L3499】
+- FastAPI 提供 `POST /strategy/scanner/metadata/refresh` 与 `POST /strategy/scanner/metadata/refresh`（外部服务入口）两个管理端点用于手动触发刷新，后台任务与手动刷新都会更新同一份缓存文件。若 IB 持续不可用，可在完成刷新后重启 Strategy 服务以确保 `load_fallback_metadata()` 在启动阶段加载刚写入的快照。 【F:src/strategy/routes.py†L368-L418】【F:src/server/routes/strategy.py†L603-L650】
+- 当 UI 显示 `source=cache` 且 `fetchedAt` 时间较早时，表示正从 `config/scanner_metadata_fallback.json` 读取旧数据，可通过上述刷新端点或直接替换该文件来恢复最新的过滤器定义。
