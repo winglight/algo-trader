@@ -396,7 +396,6 @@ def create_app(
     provided_resources = resources
     resources = resources or StrategyServiceResources()
 
-    market_data_helper = resources.market_data_bootstrapper
     helper_created = False
 
     # Always ensure logging is configured at app startup. Even when callers
@@ -409,10 +408,19 @@ def create_app(
             fallback_module_name="strategy_service",
         )
 
-    resources.initialise(settings)
-    if market_data_helper is not None:
-        resources.set_market_data_dependencies(bootstrapper=market_data_helper)
     _auto_configure_redis_manager(resources, os.environ)
+
+    pubsub_channel = resources.pubsub_channel
+    if pubsub_channel is None and resources.redis_manager is not None:
+        pubsub_channel = PubSubChannel(resources.redis_manager)
+        resources.pubsub_channel = pubsub_channel
+
+    resources.initialise(settings)
+    market_data_helper = resources.market_data_bootstrapper
+    resources.set_market_data_dependencies(
+        pubsub=pubsub_channel,
+        bootstrapper=market_data_helper,
+    )
 
     for key, value in (
         ("orders_service_name", settings.orders_service_name),
