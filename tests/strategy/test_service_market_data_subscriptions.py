@@ -277,12 +277,12 @@ async def test_combined_bar_subscriber_rendered_in_snapshot() -> None:
     config = SimpleNamespace(
         subscription_id="sub-1",
         symbol="ES",
-        timeframe="bar_1m",
+        timeframe=None,
         dom_subscribers=[],
         ticker_subscribers=[],
         bar_subscribers=[],
         subscribers=[combined_subscriber],
-        metadata=None,
+        metadata={"bar_timeframe": "bar_1m"},
         symbol_state={"symbol": "ES"},
     )
     client = _StaticMarketDataClient([config])
@@ -296,6 +296,113 @@ async def test_combined_bar_subscriber_rendered_in_snapshot() -> None:
     entry = subscriptions[0]
     bar_subscribers = entry.get("bar_subscribers", [])
     assert any(sub.get("strategy_id") == "omega" for sub in bar_subscribers)
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_combined_bar_subscriber_marks_bar_stream_active() -> None:
+    bootstrapper = RecordingBootstrapper()
+    coordinator = StrategyMarketDataCoordinator(
+        bootstrapper, owner_id="strategy-service", throttles={"bar": 1.0, "dom": 0.5}
+    )
+
+    demand = StrategySubscriptionDemand(
+        symbol="ES",
+        timeframe=None,
+        streams=frozenset({"dom", "bar"}),
+        channels={},
+    )
+    await coordinator.ensure("alpha", demand, metadata={"strategy_id": "alpha"})
+
+    combined_subscriber = {
+        "owner_id": "strategy-service",
+        "source": "strategy-service",
+        "stream": "bar",
+    }
+    dom_subscriber = {
+        "owner_id": "strategy-service",
+        "source": "strategy-service",
+        "stream": "dom",
+    }
+    config = SimpleNamespace(
+        subscription_id="sub-1",
+        symbol="ES",
+        timeframe=None,
+        dom_subscribers=[dom_subscriber],
+        ticker_subscribers=[],
+        bar_subscribers=[],
+        subscribers=[combined_subscriber],
+        metadata={"bar_timeframe": "bar_1m"},
+        symbol_state={"symbol": "ES"},
+    )
+    client = _StaticMarketDataClient([config])
+    coordinator._reconciliation_client = client
+
+    await coordinator.reconcile_now()
+
+    assert await coordinator.ensure_stream_active("alpha", "bar") is True
+    health = await coordinator.get_subscription_health("alpha")
+    assert health["missing_streams"] == []
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_candle_health_check_does_not_log_missing_bar_when_active() -> None:
+    bootstrapper = RecordingBootstrapper()
+    coordinator = StrategyMarketDataCoordinator(
+        bootstrapper, owner_id="strategy-service", throttles={"bar": 1.0, "dom": 0.5}
+    )
+
+    demand = StrategySubscriptionDemand(
+        symbol="ES",
+        timeframe=None,
+        streams=frozenset({"dom", "bar"}),
+        channels={},
+    )
+    await coordinator.ensure(
+        "candle-health",
+        demand,
+        metadata={"strategy_id": "candle-health"},
+    )
+
+    strategy = CandleSubscriptionStrategy(name="candle-health", symbol="ES", interval="1m")
+    telemetry = DomRuntimeTelemetryService(stale_after=10, max_logs=10)
+    strategy.runtime_telemetry = telemetry
+    strategy.market_data_subscription_health = coordinator
+    strategy._telemetry_start_session()
+
+    combined_subscriber = {
+        "owner_id": "strategy-service",
+        "source": "strategy-service",
+        "stream": "bar",
+    }
+    dom_subscriber = {
+        "owner_id": "strategy-service",
+        "source": "strategy-service",
+        "stream": "dom",
+    }
+    config = SimpleNamespace(
+        subscription_id="sub-2",
+        symbol="ES",
+        timeframe=None,
+        dom_subscribers=[dom_subscriber],
+        ticker_subscribers=[],
+        bar_subscribers=[],
+        subscribers=[combined_subscriber],
+        metadata={"bar_timeframe": "bar_1m"},
+        symbol_state={"symbol": "ES"},
+    )
+    client = _StaticMarketDataClient([config])
+    coordinator._reconciliation_client = client
+
+    await coordinator.reconcile_now()
+    await strategy._check_bar_stream_health()
+
+    snapshot = telemetry.snapshot(strategy._telemetry_strategy_id())
+    waiting_logs = [
+        entry
+        for entry in snapshot.get("logs", [])
+        if entry.get("message") == "Unified bar stream inactive; awaiting coordinator refresh"
+    ]
+    assert waiting_logs == []
 
 
 @pytest.mark.anyio(backend="asyncio")
