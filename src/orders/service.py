@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping
 from uuid import uuid4
 
 from ..ib.client import IBAsyncClient
+from ..ib.supervisor import IBClientSupervisor
 from ..ib.exceptions import IBOrderError
 from ..ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from ..redis_client.pubsub import PubSubChannel
@@ -128,6 +129,7 @@ class OrderExecutionService:
         ib_client_factory: Callable[[], IBAsyncClient] | None = None,
         publisher: PubSubChannel | None = None,
         flush_interval: float = 2.5,
+        ib_client_supervisor: IBClientSupervisor | None = None,
     ) -> None:
         self._repository = repository
         self._settings = settings
@@ -135,6 +137,8 @@ class OrderExecutionService:
         self._publisher = publisher
         self._ib_client: IBAsyncClient | None = None
         self._ib_lock = asyncio.Lock()
+        self._ib_supervisor = ib_client_supervisor
+        self._resubscription_registered = False
         self._pending_updates: dict[str, list[TradeUpdate]] = {}
         self._pending_updates_lock = asyncio.Lock()
         self._pending_order_updates: dict[int, list[_BufferedOrderUpdate]] = {}
@@ -288,6 +292,12 @@ class OrderExecutionService:
     async def startup(self) -> None:
         """Prepare the service for handling requests."""
 
+        supervisor = self._ib_supervisor
+        if supervisor is not None:
+            if not self._resubscription_registered:
+                supervisor.add_resub_task(self._resubscribe_after_reconnect)
+                self._resubscription_registered = True
+            await supervisor.start()
         await self._ensure_ib_client()
         self._ensure_flush_task()
 
@@ -304,9 +314,15 @@ class OrderExecutionService:
                 pass
         await self._flush_order_updates()
 
+        supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
-        if client is not None:
+        if supervisor is not None:
+            try:
+                await supervisor.stop()
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception("Failed to stop IB client supervisor during shutdown")
+        elif client is not None:
             try:
                 setter = getattr(client, "set_trade_update_handler", None)
                 if callable(setter):
@@ -1847,19 +1863,44 @@ class OrderExecutionService:
         return updated
 
     async def _ensure_ib_client(self) -> IBAsyncClient:
-        if self._ib_client is not None:
-            return self._ib_client
+        client = self._ib_client
+        if client is not None:
+            return client
         async with self._ib_lock:
             if self._ib_client is not None:
                 return self._ib_client
-            if self._ib_client_factory is None:
-                raise OrderExecutionError("IB client factory is not configured")
-            client = self._ib_client_factory()
+            supervisor = self._ib_supervisor
+            if supervisor is not None:
+                try:
+                    client = await supervisor.ensure_client()
+                except Exception as exc:
+                    raise OrderExecutionError("Failed to start IB supervisor") from exc
+            else:
+                if self._ib_client_factory is None:
+                    raise OrderExecutionError("IB client factory is not configured")
+                client = self._ib_client_factory()
             setter = getattr(client, "set_trade_update_handler", None)
             if callable(setter):
                 setter(self.handle_trade_update)
             self._ib_client = client
         return self._ib_client
+
+    async def _resubscribe_after_reconnect(self) -> None:
+        """Re-issue status requests after an IB reconnect event."""
+
+        try:
+            updated = await self.sync_with_broker()
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to resynchronise orders after IB reconnect")
+            return
+
+        LOGGER.info(
+            "orders.resubscribe.completed",
+            extra={
+                "event": "orders.resubscribe.completed",
+                "updated_orders": len(updated),
+            },
+        )
 
     def _coerce_status(self, status: str | None) -> OrderStatus | None:
         if not status:
