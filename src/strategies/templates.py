@@ -3946,6 +3946,59 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 tone="neutral",
                 new_position=0,
             )
+        else:
+            evaluations: list[dict[str, Any]] = []
+            if self._position == 0:
+                evaluations.append(
+                    {
+                        "condition": f"zscore>={entry_threshold}",
+                        "current": zscore,
+                        "passed": bool(zscore >= entry_threshold),
+                    }
+                )
+                evaluations.append(
+                    {
+                        "condition": f"zscore<={-entry_threshold}",
+                        "current": zscore,
+                        "passed": bool(zscore <= -entry_threshold),
+                    }
+                )
+            elif self._position > 0:
+                evaluations.append(
+                    {
+                        "condition": f"zscore>={exit_threshold}",
+                        "current": zscore,
+                        "passed": bool(zscore >= exit_threshold),
+                    }
+                )
+            else:
+                evaluations.append(
+                    {
+                        "condition": f"zscore<={-exit_threshold}",
+                        "current": zscore,
+                        "passed": bool(zscore <= -exit_threshold),
+                    }
+                )
+            self._telemetry_set_phase_status(
+                "signals",
+                status="evaluated",
+                status_code="conditions_checked",
+            )
+            self._telemetry_log(
+                "Mean reversion conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "zscore": zscore,
+                    "entry_threshold": entry_threshold,
+                    "exit_threshold": exit_threshold,
+                    "position": self._position,
+                    "evaluations": evaluations,
+                },
+                deduplicate=False,
+            )
 
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         self._process_candle_event(candle)

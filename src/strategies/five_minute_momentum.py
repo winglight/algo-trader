@@ -363,33 +363,66 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema200: float,
         rsi_value: Optional[float],
     ) -> None:
-        if self._candles_since_touch_long is None:
-            return
-        if rsi_value is None or rsi_value < self.rsi_long_threshold:
-            return
-        if not (ema21 > ema50 > ema200):
-            return
         body = candle["close"] - candle["open"]
-        if body <= 0:
-            return
         range_size = candle["high"] - candle["low"]
-        if range_size <= 0:
-            return
-        body_ratio = body / range_size
-        if body_ratio < self.momentum_body_ratio:
-            return
-        push = (candle["close"] - ema21) / ema21 if ema21 else 0.0
-        if push < self.momentum_push_threshold:
-            return
-        if not self._check_cooldown():
-            return
-        stop_price = self._compute_long_stop(candle, ema21, ema50, ema200)
-        if stop_price is None:
-            return
+        body_ratio = (body / range_size) if range_size > 0 else 0.0
+        push = (candle["close"] - (ema21 or 0.0)) / (ema21 or 1.0)
         entry_price = candle["close"]
-        risk = entry_price - stop_price
-        if risk <= 0:
+        cond_touch = self._candles_since_touch_long is not None
+        cond_rsi = rsi_value is not None and rsi_value >= self.rsi_long_threshold
+        cond_ema = bool(ema21 > ema50 > ema200)
+        cond_body_pos = body > 0
+        cond_range = range_size > 0
+        cond_body_ratio = body_ratio >= self.momentum_body_ratio
+        cond_push = push >= self.momentum_push_threshold
+        cond_cooldown = self._check_cooldown()
+        stop_price = self._compute_long_stop(candle, ema21, ema50, ema200)
+        cond_stop_ok = stop_price is not None and (entry_price - (stop_price or 0.0)) > 0
+        all_pass = (
+            cond_touch
+            and cond_rsi
+            and cond_ema
+            and cond_body_pos
+            and cond_range
+            and cond_body_ratio
+            and cond_push
+            and cond_cooldown
+            and cond_stop_ok
+        )
+        if not all_pass:
+            evaluations = [
+                {"condition": "touch_recent_ema", "current": self._candles_since_touch_long, "passed": cond_touch},
+                {"condition": f"rsi>={self.rsi_long_threshold}", "current": rsi_value, "passed": cond_rsi},
+                {"condition": "ema21>ema50>ema200", "current": {"ema21": ema21, "ema50": ema50, "ema200": ema200}, "passed": cond_ema},
+                {"condition": "body>0", "current": body, "passed": cond_body_pos},
+                {"condition": "range>0", "current": range_size, "passed": cond_range},
+                {"condition": f"body_ratio>={self.momentum_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
+                {"condition": f"push>={self.momentum_push_threshold}", "current": push, "passed": cond_push},
+                {"condition": "cooldown_pass", "current": None, "passed": cond_cooldown},
+                {"condition": "risk>0", "current": (entry_price - (stop_price or 0.0)) if stop_price is not None else None, "passed": cond_stop_ok},
+            ]
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "5m momentum long conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "rsi": rsi_value,
+                    "ema21": ema21,
+                    "ema50": ema50,
+                    "ema200": ema200,
+                    "body": body,
+                    "range": range_size,
+                    "body_ratio": body_ratio,
+                    "push": push,
+                    "evaluations": evaluations,
+                },
+                deduplicate=False,
+            )
             return
+        risk = entry_price - (stop_price or 0.0)
         take_profit = (
             entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
         )
@@ -420,33 +453,66 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema200: float,
         rsi_value: Optional[float],
     ) -> None:
-        if self._candles_since_touch_short is None:
-            return
-        if rsi_value is None or rsi_value > self.rsi_short_threshold:
-            return
-        if not (ema21 < ema50 < ema200):
-            return
         body = candle["close"] - candle["open"]
-        if body >= 0:
-            return
         range_size = candle["high"] - candle["low"]
-        if range_size <= 0:
-            return
-        body_ratio = abs(body) / range_size
-        if body_ratio < self.momentum_body_ratio:
-            return
-        push = (ema21 - candle["close"]) / abs(ema21) if ema21 else 0.0
-        if push < self.momentum_push_threshold:
-            return
-        if not self._check_cooldown():
-            return
-        stop_price = self._compute_short_stop(candle, ema21, ema50, ema200)
-        if stop_price is None:
-            return
+        body_ratio = (abs(body) / range_size) if range_size > 0 else 0.0
+        push = ((ema21 or 0.0) - candle["close"]) / (abs(ema21) or 1.0)
         entry_price = candle["close"]
-        risk = stop_price - entry_price
-        if risk <= 0:
+        cond_touch = self._candles_since_touch_short is not None
+        cond_rsi = rsi_value is not None and rsi_value <= self.rsi_short_threshold
+        cond_ema = bool(ema21 < ema50 < ema200)
+        cond_body_neg = body < 0
+        cond_range = range_size > 0
+        cond_body_ratio = body_ratio >= self.momentum_body_ratio
+        cond_push = push >= self.momentum_push_threshold
+        cond_cooldown = self._check_cooldown()
+        stop_price = self._compute_short_stop(candle, ema21, ema50, ema200)
+        cond_stop_ok = stop_price is not None and ((stop_price or 0.0) - entry_price) > 0
+        all_pass = (
+            cond_touch
+            and cond_rsi
+            and cond_ema
+            and cond_body_neg
+            and cond_range
+            and cond_body_ratio
+            and cond_push
+            and cond_cooldown
+            and cond_stop_ok
+        )
+        if not all_pass:
+            evaluations = [
+                {"condition": "touch_recent_ema", "current": self._candles_since_touch_short, "passed": cond_touch},
+                {"condition": f"rsi<={self.rsi_short_threshold}", "current": rsi_value, "passed": cond_rsi},
+                {"condition": "ema21<ema50<ema200", "current": {"ema21": ema21, "ema50": ema50, "ema200": ema200}, "passed": cond_ema},
+                {"condition": "body<0", "current": body, "passed": cond_body_neg},
+                {"condition": "range>0", "current": range_size, "passed": cond_range},
+                {"condition": f"body_ratio>={self.momentum_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
+                {"condition": f"push>={self.momentum_push_threshold}", "current": push, "passed": cond_push},
+                {"condition": "cooldown_pass", "current": None, "passed": cond_cooldown},
+                {"condition": "risk>0", "current": ((stop_price or 0.0) - entry_price) if stop_price is not None else None, "passed": cond_stop_ok},
+            ]
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "5m momentum short conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "rsi": rsi_value,
+                    "ema21": ema21,
+                    "ema50": ema50,
+                    "ema200": ema200,
+                    "body": body,
+                    "range": range_size,
+                    "body_ratio": body_ratio,
+                    "push": push,
+                    "evaluations": evaluations,
+                },
+                deduplicate=False,
+            )
             return
+        risk = (stop_price or 0.0) - entry_price
         take_profit = (
             entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
         )
@@ -603,4 +669,3 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if base.startswith(key):
                 return details.get("exchange", "CME"), details.get("sec_type", "FUT")
         return "SMART", "STK"
-
