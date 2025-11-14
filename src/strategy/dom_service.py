@@ -232,20 +232,22 @@ class RedisDomService:
 
     async def refresh_symbol(self, symbol: str) -> bool:
         symbol_key = symbol.strip().upper()
+        if not symbol_key:
+            return False
+        bootstrapper = self._bootstrapper
+        if bootstrapper is None:
+            return False
         async with self._lock:
             state = self._symbols.get(symbol_key)
-        if state is None:
-            return False
-        if self._bootstrapper is None:
-            return False
-        payload = await self._bootstrapper.refresh_dom_snapshot(
+        payload = await bootstrapper.refresh_dom_snapshot(
             self._owner_id,
             symbol_key,
             None,
         )
         if not payload:
             return False
-        snapshot = self._to_snapshot(payload, symbol_key)
+        resolved_symbol = state.config.symbol if state is not None else symbol_key
+        snapshot = self._to_snapshot(payload, resolved_symbol)
         if snapshot is None:
             return False
         await self._notify_listeners(snapshot)

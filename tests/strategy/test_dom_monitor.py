@@ -129,3 +129,51 @@ async def test_refresh_dom_strategies_handles_missing_demands() -> None:
     )
 
     resources.refresh_dom_stream.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_refresh_dom_strategies_stops_retrying_within_interval() -> None:
+    strategy = _StubStrategy("dom-alpha")
+    now = datetime.now(timezone.utc)
+    stale_dt = now - timedelta(minutes=10)
+    telemetry = _StubTelemetry(
+        {
+            "dom-alpha": {
+                "summary": {"awaiting_data": True},
+                "data_push": {"last_data_timestamp": stale_dt.isoformat()},
+            }
+        }
+    )
+    resources = _StubResources(
+        [strategy],
+        {
+            "dom-alpha": StrategySubscriptionDemand(
+                symbol="ES",
+                timeframe="1M",
+                streams=frozenset({"dom"}),
+            )
+        },
+    )
+
+    await _refresh_dom_strategies(
+        resources,
+        telemetry,
+        now=now,
+        loop_monotonic=50.0,
+        stale_threshold=60.0,
+        interval=15.0,
+    )
+    assert resources.refresh_dom_stream.await_count == 1
+
+    resources.refresh_dom_stream.reset_mock()
+
+    await _refresh_dom_strategies(
+        resources,
+        telemetry,
+        now=now,
+        loop_monotonic=55.0,
+        stale_threshold=60.0,
+        interval=15.0,
+    )
+
+    resources.refresh_dom_stream.assert_not_awaited()
