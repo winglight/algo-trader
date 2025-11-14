@@ -423,9 +423,6 @@ const mergeOutcome = (target: OutcomeBreakdown, source: OutcomeBreakdown | null)
 
 const deriveDynamicOrbRuntimeData = (phase: KlineRuntimePhaseViewModel): DynamicOrbRuntimeData => {
   const stageMap = new Map<string, StageAccumulator>();
-  for (const stage of KNOWN_STAGE_ORDER) {
-    ensureStage(stageMap, stage.key, stage.minutes, stage.order);
-  }
 
   const rawRecord = (phase.raw ?? null) as Record<string, unknown> | null;
   const summary = rawRecord && isObject(rawRecord.summary) ? (rawRecord.summary as Record<string, unknown>) : null;
@@ -439,17 +436,20 @@ const deriveDynamicOrbRuntimeData = (phase: KlineRuntimePhaseViewModel): Dynamic
   collectStageDataFromLogs(stageMap, phase.logs);
 
   const stages = Array.from(stageMap.values())
-    .filter((stage) =>
-      stage.enabled !== null ||
-      stage.complete !== null ||
-      stage.candlesProcessed !== null ||
-      stage.atrRatio !== null ||
-      stage.volumeRatio !== null ||
-      stage.breakoutsUp !== null ||
-      stage.breakoutsDown !== null ||
-      stage.retests !== null ||
-      stage.failures !== null
-    )
+    .filter((stage) => {
+      const enabledTrue = stage.enabled === true;
+      const completeTrue = stage.complete === true;
+      const progress = (stage.candlesProcessed ?? 0) > 0;
+      const hasMetrics = [
+        stage.atrRatio,
+        stage.volumeRatio,
+        stage.breakoutsUp,
+        stage.breakoutsDown,
+        stage.retests,
+        stage.failures
+      ].some((v) => v !== null && v !== undefined);
+      return enabledTrue || completeTrue || progress || hasMetrics;
+    })
     .sort((left, right) => {
       if (left.order !== right.order) {
         return left.order - right.order;

@@ -308,19 +308,22 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "trend_ok": bool(trend_ok),
         }
         if not all(gates.values()):
-            self.logger.debug(
-                "Buy-the-dip signal filtered by gates",
-                extra={
-                    "event": "strategy.signal.filtered",
-                    "strategy": self.name,
-                    "symbol": self.symbol,
-                    "ma_gap": float(ma_gap),
-                    "rsi": float(rsi_value),
-                    "z_cvd": float(z_cvd),
-                    "ma_fast": float(fast),
-                    "ma_slow": float(slow),
-                    **{key: bool(value) for key, value in gates.items()},
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "Buy-the-dip conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "evaluations": [
+                        {"condition": f"ma_gap<=-{self.dip_threshold}", "current": float(ma_gap), "threshold": -float(self.dip_threshold), "passed": bool(dip_ok)},
+                        {"condition": f"rsi<={self.rsi_oversold}", "current": float(rsi_value), "threshold": float(self.rsi_oversold), "passed": bool(rsi_ok)},
+                        {"condition": f"z_cvd>={self.cvd_z_entry}", "current": float(z_cvd), "threshold": float(self.cvd_z_entry), "passed": bool(cvd_ok)},
+                        {"condition": f"ma_fast>={1 - self.trend_tolerance:.6f}*ma_slow", "current": {"ma_fast": float(fast), "ma_slow": float(slow)}, "passed": bool(trend_ok)},
+                    ],
                 },
+                deduplicate=False,
             )
             return
         price = closes[-1]

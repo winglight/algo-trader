@@ -507,22 +507,47 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         close_price = candle["close"]
         open_price = candle["open"]
         range_size = high - low
-        if range_size <= 0:
-            return False
-        body_ratio = abs(close_price - open_price) / range_size
-        if body_ratio > self.weak_pullback_body_ratio:
-            return False
+        body_ratio = (abs(close_price - open_price) / range_size) if range_size > 0 else 1.0
+        cond_range = range_size > 0
+        cond_body_ratio = body_ratio <= self.weak_pullback_body_ratio
         if state.direction == "long":
-            if low > level * (1 + self.retest_tolerance_pct):
-                return False
-            if close_price < level - tolerance:
-                return False
-            return True
-        if high < level * (1 - self.retest_tolerance_pct):
-            return False
-        if close_price > level + tolerance:
-            return False
-        return True
+            cond_touch = low <= level * (1 + self.retest_tolerance_pct)
+            cond_close_above = close_price >= level - tolerance
+            result = cond_range and cond_body_ratio and cond_touch and cond_close_above
+        else:
+            cond_touch = high >= level * (1 - self.retest_tolerance_pct)
+            cond_close_below = close_price <= level + tolerance
+            result = cond_range and cond_body_ratio and cond_touch and cond_close_below
+        if not result:
+            evaluations = [
+                {"condition": "range>0", "current": range_size, "passed": cond_range},
+                {"condition": f"weak_pullback_body_ratio<={self.weak_pullback_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
+            ]
+            if state.direction == "long":
+                evaluations.extend([
+                    {"condition": f"low<=level*(1+{self.retest_tolerance_pct})", "current": {"low": low, "level": level}, "passed": cond_touch},
+                    {"condition": f"close>=level-{tolerance:.6f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_above},
+                ])
+            else:
+                evaluations.extend([
+                    {"condition": f"high>=level*(1-{self.retest_tolerance_pct})", "current": {"high": high, "level": level}, "passed": cond_touch},
+                    {"condition": f"close<=level+{tolerance:.6f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_below},
+                ])
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "BRR retest conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "direction": state.direction,
+                    "level": level,
+                    "evaluations": evaluations,
+                },
+                deduplicate=False,
+            )
+        return result
 
     def _passes_fibonacci(self, state: BRRPatternState, candle: Mapping[str, Any]) -> bool:
         fibs = [value for value in (state.fib50, state.fib618) if value is not None]
@@ -550,25 +575,56 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         high = candle["high"]
         low = candle["low"]
         range_size = high - low
-        if range_size <= 0:
-            return False
         body = close_price - open_price
-        body_ratio = abs(body) / range_size
-        if body_ratio < self.rejection_body_ratio:
-            return False
+        body_ratio = (abs(body) / range_size) if range_size > 0 else 0.0
+        cond_range = range_size > 0
+        cond_body_ratio = body_ratio >= self.rejection_body_ratio
         if state.direction == "long":
-            if body <= 0 or close_price <= level:
-                return False
+            cond_body_pos = body > 0
+            cond_close_above = close_price > level
             lower_wick = min(open_price, close_price) - low
-            if lower_wick / range_size < self.rejection_wick_ratio:
-                return False
-            return True
-        if body >= 0 or close_price >= level:
-            return False
-        upper_wick = high - max(open_price, close_price)
-        if upper_wick / range_size < self.rejection_wick_ratio:
-            return False
-        return True
+            cond_wick = (lower_wick / range_size) if range_size > 0 else 0.0
+            cond_wick_ok = cond_wick >= self.rejection_wick_ratio
+            result = cond_range and cond_body_ratio and cond_body_pos and cond_close_above and cond_wick_ok
+        else:
+            cond_body_neg = body < 0
+            cond_close_below = close_price < level
+            upper_wick = high - max(open_price, close_price)
+            cond_wick = (upper_wick / range_size) if range_size > 0 else 0.0
+            cond_wick_ok = cond_wick >= self.rejection_wick_ratio
+            result = cond_range and cond_body_ratio and cond_body_neg and cond_close_below and cond_wick_ok
+        if not result:
+            evaluations = [
+                {"condition": "range>0", "current": range_size, "passed": cond_range},
+                {"condition": f"body_ratio>={self.rejection_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
+            ]
+            if state.direction == "long":
+                evaluations.extend([
+                    {"condition": "body>0", "current": body, "passed": cond_body_pos},
+                    {"condition": "close>level", "current": {"close": close_price, "level": level}, "passed": cond_close_above},
+                    {"condition": f"lower_wick_ratio>={self.rejection_wick_ratio}", "current": cond_wick, "passed": cond_wick_ok},
+                ])
+            else:
+                evaluations.extend([
+                    {"condition": "body<0", "current": body, "passed": cond_body_neg},
+                    {"condition": "close<level", "current": {"close": close_price, "level": level}, "passed": cond_close_below},
+                    {"condition": f"upper_wick_ratio>={self.rejection_wick_ratio}", "current": cond_wick, "passed": cond_wick_ok},
+                ])
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "BRR rejection conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "direction": state.direction,
+                    "level": level,
+                    "evaluations": evaluations,
+                },
+                deduplicate=False,
+            )
+        return result
 
     def _execute_entry(
         self,
@@ -740,4 +796,3 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if base.startswith(key):
                 return details.get("exchange", "CME"), details.get("sec_type", "FUT")
         return "SMART", "STK"
-

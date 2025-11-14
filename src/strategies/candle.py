@@ -1747,18 +1747,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
         coroutine = dispatcher(dict(candle))
         if asyncio.iscoroutine(coroutine):
             self._schedule_coroutine(coroutine)
-            self._telemetry_log(
-                "Unified candle queued for dispatch",
-                level="INFO",
-                tone="positive",
-                phase=self._PHASE_DISPATCH,
-                deduplicate=False,
-                details={
-                    "end": self._telemetry_format_value(candle.get("end")),
-                    "close": candle.get("close"),
-                    "volume": candle.get("volume"),
-                },
-            )
 
     # ------------------------------------------------------------------
     def _schedule_coroutine(self, coro: Awaitable[Any]) -> None:

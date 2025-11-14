@@ -481,6 +481,66 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return nextItems;
   }, [subscriptionItems, subscriptionStatus]);
 
+  const mergeSubscriptionLists = useCallback(
+    (
+      left: ActiveSubscriptionSummaryPayload[],
+      right: ActiveSubscriptionSummaryPayload[]
+    ): ActiveSubscriptionSummaryPayload[] => {
+      const byId = new Map<string, ActiveSubscriptionSummaryPayload>();
+      const push = (item: ActiveSubscriptionSummaryPayload) => {
+        const existing = byId.get(item.subscriptionId);
+        if (!existing) {
+          byId.set(item.subscriptionId, { ...item });
+          return;
+        }
+        const merged: ActiveSubscriptionSummaryPayload = { ...existing, ...item };
+        const collectStreams = [
+          ...(existing.streams ?? []),
+          ...(item.streams ?? [])
+        ];
+        const byType = new Map<string, MarketSubscriptionStreamPayload>();
+        for (const st of collectStreams) {
+          const typeKey = st.streamType;
+          const prev = byType.get(typeKey);
+          if (!prev) {
+            byType.set(typeKey, { ...st, subscribers: [...(st.subscribers ?? [])] });
+          } else {
+            const enabled = (prev.enabled ?? false) || (st.enabled ?? false);
+            const ownerCount = Math.max(prev.ownerCount ?? 0, st.ownerCount ?? 0);
+            const totalReferences = Math.max(
+              prev.totalReferences ?? 0,
+              st.totalReferences ?? 0
+            );
+            const uniq = new Map<string, MarketSubscriptionStreamSubscriberPayload>();
+            for (const s of [...(prev.subscribers ?? []), ...(st.subscribers ?? [])]) {
+              const k = `${s.stream}|${s.ownerId}|${s.source ?? ''}`;
+              if (!uniq.has(k)) uniq.set(k, s);
+            }
+            byType.set(typeKey, {
+              ...prev,
+              enabled,
+              ownerCount,
+              totalReferences,
+              subscribers: Array.from(uniq.values())
+            });
+          }
+        }
+        merged.streams = Array.from(byType.values());
+        byId.set(item.subscriptionId, merged);
+      };
+      for (const item of left) push(item);
+      for (const item of right) push(item);
+      const list = Array.from(byId.values());
+      list.sort((a, b) => {
+        const sym = (a.symbol ?? '').localeCompare(b.symbol ?? '');
+        if (sym !== 0) return sym;
+        return a.subscriptionId.localeCompare(b.subscriptionId);
+      });
+      return list;
+    },
+    []
+  );
+
   const streamCounts = useMemo(() => {
     const counts = { dom: 0, bars: 0, ticker: 0 };
     for (const item of memoizedSubscriptions) {
@@ -743,11 +803,12 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     try {
       const items = await listActiveSubscriptions(token);
       const updatedAt = new Date().toISOString();
+      const merged = mergeSubscriptionLists(memoizedSubscriptions, items);
       dispatch(
         setMarketDataSubscriptions({
-          items,
+          items: merged,
           updatedAt,
-          telemetry: { source: 'rest' },
+          telemetry: { source: 'rest+strategy' },
           error: null
         })
       );

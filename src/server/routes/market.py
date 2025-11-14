@@ -604,6 +604,94 @@ async def list_active_market_subscriptions(
         if summary.sources:
             summary.sources = list(dict.fromkeys(summary.sources))
 
+    strategy_client = getattr(request.app.state, "strategy_client", None)
+    if strategy_client is not None:
+        try:
+            strategies_response = await strategy_client.list_strategies()
+        except Exception:
+            strategies_response = None
+        if strategies_response is not None:
+            for record in strategies_response.strategies:
+                try:
+                    if not getattr(record, "active", False):
+                        continue
+                    runtime = await strategy_client.get_runtime_detail(record.id)
+                except Exception:
+                    continue
+                snapshot = runtime.get("snapshot") if isinstance(runtime, Mapping) else None
+                subscriptions = None
+                if isinstance(snapshot, Mapping):
+                    subscriptions = snapshot.get("subscriptions")
+                    if subscriptions is None:
+                        subscriptions = snapshot.get("market_data_subscriptions")
+                if not isinstance(subscriptions, Sequence):
+                    continue
+                for entry in subscriptions:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    sub_id = entry.get("subscriptionId") or entry.get("subscription_id")
+                    symbol = entry.get("symbol") or sub_id
+                    if not isinstance(sub_id, str) or not sub_id.strip():
+                        continue
+                    if not isinstance(symbol, str) or not symbol.strip():
+                        symbol = str(sub_id)
+                    summary = summary_map.get(sub_id)
+                    if summary is None:
+                        summary = ActiveMarketSubscriptionSummary(
+                            subscription_id=str(sub_id),
+                            symbol=str(symbol),
+                            sources=["strategy-service", str(record.name or record.id)],
+                        )
+                        summary_map[sub_id] = summary
+                        subscription_order.append(sub_id)
+                    elif "strategy-service" not in summary.sources:
+                        summary.sources.append("strategy-service")
+                    streams = entry.get("streams")
+                    if not isinstance(streams, Sequence):
+                        streams = []
+                    stream_index = {st.stream_type: st for st in summary.streams}
+                    for st in streams:
+                        if not isinstance(st, Mapping):
+                            continue
+                        stream_type = st.get("streamType") or st.get("stream_type")
+                        if not isinstance(stream_type, str):
+                            continue
+                        subscribers_raw = st.get("subscribers")
+                        subscribers: list[MarketDataSubscriptionSubscriber] = []
+                        if isinstance(subscribers_raw, Sequence):
+                            for s in subscribers_raw:
+                                if not isinstance(s, Mapping):
+                                    continue
+                                payload = {
+                                    "stream": s.get("stream") or stream_type,
+                                    "owner_id": s.get("ownerId") or s.get("owner_id") or str(record.name or record.id),
+                                    "source": s.get("source") or "strategy-service",
+                                    "name": s.get("name") or str(record.name or record.id),
+                                    "metadata": s.get("metadata") or {},
+                                }
+                                try:
+                                    subscribers.append(
+                                        MarketDataSubscriptionSubscriber.model_validate(payload)
+                                    )
+                                except Exception:
+                                    continue
+                        if stream_type in stream_index:
+                            merged = _merge_unique_subscribers(stream_index[stream_type].subscribers, subscribers)
+                            stream_index[stream_type].subscribers = merged
+                            owners = {sub.owner_id for sub in merged if sub.owner_id}
+                            if owners:
+                                stream_index[stream_type].owner_count = len(owners)
+                        else:
+                            summary.streams.append(
+                                ActiveMarketSubscriptionStreamSummary(
+                                    stream_type=str(stream_type),
+                                    enabled=None,
+                                    subscribers=subscribers,
+                                    owner_count=len({sub.owner_id for sub in subscribers if sub.owner_id}) if subscribers else 0,
+                                )
+                            )
+                        summary.subscribers = _merge_unique_subscribers(summary.subscribers, subscribers)
+
     return [summary_map[key] for key in subscription_order if key in summary_map]
 
 @router.get(
