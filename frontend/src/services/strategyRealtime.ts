@@ -455,6 +455,11 @@ export class StrategyRealtimeClient {
   }
 
   private handleMarketData(payload: unknown, timestamp?: string) {
+    const streamingEnabled =
+      this.stateProvider().strategies.marketDataSubscriptions.streamingEnabled !== false;
+    if (!streamingEnabled) {
+      return;
+    }
     const normalized = this.normalizeMarketDataEvent(payload);
     if (!normalized) {
       const errorMessage = '收到无效的策略行情订阅推送';
@@ -473,21 +478,23 @@ export class StrategyRealtimeClient {
     }
     const updatedAt = normalized.updatedAt ?? timestamp ?? null;
     const telemetry = normalized.telemetry;
-    this.dispatch(
-      setMarketDataSubscriptionsStatus({
-        status: normalized.status,
-        error: normalized.error ?? null
-      })
-    );
+    const statusPayload: Parameters<typeof setMarketDataSubscriptionsStatus>[0] = {
+      status: normalized.status
+    };
+    if (normalized.error !== undefined) {
+      statusPayload.error = normalized.error;
+    }
+    this.dispatch(setMarketDataSubscriptionsStatus(statusPayload));
 
     if (normalized.items === undefined) {
-      this.dispatch(
-        setMarketDataSubscriptions({
-          updatedAt,
-          telemetry,
-          error: normalized.error ?? null
-        })
-      );
+      const updatePayload: Parameters<typeof setMarketDataSubscriptions>[0] = {
+        updatedAt,
+        telemetry
+      };
+      if (normalized.error !== undefined) {
+        updatePayload.error = normalized.error;
+      }
+      this.dispatch(setMarketDataSubscriptions(updatePayload));
       return;
     }
 
@@ -513,13 +520,14 @@ export class StrategyRealtimeClient {
           );
         }
       }, this.EMPTY_CLEAR_DELAY_MS);
-      this.dispatch(
-        setMarketDataSubscriptions({
-          updatedAt,
-          telemetry,
-          error: normalized.error ?? null
-        })
-      );
+      const updatePayload: Parameters<typeof setMarketDataSubscriptions>[0] = {
+        updatedAt,
+        telemetry
+      };
+      if (normalized.error !== undefined) {
+        updatePayload.error = normalized.error;
+      }
+      this.dispatch(setMarketDataSubscriptions(updatePayload));
       return;
     }
 
@@ -577,24 +585,26 @@ export class StrategyRealtimeClient {
         if (sym !== 0) return sym;
         return a.subscriptionId.localeCompare(b.subscriptionId);
       });
-      this.dispatch(
-        setMarketDataSubscriptions({
-          items: list,
-          updatedAt,
-          telemetry,
-          error: normalized.error ?? null
-        })
-      );
+      const updatePayload: Parameters<typeof setMarketDataSubscriptions>[0] = {
+        items: list,
+        updatedAt,
+        telemetry
+      };
+      if (normalized.error !== undefined) {
+        updatePayload.error = normalized.error;
+      }
+      this.dispatch(setMarketDataSubscriptions(updatePayload));
       this.subscriptionsAccumulator.clear();
     }, this.COALESCE_DELAY_MS);
 
-    this.dispatch(
-      setMarketDataSubscriptions({
-        updatedAt,
-        telemetry,
-        error: normalized.error ?? null
-      })
-    );
+    const trailingPayload: Parameters<typeof setMarketDataSubscriptions>[0] = {
+      updatedAt,
+      telemetry
+    };
+    if (normalized.error !== undefined) {
+      trailingPayload.error = normalized.error;
+    }
+    this.dispatch(setMarketDataSubscriptions(trailingPayload));
   }
 
   private normalizeMarketDataEvent(
@@ -646,8 +656,18 @@ export class StrategyRealtimeClient {
     const statusCandidate = record.status;
     const status: 'idle' | 'updating' =
       statusCandidate === 'updating' ? 'updating' : 'idle';
-    const errorMessage = this.extractMarketDataError(record);
-    return { items, telemetry, updatedAt, status, error: errorMessage };
+    const { provided: hasError, value: errorMessage } = this.extractMarketDataError(record);
+    const result: {
+      items?: ActiveSubscriptionSummaryPayload[];
+      telemetry?: Record<string, unknown>;
+      updatedAt?: string | null;
+      status: 'idle' | 'updating';
+      error?: string | null;
+    } = { items, telemetry, updatedAt, status };
+    if (hasError) {
+      result.error = errorMessage;
+    }
+    return result;
   }
 
   private normalizeMarketDataSubscription(
@@ -792,16 +812,30 @@ export class StrategyRealtimeClient {
 
   private extractMarketDataError(
     payload: StrategyMarketDataEventPayload & Record<string, unknown>
-  ): string | null {
-    const errorCandidate = payload.error;
-    if (typeof errorCandidate === 'string' && errorCandidate.trim()) {
-      return errorCandidate.trim();
+  ): { provided: boolean; value: string | null } {
+    if (Object.prototype.hasOwnProperty.call(payload, 'error')) {
+      const errorCandidate = payload.error;
+      if (typeof errorCandidate === 'string') {
+        const trimmed = errorCandidate.trim();
+        return { provided: true, value: trimmed || null };
+      }
+      if (errorCandidate === null) {
+        return { provided: true, value: null };
+      }
+      return { provided: true, value: null };
     }
-    const messageCandidate = (payload as Record<string, unknown>).message;
-    if (typeof messageCandidate === 'string' && messageCandidate.trim()) {
-      return messageCandidate.trim();
+    if (Object.prototype.hasOwnProperty.call(payload, 'message')) {
+      const messageCandidate = payload.message;
+      if (typeof messageCandidate === 'string') {
+        const trimmed = messageCandidate.trim();
+        return { provided: true, value: trimmed || null };
+      }
+      if (messageCandidate === null) {
+        return { provided: true, value: null };
+      }
+      return { provided: true, value: null };
     }
-    return null;
+    return { provided: false, value: null };
   }
 
   private pickIdentifier(
