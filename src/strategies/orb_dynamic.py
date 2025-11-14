@@ -235,6 +235,14 @@ def _interval_to_minutes(interval: str) -> int:
     return max(1, _coerce_int(text, 1))
 
 
+def _format_telemetry_timestamp(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
 @dataclass
 class ORBStageState:
     """State container for a single ORB stage."""
@@ -257,6 +265,7 @@ class ORBStageState:
     range_pct: float | None = None
     atr_ratio: float | None = None
     volume_ratio: float | None = None
+    last_error: str | None = None
     last_metrics: Dict[str, Any] = field(default_factory=dict)
     last_log_snapshot: Dict[str, Any] = field(default_factory=dict, repr=False)
     last_position_open: bool | None = field(default=None, repr=False)
@@ -278,6 +287,7 @@ class ORBStageState:
         self.range_pct = None
         self.atr_ratio = None
         self.volume_ratio = None
+        self.last_error = None
         self.last_metrics.clear()
         self.last_log_snapshot.clear()
         self.last_position_open = None
@@ -322,6 +332,7 @@ class ORBStageState:
                 self.range_pct = (range_value / self.range_low) * 100.0
             else:
                 self.range_pct = None
+            self.last_error = None
             changed = True
         return changed
 
@@ -366,11 +377,13 @@ class ORBStageState:
             if self.active_breakout != "up":
                 self.breakout_up += 1
                 self.active_breakout = "up"
+                self.last_error = None
                 changed = True
         elif close_price <= lower_trigger:
             if self.active_breakout != "down":
                 self.breakout_down += 1
                 self.active_breakout = "down"
+                self.last_error = None
                 changed = True
         else:
             if not enable_retest:
@@ -379,6 +392,7 @@ class ORBStageState:
                 ):
                     self.failures += 1
                     self.active_breakout = None
+                    self.last_error = "breakout_failed"
                     changed = True
                 return changed
             if self.active_breakout == "up":
@@ -386,27 +400,45 @@ class ORBStageState:
                 if close_price <= retest_threshold:
                     self.retests += 1
                     self.active_breakout = "retest_up"
+                    self.last_error = None
                     changed = True
                 elif close_price <= self.range_low:
                     self.failures += 1
                     self.active_breakout = None
+                    self.last_error = "breakout_failed"
                     changed = True
             elif self.active_breakout == "down":
                 retest_threshold = self.range_low * (1.0 + retest_buffer / 100.0)
                 if close_price >= retest_threshold:
                     self.retests += 1
                     self.active_breakout = "retest_down"
+                    self.last_error = None
                     changed = True
                 elif close_price >= self.range_high:
                     self.failures += 1
                     self.active_breakout = None
+                    self.last_error = "breakout_failed"
                     changed = True
             elif self.active_breakout in {"retest_up", "retest_down"}:
                 if close_price >= upper_trigger or close_price <= lower_trigger:
                     self.failures += 1
                     self.active_breakout = None
+                    self.last_error = "breakout_failed"
                     changed = True
         return changed
+
+    def pipeline_status(self) -> str:
+        if not self.enabled:
+            return "disabled"
+        if not self.complete:
+            return "awaiting_range"
+        if self.active_breakout is None:
+            return "awaiting_breakout"
+        if self.active_breakout in {"up", "down"}:
+            return f"breakout_{self.active_breakout}"
+        if self.active_breakout in {"retest_up", "retest_down"}:
+            return self.active_breakout
+        return "awaiting_breakout"
 
     def metrics_snapshot(self) -> Dict[str, Any]:
         return {
@@ -420,21 +452,38 @@ class ORBStageState:
             f"{self.name}.failures": self.failures,
         }
 
+    def telemetry_payload(self) -> Dict[str, Any]:
+        snapshot = self.metrics_snapshot()
+        snapshot.update(
+            {
+                "stage": self.name,
+                "complete": self.complete,
+                "completed_at": _format_telemetry_timestamp(self.completed_at),
+                "breakout_state": self.active_breakout,
+                "last_error": self.last_error,
+                "pipeline_status": self.pipeline_status(),
+            }
+        )
+        return snapshot
+
     def log_payload(self) -> Dict[str, Any]:
-        return {
-            "stage": self.name,
-            "complete": self.complete,
-            "candles_processed": self.candles_processed,
-            "range_high": self.range_high,
-            "range_low": self.range_low,
-            "range_pct": self.range_pct,
-            "atr_ratio": self.atr_ratio,
-            "volume_ratio": self.volume_ratio,
-            "breakouts_up": self.breakout_up,
-            "breakouts_down": self.breakout_down,
-            "retests": self.retests,
-            "failures": self.failures,
-        }
+        payload = self.telemetry_payload()
+        payload.update(
+            {
+                "candles_processed": self.candles_processed,
+                "range_high": self.range_high,
+                "range_low": self.range_low,
+                "range_pct": self.range_pct,
+                "atr_ratio": self.atr_ratio,
+                "volume_ratio": self.volume_ratio,
+                "breakouts_up": self.breakout_up,
+                "breakouts_down": self.breakout_down,
+                "retests": self.retests,
+                "failures": self.failures,
+            }
+        )
+        payload["completed_at"] = _format_telemetry_timestamp(self.completed_at)
+        return payload
 
 
 @dataclass
@@ -656,8 +705,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     )
             if stage_changed:
                 self._publish_stage_update(stage, close_time, position_open)
-            elif not position_open and stage.last_metrics:
-                stage.last_metrics = {}
 
     # ------------------------------------------------------------------
     def _publish_stage_update(
@@ -672,7 +719,12 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if previous_snapshot.get(key) != value
         }
         changed_keys.update(key for key in previous_snapshot.keys() if key not in snapshot_for_log)
-        indicator_only_keys = {"atr_ratio", "volume_ratio"}
+        indicator_only_keys = {
+            "atr_ratio",
+            "volume_ratio",
+            f"{stage.name}.atr_ratio",
+            f"{stage.name}.volume_ratio",
+        }
         position_changed = (
             stage.last_position_open is not None
             and stage.last_position_open != position_open
@@ -686,6 +738,14 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if should_log:
             details = dict(snapshot_for_log)
             details["timestamp"] = close_time.isoformat()
+            status_code, cause_code = self._stage_event_codes(
+                stage, previous_snapshot, snapshot_for_log
+            )
+            if status_code:
+                details["status_code"] = status_code
+            if cause_code:
+                details["cause_code"] = cause_code
+            details.setdefault("status", stage.pipeline_status())
             self._telemetry_log(
                 f"{stage.name} stage updated",
                 phase=self._PHASE_AGGREGATION,
@@ -694,11 +754,33 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             stage.last_log_snapshot = snapshot_for_log
             stage.last_position_open = position_open
-        snapshot = stage.metrics_snapshot()
+        snapshot = stage.telemetry_payload()
         if snapshot != stage.last_metrics:
-            if position_open or not stage.last_metrics:
-                self._telemetry_update_phase_metrics("signals", snapshot)
-            if position_open:
-                stage.last_metrics = snapshot
-            else:
-                stage.last_metrics = {}
+            self._telemetry_update_phase_metrics("signals", snapshot)
+            stage.last_metrics = snapshot
+
+    def _stage_event_codes(
+        self,
+        stage: ORBStageState,
+        previous: Mapping[str, Any],
+        current: Mapping[str, Any],
+    ) -> tuple[str | None, str | None]:
+        status_code: str | None = None
+        cause_code: str | None = None
+        stage_key = stage.name.lower()
+        if current.get("complete") and not previous.get("complete"):
+            status_code = "stage_completed"
+            cause_code = f"orb/{stage_key}_complete"
+        elif previous.get("breakouts_up") != current.get("breakouts_up"):
+            status_code = "breakout_up"
+            cause_code = f"orb/{stage_key}_breakout_up"
+        elif previous.get("breakouts_down") != current.get("breakouts_down"):
+            status_code = "breakout_down"
+            cause_code = f"orb/{stage_key}_breakout_down"
+        elif previous.get("retests") != current.get("retests"):
+            status_code = "breakout_retest"
+            cause_code = f"orb/{stage_key}_retest"
+        elif previous.get("failures") != current.get("failures"):
+            status_code = "breakout_failure"
+            cause_code = f"orb/{stage_key}_failure"
+        return status_code, cause_code
