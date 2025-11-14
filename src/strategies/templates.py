@@ -978,19 +978,46 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to stop DOM runtime telemetry session")
 
-    def _telemetry_record_snapshot(self, snapshot: DomSnapshot) -> None:
+    def _telemetry_record_snapshot(self, snapshot: DomSnapshot | Mapping[str, Any]) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
-        subscription_id = (
-            snapshot.metadata.get("subscription_id")
-            or self.subscription_id
-            or self.symbol
-            or None
-        )
-        timestamp = snapshot.received_at
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        if isinstance(snapshot, Mapping):
+            subscription_id = (
+                snapshot.get("subscription_id")
+                or self.subscription_id
+                or self.symbol
+                or None
+            )
+            raw_ts = snapshot.get("timestamp")
+            if isinstance(raw_ts, datetime):
+                timestamp = raw_ts.replace(tzinfo=timezone.utc) if raw_ts.tzinfo is None else raw_ts.astimezone(timezone.utc)
+            elif isinstance(raw_ts, str):
+                text = raw_ts.strip()
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                try:
+                    parsed = datetime.fromisoformat(text)
+                except ValueError:
+                    parsed = None
+                if parsed is None:
+                    timestamp = None
+                else:
+                    timestamp = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+            else:
+                timestamp = None
+            symbol = snapshot.get("symbol")
+        else:
+            subscription_id = (
+                snapshot.metadata.get("subscription_id")
+                or self.subscription_id
+                or self.symbol
+                or None
+            )
+            timestamp = snapshot.received_at
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            symbol = snapshot.symbol
         candidates = self._telemetry_candidates()
         last_error: KeyError | None = None
         for candidate in candidates:
@@ -999,7 +1026,7 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                     candidate,
                     timestamp=timestamp,
                     subscription_id=subscription_id,
-                    symbol=snapshot.symbol,
+                    symbol=symbol,
                 )
             except KeyError as exc:
                 last_error = exc
@@ -2431,6 +2458,14 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             self.volatility_scale_bounds = self._normalise_volatility_bounds(
                 self.volatility_scale_bounds
             )
+        if "quantity_scale_bounds" in applied:
+            self.quantity_scale_bounds = self._normalise_scale_bounds(
+                self.quantity_scale_bounds, default=(0.5, 2.0)
+            )
+        if "cooldown_scale_bounds" in applied:
+            self.cooldown_scale_bounds = self._normalise_scale_bounds(
+                self.cooldown_scale_bounds, default=(0.5, 2.0)
+            )
         if "regime_volatility_breakpoints" in applied:
             self.regime_volatility_breakpoints = self._normalise_regime_breakpoints(
                 self.regime_volatility_breakpoints,
@@ -2673,8 +2708,11 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             high = low if low > 0.0 else default[1]
         return float(low), float(max(high, low))
 
-    def _clamp_scale(self, value: float, bounds: tuple[float, float]) -> float:
-        low, high = bounds
+    def _clamp_scale(self, value: float, bounds: tuple[float, float] | Sequence[float]) -> float:
+        try:
+            low, high = bounds  # type: ignore[misc]
+        except Exception:
+            low, high = self._normalise_scale_bounds(bounds, default=(0.5, 2.0))
         if high < low:
             low, high = high, low
         return float(min(max(value, low), high))
