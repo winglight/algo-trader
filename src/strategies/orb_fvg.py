@@ -279,16 +279,35 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 self._long_triggered = True
                 self._last_signal_time = now
                 return
-            self.logger.debug(
-                "ORB bullish breakout rejected by FVG gate",
-                extra={
-                    "event": "strategy.signal.filtered",
-                    "strategy": self.name,
-                    "symbol": self.symbol,
-                    "side": "BUY",
-                    "range_high": float(self._range_high),
-                    "penetration": float(breakout_high - self._range_high),
+            fvg_ok = self._is_bullish_fvg(last_three)
+            c2 = last_three[1]
+            c1 = last_three[0]
+            c3 = last_three[2]
+            c2_close = self._safe_float(c2.get("close"))
+            c2_open = self._safe_float(c2.get("open"))
+            c1_high = self._safe_float(c1.get("high"))
+            c2_low = self._safe_float(c2.get("low"))
+            c3_low = self._safe_float(c3.get("low"))
+            tolerance = float(self.fvg_tolerance_points)
+            evaluations = [
+                {"condition": "c2_close>c2_open", "current": {"c2_close": c2_close, "c2_open": c2_open}, "passed": bool(c2_close is not None and c2_open is not None and c2_close > c2_open)},
+                {"condition": f"c2_low-c1_high>=-{tolerance}", "current": (None if (c2_low is None or c1_high is None) else (c2_low - c1_high)), "threshold": -tolerance, "passed": bool(c2_low is not None and c1_high is not None and (c2_low - c1_high) >= -tolerance)},
+                {"condition": f"c3_low-c1_high>=-{tolerance}", "current": (None if (c3_low is None or c1_high is None) else (c3_low - c1_high)), "threshold": -tolerance, "passed": bool(c3_low is not None and c1_high is not None and (c3_low - c1_high) >= -tolerance)},
+            ]
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "ORB bullish FVG conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "range_high": float(self._range_high or 0.0),
+                    "penetration": float(breakout_high - (self._range_high or breakout_high)),
+                    "fvg_ok": bool(fvg_ok),
+                    "evaluations": evaluations,
                 },
+                deduplicate=False,
             )
         if (
             self._range_low is not None
@@ -307,16 +326,35 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 self._short_triggered = True
                 self._last_signal_time = now
                 return
-            self.logger.debug(
-                "ORB bearish breakdown rejected by FVG gate",
-                extra={
-                    "event": "strategy.signal.filtered",
-                    "strategy": self.name,
-                    "symbol": self.symbol,
-                    "side": "SELL",
-                    "range_low": float(self._range_low),
-                    "penetration": float(self._range_low - breakout_low),
+            fvg_ok = self._is_bearish_fvg(last_three)
+            c2 = last_three[1]
+            c1 = last_three[0]
+            c3 = last_three[2]
+            c2_close = self._safe_float(c2.get("close"))
+            c2_open = self._safe_float(c2.get("open"))
+            c1_low = self._safe_float(c1.get("low"))
+            c2_high = self._safe_float(c2.get("high"))
+            c3_high = self._safe_float(c3.get("high"))
+            tolerance = float(self.fvg_tolerance_points)
+            evaluations = [
+                {"condition": "c2_close<c2_open", "current": {"c2_close": c2_close, "c2_open": c2_open}, "passed": bool(c2_close is not None and c2_open is not None and c2_close < c2_open)},
+                {"condition": f"c1_low-c2_high>=-{tolerance}", "current": (None if (c1_low is None or c2_high is None) else (c1_low - c2_high)), "threshold": -tolerance, "passed": bool(c1_low is not None and c2_high is not None and (c1_low - c2_high) >= -tolerance)},
+                {"condition": f"c1_low-c3_high>=-{tolerance}", "current": (None if (c1_low is None or c3_high is None) else (c1_low - c3_high)), "threshold": -tolerance, "passed": bool(c1_low is not None and c3_high is not None and (c1_low - c3_high) >= -tolerance)},
+            ]
+            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_log(
+                "ORB bearish FVG conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase="signals",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "range_low": float(self._range_low or 0.0),
+                    "penetration": float((self._range_low or breakout_low) - breakout_low),
+                    "fvg_ok": bool(fvg_ok),
+                    "evaluations": evaluations,
                 },
+                deduplicate=False,
             )
 
     # ------------------------------------------------------------------

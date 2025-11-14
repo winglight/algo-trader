@@ -558,6 +558,25 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             status_cause="Strategy starting",
             status_cause_code="dom_subscription_starting",
         )
+        # 订阅依赖诊断输出：记录解析后的频道与订阅标识，便于前端定位
+        try:
+            resolved_channel = self._resolve_channel(self.dom_channel)
+        except Exception:
+            resolved_channel = self.dom_channel
+        self._telemetry_log(
+            "DOM subscription initialising",
+            level="INFO",
+            tone="neutral",
+            deduplicate=False,
+            details={
+                "symbol": self.symbol,
+                "subscription_id": self.subscription_id,
+                "dom_channel": self.dom_channel,
+                "resolved_channel": resolved_channel,
+                "redis_channel_prefix": (self.redis_channel_prefix or ""),
+            },
+        )
+
         if self.symbol and self._dom_service is not None:
             metadata_tag = self.dom_metadata_tag or self.name
             self._telemetry_set_phase_status(
@@ -640,6 +659,24 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 if not isinstance(message, Mapping):
                     continue
                 if not self._accept_snapshot(message):
+                    try:
+                        candidate_id = message.get("subscription_id")
+                        symbol = message.get("symbol")
+                    except Exception:
+                        candidate_id = None
+                        symbol = None
+                    self._telemetry_log(
+                        "DOM snapshot rejected",
+                        level="INFO",
+                        tone="neutral",
+                        deduplicate=False,
+                        details={
+                            "candidate_subscription_id": candidate_id,
+                            "candidate_symbol": symbol,
+                            "configured_subscription_id": self.subscription_id,
+                            "configured_symbol": self.symbol,
+                        },
+                    )
                     continue
                 snapshot = dict(message)
                 self._telemetry_record_snapshot(snapshot)
@@ -647,19 +684,6 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 event = self._build_dom_event(snapshot)
                 try:
                     await dispatcher(event)
-                    self._telemetry_log(
-                        "DOM event dispatched",
-                        level="INFO",
-                        tone="positive",
-                        deduplicate=False,
-                        details={
-                            "timestamp": event.get("timestamp"),
-                            "symbol": event.get("symbol"),
-                            "depth": event.get("depth"),
-                            "bid_volume": event.get("bid_volume"),
-                            "ask_volume": event.get("ask_volume"),
-                        },
-                    )
                 except Exception:  # pragma: no cover - downstream errors
                     self.logger.exception("DOM event dispatch failed")
                     self._telemetry_log(
@@ -746,11 +770,28 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 return
             self._service_subscription_id = text
             self._subscription_id_auto_derived = False
+            self._telemetry_log(
+                "Adopted service subscription id",
+                level="INFO",
+                tone="neutral",
+                deduplicate=False,
+                details={
+                    "adopted_subscription_id": text,
+                    "configured_subscription_id": (self.subscription_id or ""),
+                    "symbol": (self.symbol or ""),
+                },
+            )
 
         configured_id = (self.subscription_id or "").strip()
         override_id = (self._service_subscription_id or "").strip()
         target_id = override_id or configured_id
         candidate = str(snapshot.get("subscription_id", "")).strip()
+        if not candidate:
+            meta = snapshot.get("metadata")
+            if isinstance(meta, Mapping):
+                raw = meta.get("subscription_id") or meta.get("subscriptionId")
+                if isinstance(raw, str):
+                    candidate = raw.strip()
         snapshot_symbol = str(snapshot.get("symbol", "")).strip()
         configured_symbol = (self.symbol or "").strip()
 
