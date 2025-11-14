@@ -49,9 +49,17 @@ class _ScannerMetadataCache:
 _SCANNER_METADATA_CACHE_ATTR = "scanner_metadata_cache"
 _SCANNER_METADATA_CACHE_TTL = timedelta(minutes=15)
 _SCANNER_METADATA_CACHE_LOCK = asyncio.Lock()
-_SCANNER_METADATA_FALLBACK = ScannerMetadataResponse(
-    **load_fallback_metadata()
-)
+
+
+def _build_scanner_metadata_fallback() -> ScannerMetadataResponse:
+    return ScannerMetadataResponse(
+        **load_fallback_metadata(),
+        source="cache",
+        fetchedAt=datetime.now(timezone.utc),
+    )
+
+
+_SCANNER_METADATA_FALLBACK = _build_scanner_metadata_fallback()
 router = APIRouter(prefix="/strategy", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
 legacy_router = APIRouter(
@@ -622,7 +630,7 @@ async def get_scanner_metadata(
                 )
             except Exception:
                 pass
-            fallback = _SCANNER_METADATA_FALLBACK
+            fallback = _build_scanner_metadata_fallback()
             setattr(
                 request.app.state,
                 _SCANNER_METADATA_CACHE_ATTR,
@@ -649,7 +657,7 @@ async def get_scanner_metadata(
                     )
                 except Exception:
                     pass
-                fallback = _SCANNER_METADATA_FALLBACK
+                fallback = _build_scanner_metadata_fallback()
                 setattr(
                     request.app.state,
                     _SCANNER_METADATA_CACHE_ATTR,
@@ -673,7 +681,7 @@ async def get_scanner_metadata(
                 )
             except Exception:
                 pass
-            fallback = _SCANNER_METADATA_FALLBACK
+            fallback = _build_scanner_metadata_fallback()
             setattr(
                 request.app.state,
                 _SCANNER_METADATA_CACHE_ATTR,
@@ -687,6 +695,34 @@ async def get_scanner_metadata(
             _ScannerMetadataCache(payload=payload, fetched_at=now),
         )
         return payload
+
+
+@router.post(
+    "/scanner/metadata/refresh",
+    response_model=ScannerMetadataResponse,
+    summary="Force refresh of the scanner metadata cache",
+)
+async def refresh_scanner_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerMetadataResponse:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.refresh_scanner_metadata()
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+    setattr(
+        request.app.state,
+        _SCANNER_METADATA_CACHE_ATTR,
+        _ScannerMetadataCache(payload=payload, fetched_at=datetime.now(timezone.utc)),
+    )
+    return payload
 
 
 @router.get(
