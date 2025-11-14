@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useThrottledValue } from '../../hooks/useThrottledValue';
 import clsx from 'clsx';
 import Modal from './Modal';
 import styles from './MarketDataModal.module.css';
@@ -27,11 +26,16 @@ import type { WebSocketSubscription } from '@services/websocketHub';
 import {
   stopMarketSubscription,
   listActiveSubscriptions,
+  type ActiveSubscriptionSummaryPayload,
   type MarketSubscriptionStreamPayload,
   type MarketSubscriptionStreamSubscriberPayload,
   type MarketSubscriptionStreamType
 } from '@services/marketApi';
-import { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } from '@store/slices/strategiesSlice';
+import {
+  setMarketDataSubscriptions,
+  setMarketDataSubscriptionsStatus,
+  setMarketDataSubscriptionsStreamingEnabled
+} from '@store/slices/strategiesSlice';
 
 interface MarketDataModalProps {
   open: boolean;
@@ -182,6 +186,113 @@ const describeSubscriptionTelemetry = (telemetry?: Record<string, unknown>): str
   return '—';
 };
 
+const normalizeValueForSerialization = (value: unknown): unknown => {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => normalizeValueForSerialization(entry));
+  }
+  if (typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>)
+      .sort()
+      .reduce<Record<string, unknown>>((acc, key) => {
+        acc[key] = normalizeValueForSerialization(
+          (value as Record<string, unknown>)[key]
+        );
+        return acc;
+      }, {});
+  }
+  return value;
+};
+
+const serializeRecord = (value?: Record<string, unknown> | null): string => {
+  if (!value) {
+    return '';
+  }
+  return JSON.stringify(normalizeValueForSerialization(value));
+};
+
+const areSubscribersEqual = (
+  left: MarketSubscriptionStreamSubscriberPayload[],
+  right: MarketSubscriptionStreamSubscriberPayload[]
+): boolean => {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      a.ownerId !== b.ownerId ||
+      a.source !== b.source ||
+      a.referenceCount !== b.referenceCount ||
+      a.name !== b.name ||
+      a.subscribedAt !== b.subscribedAt ||
+      serializeRecord(a.metadata) !== serializeRecord(b.metadata) ||
+      serializeRecord(a.features as Record<string, unknown> | null) !==
+        serializeRecord(b.features as Record<string, unknown> | null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const toRequestToken = (requestId: string | number | null | undefined): string => {
+  if (requestId === null || requestId === undefined) {
+    return '';
+  }
+  return typeof requestId === 'string' ? requestId : String(requestId);
+};
+
+const areStreamsEqual = (
+  left: MarketSubscriptionStreamPayload[],
+  right: MarketSubscriptionStreamPayload[]
+): boolean => {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      a.streamType !== b.streamType ||
+      (a.subscriptionId ?? '') !== (b.subscriptionId ?? '') ||
+      (a.enabled ?? false) !== (b.enabled ?? false) ||
+      (a.ownerCount ?? null) !== (b.ownerCount ?? null) ||
+      (a.totalReferences ?? null) !== (b.totalReferences ?? null) ||
+      toRequestToken(a.requestId ?? null) !== toRequestToken(b.requestId ?? null) ||
+      serializeRecord(a.metadata) !== serializeRecord(b.metadata) ||
+      serializeRecord(a.features as Record<string, unknown> | null) !==
+        serializeRecord(b.features as Record<string, unknown> | null) ||
+      !areSubscribersEqual(a.subscribers ?? [], b.subscribers ?? [])
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const areSubscriptionsEqual = (
+  left: ActiveSubscriptionSummaryPayload,
+  right: ActiveSubscriptionSummaryPayload
+): boolean => {
+  if (left === right) {
+    return true;
+  }
+  if (left.subscriptionId !== right.subscriptionId) {
+    return false;
+  }
+  if ((left.symbol ?? '') !== (right.symbol ?? '')) {
+    return false;
+  }
+  if ((left.secType ?? null) !== (right.secType ?? null)) {
+    return false;
+  }
+  return areStreamsEqual(left.streams ?? [], right.streams ?? []);
+};
+
 function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const dispatch = useAppDispatch();
   const token = useAppSelector((state) => state.auth.token);
@@ -202,7 +313,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     status: subscriptionStatus,
     error: subscriptionError,
     updatedAt: subscriptionUpdatedAt,
-    telemetry: subscriptionTelemetry
+    telemetry: subscriptionTelemetry,
+    streamingEnabled
   } = useAppSelector((state) => state.strategies.marketDataSubscriptions);
   const [backfillJob, setBackfillJob] = useState<HistoricalBackfillJobSummary | null>(null);
   const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
@@ -343,12 +455,35 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return backfilling ? '提交中…' : '确认';
   }, [backfillJob, backfilling]);
 
-  // 对订阅项做节流，避免订阅列表与统计在高频更新时出现闪烁
-  const throttledSubscriptions = useThrottledValue(subscriptionItems, 800);
+  const previousSubscriptionsRef = useRef<ActiveSubscriptionSummaryPayload[]>(
+    subscriptionItems
+  );
+  const memoizedSubscriptions = useMemo(() => {
+    const previous = previousSubscriptionsRef.current;
+    const shouldRetainPrevious =
+      subscriptionStatus === 'updating' &&
+      subscriptionItems.length === 0 &&
+      previous.length > 0;
+    if (shouldRetainPrevious) {
+      return previous;
+    }
+    const previousById = new Map(
+      previous.map((entry) => [entry.subscriptionId, entry])
+    );
+    const nextItems = subscriptionItems.map((entry) => {
+      const previousEntry = previousById.get(entry.subscriptionId);
+      if (previousEntry && areSubscriptionsEqual(previousEntry, entry)) {
+        return previousEntry;
+      }
+      return entry;
+    });
+    previousSubscriptionsRef.current = nextItems;
+    return nextItems;
+  }, [subscriptionItems, subscriptionStatus]);
 
   const streamCounts = useMemo(() => {
     const counts = { dom: 0, bars: 0, ticker: 0 };
-    for (const item of throttledSubscriptions) {
+    for (const item of memoizedSubscriptions) {
       const streams = Array.isArray(item.streams) ? item.streams : [];
       for (const stream of streams) {
         if (stream.streamType === 'dom') {
@@ -361,7 +496,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       }
     }
     return counts;
-  }, [throttledSubscriptions]);
+  }, [memoizedSubscriptions]);
 
   const subscriptionRows = useMemo(() => {
     type Row = {
@@ -374,7 +509,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     };
     const rows: Row[] = [];
     const seen = new Set<string>();
-    for (const item of throttledSubscriptions) {
+    for (const item of memoizedSubscriptions) {
       const streams = Array.isArray(item.streams) ? item.streams : [];
       for (const stream of streams) {
         const subscriptionIdForStream = stream.subscriptionId || item.subscriptionId;
@@ -438,7 +573,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       return String(srcA).localeCompare(String(srcB));
     });
     return rows;
-  }, [throttledSubscriptions]);
+  }, [memoizedSubscriptions]);
 
   const formatStreamLabel = useCallback((stream: MarketSubscriptionStreamPayload) => {
     let baseLabel: string;
@@ -597,7 +732,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     [streamCounts.bars, streamCounts.dom, streamCounts.ticker]
   );
   const isSubscriptionsEmpty = subscriptionRows.length === 0;
-  const isSubscriptionsLoading = subscriptionStatus === 'updating' && isSubscriptionsEmpty;
+  const showSubscriptionsLoadingBanner = subscriptionStatus === 'updating';
 
   const refreshSubscriptions = useCallback(async () => {
     if (!token) {
@@ -622,6 +757,10 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: message }));
     }
   }, [dispatch, token]);
+
+  const handleToggleStreaming = useCallback(() => {
+    dispatch(setMarketDataSubscriptionsStreamingEnabled(!streamingEnabled));
+  }, [dispatch, streamingEnabled]);
 
   useEffect(() => {
     if (!open) {
@@ -1081,12 +1220,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
             <div className={styles.buttonGroup}>
               <button
                 type="button"
+                className={clsx(
+                  styles.streamingToggle,
+                  streamingEnabled && styles.streamingToggleActive
+                )}
+                onClick={handleToggleStreaming}
+                aria-pressed={streamingEnabled}
+                data-testid="market-data-streaming-toggle"
+              >
+                <span
+                  className={clsx(
+                    styles.streamingToggleIndicator,
+                    streamingEnabled
+                      ? styles.streamingToggleIndicatorOn
+                      : styles.streamingToggleIndicatorOff
+                  )}
+                />
+                {streamingEnabled ? 'Streaming 模式' : '手动模式'}
+              </button>
+              <button
+                type="button"
                 className={styles.secondaryButton}
                 onClick={() => void refreshSubscriptions()}
                 disabled={subscriptionStatus === 'updating' || !token}
               >
                 {subscriptionStatus === 'updating' ? '同步中…' : '刷新订阅'}
               </button>
+            </div>
+            <div className={styles.streamingHint}>
+              {streamingEnabled
+                ? '已开启实时推送，订阅列表会自动更新。'
+                : '已切换到手动模式，仅在点击“刷新订阅”时更新列表。'}
             </div>
           </div>
         )}
@@ -1120,18 +1284,23 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                 {subscriptionError}
               </div>
             ) : null}
-            {isSubscriptionsLoading ? (
+            {!streamingEnabled ? (
+              <div className={styles.manualModeBanner} data-testid="market-data-subs-manual-banner">
+                WebSocket 推送已暂停，当前表格保留最近一次刷新结果。
+              </div>
+            ) : null}
+            {showSubscriptionsLoadingBanner ? (
               <div className={styles.subsLoading} data-testid="market-data-subs-loading">
                 <span className={styles.subsLoadingSpinner} />
                 同步中…
               </div>
             ) : null}
-            {!subscriptionError && !isSubscriptionsLoading && isSubscriptionsEmpty ? (
+            {!subscriptionError && !showSubscriptionsLoadingBanner && isSubscriptionsEmpty ? (
               <div className={styles.subsEmpty} data-testid="market-data-subs-empty">
                 当前没有实时订阅
               </div>
             ) : null}
-            {!subscriptionError && !isSubscriptionsLoading && !isSubscriptionsEmpty ? (
+            {!subscriptionError && !isSubscriptionsEmpty ? (
               <>
                 <div className={styles.subsHeader}>
                   <div>Symbol</div>

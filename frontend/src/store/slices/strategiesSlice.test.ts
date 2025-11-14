@@ -3,6 +3,7 @@ import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import reducer, {
   setMarketDataSubscriptions,
   setMarketDataSubscriptionsStatus,
+  setMarketDataSubscriptionsStreamingEnabled,
   setRealtimeScannerSelections
 } from './strategiesSlice';
 import {
@@ -36,6 +37,10 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
   assert(
     baseState.marketDataSubscriptions.updatedAt === null,
     'marketDataSubscriptions should start without an updated timestamp'
+  );
+  assert(
+    baseState.marketDataSubscriptions.streamingEnabled === true,
+    'marketDataSubscriptions should enable streaming by default'
   );
 })();
 
@@ -135,6 +140,26 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
   assert(
     erroredState.marketDataSubscriptions.error === 'failed to sync',
     'setMarketDataSubscriptionsStatus should capture provided error messages'
+  );
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const disabled = reducer(
+    baseState,
+    setMarketDataSubscriptionsStreamingEnabled(false)
+  );
+  assert(
+    disabled.marketDataSubscriptions.streamingEnabled === false,
+    'streaming toggle should disable websocket updates when requested'
+  );
+  const restored = reducer(
+    disabled,
+    setMarketDataSubscriptionsStreamingEnabled(true)
+  );
+  assert(
+    restored.marketDataSubscriptions.streamingEnabled === true,
+    'streaming toggle should re-enable websocket updates when requested'
   );
 })();
 

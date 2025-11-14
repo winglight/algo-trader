@@ -96,6 +96,7 @@ class OrderSubmission:
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
+    metrics_owner_id: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -624,6 +625,12 @@ class OrderExecutionService:
         tif: str,
         now: datetime,
     ) -> OrderRecord:
+        metrics_owner_id = self._resolve_submission_metrics_owner(submission)
+        submission.metrics_owner_id = metrics_owner_id
+        raw_payload: Mapping[str, Any] | None = None
+        if isinstance(submission.raw_payload, Mapping):
+            raw_payload = dict(submission.raw_payload)
+
         record = OrderRecord(
             command_id=command_id,
             client_order_id=submission.client_order_id,
@@ -649,9 +656,29 @@ class OrderExecutionService:
             invoker=submission.invoker,
             invoker_type=submission.invoker_type,
             invoker_price=submission.invoker_price,
+            raw_payload=raw_payload,
+            metrics_owner_id=metrics_owner_id,
         )
 
         return await self._repository.create(record)
+
+    def _resolve_submission_metrics_owner(
+        self, submission: OrderSubmission
+    ) -> str | None:
+        owner = self._normalise_identifier(getattr(submission, "metrics_owner_id", None))
+        if owner:
+            return owner
+        payload = submission.raw_payload
+        if isinstance(payload, Mapping):
+            owner = self._normalise_identifier(payload.get("metrics_owner_id"))
+            if owner:
+                return owner
+            metadata = payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                owner = self._normalise_identifier(metadata.get("metrics_owner_id"))
+                if owner:
+                    return owner
+        return None
 
     async def _finalise_submission(
         self,
@@ -1915,6 +1942,7 @@ class OrderExecutionService:
             "rule_id": record.rule_id,
             "parent_order_id": record.parent_order_id,
             "account": record.account,
+            "metrics_owner_id": record.metrics_owner_id,
             "timestamp": event_time.isoformat(),
         }
 
