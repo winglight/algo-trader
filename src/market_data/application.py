@@ -21,7 +21,7 @@ from ..common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
-from ..ib import IBAsyncClient, IBGatewaySettings
+from ..ib import IBAsyncClient, IBClientSupervisor, IBGatewaySettings
 from ..redis_client.manager import RedisClientManager, RedisDependencyError
 from ..redis_client.service_registry import (
     ServiceRegistrar,
@@ -346,6 +346,11 @@ def create_app(
         if publisher is None and active_redis_manager is not None:
             publisher = PubSubChannel(active_redis_manager)
         ib_factory = resources.ib_client_factory or (lambda: IBAsyncClient(ib_settings))
+        if resources.ib_client_supervisor is None and ib_factory is not None:
+            resources.ib_client_supervisor = IBClientSupervisor(
+                ib_factory,
+                name="market-data-service",
+            )
         persistence_worker = resources.persistence_worker
         if persistence_worker is None and market_settings.persistence.enabled:
             persistence_worker = ParquetPersistenceWorker(market_settings.persistence)
@@ -357,9 +362,11 @@ def create_app(
             publisher=publisher,
             persistence=persistence_worker,
             historical_provider=provider,
+            ib_client_supervisor=resources.ib_client_supervisor,
         )
         resources.market_data_service = market_service
         app.state.market_data_service = market_service
+        app.state.ib_client_supervisor = resources.ib_client_supervisor
 
         if resources.auto_start_market_data_service:
             try:
