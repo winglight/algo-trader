@@ -3194,6 +3194,11 @@ class StrategyServiceResources:
 
         self.refresh_templates()
         self._ensure_dom_service()
+        # Ensure event dispatcher is available before strategies synchronize/start
+        try:
+            self.create_runner()
+        except Exception:  # pragma: no cover - defensive guard
+            LOGGER.debug("Runner creation failed during initialise", exc_info=True)
         active_settings = settings or self._settings
         if active_settings is not None:
             self._initialise_scanner_components(active_settings)
@@ -4105,54 +4110,7 @@ class StrategyServiceResources:
                         "failure_reason": coordinator_outcome.message,
                     },
                 )
-        if dom_service is not None and symbol:
-            try:
-                refreshed = await dom_service.refresh_symbol(symbol)
-            except Exception as exc:
-                LOGGER.exception(
-                    "Failed to refresh DOM symbol %s for strategy %s",
-                    symbol,
-                    strategy.name,
-                )
-                success = False
-                _emit_telemetry(
-                    "DOM service refresh failed",
-                    level="ERROR",
-                    tone="negative",
-                    cause_code="strategy/dom_refresh_error",
-                    cause_category="strategy",
-                    extra={"failure_reason": str(exc)},
-                )
-            else:
-                if not refreshed:
-                    depth_levels_raw = getattr(strategy, "depth_levels", 10)
-                    try:
-                        depth_levels = int(depth_levels_raw)
-                    except (TypeError, ValueError):
-                        depth_levels = 10
-                    try:
-                        await dom_service.start_symbol(
-                            DomSymbolConfig(
-                                symbol=symbol,
-                                depth_levels=depth_levels if depth_levels > 0 else 10,
-                                metadata=metadata,
-                            )
-                        )
-                    except Exception as exc:
-                        LOGGER.exception(
-                            "Failed to restart DOM symbol %s for strategy %s",
-                            symbol,
-                            strategy.name,
-                        )
-                        success = False
-                        _emit_telemetry(
-                            "DOM service restart failed",
-                            level="ERROR",
-                            tone="negative",
-                            cause_code="strategy/dom_restart_failed",
-                            cause_category="strategy",
-                            extra={"failure_reason": str(exc)},
-                        )
+        # Coordinator-only refresh path: strategies consume DOM directly from Redis
         else:
             success = False
             _emit_telemetry(
@@ -4399,6 +4357,8 @@ class StrategyServiceResources:
         dom_throttle = self.shared_dependencies.get("dom_throttle_seconds")
         if dom_throttle is None and settings is not None:
             dom_throttle = settings.market_data_dom_throttle_seconds
+        # Deprecated: strategies no longer consume DOM via intermediate service
+        # Keep an internal instance if needed for diagnostics, but do not inject into strategies
         service = RedisDomService(
             pubsub,
             channel=str(dom_channel),
@@ -4408,7 +4368,7 @@ class StrategyServiceResources:
             dom_throttle=dom_throttle if dom_throttle is not None else None,
         )
         self.dom_service = service
-        self.shared_dependencies["dom_service"] = service
+        self.shared_dependencies.pop("dom_service", None)
 
 
 def _create_strategy_service_monitor() -> "StrategyServiceMonitor":

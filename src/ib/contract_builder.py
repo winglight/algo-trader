@@ -156,6 +156,12 @@ class IBContractFactory:
         explicit_sec_type = _string_upper(params.sec_type)
         sec_type = _infer_security_type(symbol, explicit_sec_type, metadata)
 
+        if sec_type == "STK":
+            corrections = {"APPL": "AAPL"}
+            mapped = corrections.get(symbol)
+            if mapped:
+                symbol = mapped
+
         con_id_value = _normalise_con_id(params.con_id, metadata)
 
         exchange_value = params.exchange or metadata.get("exchange")

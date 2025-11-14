@@ -449,7 +449,10 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         self.set_parameter_definitions(self.parameter_definitions)
         for name, default in self.default_parameters.items():
             current = getattr(self, name, None)
-            if current in {None, ""} and default not in {None, ""}:
+            is_empty_current = (
+                current is None or (isinstance(current, str) and current == "")
+            )
+            if is_empty_current and default not in (None, ""):
                 setattr(self, name, default)
         if self.symbol:
             self.symbol = self.symbol.upper()
@@ -523,18 +526,20 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
-        if not self.symbol and not self.subscription_id:
-            message = "DOM subscription requires a symbol or subscription_id"
+        if not self.symbol:
+            message = "DOM subscription requires a symbol"
             self.logger.warning(message)
             raise StrategyError(message)
         started = super().start()
         if not started:
             return False
-        if self._dispatch_event is None or self._pubsub is None:
+        # Ensure telemetry session is created before any phase status updates
+        self._telemetry_start_session()
+        # When a DOM service is injected we can operate without Redis pubsub.
+        # If neither pubsub nor service is available, fail fast.
+        if self._pubsub is None and self._dom_service is None:
             super().stop()
-            message = (
-                "DOM subscription requires Redis pubsub and event dispatcher dependencies"
-            )
+            message = "DOM subscription requires Redis pubsub or DOM service dependency"
             self.logger.warning(message)
             self._telemetry_set_phase_status(
                 self._PHASE_SUBSCRIPTION,
@@ -545,7 +550,6 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 status_cause_code="dom_subscription_missing_dependencies",
             )
             raise StrategyError(message)
-        self._telemetry_start_session()
         self._telemetry_set_phase_status(
             self._PHASE_SUBSCRIPTION,
             status="initialising",
@@ -573,10 +577,19 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 depth_levels=self.depth_levels,
                 metadata_tag=metadata_tag,
             )
-        loop = asyncio.get_running_loop()
-        self._listener_task = loop.create_task(
-            self._run_listener(), name=f"{self.name}-dom-listener"
-        )
+            # If the DOM service supports listeners and the strategy exposes a
+            # DOM snapshot handler, register it to receive live snapshots.
+            callback = getattr(self, "_on_dom_snapshot", None)
+            registrar = getattr(self._dom_service, "register_listener", None)
+            if callable(registrar) and callable(callback):
+                remover = registrar(callback)
+                if callable(remover):
+                    setattr(self, "_listener_remove", remover)
+        if self._pubsub is not None and self._dispatch_event is not None:
+            loop = asyncio.get_running_loop()
+            self._listener_task = loop.create_task(
+                self._run_listener(), name=f"{self.name}-dom-listener"
+            )
         return True
 
     # ------------------------------------------------------------------
@@ -586,6 +599,13 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             self._cancel_listener()
             if self._dom_service is not None and self.symbol:
                 self.stop_dom_subscription(symbol=self.symbol)
+            remover = getattr(self, "_listener_remove", None)
+            if callable(remover):
+                try:
+                    remover()
+                except Exception:
+                    pass
+                setattr(self, "_listener_remove", None)
             self._telemetry_set_phase_status(
                 self._PHASE_SUBSCRIPTION,
                 status="stopped",

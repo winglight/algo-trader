@@ -1296,8 +1296,16 @@ class _SubscriptionHandle:
                         )
                         self.config.enable_dom = False
                         break
-                    # We have already received data before this error or cannot
-                    # confidently assert unsupported; treat as transient.
+                    # 对资格化失败或未获取到 conId 的异常不进行自动重启
+                    error_text = str(exc).lower()
+                    if not had_data and (
+                        "qualify" in error_text or "conid" in error_text or "subscribe" in error_text
+                    ):
+                        LOGGER.error(
+                            "Depth stream failed for %s",
+                            self.config.subscription_id,
+                        )
+                        break
                     LOGGER.exception(
                         "Depth stream failed for %s", self.config.subscription_id
                     )
@@ -1368,8 +1376,14 @@ class _SubscriptionHandle:
                     exc,
                 )
                 break
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
+                error_text = str(exc).lower()
+                if (
+                    not self.config.should_auto_restart(self.service.settings)
+                    or "qualify" in error_text or "conid" in error_text
+                ):
+                    break
                 if not self.config.should_auto_restart(self.service.settings):
                     break
                 await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
@@ -2464,12 +2478,14 @@ class MarketDataService:
                         )
 
                     if resolved_contract is None:
-                        if self.settings.allow_degraded_mode:
+                        # 仅在未请求实时流（ticker/dom）时允许降级使用未资格化合约
+                        allow_unqualified = not (config.enable_dom or config.enable_ticker)
+                        if allow_unqualified and self.settings.allow_degraded_mode:
                             LOGGER.warning(
-                                "Unable to qualify contract for %s; using unqualified contract in degraded mode",
+                                "Unable to qualify contract for %s; using unqualified contract for bars only",
                                 config.subscription_id,
                                 extra={
-                                    "event": "market_data.contract.qualification_failure_degraded",
+                                    "event": "market_data.contract.qualification_failure_degraded_bars",
                                     "subscription_id": config.subscription_id,
                                     "snapshots": snapshots,
                                 },
@@ -2492,9 +2508,9 @@ class MarketDataService:
                                 "Unable to qualify contract for "
                                 f"{config.subscription_id}; IB did not return a conId"
                             )
-                            if config.enable_dom or config.enable_ticker or config.enable_bars:
+                            if config.enable_dom or config.enable_ticker:
                                 message += (
-                                    " (required for DOM/ticker/bar subscriptions)"
+                                    " (required for DOM/ticker subscriptions)"
                                 )
                             if last_exc is not None:
                                 raise ContractQualificationError(message) from last_exc

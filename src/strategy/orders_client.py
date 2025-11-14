@@ -108,6 +108,8 @@ class OrderSubmissionRequest:
                 continue
             if isinstance(value, (OrderSide, OrderType, OrderSource)):
                 payload[field.name] = value.value
+            elif field.name == "metrics_owner_id":
+                payload[field.name] = str(value)
             else:
                 payload[field.name] = value
         return payload

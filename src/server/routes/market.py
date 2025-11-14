@@ -719,6 +719,16 @@ async def get_historical_market_data(
             end=end,
         )
     except MarketDataServiceUnavailable as exc:
+        LOGGER.warning(
+            "Historical fetch unavailable: symbol=%s timeframe=%s start=%s end=%s base_url=%s reason=%s (%s)",
+            symbol,
+            timeframe,
+            start,
+            end,
+            getattr(client, "base_url", None),
+            str(exc),
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),

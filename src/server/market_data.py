@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationError,
     computed_field,
     model_validator,
 )
@@ -2583,7 +2584,19 @@ class MarketDataServiceClient:
             params["source"] = source_value
 
         payload = await self._request("GET", "/market/historical", params=params)
-        return MarketDataRangeResponse.model_validate(payload)
+        try:
+            return MarketDataRangeResponse.model_validate(payload)
+        except ValidationError as exc:
+            # Convert model validation issues into a response error with details
+            detail = "Invalid historical payload"
+            try:
+                first_error = exc.errors()[0]
+                loc = ",".join(str(x) for x in first_error.get("loc", []))
+                msg = first_error.get("msg", "validation error")
+                detail = f"{detail}: {msg} at {loc}" if loc else f"{detail}: {msg}"
+            except Exception:
+                pass
+            raise MarketDataServiceResponseError(400, detail)
 
     async def fetch_kline(
         self,
@@ -3819,6 +3832,19 @@ class MarketDataServiceClient:
         client = await self._ensure_client()
         try:
             response = await client.request(method, path, params=params, json=json)
+        except RuntimeError as exc:
+            # Handle event loop shutdowns (e.g., uvicorn reloader) by closing the client
+            # and surfacing a retryable unavailable error so callers can back off and retry.
+            text = str(exc)
+            try:
+                await self.aclose()
+                await self._maybe_refresh_base_url()
+            except Exception:
+                pass
+            raise MarketDataServiceUnavailable(
+                "Event loop is closed" if "Event loop is closed" in text else "Market data service request failed",
+                retryable=True,
+            ) from exc
         except httpx.TimeoutException as exc:
             raise MarketDataServiceUnavailable(
                 "Market data service request failed",
