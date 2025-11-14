@@ -39,6 +39,21 @@ class RecordingCandleStrategy(CandleSubscriptionStrategy):
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
         self.observed: List[Mapping[str, Any]] = []
+        self.unified_candle_logs_enabled = True
+
+    def _format_unified_candle_log(
+        self, candle: Mapping[str, Any]
+    ) -> tuple[str, Mapping[str, Any]] | None:
+        if not getattr(self, "unified_candle_logs_enabled", True):
+            return None
+        return (
+            "Recording candle processed",
+            {
+                "end": candle.get("end"),
+                "close": candle.get("close"),
+                "volume": candle.get("volume"),
+            },
+        )
 
     def on_candle(self, candle: Mapping[str, Any]) -> None:
         self.observed.append(dict(candle))
@@ -329,7 +344,7 @@ def test_unified_handler_logs_aggregation_phase_and_legacy_unchanged() -> None:
     aggregation_phase = _phase(snapshot, "aggregation")
     assert aggregation_phase["logs"], "expected aggregation-phase log entry for unified candle"
     unified_log = aggregation_phase["logs"][-1]
-    assert unified_log["message"] == "Unified candle processed"
+    assert unified_log["message"] == "Recording candle processed"
     assert unified_log["details"]["volume"] == pytest.approx(8.0)
     assert unified_log["details"]["close"] == pytest.approx(101.0)
     assert unified_log["details"]["end"] == (
@@ -337,6 +352,16 @@ def test_unified_handler_logs_aggregation_phase_and_legacy_unchanged() -> None:
     ).isoformat()
     dispatch_phase = _phase(snapshot, "dispatch")
     assert not dispatch_phase["logs"], "dispatch phase should remain quiet until orders are emitted"
+
+    silent_strategy = RecordingCandleStrategy(name="telemetry-silent", symbol="ES")
+    silent_strategy.set_dependencies(runtime_telemetry=telemetry)
+    silent_strategy._telemetry_start_session()
+    silent_strategy.unified_candle_logs_enabled = False
+    silent_strategy._handle_candle_event(envelope)
+
+    silent_snapshot = telemetry.snapshot(silent_strategy._telemetry_strategy_id())
+    silent_aggregation = _phase(silent_snapshot, "aggregation")
+    assert not silent_aggregation["logs"], "aggregation logs should only exist when hook returns data"
 
     legacy_events: List[Mapping[str, Any]] = []
     legacy_telemetry = DomRuntimeTelemetryService(
