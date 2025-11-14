@@ -10,6 +10,7 @@ from src.orders.models import OrderSide
 from src.risk.engine import RiskDecision
 from src.strategy.base import StrategyError
 from src.strategy.orders_client import StrategyOrderExecutor, _get_metadata_value
+from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
 from src.server.market_data import MarketDataServiceUnavailable
@@ -67,6 +68,80 @@ class DummyPubSub:
                 raise
 
         return _generator()
+
+
+class _SingleSnapshotStream:
+    def __init__(self, snapshot: Mapping[str, Any]) -> None:
+        self._snapshot = dict(snapshot)
+        self._yielded = False
+
+    def __aiter__(self) -> "_SingleSnapshotStream":
+        return self
+
+    async def __anext__(self) -> Mapping[str, Any]:
+        if self._yielded:
+            raise StopAsyncIteration
+        self._yielded = True
+        return dict(self._snapshot)
+
+
+class SnapshotPubSub:
+    def __init__(self, snapshot: Mapping[str, Any]) -> None:
+        self.snapshot = dict(snapshot)
+        self.channels: list[str] = []
+
+    async def listen(self, channel: str) -> _SingleSnapshotStream:
+        self.channels.append(channel)
+        return _SingleSnapshotStream(self.snapshot)
+
+
+def test_dom_listener_processes_snapshot_updates_telemetry() -> None:
+    asyncio.run(_run_dom_listener_processes_snapshot())
+
+
+async def _run_dom_listener_processes_snapshot() -> None:
+    strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
+    timestamp = datetime.now(timezone.utc)
+    snapshot = {
+        "subscription_id": strategy.subscription_id,
+        "symbol": "ES",
+        "timestamp": timestamp,
+        "bids": ({"size": 5},),
+        "asks": ({"size": 3},),
+    }
+    pubsub = SnapshotPubSub(snapshot)
+    dispatcher_calls: list[tuple[str, Mapping[str, Any]]] = []
+
+    async def fake_dispatcher(strategy_name: str, payload: Mapping[str, Any]) -> None:
+        dispatcher_calls.append((strategy_name, payload))
+
+    telemetry = DomRuntimeTelemetryService()
+    strategy.set_dependencies(
+        pubsub=pubsub,
+        event_dispatcher=fake_dispatcher,
+        runtime_telemetry=telemetry,
+    )
+    # Reuse the DOMSubscriptionStrategy telemetry hook so dict snapshots from the
+    # Redis listener update the runtime service without requiring DomSnapshot.
+    strategy._telemetry_record_snapshot = (  # type: ignore[attr-defined]
+        DOMSubscriptionStrategy._telemetry_record_snapshot.__get__(
+            strategy, DomStructureStrategy
+        )
+    )
+    strategy._telemetry_start_session()
+    strategy.active = True
+
+    await strategy._run_listener()
+
+    assert dispatcher_calls, "event dispatcher should be invoked for DOM snapshots"
+    dispatched_name, dom_event = dispatcher_calls[-1]
+    assert dispatched_name == strategy.name
+    assert dom_event["type"] == "dom"
+    assert dom_event["snapshot"]["symbol"] == "ES"
+
+    telemetry_snapshot = telemetry.snapshot(strategy.name)
+    assert telemetry_snapshot["summary"]["processed_count"] == 1
+    assert telemetry_snapshot["data_push"]["symbol"] == "ES"
 
 
 class FlakyDomService(DummyDomService):

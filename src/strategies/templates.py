@@ -871,7 +871,12 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         threshold_model_client: ThresholdModelClient | None = None,
         **dependencies: Any,
     ) -> None:
-        super().set_dependencies(position_provider=position_provider, **dependencies)
+        super().set_dependencies(
+            position_provider=position_provider,
+            runtime_telemetry=runtime_telemetry,
+            event_dispatcher=event_dispatcher,
+            **dependencies,
+        )
         if risk_engine is not None:
             self._risk_engine = risk_engine
         if runtime_telemetry is not None:
