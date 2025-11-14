@@ -1213,12 +1213,18 @@ class StrategyMarketDataCoordinator:
                 stream_set.add("ticker")
             if bar_owned:
                 stream_set.add("bar")
-            if not stream_set and combined_owned:
-                for entry in combined_owned:
-                    stream_name = entry.get("stream")
-                    canonical = _canonical_stream_name(stream_name)
-                    if canonical:
-                        stream_set.add(canonical)
+            for entry in combined_owned:
+                stream_name = entry.get("stream")
+                canonical = _canonical_stream_name(stream_name)
+                if not canonical:
+                    continue
+                stream_set.add(canonical)
+                if canonical == "dom":
+                    dom_owned.append(entry)
+                elif canonical == "ticker":
+                    ticker_owned.append(entry)
+                elif canonical == "bar":
+                    bar_owned.append(entry)
 
             key = (symbol, timeframe)
             actual[key] = frozenset(stream_set)

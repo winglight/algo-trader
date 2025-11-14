@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
-from types import MethodType
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -27,6 +27,7 @@ from src.strategy.resources import (
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
+from src.server.market_data import MarketDataServiceClient
 
 
 class DummyStrategy(BaseStrategy):
@@ -115,6 +116,15 @@ class RecordingChannel:
 
     async def publish(self, channel: str, payload: dict[str, object]) -> None:
         self.messages.append((channel, payload))
+
+
+class _StaticMarketDataClient(MarketDataServiceClient):
+    def __init__(self, configs: list[SimpleNamespace]) -> None:
+        super().__init__("http://example.com")
+        self._configs = list(configs)
+
+    async def list_subscriptions(self) -> list[SimpleNamespace]:
+        return list(self._configs)
 
 
 @pytest.mark.anyio(backend="asyncio")
@@ -241,6 +251,51 @@ async def test_schedule_snapshot_from_secondary_event_loop(caplog) -> None:
         "is bound to a different event loop" not in message
         for message in caplog.messages
     )
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_combined_bar_subscriber_rendered_in_snapshot() -> None:
+    bootstrapper = RecordingBootstrapper()
+    coordinator = StrategyMarketDataCoordinator(
+        bootstrapper, owner_id="strategy-service", throttles={"bar": 1.0}
+    )
+
+    demand = StrategySubscriptionDemand(
+        symbol="ES",
+        timeframe="1m",
+        streams=frozenset({"bar"}),
+        channels={},
+    )
+    await coordinator.ensure("alpha", demand, metadata={"strategy_id": "alpha"})
+
+    combined_subscriber = {
+        "owner_id": "strategy-service",
+        "source": "strategy-service",
+        "stream": "bar",
+        "strategy_id": "omega",
+    }
+    config = SimpleNamespace(
+        subscription_id="sub-1",
+        symbol="ES",
+        timeframe="bar_1m",
+        dom_subscribers=[],
+        ticker_subscribers=[],
+        bar_subscribers=[],
+        subscribers=[combined_subscriber],
+        metadata=None,
+        symbol_state={"symbol": "ES"},
+    )
+    client = _StaticMarketDataClient([config])
+    coordinator._reconciliation_client = client
+
+    await coordinator.reconcile_now()
+
+    snapshot = await coordinator.snapshot_state()
+    subscriptions = snapshot.get("subscriptions", [])
+    assert subscriptions, "expected subscription snapshot entries"
+    entry = subscriptions[0]
+    bar_subscribers = entry.get("bar_subscribers", [])
+    assert any(sub.get("strategy_id") == "omega" for sub in bar_subscribers)
 
 
 @pytest.mark.anyio(backend="asyncio")
