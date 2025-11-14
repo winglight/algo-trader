@@ -22,6 +22,7 @@ from ..common.service_config import (
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..ib.client import IBAsyncClient
+from ..ib.supervisor import IBClientSupervisor
 from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
 from ..redis_client.manager import RedisClientManager
@@ -271,6 +272,15 @@ def create_app(
                 "IB client factory was not provided and automatic configuration failed"
             )
 
+    if (
+        resources.ib_client_supervisor is None
+        and resources.ib_client_factory is not None
+    ):
+        resources.ib_client_supervisor = IBClientSupervisor(
+            resources.ib_client_factory,
+            name="orders-service",
+        )
+
     repository = resources.repository
     publisher = resources.publisher
 
@@ -338,6 +348,7 @@ def create_app(
             settings,
             ib_client_factory=resources.ib_client_factory,
             publisher=publisher_obj,
+            ib_client_supervisor=resources.ib_client_supervisor,
         )
 
         app.state.order_service = service
@@ -347,6 +358,7 @@ def create_app(
         app.state.redis_manager = resources.redis_manager
         app.state.database_factory = resources.database_factory
         app.state.ib_client_factory = resources.ib_client_factory
+        app.state.ib_client_supervisor = resources.ib_client_supervisor
         app.state.publisher = publisher_obj
 
         await service.startup()
