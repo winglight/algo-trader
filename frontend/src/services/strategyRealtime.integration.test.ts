@@ -156,7 +156,8 @@ const createBaseRootState = (): RootState => {
         status: 'idle',
         error: null,
         updatedAt: null,
-        telemetry: undefined
+        telemetry: undefined,
+        streamingEnabled: true
       }
     }
   } as unknown as RootState;
@@ -759,6 +760,68 @@ const runMarketDataSubscriptionScenario = async () => {
   await client.disconnect();
 };
 
+const runManualMarketDataScenario = async () => {
+  const actions: RecordedAction[] = [];
+  const state = createBaseRootState();
+  state.strategies.marketDataSubscriptions.streamingEnabled = false;
+  const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
+
+  const client = new StrategyRealtimeClient({
+    dispatch: recordDispatch(state, actions) as never,
+    tokenProvider: () => 'token-manual',
+    stateProvider: () => state,
+    dependencies: {
+      subscribeWebSocket,
+      listStrategiesMapped: async () => state.strategies.items
+    }
+  });
+
+  await client.connect();
+  const subscription = subscribeInvocations[0];
+  subscription.onOpen?.(undefined);
+
+  subscription.onMessage?.(
+    JSON.stringify({
+      type: 'event',
+      event: 'strategy.market_data',
+      timestamp: '2024-05-01T00:20:00Z',
+      payload: {
+        subscriptions: [
+          {
+            subscription_id: 'manual-1',
+            symbol: 'CLM4',
+            enable_dom: true,
+            streams: [
+              {
+                subscription_id: 'manual-1',
+                stream_type: 'dom',
+                enabled: true,
+                owner_count: 1,
+                subscribers: [{ owner_id: 'ops', reference_count: 1 }]
+              }
+            ]
+          }
+        ],
+        telemetry: { source: 'ws', sequence: 99 },
+        status: 'updating',
+        updated_at: '2024-05-01T00:20:00Z'
+      }
+    })
+  );
+
+  const subscriptionState = state.strategies.marketDataSubscriptions;
+  assert(
+    subscriptionState.items.length === 0,
+    'manual mode should ignore websocket deltas when streaming is disabled'
+  );
+  const dispatchedUpdate = actions.some(
+    (action) => action.type === 'strategies/setMarketDataSubscriptions'
+  );
+  assert(!dispatchedUpdate, 'manual mode should avoid dispatching subscription updates');
+
+  await client.disconnect();
+};
+
 const runScannerResultsRetentionScenario = async () => {
   const actions: RecordedAction[] = [];
   const state = createBaseRootState();
@@ -840,6 +903,7 @@ const runScannerResultsRetentionScenario = async () => {
   await runSelectedStrategyRefreshScenario();
   await runDashboardModalRefreshScenario();
   await runMarketDataSubscriptionScenario();
+  await runManualMarketDataScenario();
   await runScannerResultsRetentionScenario();
   console.log('Strategy realtime integration tests passed');
 })();
