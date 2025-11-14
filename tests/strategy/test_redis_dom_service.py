@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
+from typing import Mapping
 
 import pytest
 
@@ -42,6 +43,8 @@ class _StubBootstrapper:
         self.ensured: list[tuple[str, str, str | None, dict[str, float | None], frozenset[str]]] = []
         self.released: list[tuple[str, str, str | None, frozenset[str]]] = []
         self._ids: dict[tuple[str, str | None], str] = {}
+        self.refreshes: list[tuple[str, str, str | None]] = []
+        self._next_snapshot: dict[str, object] | None = None
 
     async def ensure_subscription(
         self,
@@ -86,6 +89,17 @@ class _StubBootstrapper:
             attempts=1,
             enabled_streams=stream_set,
         )
+
+    def queue_snapshot(self, payload: Mapping[str, object]) -> None:
+        self._next_snapshot = dict(payload)
+
+    async def refresh_dom_snapshot(
+        self, owner_id: str, symbol: str, timeframe: str | None
+    ) -> Mapping[str, object] | None:
+        self.refreshes.append((owner_id, symbol, timeframe))
+        snapshot = self._next_snapshot
+        self._next_snapshot = None
+        return snapshot
 
 
 @pytest.mark.anyio("asyncio")
@@ -287,4 +301,42 @@ async def test_redis_dom_service_ignores_payloads_for_other_owner(caplog):
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
     await service.stop_symbol("ES")
+    await service.stop()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_redis_dom_service_refresh_symbol_without_start():
+    timestamp = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
+    pubsub = _StubPubSub([])
+    bootstrapper = _StubBootstrapper()
+    bootstrapper.queue_snapshot(
+        {
+            "symbol": "ES",
+            "timestamp": timestamp.isoformat(),
+            "bids": [{"price": 100.0, "size": 1.0}],
+            "asks": [{"price": 100.25, "size": 2.0}],
+        }
+    )
+    service = RedisDomService(
+        pubsub,
+        channel="market.dom",
+        bootstrapper=bootstrapper,
+        owner_id="strategy-dom",
+    )
+
+    snapshots = []
+
+    def _listener(snapshot):
+        snapshots.append(snapshot)
+
+    service.register_listener(_listener)
+    await service.start()
+
+    refreshed = await service.refresh_symbol("ES")
+
+    assert refreshed is True
+    assert bootstrapper.refreshes == [("strategy-dom", "ES", None)]
+    assert snapshots, "Expected DOM snapshot even without start_symbol"
+    assert snapshots[0].symbol == "ES"
+
     await service.stop()
