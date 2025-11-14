@@ -1737,16 +1737,30 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
+        snapshot = dict(candle)
         try:
-            self.on_candle(dict(candle))
+            self.on_candle(dict(snapshot))
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Candle handler failed for %s", self.symbol)
         dispatcher = self._dispatch_event
-        if dispatcher is None:
-            return
-        coroutine = dispatcher(dict(candle))
-        if asyncio.iscoroutine(coroutine):
-            self._schedule_coroutine(coroutine)
+        try:
+            if dispatcher is not None:
+                coroutine = dispatcher(dict(snapshot))
+                if asyncio.iscoroutine(coroutine):
+                    self._schedule_coroutine(coroutine)
+        finally:
+            self._telemetry_log(
+                "Unified candle dispatched",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_DISPATCH,
+                deduplicate=False,
+                details={
+                    "end": snapshot.get("end"),
+                    "close": snapshot.get("close"),
+                    "volume": snapshot.get("volume"),
+                },
+            )
 
     # ------------------------------------------------------------------
     def _schedule_coroutine(self, coro: Awaitable[Any]) -> None:

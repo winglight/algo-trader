@@ -294,6 +294,86 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
     asyncio.run(_run())
 
 
+def test_unified_handler_logs_dispatch_phase_and_legacy_unchanged() -> None:
+    telemetry = DomRuntimeTelemetryService(stale_after=timedelta(seconds=10), max_logs=10)
+    strategy = RecordingCandleStrategy(name="telemetry-unified", symbol="ES")
+    strategy.set_dependencies(runtime_telemetry=telemetry)
+    strategy._telemetry_start_session()
+
+    bar_time = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+    bar_payload = {
+        "timestamp": bar_time.isoformat(),
+        "open": 100.0,
+        "high": 101.0,
+        "low": 99.5,
+        "close": 101.0,
+        "volume": 8.0,
+        "is_closed": True,
+    }
+    envelope = EventEnvelope(
+        topic="market.bar.1m-ES",
+        symbol="ES",
+        payload={
+            "symbol": "ES",
+            "timeframe": "bar_1m",
+            "bar": bar_payload,
+            "is_snapshot": False,
+        },
+        ts_ns=int(bar_time.timestamp() * 1_000_000_000),
+    )
+
+    strategy._handle_candle_event(envelope)
+
+    strategy_id = strategy._telemetry_strategy_id()
+    snapshot = telemetry.snapshot(strategy_id)
+    dispatch_phase = _phase(snapshot, "dispatch")
+    assert dispatch_phase["logs"], "expected dispatch-phase log entry for unified candle"
+    unified_log = dispatch_phase["logs"][-1]
+    assert unified_log["message"] == "Unified candle dispatched"
+    assert unified_log["details"]["volume"] == pytest.approx(8.0)
+    assert unified_log["details"]["close"] == pytest.approx(101.0)
+    assert unified_log["details"]["end"] == (
+        bar_time + timedelta(minutes=1)
+    ).isoformat()
+
+    legacy_events: List[Mapping[str, Any]] = []
+    legacy_telemetry = DomRuntimeTelemetryService(
+        stale_after=timedelta(seconds=10), max_logs=10
+    )
+
+    async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
+        legacy_events.append(dict(payload))
+
+    legacy = RecordingCandleStrategy(name="telemetry-legacy", symbol="ES")
+    legacy.set_dependencies(event_dispatcher=dispatcher, runtime_telemetry=legacy_telemetry)
+    legacy._telemetry_start_session()
+
+    candle_start = datetime(2024, 1, 1, 0, 5, tzinfo=timezone.utc)
+    candle_payload = {
+        "symbol": "ES",
+        "interval": "1m",
+        "start": candle_start,
+        "end": candle_start + timedelta(minutes=1),
+        "open": 101.0,
+        "high": 102.0,
+        "low": 100.5,
+        "close": 101.5,
+        "volume": 5.0,
+        "is_closed": True,
+    }
+
+    asyncio.run(legacy._dispatch_closed(candle_payload))
+
+    assert legacy_events, "legacy dispatcher should still receive closed candles"
+    legacy_snapshot = legacy_telemetry.snapshot(legacy._telemetry_strategy_id())
+    legacy_dispatch = _phase(legacy_snapshot, "dispatch")
+    assert legacy_dispatch["logs"], "legacy dispatch should still log dispatch events"
+    assert legacy_dispatch["logs"][-1]["message"] == "Closed candle dispatched"
+    assert all(
+        entry["message"] != "Unified candle dispatched" for entry in legacy_dispatch["logs"]
+    )
+
+
 def test_unified_subscription_requests_refresh_when_bar_stream_missing(monkeypatch):
     async def _run() -> None:
         monkeypatch.setenv("DATA_LAYER_MODE", "unified")
