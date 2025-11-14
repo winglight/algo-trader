@@ -1433,6 +1433,7 @@ class MarketDataService:
         self._resubscription_registered = False
         self._persistence_started = False
         self._persistence_lock = asyncio.Lock()
+        self._persistence_degraded = False
         self._subscriptions: dict[str, _SubscriptionHandle] = {}
         self._subscription_owners: dict[str, dict[str, SubscriptionFeatureState]] = {}
         self._subscriptions_lock = asyncio.Lock()
@@ -3340,12 +3341,14 @@ class MarketDataService:
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         try:
             await self._persistence.enqueue_bars(handle.config, bars, timeframe=timeframe)
-        except Exception:
-            LOGGER.exception(
+        except Exception as exc:
+            self._mark_persistence_degraded(
+                exc,
                 "Failed to enqueue bar payload for persistence on %s",
                 handle.config.subscription_id,
             )
-            raise
+            return
+        self._mark_persistence_recovered()
 
     async def _load_cached_bars(
         self,
@@ -3385,12 +3388,14 @@ class MarketDataService:
         await self._ensure_persistence_started()
         try:
             await self._persistence.enqueue_dom(handle.config, payload)
-        except Exception:
-            LOGGER.exception(
+        except Exception as exc:
+            self._mark_persistence_degraded(
+                exc,
                 "Failed to enqueue DOM snapshot for persistence on %s",
                 handle.config.subscription_id,
             )
-            raise
+            return
+        self._mark_persistence_recovered()
 
     async def _persist_dom_metrics(
         self, handle: _SubscriptionHandle, metrics: Mapping[str, Any]
@@ -3400,12 +3405,14 @@ class MarketDataService:
         await self._ensure_persistence_started()
         try:
             await self._persistence.enqueue_dom_metrics(handle.config, metrics)
-        except Exception:
-            LOGGER.exception(
+        except Exception as exc:
+            self._mark_persistence_degraded(
+                exc,
                 "Failed to enqueue DOM metrics for persistence on %s",
                 handle.config.subscription_id,
             )
-            raise
+            return
+        self._mark_persistence_recovered()
 
     async def _ensure_persistence_started(self) -> None:
         worker = self._persistence
@@ -3417,6 +3424,26 @@ class MarketDataService:
                 return
             await worker.start()
             self._persistence_started = True
+
+    @property
+    def persistence_degraded(self) -> bool:
+        return self._persistence_degraded
+
+    def _mark_persistence_degraded(
+        self, exc: Exception, message: str, subscription_id: str
+    ) -> None:
+        if not self._persistence_degraded:
+            LOGGER.exception(message, subscription_id)
+            self._persistence_degraded = True
+        else:
+            LOGGER.debug(
+                "Persistence still degraded for %s: %s", subscription_id, exc
+            )
+
+    def _mark_persistence_recovered(self) -> None:
+        if self._persistence_degraded:
+            LOGGER.info("Market data persistence recovered")
+            self._persistence_degraded = False
 
     def _compute_dom_metrics(
         self, handle: _SubscriptionHandle, payload: Mapping[str, Any]
