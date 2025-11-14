@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS orders (
     order_source VARCHAR(32) NULL,
     strategy VARCHAR(191) NULL,
     strategy_name VARCHAR(191) NULL,
+    metrics_owner_id VARCHAR(191) NULL,
     parent_order_id VARCHAR(191) NULL,
     exchange VARCHAR(64) NULL,
     sec_type VARCHAR(64) NULL,
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS orders (
 
 CREATE INDEX idx_orders_symbol_status ON orders (symbol, status);
 CREATE INDEX idx_orders_strategy ON orders (strategy);
+CREATE INDEX idx_orders_metrics_owner ON orders (metrics_owner_id);
 CREATE INDEX idx_orders_created_at ON orders (created_at);
 
 CREATE TABLE IF NOT EXISTS risk_rules (

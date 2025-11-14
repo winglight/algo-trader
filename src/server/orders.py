@@ -49,6 +49,9 @@ class OrderRecordPayload(BaseModel):
     realized_pnl: float | None = Field(None, description="Realized profit and loss")
     unrealized_pnl: float | None = Field(None, description="Unrealized profit and loss")
     rejection_reason: str | None = Field(None, description="Latest rejection explanation from IB")
+    metrics_owner_id: str | None = Field(
+        None, description="Identifier used when aggregating performance metrics"
+    )
 
 
 class OrderListResponse(BaseModel):
