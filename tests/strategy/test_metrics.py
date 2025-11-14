@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from src.database.engine import create_async_engine, create_session_factory
@@ -12,6 +13,8 @@ from src.strategy.metrics import (
 )
 from src.strategy.metrics_store.redis import RedisMetricsStore
 from src.strategy.performance_repository import StrategyPerformanceRepository
+from src.strategy.scanner.models import ScannerSelection, ScannerSubscriptionSpec
+from src.strategy.scanner.strategy import ScannerStrategy
 
 from tests.orders.schema import orders_schema_sql
 
@@ -423,3 +426,60 @@ def test_refresh_runtime_snapshot_without_trades():
     assert snapshot["summary"]["trade_count"] == 0
     assert stored is not None
     assert stored["refreshed_at"] == snapshot["refreshed_at"]
+
+
+def test_scanner_snapshot_survives_runtime_refresh():
+    class _ScannerClient:
+        def __init__(self) -> None:
+            self._payload = [
+                ScannerSelection(symbol="AAPL", rank=1, score=1.0),
+                ScannerSelection(symbol="MSFT", rank=2, score=0.9),
+            ]
+
+        async def fetch_once(self, spec: ScannerSubscriptionSpec) -> list[ScannerSelection]:
+            return list(self._payload)
+
+    class _ChildController:
+        async def sync_children(
+            self,
+            parent: ScannerStrategy,
+            selections: list[ScannerSelection],
+            *,
+            metadata: dict[str, Any] | None = None,
+        ) -> None:
+            return None
+
+    async def scenario():
+        engine, session_factory, repository = await _create_repository()
+        try:
+            store = InMemoryMetricsStore()
+            service = StrategyPerformanceService(store, repository)
+            strategy = ScannerStrategy(name="scanner-parent")
+            strategy.identifier = "scanner-parent"
+            strategy.active = True
+            strategy.selection_limit = 2
+            strategy.max_children = 5
+            strategy.child_strategy_type = "scanner-child"
+            strategy.scanner_spec = ScannerSubscriptionSpec(
+                instrument="STK",
+                location_code="STK.US.MAJOR",
+                scan_code="TOP_PERC_GAIN",
+                number_of_rows=5,
+            )
+            strategy.ib_scanner_client = _ScannerClient()
+            strategy.child_controller = _ChildController()
+            strategy.performance_service = service
+
+            await strategy.run_scan(reason="unit-test", metadata={"source": "test"})
+            initial_snapshot = await service.get_runtime_snapshot("scanner-parent")
+            refreshed_snapshot = await service.refresh_runtime_snapshot("scanner-parent")
+            stored_snapshot = await service.get_runtime_snapshot("scanner-parent")
+            return initial_snapshot, refreshed_snapshot, stored_snapshot
+        finally:
+            await engine.dispose()
+
+    initial, refreshed, stored = asyncio.run(scenario())
+    assert initial is not None
+    assert refreshed is not None and "scanner" in refreshed
+    assert stored is not None and "scanner" in stored
+    assert stored["scanner"] == initial["scanner"]
