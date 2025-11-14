@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, 
 
 from fastapi import status
 from fastapi.websockets import WebSocket
-from starlette.websockets import WebSocketState
+from starlette.websockets import WebSocketState, WebSocketDisconnect
 
 from .ai_model_ops_store import JobEventStore
 from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
@@ -136,7 +136,8 @@ class WebSocketHub:
 
         async with self._lock:
             if client_id not in self._clients:
-                LOGGER.warning("Attempted to unregister unknown WebSocket client: %s", client_id)
+                LOGGER.debug("Skipping unregister; client not found: %s", client_id)
+                return
             await self._disconnect_locked(client_id)
 
     async def _disconnect_locked(self, client_id: str) -> None:
@@ -262,8 +263,21 @@ class WebSocketHub:
                 client_id,
                 exc,
             )
+        except WebSocketDisconnect as exc:  # pragma: no cover - disconnects are expected lifecycle events
+            LOGGER.debug(
+                "WebSocket disconnected while sending to %s: %s (%s)",
+                client_id,
+                exc,
+                type(exc).__name__,
+            )
+            await self.unregister_client(client_id)
         except Exception as exc:  # pragma: no cover - network failures are environment specific
-            LOGGER.warning("Failed to send WebSocket message to %s: %s", client_id, exc)
+            LOGGER.warning(
+                "Failed to send WebSocket message to %s: %s (%s)",
+                client_id,
+                exc,
+                type(exc).__name__,
+            )
             await self.unregister_client(client_id)
 
     async def route_message(self, client_id: str, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:

@@ -318,13 +318,14 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
                 force_ib=force_ib_opt if isinstance(force_ib_opt, bool) else None,
             )
         except MarketDataServiceUnavailable as exc:
-            raise DataSourceError("Market data service unavailable") from exc
+            message = (str(exc) or "Market data service unavailable")
+            raise DataSourceError(message) from exc
         except MarketDataServiceResponseError as exc:
             # Preserve actionable details from the downstream service in the unified error
             message = str(exc.detail) if exc.detail is not None else "Historical market data request failed"
             raise DataSourceError(message) from exc
         except Exception as exc:  # pragma: no cover - defensive guard
-            raise DataSourceError("Failed to load historical market data") from exc
+            raise DataSourceError(f"Failed to load historical market data: {exc}") from exc
         if not isinstance(response, MarketDataRangeResponse):
             return []
         symbol = (response.symbol or request.symbol or "").upper()
@@ -379,4 +380,3 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
 
         await self._client.aclose()
         self.event_bus.close()
-

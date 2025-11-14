@@ -229,9 +229,19 @@ class StrategyRegistry:
                         parameters["symbol"] = primary_symbol
                 if "symbol" not in definitions:
                     parameters.pop("symbol", None)
+                # Global blocklist for noisy/unused keys across all strategies
+                for key in (
+                    "max_pressure_threshold",
+                    "min_pressure_threshold",
+                    "subscription_id",
+                    "subscrition_id",
+                ):
+                    parameters.pop(key, None)
+
                 unknown_keys = [key for key in list(parameters) if key not in definitions]
                 if unknown_keys:
-                    LOGGER.warning(
+                    # Reduce log noise: only log at INFO level to avoid warning spam
+                    LOGGER.info(
                         "Dropping unsupported parameters for %s: %s",
                         config.strategy_type,
                         ", ".join(sorted(unknown_keys)),

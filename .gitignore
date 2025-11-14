@@ -237,3 +237,4 @@ logs/*
 data/optimizer/
 data/cache/
 *.tmp
+.trae

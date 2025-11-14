@@ -1022,6 +1022,12 @@ class IBAsyncClient:
         """Yield depth-of-market snapshots as they arrive."""
 
         contract = _require_contract(contract)
+        try:
+            con_id = getattr(contract, "conId", None)
+            if not con_id:
+                contract = await self.qualify_contract(contract)
+        except Exception as exc:
+            raise IBMarketDataError("Failed to qualify contract for market depth") from exc
         request_contract = contract
 
         exchange_value = getattr(contract, "exchange", None)
@@ -1212,6 +1218,19 @@ class IBAsyncClient:
         """Yield real-time price ticks."""
 
         contract = _require_contract(contract)
+        try:
+            con_id = getattr(contract, "conId", None)
+            if not con_id:
+                contract = await self.qualify_contract(contract)
+        except Exception as exc:
+            LOGGER.exception(
+                "Failed to request real-time price stream from IB",
+                extra={
+                    "contract": _contract_to_dict(contract),
+                    "snapshot": snapshot,
+                },
+            )
+            raise IBMarketDataError("Failed to qualify contract for real-time prices") from exc
         contract_info = _contract_to_dict(contract)
 
         queue: asyncio.Queue[RealTimePrice] = asyncio.Queue(self._settings.market_data_queue_size)
