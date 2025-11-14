@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import logging
@@ -63,6 +63,7 @@ _RISK_EVENT_NAMES = {"strategy.order.blocked", "strategy.risk.evaluated"}
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
 SCANNER_METADATA_FALLBACK: dict[str, Any] = load_fallback_metadata()
+_SCANNER_SNAPSHOT_MAX_AGE = timedelta(minutes=5)
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
@@ -132,6 +133,32 @@ def _normalise_schedule_metadata(schedule: Any) -> dict[str, Any] | None:
         "skip_weekends": bool(skip_weekends) if skip_weekends is not None else None,
         "windows": windows,
     }
+
+
+def _parse_iso_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    candidate = text
+    if candidate.endswith("Z"):
+        candidate = candidate[:-1] + "+00:00"
+    with suppress(ValueError):
+        parsed = datetime.fromisoformat(candidate)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def _is_scanner_snapshot_recent(scanner: Mapping[str, Any], now: datetime) -> bool:
+    last_run = scanner.get("last_run")
+    last_run_dt = _parse_iso_timestamp(last_run)
+    if last_run_dt is None:
+        return False
+    current = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    return current - last_run_dt <= _SCANNER_SNAPSHOT_MAX_AGE
 
 
 def _as_serializable_mapping(value: Any) -> dict[str, Any] | None:
@@ -2659,15 +2686,34 @@ async def get_scanner_summary(
 
     record = await _require_strategy_record(repository, strategy_id)
     snapshot = await performance.get_runtime_snapshot(record.id)
-    if snapshot is None:
-        snapshot = await performance.refresh_runtime_snapshot(record.id)
+    current_time = performance.current_time()
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    else:
+        current_time = current_time.astimezone(timezone.utc)
 
     scanner_state = None
-    refreshed_at = None
+    scanner_recent = False
     if isinstance(snapshot, Mapping):
         scanner_section = snapshot.get("scanner")
         if isinstance(scanner_section, Mapping):
             scanner_state = dict(scanner_section)
+            scanner_recent = _is_scanner_snapshot_recent(scanner_section, current_time)
+
+    needs_refresh = snapshot is None or not scanner_recent
+    preserve_keys = ["scanner"] if scanner_state is not None else None
+    if needs_refresh:
+        snapshot = await performance.refresh_runtime_snapshot(
+            record.id, preserve_keys=preserve_keys
+        )
+        scanner_state = None
+        if isinstance(snapshot, Mapping):
+            scanner_section = snapshot.get("scanner")
+            if isinstance(scanner_section, Mapping):
+                scanner_state = dict(scanner_section)
+
+    refreshed_at = None
+    if isinstance(snapshot, Mapping):
         refreshed_at = snapshot.get("refreshed_at")
     if not isinstance(refreshed_at, str):
         refreshed_at = _current_time_iso(performance)
