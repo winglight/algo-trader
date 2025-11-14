@@ -5,6 +5,7 @@ from .config import IBGatewaySettings
 from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from .market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from .orders import FutureOrderRequest, OrderResult, OrderSide, OrderType, StockOrderRequest
+from .supervisor import IBClientSupervisor
 
 __all__ = [
     "IBAsyncClient",
@@ -23,4 +24,5 @@ __all__ = [
     "OrderSide",
     "OrderType",
     "StockOrderRequest",
+    "IBClientSupervisor",
 ]

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Callable
 
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
+from ..ib.supervisor import IBClientSupervisor
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
@@ -34,6 +35,7 @@ class MarketDataApiResources:
     market_data_service_settings: "MarketDataServiceSettings | None" = None
     ib_gateway_settings: "IBGatewaySettings | None" = None
     ib_client_factory: Callable[[], "IBAsyncClient"] | None = None
+    ib_client_supervisor: IBClientSupervisor | None = None
     redis_pubsub: "PubSubChannel | None" = None
     persistence_worker: "ParquetPersistenceWorker | None" = None
     auto_start_market_data_service: bool = False

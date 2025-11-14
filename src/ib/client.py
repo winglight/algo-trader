@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import logging
 import math
 import sys
@@ -163,6 +164,11 @@ class IBAsyncClient:
         self._resub_tasks: list[Callable[[], Awaitable[None]]] = []
         self._reconnect_cooldown = float(reconnect_cooldown)
         self._next_reconnect_allowed = 0.0
+        self._connected_since: datetime | None = None
+        self._connection_state_listeners: list[
+            Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
+        ] = []
+        self._pending_reconnect_reason: str | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -183,6 +189,74 @@ class IBAsyncClient:
             self._install_order_listeners(ib)
         elif ib is not None and handler is None:
             self._remove_order_listeners(ib)
+
+    def add_connection_listener(
+        self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
+    ) -> None:
+        """Register a callback that receives connection state transitions."""
+
+        self._connection_state_listeners.append(listener)
+
+    def remove_connection_listener(
+        self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
+    ) -> None:
+        """Remove a previously registered connection listener."""
+
+        with suppress(ValueError):
+            self._connection_state_listeners.remove(listener)
+
+    def connection_state_snapshot(self) -> Mapping[str, Any]:
+        """Return the latest known connection telemetry."""
+
+        return {
+            "connected": self._connected.is_set(),
+            "connected_since": self._connected_since,
+            "reconnect_reason": self._pending_reconnect_reason,
+            "host": self._settings.host,
+            "port": self._settings.port,
+            "client_id": self._client_id,
+        }
+
+    def _notify_connection_state(self, state: str, **payload: Any) -> None:
+        event: dict[str, Any] = {
+            "state": state,
+            "host": self._settings.host,
+            "port": self._settings.port,
+            "client_id": self._client_id,
+            "connected_since": self._connected_since,
+        }
+        reconnect_reason = payload.get("reconnect_reason")
+        if reconnect_reason is None:
+            reconnect_reason = self._pending_reconnect_reason
+        event["reconnect_reason"] = reconnect_reason
+        event.update(payload)
+
+        log_payload = {
+            "event": "ib.connection.state",
+            "state": state,
+            "host": self._settings.host,
+            "port": self._settings.port,
+            "client_id": self._client_id,
+            "reconnect_reason": reconnect_reason,
+            "connected_since": (
+                event["connected_since"].isoformat()
+                if isinstance(event.get("connected_since"), datetime)
+                else None
+            ),
+        }
+        LOGGER.info("ib.connection.state.%s", state, extra=log_payload)
+
+        if not self._connection_state_listeners:
+            return
+
+        snapshot = dict(event)
+        for listener in list(self._connection_state_listeners):
+            try:
+                result = listener(state, snapshot)
+                if inspect.isawaitable(result):
+                    asyncio.create_task(result)  # pragma: no cover - diagnostic hook
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("IB connection state listener failed")
 
     async def connect(self) -> None:
         """Connect to the configured IB gateway."""
@@ -292,6 +366,9 @@ class IBAsyncClient:
                 self._ib = ib
                 self._loop = asyncio.get_running_loop()
                 self._connected.set()
+                self._connected_since = datetime.now(timezone.utc)
+                self._notify_connection_state("connected")
+                self._pending_reconnect_reason = None
                 self._client_id = client_id
                 if self._trade_update_handler is not None:
                     self._install_order_listeners(ib)
@@ -318,7 +395,7 @@ class IBAsyncClient:
 
             raise IBConnectionError("Unable to connect to IB gateway")
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, reason: str | None = None) -> None:
         """Disconnect from the gateway."""
 
         ib: IB | None = None
@@ -327,6 +404,8 @@ class IBAsyncClient:
                 ib = self._ib
                 self._ib = None
                 self._connected.clear()
+                self._connected_since = None
+                self._notify_connection_state("disconnected", reconnect_reason=reason)
 
         if ib is not None:
             await self._reset_pnl_state(ib)
@@ -342,14 +421,18 @@ class IBAsyncClient:
             self._loop = None
         await self._shutdown_sync_executor()
 
-    async def reconnect(self) -> None:
+    async def reconnect(self, *, reason: str | None = None) -> None:
+        reconnect_reason = reason or "manual_reconnect"
+        self._pending_reconnect_reason = reconnect_reason
+        self._notify_connection_state("reconnecting", reconnect_reason=reconnect_reason)
         LOGGER.debug(
-            "Reconnecting to IB gateway: host=%s port=%s client_id=%s",
+            "Reconnecting to IB gateway: host=%s port=%s client_id=%s reason=%s",
             self._settings.host,
             self._settings.port,
             self._client_id,
+            reconnect_reason,
         )
-        await self.disconnect()
+        await self.disconnect(reason=reconnect_reason)
         await self.connect()
 
     async def ensure_connected(self) -> IB:
@@ -412,7 +495,7 @@ class IBAsyncClient:
             with suppress(asyncio.CancelledError):
                 await task
         self._ping_task = None
-        await self.disconnect()
+        await self.disconnect(reason="shutdown")
 
     @staticmethod
     def _should_retry_with_client_id_fallback(
@@ -1841,7 +1924,8 @@ class IBAsyncClient:
                     "IB call failed due to connection error; reconnecting (attempt %s)",
                     attempt + 1,
                 )
-                await self.reconnect()
+                reason = f"sync_call_failure:{getattr(func, '__name__', 'sync_call')}"
+                await self.reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
 
@@ -1860,7 +1944,8 @@ class IBAsyncClient:
                     "IB call failed due to connection error; reconnecting (attempt %s)",
                     attempt + 1,
                 )
-                await self.reconnect()
+                reason = f"async_call_failure:{getattr(func, '__name__', 'async_call')}"
+                await self.reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
 
@@ -1886,7 +1971,9 @@ class IBAsyncClient:
             # 1101 (Connectivity restored), 1102 (Connectivity between IBKR and TWS has been restored - data lost)
             if code in {1100, 1102}:
                 LOGGER.warning("IB disconnected or data lost (code %s): %s", code, msg)
-                asyncio.create_task(self._schedule_reconnect())
+                asyncio.create_task(
+                    self._schedule_reconnect(reason=f"ib_error_{code}")
+                )
             elif code == 1101:
                 # Connectivity restored; rely on ping loop to verify
                 LOGGER.debug("IB connectivity restored (code 1101): %s", msg)
@@ -1944,12 +2031,15 @@ class IBAsyncClient:
                             LOGGER.debug("No suitable keepalive method available on IB client")
             except Exception as exc:  # pragma: no cover - network failure
                 LOGGER.warning("IB keepalive ping failed: %r; scheduling reconnect", exc)
-                await self._schedule_reconnect()
+                await self._schedule_reconnect(reason="keepalive_ping_failed")
 
-    async def _schedule_reconnect(self) -> None:
+    async def _schedule_reconnect(self, *, reason: str | None = None) -> None:
         if self._reconnecting_lock.locked():
             return
         async with self._reconnecting_lock:
+            reconnect_reason = reason or "scheduled_reconnect"
+            self._pending_reconnect_reason = reconnect_reason
+            self._notify_connection_state("reconnecting", reconnect_reason=reconnect_reason)
             # Apply a small cooldown before attempting reconnect to avoid tight loops
             now = time.monotonic()
             delay = max(self._reconnect_cooldown, self._next_reconnect_allowed - now)
@@ -1961,7 +2051,7 @@ class IBAsyncClient:
             ib = self._ib
             if ib is not None:
                 with suppress(Exception):
-                    await self.disconnect()
+                    await self.disconnect(reason=reconnect_reason)
             # Use exponential backoff ensure_connected
             try:
                 ib2 = await self.ensure_connected()
@@ -2903,3 +2993,4 @@ __all__ = [
     "AccountSummaryItem",
     "PositionItem",
 ]
+
