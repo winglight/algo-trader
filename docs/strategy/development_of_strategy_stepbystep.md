@@ -71,6 +71,10 @@
   strategy starts, the runner subscribes to the requested symbol/timeframe on the
   market data services so that price events continue to arrive. No DOM or candle
   mixin is required for this lifecycle.
+- The DOM stale-refresh monitor now calls `RedisDomService.refresh_symbol()`
+  directly. Because the service can pull an ad-hoc snapshot even if no strategy
+  has registered the symbol, templates no longer need to inject the DOM service
+  simply to keep background refreshes enabled.
 
 ### Configuring and Deploying
 1. **Template Discovery** – Place `PredictiveStrategy` (or any subclass) under
