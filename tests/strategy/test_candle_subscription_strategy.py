@@ -294,7 +294,7 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
     asyncio.run(_run())
 
 
-def test_unified_handler_logs_dispatch_phase_and_legacy_unchanged() -> None:
+def test_unified_handler_logs_aggregation_phase_and_legacy_unchanged() -> None:
     telemetry = DomRuntimeTelemetryService(stale_after=timedelta(seconds=10), max_logs=10)
     strategy = RecordingCandleStrategy(name="telemetry-unified", symbol="ES")
     strategy.set_dependencies(runtime_telemetry=telemetry)
@@ -326,15 +326,17 @@ def test_unified_handler_logs_dispatch_phase_and_legacy_unchanged() -> None:
 
     strategy_id = strategy._telemetry_strategy_id()
     snapshot = telemetry.snapshot(strategy_id)
-    dispatch_phase = _phase(snapshot, "dispatch")
-    assert dispatch_phase["logs"], "expected dispatch-phase log entry for unified candle"
-    unified_log = dispatch_phase["logs"][-1]
-    assert unified_log["message"] == "Unified candle dispatched"
+    aggregation_phase = _phase(snapshot, "aggregation")
+    assert aggregation_phase["logs"], "expected aggregation-phase log entry for unified candle"
+    unified_log = aggregation_phase["logs"][-1]
+    assert unified_log["message"] == "Unified candle processed"
     assert unified_log["details"]["volume"] == pytest.approx(8.0)
     assert unified_log["details"]["close"] == pytest.approx(101.0)
     assert unified_log["details"]["end"] == (
         bar_time + timedelta(minutes=1)
     ).isoformat()
+    dispatch_phase = _phase(snapshot, "dispatch")
+    assert not dispatch_phase["logs"], "dispatch phase should remain quiet until orders are emitted"
 
     legacy_events: List[Mapping[str, Any]] = []
     legacy_telemetry = DomRuntimeTelemetryService(
