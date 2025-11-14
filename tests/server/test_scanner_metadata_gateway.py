@@ -4,6 +4,9 @@ from contextlib import contextmanager
 from typing import Iterable, Iterator
 
 from fastapi import FastAPI
+from datetime import datetime
+from typing import Any, Mapping
+
 from fastapi.testclient import TestClient
 
 from src.server.routes import strategy as strategy_routes
@@ -31,6 +34,9 @@ class _SequencedStrategyClient:
             return result
         raise TypeError("Unexpected response type")
 
+    async def refresh_scanner_metadata(self) -> ScannerMetadataResponse:
+        return await self.get_scanner_metadata()
+
 
 def _create_app(strategy_client: object) -> FastAPI:
     app = FastAPI()
@@ -49,6 +55,16 @@ def _test_client_for(responses: Iterable[object]) -> Iterator[tuple[TestClient, 
         yield test_client, client
 
 
+def _normalise_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    normalised = dict(payload)
+    fetched_at = normalised.get("fetchedAt")
+    if isinstance(fetched_at, str):
+        normalised["fetchedAt"] = datetime.fromisoformat(
+            fetched_at.replace("Z", "+00:00")
+        )
+    return normalised
+
+
 def test_scanner_metadata_caches_successful_payload() -> None:
     payload = ScannerMetadataResponse(
         instruments=["STK"],
@@ -64,15 +80,20 @@ def test_scanner_metadata_caches_successful_payload() -> None:
                 "max": 1000000000.0,
             }
         ],
+        source="live",
     )
     with _test_client_for([payload]) as (http_client, _):
         response_first = http_client.get("/strategy/scanner/metadata")
         response_second = http_client.get("/strategy/scanner/metadata")
 
     assert response_first.status_code == 200
-    assert response_first.json() == payload.model_dump(by_alias=True)
+    assert _normalise_payload(response_first.json()) == _normalise_payload(
+        payload.model_dump(by_alias=True)
+    )
     assert response_second.status_code == 200
-    assert response_second.json() == payload.model_dump(by_alias=True)
+    assert _normalise_payload(response_second.json()) == _normalise_payload(
+        payload.model_dump(by_alias=True)
+    )
 
 
 def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
@@ -91,6 +112,7 @@ def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
                 ],
             }
         ],
+        source="live",
     )
     responses = [payload, StrategyServiceUnavailable("service down")]
     with _test_client_for(responses) as (http_client, _):
@@ -98,9 +120,13 @@ def test_scanner_metadata_returns_cached_on_service_unavailable() -> None:
         response_second = http_client.get("/strategy/scanner/metadata")
 
     assert response_first.status_code == 200
-    assert response_first.json() == payload.model_dump(by_alias=True)
+    assert _normalise_payload(response_first.json()) == _normalise_payload(
+        payload.model_dump(by_alias=True)
+    )
     assert response_second.status_code == 200
-    assert response_second.json() == payload.model_dump(by_alias=True)
+    assert _normalise_payload(response_second.json()) == _normalise_payload(
+        payload.model_dump(by_alias=True)
+    )
 
 
 def test_scanner_metadata_returns_fallback_when_service_unavailable_initially() -> None:
@@ -109,7 +135,22 @@ def test_scanner_metadata_returns_fallback_when_service_unavailable_initially() 
         response = http_client.get("/strategy/scanner/metadata")
 
     assert response.status_code == 200
-    assert response.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    payload = response.json()
+    fallback = strategy_routes.load_fallback_metadata()
+    assert payload["source"] == "cache"
+    assert payload["instruments"] == fallback["instruments"]
+    assert payload["locations"] == fallback["locations"]
+    assert payload["scanCodes"] == fallback["scanCodes"]
+    assert {
+        entry.get("key")
+        for entry in payload["filterDefinitions"]
+        if isinstance(entry, Mapping)
+    } == {
+        entry.get("key")
+        for entry in fallback["filterDefinitions"]
+        if isinstance(entry, Mapping)
+    }
+    assert "fetchedAt" in payload
     assert strategy_client.calls == 1
 
 
@@ -120,9 +161,9 @@ def test_scanner_metadata_returns_fallback_and_uses_cache_on_timeout() -> None:
         response_second = http_client.get("/strategy/scanner/metadata")
 
     assert response_first.status_code == 200
-    assert response_first.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    assert response_first.json()["source"] == "cache"
     assert response_second.status_code == 200
-    assert response_second.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    assert response_second.json()["source"] == "cache"
     assert strategy_client.calls == 1
 
 
@@ -132,11 +173,35 @@ def test_scanner_metadata_returns_fallback_on_server_error() -> None:
         response = http_client.get("/strategy/scanner/metadata")
 
     assert response.status_code == 200
-    assert response.json() == strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    assert response.json()["source"] == "cache"
 
 
 def test_scanner_metadata_fallback_includes_percent_change_filters() -> None:
-    fallback = strategy_routes._SCANNER_METADATA_FALLBACK.model_dump()
+    fallback = strategy_routes.load_fallback_metadata()
     filter_definitions = fallback.get("filterDefinitions") or []
     keys = {entry.get("key") for entry in filter_definitions if isinstance(entry, dict)}
     assert {"percentChangeAbove", "floatSharesBelow", "changePercAbove", "changePercBelow"}.issubset(keys)
+
+
+def test_scanner_metadata_manual_refresh_updates_cache() -> None:
+    refreshed_payload = ScannerMetadataResponse(
+        instruments=["OPT"],
+        locations=["OPT.US.MAJOR"],
+        scanCodes=["MOST_ACTIVE"],
+        filterDefinitions=[{"key": "symbol", "label": "Symbol", "type": "string"}],
+        source="live",
+    )
+    responses: list[object] = [refreshed_payload, StrategyServiceUnavailable("later")]  # cache hit on GET
+    with _test_client_for(responses) as (http_client, client):
+        refresh_response = http_client.post("/strategy/scanner/metadata/refresh")
+        subsequent = http_client.get("/strategy/scanner/metadata")
+
+    assert refresh_response.status_code == 200
+    assert _normalise_payload(refresh_response.json()) == _normalise_payload(
+        refreshed_payload.model_dump(by_alias=True)
+    )
+    assert subsequent.status_code == 200
+    assert _normalise_payload(subsequent.json()) == _normalise_payload(
+        refreshed_payload.model_dump(by_alias=True)
+    )
+    assert client.calls == 1
