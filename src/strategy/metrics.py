@@ -116,6 +116,11 @@ class StrategyMetricsStore:
     ) -> Mapping[str, Any] | None:
         raise NotImplementedError
 
+    async def clear_runtime_snapshot(
+        self, strategy_id: int | str
+    ) -> None:
+        raise NotImplementedError
+
     async def set_period_snapshot(
         self,
         strategy_id: int | str,
@@ -187,6 +192,11 @@ class InMemoryMetricsStore(StrategyMetricsStore):
         self, strategy_id: int | str
     ) -> Mapping[str, Any] | None:
         return self.runtime.get(self._key(strategy_id))
+
+    async def clear_runtime_snapshot(
+        self, strategy_id: int | str
+    ) -> None:
+        self.runtime.pop(self._key(strategy_id), None)
 
     async def set_period_snapshot(
         self,
@@ -485,6 +495,9 @@ class StrategyPerformanceService:
         )
         await self.publish_runtime_snapshot(strategy_id, snapshot)
         return snapshot
+
+    async def clear_runtime_snapshot(self, strategy_id: int | str) -> None:
+        await self._store.clear_runtime_snapshot(strategy_id)
 
     def _period_start(self, period: str) -> datetime | None:
         period = period.lower()
