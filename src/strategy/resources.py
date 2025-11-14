@@ -2108,6 +2108,9 @@ class StrategyServiceResources:
     _risk_handlers_attached: bool = field(
         default=False, init=False, repr=False
     )
+    _metrics_handlers_attached: bool = field(
+        default=False, init=False, repr=False
+    )
     _position_cache: dict[str, "_CachedPositionEntry"] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -3233,6 +3236,8 @@ class StrategyServiceResources:
             and not self._market_data_handlers_attached
         ):
             self.attach_market_data_handlers(runner)
+        if self.metrics_scheduler is not None and not self._metrics_handlers_attached:
+            self.attach_metrics_scheduler_handlers(runner)
         return runner
 
     def _configure_scheduler_dispatcher(
@@ -4246,6 +4251,43 @@ class StrategyServiceResources:
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._risk_handlers_attached = True
+
+    def attach_metrics_scheduler_handlers(self, runner: StrategyRunner) -> None:
+        scheduler = self.metrics_scheduler
+        if scheduler is None or self._metrics_handlers_attached:
+            return
+
+        def _resolve_identifier(strategy: BaseStrategy) -> StrategyIdentifier | str:
+            identifier = self.get_strategy_db_id(strategy.name)
+            if identifier is not None:
+                return identifier
+            resolved = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+            if resolved is not None:
+                return resolved
+            return strategy.name
+
+        async def _on_started(strategy: BaseStrategy) -> None:
+            target = _resolve_identifier(strategy)
+            try:
+                await scheduler.start_realtime_metrics(target)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to start realtime metrics updates for strategy %s",
+                    getattr(strategy, "name", target),
+                )
+
+        async def _on_stopped(strategy: BaseStrategy) -> None:
+            target = _resolve_identifier(strategy)
+            try:
+                await scheduler.stop_realtime_metrics(target)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to stop realtime metrics updates for strategy %s",
+                    getattr(strategy, "name", target),
+                )
+
+        runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
+        self._metrics_handlers_attached = True
 
     async def seed_market_data_subscriptions(self) -> bool:
         coordinator = self.subscription_coordinator
