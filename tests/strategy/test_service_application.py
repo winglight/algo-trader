@@ -123,7 +123,12 @@ def test_create_app_auto_configures_risk_repository(
         RedisClientManager, "shutdown_pool", fake_shutdown_pool, raising=False
     )
 
-    settings = strategy_settings_factory({"publish_status_events": False})
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "market_data_rest_base_url": "http://127.0.0.1:8102",
+        }
+    )
     app = create_app(settings=settings)
 
     with TestClient(app) as client:
@@ -139,6 +144,7 @@ def test_create_app_auto_configures_risk_repository(
 def test_create_app_injects_pubsub_dependency(monkeypatch, strategy_settings_factory) -> None:
     monkeypatch.delenv("MARIADB_URL", raising=False)
     monkeypatch.setenv("STRATEGY_AUTO_CONFIGURE_DATABASE", "false")
+    monkeypatch.setenv("STRATEGY_AUTO_CONFIGURE_REDIS", "true")
 
     stub_redis = _StubRedis()
     manager = RedisClientManager(
@@ -165,6 +171,34 @@ def test_create_app_injects_pubsub_dependency(monkeypatch, strategy_settings_fac
     assert deps["dom_channel"] == settings.market_data_dom_channel
     assert deps["ticker_channel"] == settings.market_data_ticker_channel
     assert deps["bar_channel"] == settings.market_data_bar_channel
+
+
+def test_dom_service_bootstrapper_ready_before_dom_monitor(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.delenv("MARIADB_URL", raising=False)
+    monkeypatch.setenv("STRATEGY_AUTO_CONFIGURE_DATABASE", "false")
+
+    resources = StrategyServiceResources()
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "market_data_rest_base_url": "http://127.0.0.1:8102",
+        }
+    )
+    # Simulate services initialising before Redis is configured
+    resources.initialise(settings)
+    assert resources.market_data_bootstrapper is None
+    assert resources.dom_service is None
+
+    manager = RedisClientManager(RedisSettings())
+    resources.redis_manager = manager
+
+    create_app(settings=settings, resources=resources)
+
+    dom_service = resources.dom_service
+    assert dom_service is not None
+    assert getattr(dom_service, "_bootstrapper", None) is not None
 
 
 @pytest.mark.anyio("asyncio")
