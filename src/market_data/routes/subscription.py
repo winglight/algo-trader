@@ -619,14 +619,28 @@ async def stop_subscription(
             "local_symbol": payload.local_symbol,
             "streams": disabled_streams,
         }
-        LOGGER.warning(
+        LOGGER.info(
             "Failed to stop subscription: %s (context=%s)",
             exc,
             error_context,
         )
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, detail="没有订阅，无法取消"
-        ) from exc
+        fallback_symbol = (
+            symbol_value
+            or (resolved_config.symbol if resolved_config else None)
+            or subscription_id
+        )
+        return SubscriptionStatus(
+            subscription_id=subscription_id,
+            symbol=fallback_symbol,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
+            subscribers=[],
+            dom_subscribers=[],
+            ticker_subscribers=[],
+            bar_subscribers=[],
+            status="stopped",
+        )
 
     snapshot = await _locate_snapshot(
         service, subscription_id=subscription_id, symbol=symbol_key
