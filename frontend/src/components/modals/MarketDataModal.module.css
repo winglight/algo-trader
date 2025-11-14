@@ -439,6 +439,54 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
 }
 
+.streamingHint {
+  font-size: 0.78rem;
+  color: #64748b;
+  margin-top: 0.4rem;
+}
+
+.streamingToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border-radius: 9999px;
+  padding: 0.35rem 0.85rem;
+  border: 1px solid rgba(248, 180, 0, 0.5);
+  background: rgba(255, 247, 237, 0.9);
+  color: #92400e;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.streamingToggleActive {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(187, 247, 208, 0.8);
+  color: #047857;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2);
+}
+
+.streamingToggle:focus-visible {
+  outline: 2px solid rgba(59, 130, 246, 0.7);
+  outline-offset: 2px;
+}
+
+.streamingToggleIndicator {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6);
+}
+
+.streamingToggleIndicatorOn {
+  background: #10b981;
+}
+
+.streamingToggleIndicatorOff {
+  background: #f97316;
+}
+
 .subsMetaRow {
   display: flex;
   align-items: center;
@@ -519,6 +567,17 @@
   font-size: 0.85rem;
   color: #6b7280;
   background: rgba(226, 232, 240, 0.35);
+}
+
+.manualModeBanner {
+  margin-top: 1rem;
+  border: 1px dashed rgba(251, 191, 36, 0.8);
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  background: rgba(254, 243, 199, 0.6);
+  color: #92400e;
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 .subsLoading {
