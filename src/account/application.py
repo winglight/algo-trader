@@ -24,6 +24,7 @@ from ..shared import ServiceConfigResolver
 from ..server.discovery import RedisServiceDiscovery, ServiceDiscoveryError
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..ib.client import IBAsyncClient
+from ..ib.supervisor import IBClientSupervisor
 from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
 from ..redis_client.manager import RedisClientManager
@@ -273,11 +274,21 @@ def create_app(
                 "IB client factory is not configured explicitly and automatic setup failed"
             )
 
+    if (
+        resources.ib_client_supervisor is None
+        and resources.ib_client_factory is not None
+    ):
+        resources.ib_client_supervisor = IBClientSupervisor(
+            resources.ib_client_factory,
+            name="account-service",
+        )
+
     account_service = AccountDataService(
         settings,
         ib_client_factory=resources.ib_client_factory,
         redis_manager=resources.redis_manager,
         command_queue=subscription_queue,
+        ib_client_supervisor=resources.ib_client_supervisor,
     )
 
     market_data_helper = resources.market_data_helper
@@ -491,6 +502,7 @@ def create_app(
     app.state.redis_manager = resources.redis_manager
     app.state.database_factory = resources.database_factory
     app.state.ib_client_factory = resources.ib_client_factory
+    app.state.ib_client_supervisor = resources.ib_client_supervisor
 
     app.state.account_service = account_service
 

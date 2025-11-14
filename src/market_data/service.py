@@ -19,6 +19,7 @@ from typing import Any, Iterable, Mapping
 from ib_async import Contract
 
 from ..ib.client import IBAsyncClient
+from ..ib.supervisor import IBClientSupervisor
 from ..ib.exceptions import IBMarketDataError
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..ib.contract_builder import (
@@ -1407,6 +1408,7 @@ class MarketDataService:
         historical_provider: HistoricalDataProvider | None = None,
         contract_resolver: Callable[[MarketDataSubscription], Awaitable[Any] | Any] | None = None,
         contract_factory: IBContractFactory | None = None,
+        ib_client_supervisor: IBClientSupervisor | None = None,
     ) -> None:
         self.settings = settings
         self._ib_client_factory = ib_client_factory
@@ -1427,6 +1429,8 @@ class MarketDataService:
         self._historical_provider = historical_provider
         self._ib_client: Any | None = None
         self._ib_lock = asyncio.Lock()
+        self._ib_supervisor = ib_client_supervisor
+        self._resubscription_registered = False
         self._persistence_started = False
         self._persistence_lock = asyncio.Lock()
         self._subscriptions: dict[str, _SubscriptionHandle] = {}
@@ -1455,6 +1459,14 @@ class MarketDataService:
         """Optionally warm up the IB connection."""
 
         await self._ensure_persistence_started()
+        supervisor = self._ib_supervisor
+        if supervisor is not None:
+            if not self._resubscription_registered:
+                supervisor.add_resub_task(self._resubscribe_active_streams)
+                self._resubscription_registered = True
+            await supervisor.start()
+            await self._ensure_ib_client()
+            return
         if self._ib_client_factory is None:
             return
         await self._ensure_ib_client()
@@ -1468,9 +1480,17 @@ class MarketDataService:
             self._dom_processors.clear()
         for handle in handles:
             await handle.stop(reason="service_shutdown")
+        supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
-        if client is not None:
+        if supervisor is not None:
+            try:
+                await supervisor.stop()
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception(
+                    "Failed to stop IB client supervisor during market data shutdown"
+                )
+        elif client is not None:
             try:
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
@@ -2379,15 +2399,91 @@ class MarketDataService:
         client = self._ib_client
         if client is not None:
             return client
-        
+
+        supervisor = self._ib_supervisor
+        if supervisor is not None:
+            try:
+                client = await supervisor.ensure_client()
+            except Exception as exc:
+                raise MarketDataServiceError("Failed to start IB supervisor") from exc
+            self._ib_client = client
+            return client
+
         async with self._ib_lock:
             if self._ib_client is None:
                 client = await self._try_connect_ib()
                 self._ib_client = client
             else:
                 client = self._ib_client
-        
+
         return client
+
+    async def _resubscribe_active_streams(self) -> None:
+        """Restart all live subscriptions after an IB reconnect."""
+
+        try:
+            client = await self._ensure_ib_client()
+        except MarketDataServiceError:
+            LOGGER.warning(
+                "market.subscriptions.resubscribe.failed",
+                extra={"event": "market.subscriptions.resubscribe", "reason": "ib_unavailable"},
+            )
+            return
+
+        if client is None:
+            LOGGER.warning(
+                "market.subscriptions.resubscribe.failed",
+                extra={"event": "market.subscriptions.resubscribe", "reason": "ib_none"},
+            )
+            return
+
+        async with self._subscriptions_lock:
+            handles = list(self._subscriptions.values())
+
+        if not handles:
+            LOGGER.info(
+                "market.subscriptions.resubscribe.skipped",
+                extra={"event": "market.subscriptions.resubscribe", "active": 0},
+            )
+            return
+
+        LOGGER.info(
+            "market.subscriptions.resubscribe.start",
+            extra={
+                "event": "market.subscriptions.resubscribe.start",
+                "active": len(handles),
+            },
+        )
+
+        for handle in handles:
+            try:
+                await handle.stop(reason="ib_reconnect")
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to stop subscription %s during IB reconnect",
+                    handle.config.subscription_id,
+                )
+
+        restarted = 0
+        for handle in handles:
+            try:
+                await handle.start()
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to restart subscription %s after IB reconnect",
+                    handle.config.subscription_id,
+                )
+            else:
+                restarted += 1
+
+        LOGGER.info(
+            "market.subscriptions.resubscribe.complete",
+            extra={
+                "event": "market.subscriptions.resubscribe.complete",
+                "active": len(handles),
+                "restarted": restarted,
+            },
+        )
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         contract = config.contract

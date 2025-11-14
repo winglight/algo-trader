@@ -19,6 +19,7 @@ from ..common.pricing_defaults import (
     resolve_crypto_future_multiplier,
 )
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
+from ..ib.supervisor import IBClientSupervisor
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ..queue_manager.queue import QueueMessage, TaskQueue
 from ..queue_manager.worker import QueueWorker
@@ -422,6 +423,7 @@ class AccountDataService:
         ib_client_factory: Callable[[], IBAsyncClient] | None,
         redis_manager: RedisClientManager | None = None,
         command_queue: TaskQueue | None = None,
+        ib_client_supervisor: IBClientSupervisor | None = None,
     ) -> None:
         self._settings = settings
         self._ib_factory = ib_client_factory
@@ -437,6 +439,8 @@ class AccountDataService:
             )
         self._cache = _AccountCache()
         self._ib_client: IBAsyncClient | None = None
+        self._ib_supervisor = ib_client_supervisor
+        self._resubscription_registered = False
         self._refresh_lock = asyncio.Lock()
         self._subscription_lock = asyncio.Lock()
         self._subscription_count = 0
@@ -638,6 +642,29 @@ class AccountDataService:
         return result
 
     async def startup(self) -> None:
+        supervisor = self._ib_supervisor
+        if supervisor is not None:
+            if not self._resubscription_registered:
+                supervisor.add_resub_task(self._republish_after_reconnect)
+                self._resubscription_registered = True
+            try:
+                await supervisor.start()
+            except Exception as exc:
+                LOGGER.error("Failed to start IB supervisor during startup: %s", exc)
+                if self._settings.ib_connection_required and not self._settings.allow_degraded_mode:
+                    raise AccountServiceError("Failed to connect to IB Gateway") from exc
+                LOGGER.warning("Continuing in degraded mode without IB connection")
+                return
+            if not self._settings.publish_on_startup:
+                return
+            try:
+                account, positions = await self.refresh()
+            except AccountServiceError:
+                LOGGER.exception("Initial account refresh failed during startup")
+            else:
+                await self._publish(account, positions)
+            return
+
         if not self._settings.publish_on_startup:
             return
 
@@ -670,13 +697,37 @@ class AccountDataService:
         await self._sync_market_data_subscriptions({})
         await self._stop_price_listeners()
         await self._stop_publisher()
+        supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
-        if client is not None:
+        if supervisor is not None:
+            try:
+                await supervisor.stop()
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception("Failed to stop IB client supervisor during shutdown")
+        elif client is not None:
             try:
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
+
+    async def _republish_after_reconnect(self) -> None:
+        """Refresh and publish account data after an IB reconnect."""
+
+        if not self._settings.publish_on_startup:
+            return
+
+        try:
+            snapshot = await self._refresh_with_timeout()
+        except AccountDataUnavailable:
+            LOGGER.warning("Account refresh failed after IB reconnect")
+            return
+
+        if snapshot is None:
+            return
+
+        account, positions = snapshot
+        await self._publish(account, positions)
 
     async def get_account_snapshot(
         self, *, refresh: bool = False
@@ -1478,6 +1529,16 @@ class AccountDataService:
 
     async def _try_connect_ib(self) -> bool:
         """Try to connect to IB with retry logic. Returns True if successful."""
+        supervisor = self._ib_supervisor
+        if supervisor is not None:
+            try:
+                await supervisor.start()
+                self._ib_client = await supervisor.ensure_client()
+            except Exception as exc:
+                LOGGER.warning("IB supervisor connection attempt failed: %s", exc)
+                return False
+            return True
+
         if self._ib_factory is None:
             LOGGER.warning("IB client factory is not configured")
             return False
@@ -1520,27 +1581,36 @@ class AccountDataService:
 
     async def _ensure_ib_client(self) -> IBAsyncClient:
         if self._ib_client is None:
-            if self._ib_factory is None:
-                raise AccountDataUnavailable("IB client factory is not configured")
-            
-            # If we're in degraded mode and IB is not required, try to connect but don't fail
-            if self._settings.allow_degraded_mode and not self._settings.ib_connection_required:
-                connected = await self._try_connect_ib()
-                if not connected:
-                    raise AccountDataUnavailable("IB connection unavailable in degraded mode")
+            supervisor = self._ib_supervisor
+            if supervisor is not None:
+                try:
+                    self._ib_client = await supervisor.ensure_client()
+                except Exception as exc:
+                    raise AccountDataUnavailable("IB supervisor is not available") from exc
             else:
-                # Original behavior for required connections
-                client = self._ib_factory()
-                if client is None:
-                    raise AccountDataUnavailable("IB client factory returned None")
-                LOGGER.debug(
-                    "Created IBAsyncClient using factory: settings_host=%s settings_port=%s",
-                    getattr(getattr(client, "_settings", None), "host", None),
-                    getattr(getattr(client, "_settings", None), "port", None),
-                )
-                self._ib_client = client
-        
+                if self._ib_factory is None:
+                    raise AccountDataUnavailable("IB client factory is not configured")
+
+                # If we're in degraded mode and IB is not required, try to connect but don't fail
+                if self._settings.allow_degraded_mode and not self._settings.ib_connection_required:
+                    connected = await self._try_connect_ib()
+                    if not connected:
+                        raise AccountDataUnavailable(
+                            "IB connection unavailable in degraded mode"
+                        )
+                else:
+                    # Original behavior for required connections
+                    client = self._ib_factory()
+                    if client is None:
+                        raise AccountDataUnavailable("IB client factory returned None")
+                    LOGGER.debug(
+                        "Created IBAsyncClient using factory: settings_host=%s settings_port=%s",
+                        getattr(getattr(client, "_settings", None), "host", None),
+                        getattr(getattr(client, "_settings", None), "port", None),
+                    )
+                    self._ib_client = client
+
         if self._ib_client is None:
             raise AccountDataUnavailable("IB client is not available")
-        
+
         return self._ib_client
