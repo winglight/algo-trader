@@ -332,4 +332,45 @@ def load_fallback_metadata() -> dict[str, Any]:
     return deepcopy(_load_fallback_metadata_cached())
 
 
-__all__ = ["load_fallback_metadata"]
+def get_fallback_metadata_path() -> Path:
+    """Expose the on-disk path used for cached scanner metadata."""
+
+    return _FALLBACK_METADATA_PATH
+
+
+def persist_fallback_metadata(metadata: Mapping[str, Any]) -> Path:
+    """Persist ``metadata`` to the shared fallback cache on disk."""
+
+    payload = {
+        "instruments": _coerce_string_list(
+            metadata.get("instruments"), fallback=_DEFAULT_METADATA["instruments"]
+        ),
+        "locations": _coerce_string_list(
+            metadata.get("locations"), fallback=_DEFAULT_METADATA["locations"]
+        ),
+        "scanCodes": _coerce_string_list(
+            metadata.get("scanCodes"), fallback=_DEFAULT_METADATA["scanCodes"]
+        ),
+        "filterDefinitions": _coerce_filter_definitions(
+            metadata.get("filterDefinitions"),
+            fallback=_DEFAULT_METADATA["filterDefinitions"],
+        ),
+    }
+
+    path = get_fallback_metadata_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+        tmp_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        tmp_path.replace(path)
+    except OSError:
+        LOGGER.warning("Failed to persist scanner metadata fallback", exc_info=True)
+    else:
+        try:
+            _load_fallback_metadata_cached.cache_clear()
+        except AttributeError:  # pragma: no cover - Python <3.9 guard
+            pass
+    return path
+
+
+__all__ = ["get_fallback_metadata_path", "load_fallback_metadata", "persist_fallback_metadata"]
