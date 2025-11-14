@@ -1730,6 +1730,18 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if normalised is None:
             return
         self._telemetry_record_unified_candle(normalised)
+        self._telemetry_log(
+            "Unified candle processed",
+            level="INFO",
+            tone="positive",
+            phase=self._PHASE_AGGREGATION,
+            deduplicate=False,
+            details={
+                "end": normalised.get("end"),
+                "close": normalised.get("close"),
+                "volume": normalised.get("volume"),
+            },
+        )
         with self._candles_lock:
             self._candles.append(normalised)
         self._last_event_ts = envelope.ts_ns
@@ -1743,24 +1755,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Candle handler failed for %s", self.symbol)
         dispatcher = self._dispatch_event
-        try:
-            if dispatcher is not None:
-                coroutine = dispatcher(dict(snapshot))
-                if asyncio.iscoroutine(coroutine):
-                    self._schedule_coroutine(coroutine)
-        finally:
-            self._telemetry_log(
-                "Unified candle dispatched",
-                level="INFO",
-                tone="positive",
-                phase=self._PHASE_DISPATCH,
-                deduplicate=False,
-                details={
-                    "end": snapshot.get("end"),
-                    "close": snapshot.get("close"),
-                    "volume": snapshot.get("volume"),
-                },
-            )
+        if dispatcher is None:
+            return
+        coroutine = dispatcher(dict(snapshot))
+        if asyncio.iscoroutine(coroutine):
+            self._schedule_coroutine(coroutine)
 
     # ------------------------------------------------------------------
     def _schedule_coroutine(self, coro: Awaitable[Any]) -> None:
