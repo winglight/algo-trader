@@ -43,7 +43,9 @@ from .performance_repository import (
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
 from .registry import StrategyConfigModel, StrategyRegistry
+from .scanner.engine import ScannerMetadataUnavailable
 from .scanner.events import ScannerEventPublisher
+from .scanner.metadata_fallback import persist_fallback_metadata
 from .repository import (
     StrategyRepository,
     StrategyRiskSettingsRecord,
@@ -3529,6 +3531,53 @@ class StrategyServiceResources:
                         exc_info=True,
                     )
         return controller
+
+    async def refresh_scanner_metadata_snapshot(
+        self,
+        *,
+        logger: logging.Logger | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch scanner metadata and persist it as the shared fallback snapshot."""
+
+        client = self.ib_scanner_client
+        if client is None:
+            return None
+
+        fetcher = getattr(client, "fetch_scanner_metadata", None)
+        if not callable(fetcher):
+            return None
+
+        target_logger = logger or LOGGER
+        try:
+            metadata = await fetcher()
+        except ScannerMetadataUnavailable as exc:
+            target_logger.warning(
+                "Scanner metadata refresh failed: upstream unavailable (%s)",
+                exc,
+            )
+            return None
+        except Exception:
+            target_logger.warning(
+                "Scanner metadata refresh failed due to unexpected error",
+                exc_info=True,
+            )
+            return None
+
+        if not isinstance(metadata, Mapping):
+            target_logger.warning(
+                "Scanner metadata refresh yielded a non-mapping payload: %s",
+                type(metadata),
+            )
+            return None
+
+        try:
+            persist_fallback_metadata(metadata)
+        except Exception:
+            target_logger.warning(
+                "Scanner metadata refresh succeeded but persisting the fallback snapshot failed",
+                exc_info=True,
+            )
+        return dict(metadata)
 
     def _build_strategy_hierarchy(self) -> Any | None:
         cls = self._resolve_scanner_class(
