@@ -331,6 +331,38 @@ async def test_submit_stock_order_persists_record_and_publishes_event(
     await engine.dispose()
 
 
+async def test_submission_uses_metrics_owner_from_raw_payload(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "test."})
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+    )
+
+    submission = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        limit_price=5000.5,
+        raw_payload={"metrics_owner_id": "parent-001"},
+    )
+
+    record = await service.submit_order(submission)
+    assert record.metrics_owner_id == "parent-001"
+
+    stored = await repository.get_by_id(record.id)
+    assert stored is not None
+    assert stored.metrics_owner_id == "parent-001"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_submit_future_order_uses_future_defaults(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()

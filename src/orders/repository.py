@@ -252,9 +252,24 @@ class OrderRepository(BaseRepository):
             placeholders = ", ".join(["?"] * len(query.statuses))
             conditions.append(f"status IN ({placeholders})")
             params.extend([status.value for status in query.statuses])
+        identifier_conditions: list[str] = []
+        identifier_params: list[Any] = []
         if query.strategy and "strategy" in available:
-            conditions.append("strategy = ?")
-            params.append(query.strategy)
+            identifier_conditions.append("strategy = ?")
+            identifier_params.append(query.strategy)
+        owner_value = query.metrics_owner_id
+        if owner_value and "metrics_owner_id" in available:
+            identifier_conditions.append("metrics_owner_id = ?")
+            identifier_params.append(owner_value)
+        elif owner_value and "strategy" in available and not query.strategy:
+            identifier_conditions.append("strategy = ?")
+            identifier_params.append(owner_value)
+        if identifier_conditions:
+            condition_sql = " OR ".join(identifier_conditions)
+            if len(identifier_conditions) > 1:
+                condition_sql = f"({condition_sql})"
+            conditions.append(condition_sql)
+            params.extend(identifier_params)
         if query.order_source and "order_source" in available:
             conditions.append("order_source = ?")
             params.append(query.order_source.value)

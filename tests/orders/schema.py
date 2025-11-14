@@ -46,6 +46,7 @@ _COLUMN_DEFINITIONS: dict[str, str] = {
     "account": "TEXT",
     "source": "TEXT",
     "raw_payload": "TEXT",
+    "metrics_owner_id": "TEXT",
     "is_deleted": "INTEGER DEFAULT 0",
 }
 
