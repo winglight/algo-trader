@@ -4092,43 +4092,56 @@ class StrategyServiceResources:
                     "Failed to emit DOM refresh telemetry for strategy %s", strategy.name
                 )
 
+        symbol_display = symbol or "unknown"
+        if coordinator is None:
+            LOGGER.warning(
+                "Skipping DOM refresh for strategy %s (%s); market data helper unavailable",
+                strategy.name,
+                symbol_display,
+            )
+            _emit_telemetry(
+                "Market data helper unavailable for DOM refresh",
+                level="WARN",
+                tone="warning",
+                cause_code="market_data/helper_unavailable",
+                cause_category="market_data",
+            )
+            return False
+
         success = True
         coordinator_outcome: StrategyMarketDataCoordinator.EnsureOutcome | None = None
-        if coordinator is not None:
-            try:
-                coordinator_outcome = await coordinator.ensure(
-                    strategy.name,
-                    demand,
-                    metadata=metadata,
-                )
-            except Exception as exc:
-                LOGGER.exception(
-                    "Failed to ensure market data subscription for %s (%s)",
-                    strategy.name,
-                    symbol,
-                )
-                coordinator_outcome = StrategyMarketDataCoordinator.EnsureOutcome(
-                    success=False,
-                    cause_code="market_data/unexpected_error",
-                    message=str(exc),
-                )
-            if coordinator_outcome is not None and not coordinator_outcome.success:
-                success = False
-                cause_code = (
-                    coordinator_outcome.cause_code or "market_data/error"
-                )
-                level = "ERROR" if cause_code.endswith("unexpected_error") else "WARN"
-                tone = "negative" if level == "ERROR" else "warning"
-                _emit_telemetry(
-                    "Market data coordinator failed to ensure DOM stream",
-                    level=level,
-                    tone=tone,
-                    cause_code=cause_code,
-                    cause_category="market_data",
-                    extra={
-                        "failure_reason": coordinator_outcome.message,
-                    },
-                )
+        try:
+            coordinator_outcome = await coordinator.ensure(
+                strategy.name,
+                demand,
+                metadata=metadata,
+            )
+        except Exception as exc:
+            LOGGER.exception(
+                "Failed to ensure market data subscription for %s (%s)",
+                strategy.name,
+                symbol,
+            )
+            coordinator_outcome = StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/unexpected_error",
+                message=str(exc),
+            )
+        if coordinator_outcome is not None and not coordinator_outcome.success:
+            success = False
+            cause_code = coordinator_outcome.cause_code or "market_data/error"
+            level = "ERROR" if cause_code.endswith("unexpected_error") else "WARN"
+            tone = "negative" if level == "ERROR" else "warning"
+            _emit_telemetry(
+                "Market data coordinator failed to ensure DOM stream",
+                level=level,
+                tone=tone,
+                cause_code=cause_code,
+                cause_category="market_data",
+                extra={
+                    "failure_reason": coordinator_outcome.message,
+                },
+            )
         dom_refresh_success = True
         if dom_service is None:
             dom_refresh_success = False
@@ -4140,6 +4153,21 @@ class StrategyServiceResources:
                 cause_category="strategy",
             )
         else:
+            bootstrapper = getattr(dom_service, "_bootstrapper", None)
+            if bootstrapper is None:
+                LOGGER.warning(
+                    "Skipping DOM refresh for strategy %s (%s); DOM bootstrapper unavailable",
+                    strategy.name,
+                    symbol_display,
+                )
+                _emit_telemetry(
+                    "DOM service bootstrapper unavailable for refresh",
+                    level="WARN",
+                    tone="warning",
+                    cause_code="dom/bootstrapper_unavailable",
+                    cause_category="dom_service",
+                )
+                return False
             try:
                 refresh = getattr(dom_service, "refresh_symbol", None)
                 if callable(refresh):

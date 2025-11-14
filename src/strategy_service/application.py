@@ -821,6 +821,12 @@ def create_app(
             helper_created = True
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
+            try:
+                await resources.seed_market_data_subscriptions()
+            except Exception:
+                LOGGER.exception(
+                    "Failed to seed strategy market data subscriptions after helper initialised"
+                )
             return True
 
         if market_data_helper is not None:
