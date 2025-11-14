@@ -996,8 +996,13 @@ class StrategyMarketDataCoordinator:
                 timestamp = datetime.now(timezone.utc)
                 self._record_failure_locked(strategy_id, timestamp)
                 return False
+            requested_streams = set(demand.streams)
+            if not requested_streams:
+                timestamp = datetime.now(timezone.utc)
+                self._record_failure_locked(strategy_id, timestamp)
+                return False
             desired_streams = frozenset(
-                stream for stream, count in state.stream_counts.items() if count > 0
+                s for s in requested_streams if state.stream_counts.get(s, 0) > 0
             )
             channels = {
                 stream: state.channels.get(stream)
