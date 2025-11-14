@@ -214,6 +214,49 @@ def test_list_filters_apply_correctly():
     asyncio.run(scenario())
 
 
+def test_metrics_owner_filter_matches_owner_and_strategy():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        await repository.create(
+            OrderRecord(
+                symbol="ESM4",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.FILLED,
+                strategy="parent",
+                metrics_owner_id="parent",
+            )
+        )
+        await repository.create(
+            OrderRecord(
+                symbol="ESM4",
+                side=OrderSide.SELL,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.FILLED,
+                strategy="child",
+                metrics_owner_id="parent",
+            )
+        )
+
+        owner_results = await repository.list(
+            OrderQuery(metrics_owner_id="parent", include_deleted=True)
+        )
+        assert {record.strategy for record in owner_results} == {"parent", "child"}
+
+        child_results = await repository.list(
+            OrderQuery(strategy="child", include_deleted=True)
+        )
+        assert len(child_results) == 1
+        assert child_results[0].strategy == "child"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_count_and_list_open_orders():
     async def scenario():
         engine, repository = await _setup_repository()

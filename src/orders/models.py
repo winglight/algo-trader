@@ -136,6 +136,7 @@ class OrderRecord(BaseModel):
     account: str | None = None
     source: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    metrics_owner_id: str | None = None
     is_deleted: bool = False
 
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
@@ -177,6 +178,7 @@ class OrderRecord(BaseModel):
         "account": "account",
         "source": "source",
         "raw_payload": "raw_payload",
+        "metrics_owner_id": "metrics_owner_id",
         "is_deleted": "is_deleted",
     }
 
@@ -281,6 +283,7 @@ class OrderQuery:
     symbol: str | None = None
     statuses: Sequence[OrderStatus] | None = None
     strategy: str | None = None
+    metrics_owner_id: str | None = None
     order_source: OrderSource | None = None
     rule_id: str | None = None
     account: str | None = None

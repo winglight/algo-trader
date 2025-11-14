@@ -3163,6 +3163,7 @@ async def get_strategy_runtime(
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    performance = _get_performance(request, required=False)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -3178,6 +3179,33 @@ async def get_strategy_runtime(
             status.HTTP_404_NOT_FOUND,
             detail=f"Strategy '{runtime_name}' is not currently running",
         )
+
+    runtime_snapshot: Mapping[str, Any] | None = None
+    if refresh:
+        if performance is None:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Performance service unavailable; cannot refresh runtime metrics",
+            )
+        try:
+            await performance.clear_runtime_snapshot(record.id)
+            runtime_snapshot = await performance.refresh_runtime_snapshot(record.id)
+        except Exception as exc:
+            LOGGER.exception(
+                "Failed to refresh runtime metrics for strategy '%s'", runtime_name
+            )
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to refresh runtime metrics; please retry shortly",
+            ) from exc
+    elif performance is not None:
+        try:
+            runtime_snapshot = await performance.get_runtime_snapshot(record.id)
+        except Exception:
+            LOGGER.exception(
+                "Failed to load cached runtime metrics snapshot for strategy '%s'",
+                runtime_name,
+            )
 
     if refresh and strategy is not None:
         config_model = record.to_config()
@@ -3350,7 +3378,6 @@ async def get_strategy_runtime(
                 raise last_error
             if telemetry_data:
                 # Add refreshed_at timestamp for backward compatibility only if missing
-                performance = _get_performance(request, required=False)
                 if (
                     "refreshed_at" not in telemetry_data
                     and "updated_at" not in telemetry_data
@@ -3394,8 +3421,26 @@ async def get_strategy_runtime(
     runtime_data.setdefault("runner_status", runner_status)
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
+
+    runtime_snapshot_payload: dict[str, Any] | None = None
+    if isinstance(runtime_snapshot, Mapping):
+        runtime_snapshot_payload = dict(runtime_snapshot)
+        if (
+            "refreshed_at" not in runtime_snapshot_payload
+            and "updated_at" not in runtime_snapshot_payload
+        ):
+            runtime_snapshot_payload["refreshed_at"] = _current_time_iso(performance)
+        summary_section = runtime_snapshot_payload.get("summary")
+        if isinstance(summary_section, Mapping):
+            snapshot_payload.setdefault("performance", dict(summary_section))
+        snapshot_payload.setdefault("runtime", dict(runtime_snapshot_payload))
+        refreshed_marker = runtime_snapshot_payload.get("refreshed_at") or runtime_snapshot_payload.get(
+            "updated_at"
+        )
+        if isinstance(refreshed_marker, str):
+            snapshot_payload.setdefault("refreshed_at", refreshed_marker)
+
     # Ensure a refreshed_at is always present for frontend mapping
-    performance = _get_performance(request, required=False)
     if (
         "refreshed_at" not in snapshot_payload
         and "updated_at" not in snapshot_payload
@@ -3403,6 +3448,8 @@ async def get_strategy_runtime(
         snapshot_payload["refreshed_at"] = _current_time_iso(performance)
     if snapshot_payload:
         result["snapshot"] = snapshot_payload
+    if runtime_snapshot_payload is not None:
+        result["runtime_snapshot"] = runtime_snapshot_payload
 
     return result
 

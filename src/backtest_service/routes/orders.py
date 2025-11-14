@@ -45,6 +45,9 @@ class OrderSubmissionPayload(BaseModel):
     invoker_price: float | None = Field(default=None, alias="invokerPrice")
     tif: str | None = None
     raw_payload: dict[str, Any] | None = Field(default=None, alias="rawPayload")
+    metrics_owner_id: str | None = Field(
+        default=None, alias="metricsOwnerId"
+    )
 
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
