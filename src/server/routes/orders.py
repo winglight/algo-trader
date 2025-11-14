@@ -57,6 +57,7 @@ class OrderSubmissionRequest(BaseModel):
     strategy_name: str | None = None
     notes: str | None = None
     raw_payload: dict[str, Any] | None = None
+    metrics_owner_id: str | None = None
 
 
 class OrderResponse(BaseModel):
