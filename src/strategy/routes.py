@@ -12,7 +12,7 @@ import logging
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -83,6 +83,164 @@ def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
     except (TypeError, ValueError):
         return False
     return True
+
+
+def _coerce_metadata_strings(values: object) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, str):
+        iterator: Iterable[Any] = [values]
+    elif isinstance(values, Iterable) and not isinstance(values, (str, bytes)):
+        iterator = values
+    else:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for value in iterator:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if text and text not in seen:
+            seen.add(text)
+            cleaned.append(text)
+    cleaned.sort()
+    return cleaned
+
+
+def _coerce_metadata_filters(values: object) -> list[dict[str, Any]]:
+    if values is None:
+        return []
+
+    def _coerce_iterable(candidate: object) -> Iterable[Any] | None:
+        if isinstance(candidate, Mapping):
+            return candidate.values()
+        if isinstance(candidate, Iterable) and not isinstance(candidate, (str, bytes)):
+            return candidate
+        return None
+
+    entries = _coerce_iterable(values)
+    if entries is None:
+        return []
+
+    sanitised: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for candidate in entries:
+        if not isinstance(candidate, Mapping):
+            continue
+        raw_key = candidate.get("key")
+        if not isinstance(raw_key, str):
+            continue
+        key = raw_key.strip()
+        if not key or key in seen:
+            continue
+        payload: dict[str, Any] = {"key": key}
+
+        def _copy_string(target: str, *sources: str, lower: bool = False) -> None:
+            for source in sources or (target,):
+                value = candidate.get(source)
+                if isinstance(value, str):
+                    text = value.strip()
+                    if not text:
+                        continue
+                    payload[target] = text.lower() if lower else text
+                    return
+
+        def _copy_value(target: str, *sources: str) -> None:
+            for source in sources or (target,):
+                if source not in candidate:
+                    continue
+                value = candidate.get(source)
+                if value is None:
+                    continue
+                if _is_metadata_serializable(value):
+                    payload[target] = value
+                    return
+
+        def _copy_bool(target: str, *sources: str) -> None:
+            for source in sources or (target,):
+                value = candidate.get(source)
+                if isinstance(value, bool):
+                    payload[target] = value
+                    return
+
+        def _copy_number(target: str, *sources: str) -> None:
+            for source in sources or (target,):
+                value = candidate.get(source)
+                if isinstance(value, (int, float)):
+                    payload[target] = value
+                    return
+
+        _copy_string("label", "label")
+        _copy_string("type", "type", lower=True)
+        _copy_string("description", "description")
+        _copy_string("placeholder", "placeholder")
+        _copy_value("defaultValue", "defaultValue", "default_value")
+        _copy_number("min", "min")
+        _copy_number("max", "max")
+        _copy_number("step", "step")
+        _copy_bool("required", "required")
+
+        options_raw = _coerce_iterable(candidate.get("options"))
+        if options_raw is not None:
+            options: list[dict[str, Any]] = []
+            for option in options_raw:
+                if not isinstance(option, Mapping):
+                    continue
+                option_payload: dict[str, Any] = {}
+                label = option.get("label")
+                if isinstance(label, str):
+                    text = label.strip()
+                    if text:
+                        option_payload["label"] = text
+                elif label is not None and _is_metadata_serializable(label):
+                    option_payload["label"] = label
+                value = option.get("value")
+                if value is not None and _is_metadata_serializable(value):
+                    option_payload["value"] = value
+                if "value" not in option_payload:
+                    continue
+                if option_payload and _is_metadata_serializable(option_payload):
+                    options.append(option_payload)
+            if options:
+                payload["options"] = options
+
+        if not _is_metadata_serializable(payload):
+            continue
+
+        sanitised.append(payload)
+        seen.add(key)
+
+    return sanitised
+
+
+def _build_scanner_metadata_payload(
+    metadata: Mapping[str, Any] | None,
+    fallback_payload: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    source_payload = metadata if isinstance(metadata, Mapping) else {}
+    fallback = fallback_payload if isinstance(fallback_payload, Mapping) else {}
+
+    def _with_fallback(key: str) -> list[str]:
+        primary = _coerce_metadata_strings(source_payload.get(key))
+        if primary:
+            return primary
+        return _coerce_metadata_strings(fallback.get(key))
+
+    instruments = _with_fallback("instruments")
+    locations = _with_fallback("locations")
+    scan_codes = _with_fallback("scanCodes")
+
+    filters = _coerce_metadata_filters(source_payload.get("filterDefinitions"))
+    if not filters:
+        filters = _coerce_metadata_filters(fallback.get("filterDefinitions"))
+
+    return {
+        "instruments": instruments,
+        "locations": locations,
+        "scanCodes": scan_codes,
+        "filterDefinitions": filters,
+    }
 
 
 def _safe_import_module(name: str) -> ModuleType | None:
@@ -363,32 +521,32 @@ async def get_scanner_metadata(request: Request) -> dict[str, Any]:
                 }
 
     fallback_payload: Mapping[str, Any] = cached_payload or load_fallback_metadata()
-    if cached_payload and not cached_payload.get("filterDefinitions"):
-        cached_payload["filterDefinitions"] = load_fallback_metadata().get(
-            "filterDefinitions", []
-        )
-
+    source: Literal["live", "cache"] = "live"
     try:
         metadata = await client.fetch_scanner_metadata()
     except asyncio.CancelledError:
         LOGGER.warning("strategy.scanner.metadata.cancelled_using_fallback")
         metadata = fallback_payload
+        source = "cache"
     except ScannerMetadataUnavailable as exc:
         LOGGER.warning(
             "strategy.scanner.metadata.unavailable_using_fallback error=%s", exc
         )
         metadata = fallback_payload
+        source = "cache"
     except asyncio.TimeoutError as exc:
         LOGGER.warning(
             "strategy.scanner.metadata.timeout_using_fallback error=%s", exc
         )
         metadata = fallback_payload
+        source = "cache"
     except (TimeoutError, ConnectionError, OSError) as exc:
         LOGGER.warning(
             "strategy.scanner.metadata.connection_failed_using_fallback error=%s",
             exc,
         )
         metadata = fallback_payload
+        source = "cache"
     except Exception as exc:  # pragma: no cover - defensive logging
         LOGGER.exception("Failed to fetch scanner metadata")
         raise HTTPException(
@@ -396,149 +554,32 @@ async def get_scanner_metadata(request: Request) -> dict[str, Any]:
             detail="Failed to fetch scanner metadata",
         ) from exc
 
-    def _prepare(values: Iterable[str] | None) -> list[str]:
-        if not values:
-            return []
-        cleaned: list[str] = []
-        seen: set[str] = set()
-        for value in values:
-            text = value.strip()
-            if text and text not in seen:
-                seen.add(text)
-                cleaned.append(text)
-        cleaned.sort()
-        return cleaned
+    timestamp = datetime.now(timezone.utc)
+    payload = _build_scanner_metadata_payload(metadata, fallback_payload)
+    payload["source"] = source
+    payload["fetchedAt"] = timestamp
+    return payload
 
-    def _prepare_filter_definitions(raw: object) -> list[dict[str, Any]]:
-        if raw is None:
-            return []
 
-        def _coerce_iterable(candidate: object) -> Iterable[Any] | None:
-            if isinstance(candidate, Mapping):
-                return candidate.values()
-            if isinstance(candidate, Iterable) and not isinstance(candidate, (str, bytes)):
-                return candidate
-            return None
+@system_router.post(
+    "/strategy/scanner/metadata/refresh",
+    summary="Force refresh of the scanner metadata cache",
+)
+async def refresh_scanner_metadata(request: Request) -> dict[str, Any]:
+    resources = _get_resources(request)
+    metadata = await resources.refresh_scanner_metadata_snapshot()
+    if metadata is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scanner metadata refresh failed",
+        )
 
-        entries = _coerce_iterable(raw)
-        if entries is None:
-            return []
-
-        sanitised: list[dict[str, Any]] = []
-        seen: set[str] = set()
-
-        def _is_json_serializable(value: Any) -> bool:
-            try:
-                json.dumps(value)
-            except (TypeError, ValueError):
-                return False
-            return True
-
-        for candidate in entries:
-            if not isinstance(candidate, Mapping):
-                continue
-
-            raw_key = candidate.get("key")
-            if not isinstance(raw_key, str):
-                continue
-            key = raw_key.strip()
-            if not key or key in seen:
-                continue
-
-            payload: dict[str, Any] = {"key": key}
-
-            def _copy_string(target: str, *sources: str, lower: bool = False) -> None:
-                for source in sources or (target,):
-                    value = candidate.get(source)
-                    if isinstance(value, str):
-                        text = value.strip()
-                        if not text:
-                            continue
-                        payload[target] = text.lower() if lower else text
-                        return
-
-            def _copy_value(target: str, *sources: str) -> None:
-                for source in sources or (target,):
-                    if source not in candidate:
-                        continue
-                    value = candidate.get(source)
-                    if value is None:
-                        continue
-                    if _is_json_serializable(value):
-                        payload[target] = value
-                        return
-
-            def _copy_bool(target: str, *sources: str) -> None:
-                for source in sources or (target,):
-                    value = candidate.get(source)
-                    if isinstance(value, bool):
-                        payload[target] = value
-                        return
-
-            def _copy_number(target: str, *sources: str) -> None:
-                for source in sources or (target,):
-                    value = candidate.get(source)
-                    if isinstance(value, (int, float)):
-                        payload[target] = value
-                        return
-
-            _copy_string("label", "label")
-            _copy_string("type", "type", lower=True)
-            _copy_string("description", "description")
-            _copy_string("placeholder", "placeholder")
-            _copy_value("defaultValue", "defaultValue", "default_value")
-            _copy_number("min", "min")
-            _copy_number("max", "max")
-            _copy_number("step", "step")
-            _copy_bool("required", "required")
-
-            options_raw = _coerce_iterable(candidate.get("options"))
-            if options_raw is not None:
-                options: list[dict[str, Any]] = []
-                for option in options_raw:
-                    if not isinstance(option, Mapping):
-                        continue
-                    option_payload: dict[str, Any] = {}
-                    label = option.get("label")
-                    if isinstance(label, str):
-                        text = label.strip()
-                        if text:
-                            option_payload["label"] = text
-                    elif label is not None and _is_json_serializable(label):
-                        option_payload["label"] = label
-                    value = option.get("value")
-                    if value is not None and _is_json_serializable(value):
-                        option_payload["value"] = value
-                    if "value" not in option_payload:
-                        continue
-                    if option_payload and _is_metadata_serializable(option_payload):
-                        options.append(option_payload)
-                if options:
-                    payload["options"] = options
-
-            if not _is_metadata_serializable(payload):
-                continue
-
-            sanitised.append(payload)
-            seen.add(key)
-
-        return sanitised
-
-    instruments = _prepare(metadata.get("instruments") if isinstance(metadata, Mapping) else None)
-    locations = _prepare(metadata.get("locations") if isinstance(metadata, Mapping) else None)
-    scan_codes = _prepare(metadata.get("scanCodes") if isinstance(metadata, Mapping) else None)
-    filter_definitions = _prepare_filter_definitions(
-        metadata.get("filterDefinitions") if isinstance(metadata, Mapping) else None
-    )
-    if not filter_definitions:
-        filter_definitions = list(SCANNER_METADATA_FALLBACK.get("filterDefinitions", []))
-
-    return {
-        "instruments": instruments,
-        "locations": locations,
-        "scanCodes": scan_codes,
-        "filterDefinitions": filter_definitions,
-    }
+    timestamp = datetime.now(timezone.utc)
+    fallback_payload = load_fallback_metadata()
+    payload = _build_scanner_metadata_payload(metadata, fallback_payload)
+    payload["source"] = "live"
+    payload["fetchedAt"] = timestamp
+    return payload
 
 
 router = APIRouter(prefix="/strategies", tags=["strategies"])
