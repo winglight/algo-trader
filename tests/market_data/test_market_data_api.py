@@ -1063,8 +1063,10 @@ def test_subscription_routes_use_stub_service(
             "/market/subscription/stop",
             json=stop_bars_payload,
         )
-        assert repeat_stop.status_code == status.HTTP_404_NOT_FOUND
-        assert repeat_stop.json()["detail"] == "没有订阅，无法取消"
+        assert repeat_stop.status_code == 202
+        repeat_payload = repeat_stop.json()
+        assert repeat_payload["subscription_id"] == subscription_id
+        assert repeat_payload["status"] == "stopped"
 
         missing = client.get(
             "/market/bar/latest",

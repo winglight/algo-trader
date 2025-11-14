@@ -4141,7 +4141,15 @@ class StrategyServiceResources:
             )
         else:
             try:
-                refreshed = await dom_service.refresh_symbol(symbol or "")
+                refresh = getattr(dom_service, "refresh_symbol", None)
+                if callable(refresh):
+                    sig = inspect.signature(refresh)
+                    if "timeframe" in sig.parameters:
+                        refreshed = await refresh(symbol or "", timeframe=timeframe)
+                    else:
+                        refreshed = await refresh(symbol or "")
+                else:
+                    refreshed = False
             except Exception as exc:
                 dom_refresh_success = False
                 LOGGER.warning(

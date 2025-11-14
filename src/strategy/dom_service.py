@@ -230,7 +230,7 @@ class RedisDomService:
                     result.error,
                 )
 
-    async def refresh_symbol(self, symbol: str) -> bool:
+    async def refresh_symbol(self, symbol: str, timeframe: str | None = None) -> bool:
         symbol_key = symbol.strip().upper()
         if not symbol_key:
             return False
@@ -242,7 +242,7 @@ class RedisDomService:
         payload = await bootstrapper.refresh_dom_snapshot(
             self._owner_id,
             symbol_key,
-            None,
+            timeframe,
         )
         if not payload:
             return False
@@ -284,85 +284,7 @@ class RedisDomService:
         symbol = str(raw_symbol or "").strip().upper()
         subscription_id = str(raw_subscription_id or "").strip()
 
-        def _entry_matches_owner(entry: Any) -> bool:
-            if isinstance(entry, Mapping):
-                owner_value = entry.get("owner_id") or entry.get("ownerId")
-                source_value = entry.get("source") or entry.get("Source")
-            else:
-                owner_value = getattr(entry, "owner_id", None)
-                if owner_value is None:
-                    owner_value = getattr(entry, "ownerId", None)
-                source_value = getattr(entry, "source", None)
-            owner = _normalise_owner(owner_value)
-            source = _normalise_owner(source_value)
-            return owner == self._owner_id or source == self._owner_id
-
-        owner_matches = False
-        dom_subscribers = payload.get("dom_subscribers")
-        if isinstance(dom_subscribers, Sequence):
-            for entry in dom_subscribers:
-                if _entry_matches_owner(entry):
-                    owner_matches = True
-                    break
-
-        if not owner_matches:
-            combined_subscribers = payload.get("subscribers")
-            if isinstance(combined_subscribers, Sequence):
-                for entry in combined_subscribers:
-                    if isinstance(entry, Mapping):
-                        stream_value = entry.get("stream")
-                    else:
-                        stream_value = getattr(entry, "stream", None)
-                    stream_name = (
-                        str(stream_value).strip().lower() if stream_value else ""
-                    )
-                    if stream_name and stream_name not in {"dom"}:
-                        continue
-                    if _entry_matches_owner(entry):
-                        owner_matches = True
-                        break
-
-        if not owner_matches:
-            owner_matches = _entry_matches_owner(payload)
-
         metadata_raw = payload.get("metadata")
-        metadata_owner_id = self._owner_id if owner_matches else ""
-        if not owner_matches and isinstance(metadata_raw, Mapping):
-            metadata_owner_id = _normalise_owner(metadata_raw.get("owner_id"))
-            if not metadata_owner_id:
-                dom_block: Mapping[str, Any] | None = None
-                for dom_key in ("dom", "DOM"):
-                    block = metadata_raw.get(dom_key)
-                    if isinstance(block, Mapping):
-                        dom_block = block
-                        break
-                if dom_block is not None:
-                    raw_dom_subscribers = dom_block.get("subscribers")
-                    if isinstance(raw_dom_subscribers, list):
-                        for entry in raw_dom_subscribers:
-                            if not isinstance(entry, Mapping):
-                                continue
-                            candidate = _normalise_owner(
-                                entry.get("owner_id") or entry.get("ownerId")
-                            )
-                            if candidate:
-                                metadata_owner_id = candidate
-                                break
-                if not metadata_owner_id:
-                    subscribers = metadata_raw.get("subscribers")
-                    if isinstance(subscribers, list):
-                        for entry in subscribers:
-                            if not isinstance(entry, Mapping):
-                                continue
-                            candidate = _normalise_owner(
-                                entry.get("owner_id") or entry.get("ownerId")
-                            )
-                            if candidate:
-                                metadata_owner_id = candidate
-                                break
-            if metadata_owner_id and metadata_owner_id != self._owner_id:
-                # 仅当 metadata.owner_id 与服务方 owner_id 不一致时丢弃
-                return
         if isinstance(metadata_raw, Mapping):
             metadata_symbol_raw = metadata_raw.get("symbol")
             metadata_subscription_raw = metadata_raw.get("subscription_id")
@@ -408,16 +330,9 @@ class RedisDomService:
                         if state is not None:
                             break
         if state is None:
-            if metadata_owner_id and metadata_owner_id != self._owner_id:
-                # 与服务方 owner_id 不一致，忽略
-                return
             if symbol_candidates:
                 known_symbols = {symbol_key for symbol_key in symbol_candidates if symbol_key}
                 if known_symbols and known_symbols.isdisjoint(self._symbols.keys()):
-                    # LOGGER.debug(
-                    #     "Ignoring DOM payload for unsubscribed symbols: %s",
-                    #     ", ".join(sorted(known_symbols)),
-                    # )
                     return
             LOGGER.warning(
                 "Received DOM payload for unknown identifiers: symbol=%r subscription_id=%r metadata.symbol=%r metadata.subscription_id=%r",

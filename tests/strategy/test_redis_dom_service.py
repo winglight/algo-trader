@@ -246,7 +246,7 @@ async def test_redis_dom_service_uses_metadata_identifiers():
 
 
 @pytest.mark.anyio("asyncio")
-async def test_redis_dom_service_ignores_payloads_for_other_owner(caplog):
+async def test_redis_dom_service_accepts_payloads_from_any_owner(caplog):
     timestamp = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
     pubsub = _StubPubSub(
         [
@@ -294,9 +294,11 @@ async def test_redis_dom_service_ignores_payloads_for_other_owner(caplog):
 
     await asyncio.sleep(0.1)
 
-    assert len(snapshots) == 1
+    assert len(snapshots) == 2
     assert snapshots[0].symbol == "ES"
-    assert float(snapshots[0].bids[0].price) == pytest.approx(100.5)
+    assert float(snapshots[0].bids[0].price) == pytest.approx(99.5)
+    assert snapshots[1].symbol == "ES"
+    assert float(snapshots[1].bids[0].price) == pytest.approx(100.5)
 
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 

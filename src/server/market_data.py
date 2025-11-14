@@ -3833,18 +3833,20 @@ class MarketDataServiceClient:
         try:
             response = await client.request(method, path, params=params, json=json)
         except RuntimeError as exc:
-            # Handle event loop shutdowns (e.g., uvicorn reloader) by closing the client
-            # and surfacing a retryable unavailable error so callers can back off and retry.
             text = str(exc)
             try:
                 await self.aclose()
                 await self._maybe_refresh_base_url()
             except Exception:
                 pass
-            raise MarketDataServiceUnavailable(
-                "Event loop is closed" if "Event loop is closed" in text else "Market data service request failed",
-                retryable=True,
-            ) from exc
+            if "Event loop is closed" in text:
+                client = await self._ensure_client()
+                try:
+                    response = await client.request(method, path, params=params, json=json)
+                except Exception as exc2:
+                    raise MarketDataServiceUnavailable("Event loop is closed", retryable=True) from exc2
+            else:
+                raise MarketDataServiceUnavailable("Market data service request failed", retryable=True) from exc
         except httpx.TimeoutException as exc:
             raise MarketDataServiceUnavailable(
                 "Market data service request failed",
