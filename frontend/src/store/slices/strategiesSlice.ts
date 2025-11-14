@@ -149,6 +149,7 @@ interface StrategiesState {
     error: string | null;
     updatedAt: string | null;
     telemetry?: Record<string, unknown>;
+    streamingEnabled: boolean;
   };
 }
 
@@ -401,7 +402,8 @@ const initialState: StrategiesState = {
     status: 'idle',
     error: null,
     updatedAt: null,
-    telemetry: undefined
+    telemetry: undefined,
+    streamingEnabled: true
   }
 };
 
@@ -583,6 +585,9 @@ const strategiesSlice = createSlice({
       if (action.payload.error !== undefined) {
         state.marketDataSubscriptions.error = action.payload.error;
       }
+    },
+    setMarketDataSubscriptionsStreamingEnabled(state, action: PayloadAction<boolean>) {
+      state.marketDataSubscriptions.streamingEnabled = action.payload;
     },
     setStrategyOperationStatus(
       state,
@@ -1551,6 +1556,7 @@ export const {
   setStrategyFallbackMode,
   setMarketDataSubscriptions,
   setMarketDataSubscriptionsStatus,
+  setMarketDataSubscriptionsStreamingEnabled,
   setStrategyOperationStatus,
   resetStrategySave,
   setRealtimeScannerChildren,
