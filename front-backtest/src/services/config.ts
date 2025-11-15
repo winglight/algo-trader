@@ -321,6 +321,16 @@ export const resolveRequestUrl = (path: string): string => {
     return resolveApiUrl(apiPathFallback);
   }
 
+  // 市场数据服务（/data/market/*）直接使用根路径，不附加 /api 前缀
+  if (normalized.startsWith('/data/market')) {
+    const base = resolveConfiguredApiBaseUrl() || inferLocalBackendBaseUrl();
+    const fromConfigured = buildApiUrlFromConfiguredBase(base, normalized);
+    if (fromConfigured) {
+      return fromConfigured;
+    }
+    return joinPath(base, normalized);
+  }
+
   // 默认后端使用 /api 前缀（回测服务）
   const apiPath = joinPath('/api', normalized);
   return resolveApiUrl(apiPath);
