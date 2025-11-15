@@ -9,6 +9,10 @@ import strategiesReducer, { setMarketDataSubscriptions, setMarketDataSubscriptio
 
 const { marketBackfillRealtimeDependencies } = await import('../../services/marketBackfillRealtime.js');
 
+const originalDateNow = Date.now;
+const fixedTestNow = new Date('2023-01-02T10:20:00Z').getTime();
+Date.now = () => fixedTestNow;
+
 interface FetchCall {
   url: string;
   init?: RequestInit;
@@ -226,6 +230,19 @@ const assert: Assertion = (condition, message) => {
   }
 };
 
+const clickCoverageTab = async (user: ReturnType<typeof userEvent.setup>) => {
+  const coverageTab = (await waitFor(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('覆盖统计')
+    );
+    if (!button) {
+      throw new Error('Coverage tab should exist');
+    }
+    return button;
+  })) as HTMLButtonElement;
+  await user.click(coverageTab);
+};
+
 const originalSubscribeWebSocket = marketBackfillRealtimeDependencies.subscribeWebSocket;
 let progressHandlers: { onMessage?: (data: string) => void } = {};
 let subscriptionDisposed = false;
@@ -260,6 +277,7 @@ await (async () => {
     </Provider>
   );
   const user = userEvent.setup({ document: window.document });
+  await clickCoverageTab(user);
   let initialLastRefreshedText = '';
 
   await waitFor(() => {
@@ -573,7 +591,8 @@ await (async () => {
               referenceCount: 2,
               metadata: { origin: 'alpha' },
               name: 'Strategy Alpha',
-              subscribedAt: '2023-01-02T08:00:00Z'
+              subscribedAt: '2023-01-02T08:00:00Z',
+              pushedAt: '2023-01-02T10:19:40Z'
             }
           ]
         }
@@ -615,7 +634,8 @@ await (async () => {
               ownerId: 'ws:client-2',
               referenceCount: 1,
               name: 'Scanner',
-              subscribedAt: '1672646400000'
+              subscribedAt: '1672646400000',
+              pushedAt: '2023-01-02T09:40:00Z'
             },
             { ownerId: 'ws:client-3', referenceCount: 1 }
           ]
@@ -671,8 +691,11 @@ await (async () => {
     if (!strategyAlphaRow.textContent?.includes('req-dom-1')) {
       throw new Error('Stream request identifier should be visible in the listing');
     }
-    if (!strategyAlphaRow.textContent?.includes('2023')) {
-      throw new Error('Subscriber subscription time should be formatted in the listing');
+    if (!strategyAlphaRow.textContent?.includes('小时')) {
+      throw new Error('Subscriber subscription time should be displayed as a relative duration');
+    }
+    if (!strategyAlphaRow.textContent?.includes('秒前')) {
+      throw new Error('Latest push timestamp should render as a relative duration');
     }
     
     const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
@@ -733,14 +756,16 @@ await (async () => {
               referenceCount: 1,
               source: 'strategy-service',
               name: 'Dom1',
-              subscribedAt: '2023-01-02T10:00:00Z'
+              subscribedAt: '2023-01-02T10:00:00Z',
+              pushedAt: '2023-01-02T10:18:00Z'
             },
             {
               ownerId: 'ws:owner-duplicate',
               referenceCount: 1,
               source: 'momentum-service',
               name: 'Momentum5',
-              subscribedAt: '2023-01-02T10:05:00Z'
+              subscribedAt: '2023-01-02T10:05:00Z',
+              pushedAt: '2023-01-02T10:17:00Z'
             }
           ]
         }
@@ -914,6 +939,7 @@ await (async () => {
     </Provider>
   );
   const user = userEvent.setup({ document: window.document });
+  await clickCoverageTab(user);
 
   await waitFor(() => {
     const select = document.getElementById('market-data-symbol') as HTMLSelectElement | null;
@@ -980,6 +1006,7 @@ await (async () => {
     </Provider>
   );
   const user = userEvent.setup({ document: window.document });
+  await clickCoverageTab(user);
 
   const select = (await waitFor(() => {
     const element = document.getElementById('market-data-symbol') as HTMLSelectElement | null;
@@ -1056,4 +1083,5 @@ await (async () => {
 
 console.log('MarketDataModal directory refresh fallback test passed');
 
+Date.now = originalDateNow;
 marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
