@@ -56,6 +56,38 @@ const formatTimestamp = (value: string | null | undefined): string => {
   return new Date(parsed).toLocaleString();
 };
 
+const formatRelativeDuration = (value: string | null | undefined): string => {
+  if (!value) {
+    return '—';
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return '—';
+  }
+  const now = Date.now();
+  if (!Number.isFinite(now)) {
+    return '—';
+  }
+  const diffMs = now - parsed;
+  if (!Number.isFinite(diffMs) || diffMs < 0) {
+    return '—';
+  }
+  const totalSeconds = Math.floor(diffMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds} 秒前`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    return `${totalMinutes} 分钟前`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours < 24) {
+    return `${totalHours} 小时前`;
+  }
+  const totalDays = Math.floor(totalHours / 24);
+  return `${totalDays} 天前`;
+};
+
 // 安全读取 metadata.source 字段，避免 any 类型
 const getMetadataSource = (metadata: unknown): string => {
   if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
@@ -229,6 +261,7 @@ const areSubscribersEqual = (
       a.referenceCount !== b.referenceCount ||
       a.name !== b.name ||
       a.subscribedAt !== b.subscribedAt ||
+      a.pushedAt !== b.pushedAt ||
       serializeRecord(a.metadata) !== serializeRecord(b.metadata) ||
       serializeRecord(a.features as Record<string, unknown> | null) !==
         serializeRecord(b.features as Record<string, unknown> | null)
@@ -562,7 +595,6 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     type Row = {
       key: string;
       symbol: string;
-      secType: string | null | undefined;
       stream: MarketSubscriptionStreamPayload;
       streamType: MarketSubscriptionStreamPayload['streamType'];
       subscriber: MarketSubscriptionStreamSubscriberPayload | null;
@@ -618,7 +650,6 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           rows.push({
             key,
             symbol: item.symbol,
-            secType: item.secType ?? null,
             stream: { ...stream, subscriptionId: subscriptionIdForStream },
             streamType: stream.streamType,
             subscriber: null
@@ -636,7 +667,6 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           rows.push({
             key,
             symbol: item.symbol,
-            secType: item.secType ?? null,
             stream: { ...stream, subscriptionId: subscriptionIdForStream },
             streamType: stream.streamType,
             subscriber
@@ -693,55 +723,15 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return baseLabel;
   }, []);
 
-  const formatSubscriberMetadata = useCallback(
-    (
-      subscriber: MarketSubscriptionStreamSubscriberPayload | null,
-      stream: MarketSubscriptionStreamPayload
-    ) => {
-      const entries: string[] = [];
-      const seen = new Set<string>();
-      const appendMetadata = (metadata?: Record<string, unknown> | null) => {
-        if (!metadata) {
-          return;
-        }
-        for (const [key, value] of Object.entries(metadata)) {
-          if (!key || key === 'source' || seen.has(key)) {
-            continue;
-          }
-          if (value === null || value === undefined) {
-            continue;
-          }
-          entries.push(`${key}: ${String(value)}`);
-          seen.add(key);
-        }
-      };
-      appendMetadata(subscriber?.metadata ?? null);
-      appendMetadata(stream.metadata ?? null);
-      if (subscriber?.features) {
-        for (const [key, value] of Object.entries(subscriber.features)) {
-          const label = key ? `feature:${key}` : null;
-          if (!label || seen.has(label)) {
-            continue;
-          }
-          entries.push(`${label}: ${value ? '启用' : '关闭'}`);
-          seen.add(label);
-        }
-      }
-      if (entries.length === 0) {
-        return '—';
-      }
-      return entries.join('；');
-    },
+  const formatSubscriberSubscribedAt = useCallback(
+    (subscriber: MarketSubscriptionStreamSubscriberPayload | null) =>
+      formatRelativeDuration(subscriber?.subscribedAt ?? null),
     []
   );
 
-  const formatSubscriberSubscribedAt = useCallback(
-    (subscriber: MarketSubscriptionStreamSubscriberPayload | null) => {
-      if (!subscriber?.subscribedAt) {
-        return '—';
-      }
-      return formatTimestamp(subscriber.subscribedAt);
-    },
+  const formatSubscriberPushedAt = useCallback(
+    (subscriber: MarketSubscriptionStreamSubscriberPayload | null) =>
+      formatRelativeDuration(subscriber?.pushedAt ?? null),
     []
   );
 
@@ -1402,12 +1392,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
               <>
                 <div className={styles.subsHeader}>
                   <div>Symbol</div>
-                  <div>SecType</div>
                   <div>流类型</div>
                   <div>订阅者</div>
                   <div>来源</div>
                   <div>订阅时间</div>
-                  <div>备注</div>
+                  <div>push时间</div>
                   <div>引用数</div>
                   <div className={styles.subsActions}>操作</div>
                 </div>
@@ -1424,12 +1413,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                       key={row.key}
                     >
                       <div>{row.symbol}</div>
-                      <div>{row.secType ?? '—'}</div>
                       <div>{formatStreamLabel(row.stream)}</div>
                       <div>{renderSubscriberCell(row.subscriber)}</div>
                       <div>{formatSubscriberSource(row.subscriber, row.stream)}</div>
                       <div>{formatSubscriberSubscribedAt(row.subscriber)}</div>
-                      <div>{formatSubscriberMetadata(row.subscriber, row.stream)}</div>
+                      <div>{formatSubscriberPushedAt(row.subscriber)}</div>
                       <div>{formatReferenceCountDisplay(row.subscriber, row.stream)}</div>
                       <div className={styles.subsActions}>
                         <button

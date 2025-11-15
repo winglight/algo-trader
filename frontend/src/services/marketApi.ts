@@ -626,6 +626,7 @@ export interface MarketSubscriptionStreamSubscriberPayload {
   source?: string;
   name?: string | null;
   subscribedAt?: string | null;
+  pushedAt?: string | null;
   features?: Record<string, boolean> | null;
   stream?: string | null;
 }
@@ -697,7 +698,7 @@ interface ActiveSubscriptionResponseStreamItem {
   features?: Record<string, unknown> | null;
 }
 
-const normalizeSubscribedAt = (value: unknown): string | null => {
+const normalizeSubscriberTimestamp = (value: unknown): string | null => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     const millis = value > 1e12 ? value : value * 1000;
     return new Date(millis).toISOString();
@@ -819,8 +820,11 @@ export const listActiveSubscriptions = async (
       typeof record['name'] === 'string' && record['name'].trim()
         ? record['name'].trim()
         : undefined;
-    const subscribedAt = normalizeSubscribedAt(
+    const subscribedAt = normalizeSubscriberTimestamp(
       record['subscribed_at'] ?? record['subscribedAt']
+    );
+    const pushedAt = normalizeSubscriberTimestamp(
+      record['pushed_at'] ?? record['pushedAt']
     );
     let source: string | undefined;
     if (typeof record['source'] === 'string' && record['source'].trim()) {
@@ -857,6 +861,7 @@ export const listActiveSubscriptions = async (
       source,
       name: nameCandidate ?? null,
       subscribedAt,
+      pushedAt,
       features: features ?? undefined,
       stream: stream ?? null
     };

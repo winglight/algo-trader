@@ -968,6 +968,8 @@ export class StrategyRealtimeClient {
     const nameCandidate = this.pickText(record, 'name');
     const subscribedAtRaw = record['subscribedAt'] ?? record['subscribed_at'];
     const subscribedAt = this.normalizeSubscriberTimestamp(subscribedAtRaw);
+    const pushedAtRaw = record['pushedAt'] ?? record['pushed_at'];
+    const pushedAt = this.normalizeSubscriberTimestamp(pushedAtRaw);
     const featuresRaw = record['features'];
     let features: Record<string, boolean> | null | undefined;
     if (featuresRaw && typeof featuresRaw === 'object' && !Array.isArray(featuresRaw)) {
@@ -992,6 +994,7 @@ export class StrategyRealtimeClient {
       metadata,
       name: nameCandidate === undefined ? undefined : nameCandidate,
       subscribedAt: subscribedAt ?? undefined,
+      pushedAt: pushedAt ?? undefined,
       features: features ?? undefined,
       source,
       stream: normalizedStream ?? null
