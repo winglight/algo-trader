@@ -569,6 +569,42 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     };
     const rows: Row[] = [];
     const seen = new Set<string>();
+    const normalizeToken = (value: string | null | undefined): string => {
+      if (value == null) {
+        return '';
+      }
+      if (typeof value === 'string') {
+        return value.trim();
+      }
+      return String(value).trim();
+    };
+
+    const buildSubscriberKey = (
+      subscriber: MarketSubscriptionStreamSubscriberPayload | null,
+      stream: MarketSubscriptionStreamPayload
+    ): string => {
+      if (!subscriber) {
+        return '__empty_subscriber__';
+      }
+      const subscriberSource =
+        normalizeToken(subscriber.source ?? null) ||
+        normalizeToken(getMetadataSource(subscriber.metadata ?? null) || '') ||
+        normalizeToken(getMetadataSource(stream.metadata));
+      const subscriberName = normalizeToken(subscriber.name ?? null);
+      const subscriberSubscribedAt = normalizeToken(subscriber.subscribedAt ?? null);
+      const subscriberStreamTag = normalizeToken(subscriber.stream ?? null);
+      const tokens = [
+        subscriberSource,
+        subscriberName,
+        subscriberSubscribedAt,
+        subscriberStreamTag
+      ].filter((token) => token);
+      if (tokens.length === 0) {
+        return '__anonymous_subscriber__';
+      }
+      return tokens.join('#');
+    };
+
     for (const item of memoizedSubscriptions) {
       const streams = Array.isArray(item.streams) ? item.streams : [];
       for (const stream of streams) {
@@ -592,7 +628,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         }
         for (const subscriber of stream.subscribers) {
           const ownerToken = subscriber.ownerId ?? '';
-          const key = `${item.symbol}:${subscriptionIdForStream}:${stream.streamType}:${ownerToken}:${requestToken}`;
+          const subscriberDiscriminator = buildSubscriberKey(subscriber, stream);
+          const key = `${item.symbol}:${subscriptionIdForStream}:${stream.streamType}:${ownerToken}:${requestToken}:${subscriberDiscriminator}`;
           if (seen.has(key)) {
             continue;
           }
