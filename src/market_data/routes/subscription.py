@@ -7,6 +7,7 @@ from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
+from datetime import UTC, datetime
 
 from ..config import MarketDataSubscription
 from ..service import (
@@ -122,12 +123,27 @@ class SubscriptionRequest(BaseModel):
 
         return _resolve_owner_context(self.owner_id, self.source, self.metadata)
 
+    @model_validator(mode="after")
+    def _ensure_owner_and_source(self) -> "SubscriptionRequest":
+        enable_flags = (
+            bool(self.enable_dom),
+            bool(self.enable_ticker),
+            bool(self.enable_bars),
+        )
+        if any(enable_flags):
+            owner_ok = isinstance(self.owner_id, str) and bool(self.owner_id.strip())
+            source_ok = isinstance(self.source, str) and bool(self.source.strip())
+            if not owner_ok or not source_ok:
+                raise ValueError("owner_id and source are required when enabling any stream")
+        return self
+
 
 class SubscriptionSubscriber(BaseModel):
-    """Subscriber information exposed via the subscription status API."""
-
     owner_id: str = Field(..., description="Logical owner identifier")
-    source: str = Field(..., description="Resolved subscriber source identifier")
+    source: str | None = Field(None, description="Resolved subscriber source identifier")
+    name: str | None = Field(None, description="Subscriber display name")
+    subscribed_at: str | None = Field(None, description="Initial subscription timestamp (UTC)")
+    pushed_at: str | None = Field(None, description="Last downstream push timestamp (UTC)")
 
 
 class SubscriptionStatus(BaseModel):
@@ -142,10 +158,6 @@ class SubscriptionStatus(BaseModel):
     enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
     status: str | None = Field(
         None, description="Provisioning status for the most recent request"
-    )
-    subscribers: list[SubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="All subscribers currently attached to the subscription",
     )
     dom_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
@@ -216,7 +228,7 @@ def _resolve_owner_context(
         merged.setdefault("owner_id", owner_value)
 
     metadata_source = _normalise_string(merged.get("source"))
-    source_value = _normalise_string(source) or metadata_source or owner_value
+    source_value = _normalise_string(source) or metadata_source
     if source_value:
         merged["source"] = source_value
     else:
@@ -265,7 +277,7 @@ def _extract_snapshot_subscribers(
         subscribers_payload = stream_payload.get("subscribers")
         if not isinstance(subscribers_payload, Iterable):
             continue
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str | None]] = set()
         for entry in subscribers_payload:
             if not isinstance(entry, Mapping):
                 continue
@@ -298,15 +310,46 @@ def _extract_snapshot_subscribers(
                         if attachment_source:
                             resolved_source = attachment_source
                             break
-            if not resolved_source and source_token:
-                resolved_source = source_token
-            resolved_source = resolved_source or resolved_owner
             key = (resolved_owner, resolved_source)
             if key in seen:
                 continue
             seen.add(key)
+            name_value: str | None = None
+            name_candidate = _normalise_string(entry.get("name"))
+            if name_candidate:
+                name_value = name_candidate
+            elif isinstance(metadata, Mapping):
+                for hint_key in ("name", "display_name", "owner_name"):
+                    hint = _normalise_string(metadata.get(hint_key))
+                    if hint:
+                        name_value = hint
+                        break
+                if not name_value:
+                    name_value = _normalise_string(metadata.get("source"))
+
+            subscribed_at_value: str | None = None
+            pushed_at_value: str | None = None
+            attachments_payload = entry.get("attachments")
+            if isinstance(attachments_payload, Iterable):
+                for attachment in attachments_payload:
+                    if not isinstance(attachment, Mapping):
+                        continue
+                    subscribed_candidate = _to_iso_timestamp(attachment.get("subscribed_at"))
+                    pushed_candidate = _to_iso_timestamp(attachment.get("pushed_at"))
+                    if subscribed_candidate:
+                        subscribed_at_value = subscribed_candidate
+                    if pushed_candidate:
+                        pushed_at_value = pushed_candidate
+
+            if resolved_source and resolved_source == resolved_owner:
+                continue
+
             subscriber = SubscriptionSubscriber(
-                owner_id=resolved_owner, source=resolved_source
+                owner_id=resolved_owner,
+                source=resolved_source,
+                name=name_value,
+                subscribed_at=subscribed_at_value,
+                pushed_at=pushed_at_value,
             )
             result[stream_key].append(subscriber)
             if key not in aggregated_seen:
@@ -319,14 +362,13 @@ def _extract_snapshot_subscribers(
 
 def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionStatus:
     config = snapshot.config
-    subscriber_map, aggregated_subscribers = _extract_snapshot_subscribers(snapshot)
+    subscriber_map, _ = _extract_snapshot_subscribers(snapshot)
     return SubscriptionStatus(
         subscription_id=config.subscription_id,
         symbol=config.symbol,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
         enable_bars=bool(getattr(config, "enable_bars", False)),
-        subscribers=aggregated_subscribers,
         dom_subscribers=subscriber_map.get("dom", []),
         ticker_subscribers=subscriber_map.get("ticker", []),
         bar_subscribers=subscriber_map.get("bars", []),
@@ -438,6 +480,19 @@ class SubscriptionStopRequest(BaseModel):
                 "At least one enable_* flag must be set to False to stop a subscription"
             )
         return self
+
+
+@router.post("/subscription/resubscribe")
+async def resubscribe_subscriptions(
+    service: MarketDataService = Depends(_get_service),
+) -> dict[str, Any]:
+    before = await service.list_active()
+    active = len(before)
+    await service.resubscribe_all()
+    after = await service.list_active()
+    restarted = len(after)
+    status_text = "skipped" if active == 0 else "complete"
+    return {"active": active, "restarted": restarted, "status": status_text}
 
 
 @router.post("/subscription/start", response_model=SubscriptionStatus)
@@ -846,3 +901,18 @@ async def get_latest_dom(
             detail="No DOM data available for symbol",
         )
     return dict(latest)
+def _to_iso_timestamp(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        ts = value if value.tzinfo else value.replace(tzinfo=UTC)
+        return ts.astimezone(UTC).isoformat()
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+        if abs(seconds) > 1_000_000_000_000:
+            seconds /= 1000.0
+        return datetime.fromtimestamp(seconds, tz=UTC).isoformat()
+    if isinstance(value, str):
+        token = value.strip()
+        return token or None
+    return None
