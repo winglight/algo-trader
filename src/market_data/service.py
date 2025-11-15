@@ -12,7 +12,7 @@ from contextlib import suppress, aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 import math
-from time import monotonic, time
+from time import monotonic
 import re
 from typing import Any, Iterable, Mapping
 
@@ -148,7 +148,8 @@ def _collect_stream_subscribers(
                     "owner_id": attachment.owner_id,
                     "name": attachment.name,
                     "source": attachment.source,
-                    "subscribed_at": attachment.subscribed_at,
+                    "subscribed_at": _serialize_datetime(attachment.subscribed_at),
+                    "pushed_at": _serialize_datetime(attachment.pushed_at),
                     "features": {
                         "dom": bool(attachment.enable_dom),
                         "ticker": bool(attachment.enable_ticker),
@@ -176,6 +177,7 @@ def _collect_stream_subscribers(
             "name": latest_attachment.get("name"),
             "reference_count": reference_count,
             "subscribed_at": latest_attachment.get("subscribed_at"),
+            "pushed_at": latest_attachment.get("pushed_at"),
             "features": {
                 "dom": bool(state.dom),
                 "ticker": bool(state.ticker),
@@ -267,8 +269,21 @@ def _flatten_subscription_metadata(
     return flattened
 
 
-def _epoch_milliseconds() -> int:
-    return int(time() * 1000)
+def _serialize_datetime(value: datetime | str | int | float | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        timestamp = value if value.tzinfo else value.replace(tzinfo=UTC)
+        return timestamp.astimezone(UTC).isoformat()
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+        if abs(seconds) > 1_000_000_000_000:
+            seconds /= 1000.0
+        return datetime.fromtimestamp(seconds, tz=UTC).isoformat()
+    if isinstance(value, str):
+        token = value.strip()
+        return token or None
+    return None
 
 
 def _derive_owner_name(
@@ -758,7 +773,8 @@ class _OwnerAttachment:
     metadata: dict[str, Any]
     name: str
     source: str
-    subscribed_at: int
+    subscribed_at: datetime
+    pushed_at: datetime | None = None
 
     def copy(self) -> "_OwnerAttachment":
         return _OwnerAttachment(
@@ -770,6 +786,7 @@ class _OwnerAttachment:
             name=self.name,
             source=self.source,
             subscribed_at=self.subscribed_at,
+            pushed_at=self.pushed_at,
         )
 
     @property
@@ -853,7 +870,7 @@ class SubscriptionFeatureState:
             metadata=metadata_mapping,
             name=name,
             source=source,
-            subscribed_at=_epoch_milliseconds(),
+            subscribed_at=datetime.now(UTC),
         )
         self._references.append(attachment)
         if attachment.enable_dom:
@@ -962,6 +979,22 @@ class SubscriptionFeatureState:
     @property
     def reference_count(self) -> int:
         return len(self._references)
+
+    def record_activity(self, stream: str | None, *, timestamp: datetime | None = None) -> None:
+        if not self._references:
+            return
+        stream_token = _normalise_string(stream)
+        activity_time = timestamp or datetime.now(UTC)
+        for attachment in self._references:
+            if stream_token is None:
+                attachment.pushed_at = activity_time
+                continue
+            if stream_token == "dom" and attachment.enable_dom:
+                attachment.pushed_at = activity_time
+            elif stream_token == "ticker" and attachment.enable_ticker:
+                attachment.pushed_at = activity_time
+            elif stream_token == "bars" and attachment.enable_bars:
+                attachment.pushed_at = activity_time
 
     def metadata_items(self) -> Iterable[Mapping[str, Any]]:
         for reference in self._references:
@@ -1291,6 +1324,9 @@ class _SubscriptionHandle:
                         await self.service._publish(
                             self.config.dom_channel_name(self.service.settings),
                             placeholder,
+                        )
+                        await self.service._mark_stream_push(
+                            self.config.subscription_id, "dom"
                         )
                         await self.service._disable_dom_capability(
                             self.config.subscription_id
@@ -2189,7 +2225,12 @@ class MarketDataService:
                                 "owner_id": attachment.owner_id,
                                 "name": attachment.name,
                                 "source": attachment.source,
-                                "subscribed_at": attachment.subscribed_at,
+                                "subscribed_at": _serialize_datetime(
+                                    attachment.subscribed_at
+                                ),
+                                "pushed_at": _serialize_datetime(
+                                    attachment.pushed_at
+                                ),
                                 "features": {
                                     "dom": bool(attachment.enable_dom),
                                     "ticker": bool(attachment.enable_ticker),
@@ -2229,7 +2270,13 @@ class MarketDataService:
                         if latest_attachment.name:
                             payload["name"] = latest_attachment.name
                         if latest_attachment.subscribed_at:
-                            payload["subscribed_at"] = latest_attachment.subscribed_at
+                            payload["subscribed_at"] = _serialize_datetime(
+                                latest_attachment.subscribed_at
+                            )
+                        if latest_attachment.pushed_at:
+                            payload["pushed_at"] = _serialize_datetime(
+                                latest_attachment.pushed_at
+                            )
                     owners[owner_id] = payload
                 config_copy.metadata = streams or None
                 snapshots.append(
@@ -2337,6 +2384,7 @@ class MarketDataService:
         if combined_bars:
             payload = self._serialize_bar_snapshot(handle, combined_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
+            await self._mark_stream_push(handle.config.subscription_id, "bars")
 
     async def _try_connect_ib(self) -> Any:
         """Try to connect to IB with retry logic and timeout."""
@@ -2648,6 +2696,7 @@ class MarketDataService:
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
+        await self._mark_stream_push(handle.config.subscription_id, "bars")
 
     async def _handle_dom_snapshot(self, handle: _SubscriptionHandle, snapshot: DOMSnapshot) -> None:
         throttle = handle.config.dom_throttle(self.settings)
@@ -2661,6 +2710,7 @@ class MarketDataService:
         if metrics:
             await self._persist_dom_metrics(handle, metrics)
         await self._publish(handle.config.dom_channel_name(self.settings), payload)
+        await self._mark_stream_push(handle.config.subscription_id, "dom")
 
     async def _handle_price_tick(self, handle: _SubscriptionHandle, tick: RealTimePrice) -> None:
         throttle = handle.config.price_throttle(self.settings)
@@ -2670,6 +2720,7 @@ class MarketDataService:
         async with self._state_lock:
             self._latest_price[handle.config.subscription_id] = payload
         await self._publish(handle.config.ticker_channel_name(self.settings), payload)
+        await self._mark_stream_push(handle.config.subscription_id, "ticker")
 
     async def _resolve_subscription(
         self,
@@ -3475,6 +3526,15 @@ class MarketDataService:
             await self._publisher.publish(channel, payload)
         except Exception:  # pragma: no cover - runtime publish failure
             LOGGER.exception("Failed to publish market data payload to %s", channel)
+
+    async def _mark_stream_push(self, subscription_id: str, stream: str) -> None:
+        async with self._subscriptions_lock:
+            owners = self._subscription_owners.get(subscription_id)
+            if not owners:
+                return
+            timestamp = datetime.now(UTC)
+            for state in owners.values():
+                state.record_activity(stream, timestamp=timestamp)
 
     def _should_publish(self, handle: _SubscriptionHandle, kind: str, throttle: float) -> bool:
         if throttle <= 0:

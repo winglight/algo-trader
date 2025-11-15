@@ -1,0 +1,479 @@
+[
+    {
+        "subscription_id": "ES",
+        "symbol": "ES",
+        "sec_type": null,
+        "exchange": null,
+        "currency": null,
+        "local_symbol": null,
+        "timeframe": null,
+        "enable_dom": false,
+        "enable_ticker": true,
+        "enable_bars": true,
+        "symbol_metadata": null,
+        "stop_allowed": true,
+        "subscribers": [
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "Buy The Dip",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "Mrs",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "account-service",
+                "source": "account-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "dom_subscribers": [],
+        "ticker_subscribers": [
+            {
+                "stream": "ticker",
+                "owner_id": "account-service",
+                "source": "account-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "bar_subscribers": [
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "Buy The Dip",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "Mrs",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "streams": null,
+        "features": null,
+        "metadata": null,
+        "status": null,
+        "historical_bars": null
+    },
+    {
+        "subscription_id": "MES",
+        "symbol": "MES",
+        "sec_type": null,
+        "exchange": null,
+        "currency": null,
+        "local_symbol": null,
+        "timeframe": null,
+        "enable_dom": true,
+        "enable_ticker": true,
+        "enable_bars": true,
+        "symbol_metadata": null,
+        "stop_allowed": true,
+        "subscribers": [
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "Dom1",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "Momentum5",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "account-service",
+                "source": "account-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "dom_subscribers": [
+            {
+                "stream": "dom",
+                "owner_id": "strategy-service",
+                "source": "Dom1",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "ticker_subscribers": [
+            {
+                "stream": "ticker",
+                "owner_id": "account-service",
+                "source": "account-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "bar_subscribers": [
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "Momentum5",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "streams": null,
+        "features": null,
+        "metadata": null,
+        "status": null,
+        "historical_bars": null
+    },
+    {
+        "subscription_id": "MNQ",
+        "symbol": "MNQ",
+        "sec_type": null,
+        "exchange": null,
+        "currency": null,
+        "local_symbol": null,
+        "timeframe": null,
+        "enable_dom": true,
+        "enable_ticker": true,
+        "enable_bars": true,
+        "symbol_metadata": null,
+        "stop_allowed": true,
+        "subscribers": [
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "Dom2",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "NewOrb",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "account-service",
+                "source": "account-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "ws:a4f2d8e598bb43b799078f14d3441448",
+                "source": "ws:a4f2d8e598bb43b799078f14d3441448",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "dom_subscribers": [
+            {
+                "stream": "dom",
+                "owner_id": "strategy-service",
+                "source": "Dom2",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "ticker_subscribers": [
+            {
+                "stream": "ticker",
+                "owner_id": "account-service",
+                "source": "account-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "ticker",
+                "owner_id": "ws:a4f2d8e598bb43b799078f14d3441448",
+                "source": "ws:a4f2d8e598bb43b799078f14d3441448",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "bar_subscribers": [
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "NewOrb",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "bars",
+                "owner_id": "ws:a4f2d8e598bb43b799078f14d3441448",
+                "source": "ws:a4f2d8e598bb43b799078f14d3441448",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "streams": null,
+        "features": null,
+        "metadata": null,
+        "status": null,
+        "historical_bars": null
+    },
+    {
+        "subscription_id": "NQ",
+        "symbol": "NQ",
+        "sec_type": null,
+        "exchange": null,
+        "currency": null,
+        "local_symbol": null,
+        "timeframe": null,
+        "enable_dom": false,
+        "enable_ticker": false,
+        "enable_bars": true,
+        "symbol_metadata": null,
+        "stop_allowed": true,
+        "subscribers": [
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "Brr",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": null,
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "dom_subscribers": [],
+        "ticker_subscribers": [],
+        "bar_subscribers": [
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "Brr",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            },
+            {
+                "stream": "bars",
+                "owner_id": "strategy-service",
+                "source": "strategy-service",
+                "reference_count": null,
+                "name": null,
+                "subscribed_at": null,
+                "features": null,
+                "attachments": [],
+                "metadata": null,
+                "pushed_at": null
+            }
+        ],
+        "streams": null,
+        "features": null,
+        "metadata": null,
+        "status": null,
+        "historical_bars": null
+    }
+]
