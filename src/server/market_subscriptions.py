@@ -149,8 +149,19 @@ def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(name_obj, str) and name_obj:
                 subscriber_payload["name"] = name_obj
             subscribed_at_obj = entry.get("subscribed_at")
-            if isinstance(subscribed_at_obj, (int, float)):
+            if isinstance(subscribed_at_obj, datetime):
+                subscriber_payload["subscribed_at"] = subscribed_at_obj.isoformat()
+            elif isinstance(subscribed_at_obj, (int, float)):
                 subscriber_payload["subscribed_at"] = int(subscribed_at_obj)
+            elif isinstance(subscribed_at_obj, str) and subscribed_at_obj.strip():
+                subscriber_payload["subscribed_at"] = subscribed_at_obj.strip()
+            pushed_at_obj = entry.get("pushed_at")
+            if isinstance(pushed_at_obj, datetime):
+                subscriber_payload["pushed_at"] = pushed_at_obj.isoformat()
+            elif isinstance(pushed_at_obj, (int, float)):
+                subscriber_payload["pushed_at"] = int(pushed_at_obj)
+            elif isinstance(pushed_at_obj, str) and pushed_at_obj.strip():
+                subscriber_payload["pushed_at"] = pushed_at_obj.strip()
             features_obj = entry.get("features")
             if isinstance(features_obj, Mapping):
                 subscriber_payload["features"] = {
@@ -165,7 +176,7 @@ def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
                     if not isinstance(attachment, Mapping):
                         continue
                     attachment_payload: dict[str, Any] = {}
-                    for attr_key in ("owner_id", "name", "subscribed_at"):
+                    for attr_key in ("owner_id", "name", "subscribed_at", "pushed_at"):
                         value = attachment.get(attr_key)
                         if value is not None:
                             attachment_payload[attr_key] = value
