@@ -26,6 +26,7 @@ import type { WebSocketSubscription } from '@services/websocketHub';
 import {
   stopMarketSubscription,
   listActiveSubscriptions,
+  resubscribeMarketSubscriptions,
   type ActiveSubscriptionSummaryPayload,
   type MarketSubscriptionStreamPayload,
   type MarketSubscriptionStreamSubscriberPayload,
@@ -352,6 +353,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [backfillJob, setBackfillJob] = useState<HistoricalBackfillJobSummary | null>(null);
   const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
   const [stoppingKey, setStoppingKey] = useState<string | null>(null);
+  const [resubscribingKey, setResubscribingKey] = useState<string | null>(null);
   const stopKeyFor = useCallback(
     (
       subscriptionId: string,
@@ -957,6 +959,50 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     [dispatch, stopKeyFor, token, refreshSubscriptions]
   );
 
+  const handleResubscribe = useCallback(
+    async (subscriptionId: string, symbol: string) => {
+      if (!token) {
+        dispatch(
+          addToast({
+            message: '当前会话缺少认证信息',
+            variant: 'error'
+          })
+        );
+        return;
+      }
+      const key = `${subscriptionId}:resubscribe`;
+      try {
+        setResubscribingKey(key);
+        const result = await resubscribeMarketSubscriptions(token, {
+          subscriptionId,
+          symbol
+        });
+        const ok = Number.isFinite(result?.active) && Number.isFinite(result?.restarted);
+        const message = ok
+          ? `已重新订阅：重启 ${result.restarted ?? 0} / 活跃 ${result.active ?? 0}`
+          : '已触发重新订阅';
+        dispatch(
+          addToast({
+            message,
+            variant: 'success'
+          })
+        );
+        await refreshSubscriptions();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '重新订阅失败';
+        dispatch(
+          addToast({
+            message: `重新订阅失败：${message}`,
+            variant: 'error'
+          })
+        );
+      } finally {
+        setResubscribingKey(null);
+      }
+    },
+    [dispatch, token, refreshSubscriptions]
+  );
+
   const handleDirectoryRefresh = useCallback(() => {
     if (!token) {
       setError('当前会话缺少认证信息');
@@ -1420,6 +1466,19 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                       <div>{formatSubscriberPushedAt(row.subscriber)}</div>
                       <div>{formatReferenceCountDisplay(row.subscriber, row.stream)}</div>
                       <div className={styles.subsActions}>
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          onClick={() =>
+                            handleResubscribe(
+                              row.stream.subscriptionId,
+                              row.symbol
+                            )
+                          }
+                          disabled={!token || resubscribingKey === `${row.stream.subscriptionId}:resubscribe`}
+                        >
+                          {resubscribingKey === `${row.stream.subscriptionId}:resubscribe` ? '处理中…' : '重新订阅'}
+                        </button>
                         <button
                           type="button"
                           className={styles.secondaryButton}
