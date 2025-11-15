@@ -470,6 +470,9 @@ class ORBStageState:
         payload = self.telemetry_payload()
         payload.update(
             {
+                "minutes": self.minutes,
+                "candles_required": self.candles_required,
+                "enabled": self.enabled,
                 "candles_processed": self.candles_processed,
                 "range_high": self.range_high,
                 "range_low": self.range_low,
@@ -756,7 +759,17 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             stage.last_position_open = position_open
         snapshot = stage.telemetry_payload()
         if snapshot != stage.last_metrics:
-            self._telemetry_update_phase_metrics("signals", snapshot)
+            stage_cache_snapshot: list[dict[str, Any]] = []
+            for name, _, _ in STAGE_CONFIG:
+                cached_stage = self._stage_cache.get(name)
+                if cached_stage is None:
+                    continue
+                stage_cache_snapshot.append(cached_stage.log_payload())
+            self._telemetry_update_phase_metrics(
+                self._PHASE_AGGREGATION,
+                snapshot,
+                stage_cache=stage_cache_snapshot,
+            )
             stage.last_metrics = snapshot
 
     def _stage_event_codes(

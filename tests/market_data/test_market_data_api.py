@@ -152,6 +152,7 @@ class StubMarketDataService:
         owner, stream, source = self._parse_owner(owner_token)
         features = feature_snapshot
         resolved_source = source if source not in {"default", ""} else f"stub:{owner}"
+        subscribed_at = datetime(2024, 1, 1, tzinfo=UTC)
         attachment = {
             "owner_token": owner_token,
             "owner_id": owner,
@@ -160,7 +161,8 @@ class StubMarketDataService:
             "source": resolved_source,
             "features": features,
             "metadata": {"source": resolved_source, "owner_id": owner},
-            "subscribed_at": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
+            "subscribed_at": subscribed_at.isoformat(),
+            "pushed_at": (subscribed_at + timedelta(minutes=5)).isoformat(),
         }
         owner_entries = owner_states.setdefault(owner_token, [])
         created_new_stream = total_before == 0 or not owner_entries
@@ -327,6 +329,7 @@ class StubMarketDataService:
                         "name": attachment["name"],
                         "source": attachment["source"],
                         "subscribed_at": attachment["subscribed_at"],
+                        "pushed_at": attachment.get("pushed_at"),
                         "features": features,
                         "metadata": dict(attachment["metadata"]),
                     }
@@ -358,10 +361,17 @@ class StubMarketDataService:
                     stream_block["subscribers"].append(
                         {
                             "owner_id": owner_token,
-                            "name": attachment_payloads[-1]["name"] if attachment_payloads else owner_token,
+                            "name": attachment_payloads[-1]["name"]
+                            if attachment_payloads
+                            else owner_token,
                             "source": latest_source or owner_token,
                             "reference_count": total,
-                            "subscribed_at": attachment_payloads[-1]["subscribed_at"]
+                            "subscribed_at": attachment_payloads[-1][
+                                "subscribed_at"
+                            ]
+                            if attachment_payloads
+                            else None,
+                            "pushed_at": attachment_payloads[-1].get("pushed_at")
                             if attachment_payloads
                             else None,
                             "features": {
@@ -989,7 +999,7 @@ def test_subscription_routes_use_stub_service(
         assert [item["owner_id"] for item in state["bar_subscribers"]] == ["test-owner"]
         assert state["bar_subscribers"][0]["source"] == "test-owner"
         assert [item["owner_id"] for item in state["ticker_subscribers"]] == ["test-owner"]
-
+        assert state["ticker_subscribers"][0]["source"] == "test-owner"
         latest_bar = client.get(
             "/market/bar/latest",
             params={

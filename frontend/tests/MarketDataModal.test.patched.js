@@ -7,6 +7,9 @@ import userEvent from '@testing-library/user-event';
 import MarketDataModal from '../.tests-dist/components/modals/MarketDataModal.js';
 import strategiesReducer, { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } from '../.tests-dist/store/slices/strategiesSlice.js';
 const { marketBackfillRealtimeDependencies } = await import('../.tests-dist/services/marketBackfillRealtime.js');
+const originalDateNow = Date.now;
+const fixedTestNow = new Date('2023-01-02T10:20:00Z').getTime();
+Date.now = () => fixedTestNow;
 const fetchCalls = [];
 let directoryResponseItems = [];
 let directoryPreferredSymbol = null;
@@ -177,6 +180,16 @@ const assert = (condition, message) => {
         throw new Error(message);
     }
 };
+const clickCoverageTab = async (user) => {
+    const coverageTab = (await waitFor(() => {
+        const button = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.includes('覆盖统计'));
+        if (!button) {
+            throw new Error('Coverage tab should exist');
+        }
+        return button;
+    }));
+    await user.click(coverageTab);
+};
 const originalSubscribeWebSocket = marketBackfillRealtimeDependencies.subscribeWebSocket;
 let progressHandlers = {};
 let subscriptionDisposed = false;
@@ -205,6 +218,7 @@ await (async () => {
     const store = createStore();
     const renderResult = render(_jsx(Provider, { store: store, children: _jsx(MarketDataModal, { open: true, onClose: () => undefined }) }));
     const user = userEvent.setup({ document: window.document });
+    await clickCoverageTab(user);
     let initialLastRefreshedText = '';
     await waitFor(() => {
         const trigger = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.includes('补录'));
@@ -456,7 +470,8 @@ await (async () => {
                             referenceCount: 2,
                             metadata: { origin: 'alpha' },
                             name: 'Strategy Alpha',
-                            subscribedAt: '2023-01-02T08:00:00Z'
+                            subscribedAt: '2023-01-02T08:00:00Z',
+                            pushedAt: '2023-01-02T10:19:40Z'
                         }
                     ]
                 }
@@ -498,7 +513,8 @@ await (async () => {
                             ownerId: 'ws:client-2',
                             referenceCount: 1,
                             name: 'Scanner',
-                            subscribedAt: '1672646400000'
+                            subscribedAt: '1672646400000',
+                            pushedAt: '2023-01-02T09:40:00Z'
                         },
                         { ownerId: 'ws:client-3', referenceCount: 1 }
                     ]
@@ -546,8 +562,21 @@ await (async () => {
         if (!strategyAlphaRow.textContent?.includes('req-dom-1')) {
             throw new Error('Stream request identifier should be visible in the listing');
         }
-        if (!strategyAlphaRow.textContent?.includes('2023')) {
-            throw new Error('Subscriber subscription time should be formatted in the listing');
+        if (!strategyAlphaRow.textContent?.includes('小时')) {
+            throw new Error('Subscriber subscription time should be displayed as a relative duration');
+        }
+        if (!strategyAlphaRow.textContent?.includes('秒前')) {
+            throw new Error('Latest push timestamp should render as a relative duration');
+        }
+        const scannerRow = Array.from(rows).find((row) => row.textContent?.includes('Scanner'));
+        if (!scannerRow) {
+            throw new Error('Ticker subscriber row should be rendered for Scanner');
+        }
+        if (!scannerRow.textContent?.includes('10 小时前')) {
+            throw new Error('Ticker subscriber subscribedAt timestamp should render as relative hours');
+        }
+        if (!scannerRow.textContent?.includes('40 分钟前')) {
+            throw new Error('Ticker subscriber pushedAt timestamp should render as relative minutes');
         }
         const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
         if (empty) {
@@ -562,6 +591,117 @@ await (async () => {
     await cleanup();
 })();
 console.log('MarketDataModal subscriptions state test passed');
+await (async () => {
+    const store = createStore();
+    const renderResult = render(_jsx(Provider, { store: store, children: _jsx(MarketDataModal, { open: true, onClose: () => undefined }) }));
+    const user = userEvent.setup({ document: window.document });
+    const subscriptionsTab = (await waitFor(() => {
+        const button = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.includes('实时订阅'));
+        if (!button) {
+            throw new Error('Subscriptions tab button should exist for dedup test');
+        }
+        return button;
+    }));
+    await user.click(subscriptionsTab);
+    const sharedOwnerSubscriptions = [
+        {
+            subscriptionId: 'shared-owner-sub',
+            symbol: 'ES',
+            secType: 'FUT',
+            streams: [
+                {
+                    subscriptionId: 'shared-owner-sub',
+                    streamType: 'dom',
+                    enabled: true,
+                    ownerCount: 1,
+                    totalReferences: 2,
+                    requestId: 'req-shared',
+                    subscribers: [
+                        {
+                            ownerId: 'ws:owner-duplicate',
+                            referenceCount: 1,
+                            source: 'strategy-service',
+                            name: 'Dom1',
+                            subscribedAt: '2023-01-02T10:00:00Z',
+                            pushedAt: '2023-01-02T10:18:00Z'
+                        },
+                        {
+                            ownerId: 'ws:owner-duplicate',
+                            referenceCount: 1,
+                            source: 'momentum-service',
+                            name: 'Momentum5',
+                            subscribedAt: '2023-01-02T10:05:00Z',
+                            pushedAt: '2023-01-02T10:17:00Z'
+                        }
+                    ]
+                }
+            ],
+            ownerCount: 1,
+            owners: ['ws:owner-duplicate']
+        }
+    ];
+    store.dispatch(setMarketDataSubscriptions({
+        items: sharedOwnerSubscriptions,
+        updatedAt: '2023-01-02T10:10:00Z',
+        telemetry: { source: 'ws-feed' },
+        error: null
+    }));
+    store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+    await waitFor(() => {
+        const rows = Array.from(document.querySelectorAll('[data-testid="market-data-subs-row"]'));
+        if (rows.length !== 2) {
+            throw new Error('Subscribers with different sources should render two distinct rows');
+        }
+        const rowTexts = rows.map((row) => row.textContent ?? '');
+        if (!rowTexts.some((text) => text.includes('strategy-service') && text.includes('Dom1'))) {
+            throw new Error('First subscriber row should display the strategy-service source and Dom1 label');
+        }
+        if (!rowTexts.some((text) => text.includes('momentum-service') && text.includes('Momentum5'))) {
+            throw new Error('Second subscriber row should display the momentum-service source and Momentum5 label');
+        }
+    });
+    renderResult.unmount();
+    await cleanup();
+})();
+console.log('MarketDataModal shared owner subscriber test passed');
+await (async () => {
+    const store = createStore();
+    const renderResult = render(_jsx(Provider, { store: store, children: _jsx(MarketDataModal, { open: true, onClose: () => undefined }) }));
+    const user = userEvent.setup({ document: window.document });
+    const subscriptionsTab = await waitFor(() => {
+        const button = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.includes('实时订阅'));
+        if (!button) {
+            throw new Error('Subscriptions tab button should be available');
+        }
+        return button;
+    });
+    await user.click(subscriptionsTab);
+    const toggle = await waitFor(() => {
+        const element = document.querySelector('[data-testid="market-data-streaming-toggle"]');
+        if (!element) {
+            throw new Error('Streaming toggle button should render inside the subscriptions tab');
+        }
+        return element;
+    });
+    if (!toggle.textContent?.includes('Streaming 模式')) {
+        throw new Error('Streaming toggle should default to the streaming label');
+    }
+    await user.click(toggle);
+    await waitFor(() => {
+        if (!toggle.textContent?.includes('手动模式')) {
+            throw new Error('Streaming toggle should reflect manual mode after clicking');
+        }
+    });
+    await waitFor(() => {
+        const manualBanner = document.querySelector('[data-testid="market-data-subs-manual-banner"]');
+        if (!manualBanner) {
+            throw new Error('Manual mode banner should appear when streaming is disabled');
+        }
+    });
+    renderResult.unmount();
+    await cleanup();
+})();
+console.log('MarketDataModal streaming toggle test passed');
 await (async () => {
     fetchCalls.length = 0;
     directoryResponseItems = mockDirectoryItems;
@@ -625,6 +765,7 @@ await (async () => {
     const store = createStore();
     const renderResult = render(_jsx(Provider, { store: store, children: _jsx(MarketDataModal, { open: true, onClose: () => undefined }) }));
     const user = userEvent.setup({ document: window.document });
+    await clickCoverageTab(user);
     await waitFor(() => {
         const select = document.getElementById('market-data-symbol');
         if (!select) {
@@ -676,6 +817,7 @@ await (async () => {
     const store = createStore();
     const renderResult = render(_jsx(Provider, { store: store, children: _jsx(MarketDataModal, { open: true, onClose: () => undefined }) }));
     const user = userEvent.setup({ document: window.document });
+    await clickCoverageTab(user);
     const select = (await waitFor(() => {
         const element = document.getElementById('market-data-symbol');
         if (!element) {
@@ -731,4 +873,5 @@ await (async () => {
     await cleanup();
 })();
 console.log('MarketDataModal directory refresh fallback test passed');
+Date.now = originalDateNow;
 marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
