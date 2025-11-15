@@ -325,26 +325,29 @@ const runSelectedStrategyRefreshScenario = async () => {
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
-      getStrategyPerformanceSummary: async () => ({
-        summary: { totalPnl: 840 },
-        orders: [],
-        totalOrders: 0,
-        page: 2,
-        pageSize: 25,
-        hasNext: false,
-        updatedAt: '2024-05-01T00:01:00Z',
-        period: 'month',
-        charts: {
-          cumulativePnl: [
-            { timestamp: '2024-05-01T00:00:00Z', value: 0 },
-            { timestamp: '2024-05-01T00:05:00Z', value: 100 }
-          ],
-          drawdown: [],
-          distribution: [],
-          winLoss: []
-        },
-        calendar: null
-      }),
+      getStrategyPerformanceSummary: async () => {
+        performanceCalls += 1;
+        return {
+          summary: { totalPnl: 840 },
+          orders: [],
+          totalOrders: 0,
+          page: 2,
+          pageSize: 25,
+          hasNext: false,
+          updatedAt: '2024-05-01T00:01:00Z',
+          period: 'month',
+          charts: {
+            cumulativePnl: [
+              { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+              { timestamp: '2024-05-01T00:05:00Z', value: 100 }
+            ],
+            drawdown: [],
+            distribution: [],
+            winLoss: []
+          },
+          calendar: null
+        };
+      },
       getStrategyMetricsSnapshot: async () => ({
         metrics: { sharpe: 1.2 },
         updatedAt: '2024-05-01T00:01:00Z',
@@ -525,26 +528,29 @@ const runDashboardModalRefreshScenario = async () => {
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
-      getStrategyPerformanceSummary: async () => ({
-        summary: { totalPnl: 360 },
-        orders: [],
-        totalOrders: 0,
-        page: 1,
-        pageSize: 50,
-        hasNext: false,
-        updatedAt: '2024-05-01T00:02:00Z',
-        period: 'day',
-        charts: {
-          cumulativePnl: [
-            { timestamp: '2024-05-01T00:00:00Z', value: 0 },
-            { timestamp: '2024-05-01T00:01:00Z', value: 240 }
-          ],
-          drawdown: [],
-          distribution: [],
-          winLoss: []
-        },
-        calendar: null
-      }),
+      getStrategyPerformanceSummary: async () => {
+        performanceCalls += 1;
+        return {
+          summary: { totalPnl: 360 },
+          orders: [],
+          totalOrders: 0,
+          page: 1,
+          pageSize: 50,
+          hasNext: false,
+          updatedAt: '2024-05-01T00:02:00Z',
+          period: 'day',
+          charts: {
+            cumulativePnl: [
+              { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+              { timestamp: '2024-05-01T00:01:00Z', value: 240 }
+            ],
+            drawdown: [],
+            distribution: [],
+            winLoss: []
+          },
+          calendar: null
+        };
+      },
       getStrategyCandlesSnapshot: async () => {
         throw new Error('candles should not be fetched when no request exists');
       },
@@ -643,11 +649,15 @@ const runMarketDataSubscriptionScenario = async () => {
       timeframe: '1m',
       enable_dom: true,
       enable_ticker: true,
-      enable_bars: false,
+      enable_bars: true,
       started_at: '2024-05-01T00:10:00Z',
       owner_count: 2,
       owners: ['alpha', 'beta'],
       metadata: { venue: 'cme' },
+      bar_subscribers: [
+        { owner_id: 'gamma', reference_count: 3 },
+        { owner_id: 'delta', reference_count: null }
+      ],
       streams: [
         {
           subscription_id: 'sub-1',
@@ -705,6 +715,18 @@ const runMarketDataSubscriptionScenario = async () => {
             subscribers: [
               { ownerId: 'alpha', referenceCount: 1, metadata: undefined },
               { ownerId: 'beta', referenceCount: 1, metadata: undefined }
+            ]
+          },
+          {
+            subscriptionId: 'sub-1',
+            streamType: 'bars',
+            enabled: true,
+            ownerCount: 2,
+            totalReferences: 3,
+            metadata: undefined,
+            subscribers: [
+              { ownerId: 'gamma', referenceCount: 3, metadata: undefined },
+              { ownerId: 'delta', referenceCount: null, metadata: undefined }
             ]
           }
         ]
