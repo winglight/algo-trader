@@ -135,6 +135,10 @@ class SubscriptionRequest(BaseModel):
             source_ok = isinstance(self.source, str) and bool(self.source.strip())
             if not owner_ok or not source_ok:
                 raise ValueError("owner_id and source are required when enabling any stream")
+            owner_token = (self.owner_id or "").strip().lower()
+            source_token = (self.source or "").strip().lower()
+            if owner_token == "strategy-service" and (not source_token or source_token == "strategy-service"):
+                raise ValueError("Strategy subscriptions must provide a meaningful source (e.g., strategy name)")
         return self
 
 
@@ -341,8 +345,7 @@ def _extract_snapshot_subscribers(
                     if pushed_candidate:
                         pushed_at_value = pushed_candidate
 
-            if resolved_source and resolved_source == resolved_owner:
-                continue
+            # 仅过滤空来源，允许 source==owner_id 的来源通过（例如账户服务）
 
             subscriber = SubscriptionSubscriber(
                 owner_id=resolved_owner,
@@ -351,6 +354,11 @@ def _extract_snapshot_subscribers(
                 subscribed_at=subscribed_at_value,
                 pushed_at=pushed_at_value,
             )
+            # 若附件缺失，尝试使用条目自身时间字段
+            if not subscriber.subscribed_at:
+                subscriber.subscribed_at = _to_iso_timestamp(entry.get("subscribed_at"))
+            if not subscriber.pushed_at:
+                subscriber.pushed_at = _to_iso_timestamp(entry.get("pushed_at"))
             result[stream_key].append(subscriber)
             if key not in aggregated_seen:
                 aggregated_seen.add(key)
