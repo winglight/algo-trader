@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
 import logging
+import math
 from pathlib import Path
 import re
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
@@ -1982,6 +1983,9 @@ class MarketDataSubscriptionSubscriber(BaseModel):
     subscribed_at: datetime | None = Field(
         None, description="Timestamp when the subscriber was attached"
     )
+    pushed_at: datetime | None = Field(
+        None, description="Timestamp when data was last pushed to the subscriber"
+    )
     features: dict[str, Any] | None = Field(
         None, description="Feature flags enabled for the subscriber"
     )
@@ -2029,7 +2033,21 @@ class MarketDataSubscriptionSubscriber(BaseModel):
                 data.pop("attachments")
 
             subscribed_at_value = data.get("subscribed_at")
-            if isinstance(subscribed_at_value, datetime):
+            epoch_subscribed: datetime | None = None
+            if isinstance(subscribed_at_value, (int, float)):
+                numeric = float(subscribed_at_value)
+                if math.isfinite(numeric):
+                    if abs(numeric) > 1_000_000_000_000:
+                        numeric /= 1000.0
+                    try:
+                        epoch_subscribed = datetime.fromtimestamp(
+                            numeric, tz=timezone.utc
+                        )
+                    except (OverflowError, OSError, ValueError):
+                        epoch_subscribed = None
+            if epoch_subscribed is not None:
+                data["subscribed_at"] = epoch_subscribed
+            elif isinstance(subscribed_at_value, datetime):
                 if subscribed_at_value.tzinfo is None:
                     data["subscribed_at"] = subscribed_at_value.replace(
                         tzinfo=timezone.utc
@@ -2040,6 +2058,33 @@ class MarketDataSubscriptionSubscriber(BaseModel):
                     data["subscribed_at"] = parsed
                 else:
                     data.pop("subscribed_at", None)
+
+            pushed_at_value = data.get("pushed_at")
+            epoch_pushed: datetime | None = None
+            if isinstance(pushed_at_value, (int, float)):
+                numeric = float(pushed_at_value)
+                if math.isfinite(numeric):
+                    if abs(numeric) > 1_000_000_000_000:
+                        numeric /= 1000.0
+                    try:
+                        epoch_pushed = datetime.fromtimestamp(
+                            numeric, tz=timezone.utc
+                        )
+                    except (OverflowError, OSError, ValueError):
+                        epoch_pushed = None
+            if epoch_pushed is not None:
+                data["pushed_at"] = epoch_pushed
+            elif isinstance(pushed_at_value, datetime):
+                if pushed_at_value.tzinfo is None:
+                    data["pushed_at"] = pushed_at_value.replace(
+                        tzinfo=timezone.utc
+                    )
+            elif isinstance(pushed_at_value, str):
+                parsed = _parse_timestamp(pushed_at_value)
+                if parsed is not None:
+                    data["pushed_at"] = parsed
+                else:
+                    data.pop("pushed_at", None)
 
             for key in ("stream", "owner_id", "source", "name"):
                 value_obj = data.get(key)
