@@ -108,11 +108,12 @@ start_service() {
   local log_file="$5"
 
   echo "[run-backtest-stack] Starting $name on ${host}:${port}"
-  "$PYTHON_BIN" -m uvicorn "$module" --factory --host "$host" --port "$port" >>"$log_file" 2>&1 &
+  # Stream logs directly to the terminal for easier debugging; still run in background
+  "$PYTHON_BIN" -m uvicorn "$module" --factory --host "$host" --port "$port" &
   local pid=$!
   RECORDED_PIDS+=("$pid")
   RECORDED_NAMES+=("$name")
-  echo "[run-backtest-stack] $name started (PID: $pid, log: $(relative_to_root "$log_file"))"
+  echo "[run-backtest-stack] $name started (PID: $pid, logs streamed to terminal)"
 }
 
 start_stack() {
@@ -124,6 +125,7 @@ start_stack() {
   fi
 
   ensure_log_dir
+  # Log files are still created but output is streamed to stdout for live debugging
   : >"$SERVICE_LOG"
   : >"$STRATEGY_LOG"
 
