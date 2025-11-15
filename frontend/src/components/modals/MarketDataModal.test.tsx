@@ -702,6 +702,93 @@ await (async () => {
   );
   const user = userEvent.setup({ document: window.document });
 
+  const subscriptionsTab = (await waitFor(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('实时订阅')
+    );
+    if (!button) {
+      throw new Error('Subscriptions tab button should exist for dedup test');
+    }
+    return button;
+  })) as HTMLButtonElement;
+
+  await user.click(subscriptionsTab);
+
+  const sharedOwnerSubscriptions: ActiveSubscriptionSummaryPayload[] = [
+    {
+      subscriptionId: 'shared-owner-sub',
+      symbol: 'ES',
+      secType: 'FUT',
+      streams: [
+        {
+          subscriptionId: 'shared-owner-sub',
+          streamType: 'dom',
+          enabled: true,
+          ownerCount: 1,
+          totalReferences: 2,
+          requestId: 'req-shared',
+          subscribers: [
+            {
+              ownerId: 'ws:owner-duplicate',
+              referenceCount: 1,
+              source: 'strategy-service',
+              name: 'Dom1',
+              subscribedAt: '2023-01-02T10:00:00Z'
+            },
+            {
+              ownerId: 'ws:owner-duplicate',
+              referenceCount: 1,
+              source: 'momentum-service',
+              name: 'Momentum5',
+              subscribedAt: '2023-01-02T10:05:00Z'
+            }
+          ]
+        }
+      ],
+      ownerCount: 1,
+      owners: ['ws:owner-duplicate']
+    }
+  ];
+
+  store.dispatch(
+    setMarketDataSubscriptions({
+      items: sharedOwnerSubscriptions,
+      updatedAt: '2023-01-02T10:10:00Z',
+      telemetry: { source: 'ws-feed' },
+      error: null
+    })
+  );
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+
+  await waitFor(() => {
+    const rows = Array.from(document.querySelectorAll('[data-testid="market-data-subs-row"]'));
+    if (rows.length !== 2) {
+      throw new Error('Subscribers with different sources should render two distinct rows');
+    }
+    const rowTexts = rows.map((row) => row.textContent ?? '');
+    if (!rowTexts.some((text) => text.includes('strategy-service') && text.includes('Dom1'))) {
+      throw new Error('First subscriber row should display the strategy-service source and Dom1 label');
+    }
+    if (!rowTexts.some((text) => text.includes('momentum-service') && text.includes('Momentum5'))) {
+      throw new Error('Second subscriber row should display the momentum-service source and Momentum5 label');
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal shared owner subscriber test passed');
+
+await (async () => {
+  const store = createStore();
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+
   const subscriptionsTab = await waitFor(() => {
     const button = Array.from(document.querySelectorAll('button')).find((element) =>
       element.textContent?.includes('实时订阅')
