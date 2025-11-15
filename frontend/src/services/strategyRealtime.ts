@@ -1055,10 +1055,27 @@ export class StrategyRealtimeClient {
       return [];
     };
 
+    const resolveSubscribersKey = (
+      streamType: 'dom' | 'ticker' | 'bars'
+    ): 'dom_subscribers' | 'ticker_subscribers' | 'bar_subscribers' => {
+      switch (streamType) {
+        case 'dom':
+          return 'dom_subscribers';
+        case 'ticker':
+          return 'ticker_subscribers';
+        case 'bars':
+        default:
+          return 'bar_subscribers';
+      }
+    };
+
     const buildStream = (
       streamType: 'dom' | 'ticker' | 'bars'
     ): MarketSubscriptionStreamPayload => {
-      const direct = parseCollection(record[`${streamType}_subscribers`], streamType);
+      const direct = parseCollection(
+        record[resolveSubscribersKey(streamType)],
+        streamType
+      );
       const subscribers =
         direct.length > 0
           ? direct
