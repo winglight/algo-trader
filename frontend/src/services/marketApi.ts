@@ -123,6 +123,13 @@ export interface MarketSubscriptionResponsePayload {
   streams?: Record<string, unknown> | null;
 }
 
+export interface MarketResubscribeResponsePayload {
+  active: number;
+  restarted: number;
+  status?: string | null;
+  message?: string | null;
+}
+
 export class MarketApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -292,9 +299,9 @@ export const startMarketSubscription = async (
   const normalizeToggle = (value: boolean | undefined): boolean =>
     value === undefined ? false : Boolean(value);
 
-  const ownerId = normalizeTrimmedString(payload.ownerId ?? null);
+  const ownerId = normalizeTrimmedString(payload.ownerId ?? DEFAULT_MARKET_SUBSCRIPTION_SOURCE);
   const source =
-    normalizeTrimmedString(payload.source ?? null) ?? DEFAULT_MARKET_SUBSCRIPTION_SOURCE;
+    normalizeTrimmedString(payload.source ?? DEFAULT_MARKET_SUBSCRIPTION_SOURCE) ?? DEFAULT_MARKET_SUBSCRIPTION_SOURCE;
 
   const body: Record<string, unknown> = {
     symbol,
@@ -316,6 +323,21 @@ export const startMarketSubscription = async (
       body: JSON.stringify(body)
     }
   );
+};
+
+export const resubscribeMarketSubscriptions = async (
+  token: string,
+  params?: { subscriptionId?: string | null; symbol?: string | null }
+): Promise<MarketResubscribeResponsePayload> => {
+  const body: Record<string, unknown> = {};
+  const subId = normalizeTrimmedString(params?.subscriptionId ?? null);
+  const sym = normalizeTrimmedString(params?.symbol ?? null);
+  if (subId) body.subscription_id = subId;
+  if (sym) body.symbol = sym;
+  return fetchJson<MarketResubscribeResponsePayload>('/market/subscription/resubscribe', token, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
 };
 
 const bootstrapSubscriptionTasks = new Map<string, Promise<MarketSubscriptionResponsePayload | null>>();
@@ -816,7 +838,7 @@ export const listActiveSubscriptions = async (
       metadataRaw && typeof metadataRaw === 'object' && !Array.isArray(metadataRaw)
         ? (metadataRaw as Record<string, unknown>)
         : undefined;
-    const nameCandidate =
+    let nameCandidate =
       typeof record['name'] === 'string' && record['name'].trim()
         ? record['name'].trim()
         : undefined;
@@ -832,6 +854,21 @@ export const listActiveSubscriptions = async (
     } else if (metadata && typeof metadata['source'] === 'string') {
       const candidate = String(metadata['source']).trim();
       source = candidate || undefined;
+    }
+    if (!nameCandidate) {
+      const metaKeys = ['name', 'display_name', 'owner_name'];
+      for (const k of metaKeys) {
+        const v = metadata && typeof (metadata as Record<string, unknown>)[k] === 'string'
+          ? String((metadata as Record<string, unknown>)[k]).trim()
+          : '';
+        if (v) {
+          nameCandidate = v;
+          break;
+        }
+      }
+      if (!nameCandidate && typeof source === 'string' && source.trim()) {
+        nameCandidate = source.trim();
+      }
     }
     const featuresRaw = record['features'];
     let features: Record<string, boolean> | null = null;
@@ -911,13 +948,6 @@ export const listActiveSubscriptions = async (
     );
     if (direct.length > 0) {
       return direct;
-    }
-    const combined = parseSubscriberCollection(item.subscribers);
-    if (combined.length > 0) {
-      const filtered = filterSubscribersByStream(combined, streamType);
-      if (filtered.length > 0) {
-        return filtered;
-      }
     }
     const streamEntries = Array.isArray(item.streams) ? item.streams : [];
     for (const entry of streamEntries) {

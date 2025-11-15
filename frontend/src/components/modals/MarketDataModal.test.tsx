@@ -1096,3 +1096,108 @@ console.log('MarketDataModal directory refresh fallback test passed');
 
 Date.now = originalDateNow;
 marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
+
+// Resubscribe action and Bars display test
+await (async () => {
+  fetchCalls.length = 0;
+  const store = createStore();
+  const renderResult = render(
+    <Provider store={store}>
+      <MarketDataModal open onClose={() => undefined} />
+    </Provider>
+  );
+  const user = userEvent.setup({ document: window.document });
+  const subscriptionsTab = (await waitFor(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('实时订阅')
+    );
+    if (!button) {
+      throw new Error('Subscriptions tab button should exist');
+    }
+    return button;
+  })) as HTMLButtonElement;
+  await user.click(subscriptionsTab);
+
+  const sampleSubscriptions: ActiveSubscriptionSummaryPayload[] = [
+    {
+      subscriptionId: 'sub-bars-2',
+      symbol: 'ES',
+      secType: 'FUT',
+      streams: [
+        {
+          subscriptionId: 'sub-bars-2',
+          streamType: 'bars',
+          enabled: true,
+          ownerCount: 1,
+          totalReferences: 1,
+          requestId: 'req-bars-2',
+          subscribers: [
+            {
+              ownerId: 'strategy-service',
+              referenceCount: 1,
+              source: 'Momentum5',
+              name: 'Momentum5',
+              subscribedAt: '2023-01-02T08:00:00Z',
+              pushedAt: '2023-01-02T10:19:40Z'
+            }
+          ]
+        }
+      ],
+      ownerCount: 1,
+      owners: ['strategy-service']
+    }
+  ];
+  store.dispatch(
+    setMarketDataSubscriptions({
+      items: sampleSubscriptions,
+      updatedAt: '2023-01-02T08:00:00Z',
+      telemetry: { source: 'ws-feed' },
+      error: null
+    })
+  );
+  store.dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: null }));
+
+  await waitFor(() => {
+    const rows = document.querySelectorAll('[data-testid="market-data-subs-row"]');
+    if (rows.length !== 1) {
+      throw new Error('Bars subscriber row should render');
+    }
+    const text = rows[0]?.textContent ?? '';
+    if (!text.includes('Momentum5')) {
+      throw new Error('Bars subscriber should display Momentum5 as name/source');
+    }
+  });
+
+  (globalThis as unknown as Record<string, unknown>).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : '';
+    fetchCalls.push({ url, init });
+    if (url.includes('/market/subscription/resubscribe')) {
+      return createJsonResponse({ active: 1, restarted: 1, status: 'complete' });
+    }
+    return createJsonResponse({});
+  };
+
+  const resubscribeButton = (await waitFor(() => {
+    const btn = Array.from(document.querySelectorAll('button')).find((el) => el.textContent === '重新订阅');
+    if (!btn) {
+      throw new Error('Resubscribe button should be available');
+    }
+    return btn;
+  })) as HTMLButtonElement;
+  await user.click(resubscribeButton);
+
+  await waitFor(() => {
+    const call = fetchCalls.find((c) => c.url.includes('/market/subscription/resubscribe'));
+    if (!call) {
+      throw new Error('Resubscribe request should be issued');
+    }
+    if ((call.init?.method ?? 'GET').toUpperCase() !== 'POST') {
+      throw new Error('Resubscribe request should use POST method');
+    }
+  });
+
+  renderResult.unmount();
+  await cleanup();
+})();
+
+console.log('MarketDataModal resubscribe and Bars display test passed');

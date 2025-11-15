@@ -106,10 +106,6 @@ class ActiveMarketSubscriptionSummary(BaseModel):
         default_factory=list,
         description="Services contributing to this subscription record",
     )
-    subscribers: list[MarketDataSubscriptionSubscriber] = Field(
-        default_factory=list,
-        description="Flattened subscribers across all streams",
-    )
     streams: list[ActiveMarketSubscriptionStreamSummary] = Field(
         default_factory=list,
         description="Per-stream rollup including coordinator annotations",
@@ -421,7 +417,8 @@ async def list_active_market_subscriptions(
         sources = sorted(
             {
                 subscriber.source
-                for subscriber in combined_subscribers
+                for stream in stream_summaries
+                for subscriber in (stream.subscribers or [])
                 if subscriber.source
             }
         )
@@ -441,7 +438,6 @@ async def list_active_market_subscriptions(
             owners=owners,
             metadata=metadata_copy,
             sources=sources,
-            subscribers=combined_subscribers,
             streams=stream_summaries,
         )
         summary_map[config.subscription_id] = summary
@@ -595,7 +591,13 @@ async def list_active_market_subscriptions(
                             )
 
     for summary in summary_map.values():
-        owner_ids = {sub.owner_id for sub in summary.subscribers if sub.owner_id}
+        stream_subscribers = [
+            sub
+            for stream in summary.streams or []
+            for sub in (stream.subscribers or [])
+            if sub and sub.owner_id
+        ]
+        owner_ids = {sub.owner_id for sub in stream_subscribers}
         if owner_ids:
             summary.owners = sorted(owner_ids)
             summary.owner_count = len(summary.owners)
@@ -666,8 +668,6 @@ async def list_active_market_subscriptions(
                                     "stream": s.get("stream") or stream_type,
                                     "owner_id": s.get("ownerId") or s.get("owner_id") or str(record.name or record.id),
                                     "source": s.get("source") or "strategy-service",
-                                    "name": s.get("name") or str(record.name or record.id),
-                                    "metadata": s.get("metadata") or {},
                                 }
                                 try:
                                     subscribers.append(
@@ -690,7 +690,7 @@ async def list_active_market_subscriptions(
                                     owner_count=len({sub.owner_id for sub in subscribers if sub.owner_id}) if subscribers else 0,
                                 )
                             )
-                        summary.subscribers = _merge_unique_subscribers(summary.subscribers, subscribers)
+                        # subscribers merged per stream; do not populate a top-level subscribers field
 
     return [summary_map[key] for key in subscription_order if key in summary_map]
 

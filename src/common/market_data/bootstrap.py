@@ -135,13 +135,12 @@ def _clone_subscribers(collection: Sequence[Any] | None) -> list[dict[str, Any]]
             continue
 
         if not source_text:
-            source_text = owner_text
+            continue
 
         entry_payload: dict[str, str] = {}
         if owner_text:
             entry_payload["owner_id"] = owner_text
-        if source_text:
-            entry_payload["source"] = source_text
+        entry_payload["source"] = source_text
         cloned.append(entry_payload)
     return cloned
 
