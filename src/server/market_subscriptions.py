@@ -93,7 +93,7 @@ def _extract_relevant_topic_map(topics: Iterable[str]) -> dict[str, str]:
     return mapping
 
 
-def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
+def _normalise_stream_block(stream_key: str, block: Mapping[str, Any]) -> dict[str, Any]:
     request_id: int | None = None
     enabled: bool | None = None
     owner_count: int | None = None
@@ -121,33 +121,22 @@ def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
             owner_id = entry.get("owner_id")
             if not isinstance(owner_id, str) or not owner_id:
                 continue
-            reference_count = entry.get("reference_count")
-            if not isinstance(reference_count, int):
-                attachments = entry.get("attachments")
-                if isinstance(attachments, Iterable):
-                    reference_count = sum(
-                        1
-                        for attachment in attachments
-                        if isinstance(attachment, Mapping)
-                    )
-                else:
-                    reference_count = 0
             metadata_obj = entry.get("metadata")
             metadata_payload = (
                 dict(metadata_obj) if isinstance(metadata_obj, Mapping) else None
             )
             subscriber_payload: dict[str, Any] = {
                 "owner_id": owner_id,
-                "reference_count": reference_count,
+                "stream": stream_key,
             }
             source_obj = entry.get("source")
             if isinstance(source_obj, str) and source_obj.strip():
                 subscriber_payload["source"] = source_obj.strip()
             if metadata_payload:
-                subscriber_payload["metadata"] = metadata_payload
-            name_obj = entry.get("name")
-            if isinstance(name_obj, str) and name_obj:
-                subscriber_payload["name"] = name_obj
+                # derive source only; do not include metadata block
+                meta_source = metadata_payload.get("source")
+                if isinstance(meta_source, str) and meta_source.strip():
+                    subscriber_payload.setdefault("source", meta_source.strip())
             subscribed_at_obj = entry.get("subscribed_at")
             if isinstance(subscribed_at_obj, datetime):
                 subscriber_payload["subscribed_at"] = subscribed_at_obj.isoformat()
@@ -162,45 +151,10 @@ def _normalise_stream_block(block: Mapping[str, Any]) -> dict[str, Any]:
                 subscriber_payload["pushed_at"] = int(pushed_at_obj)
             elif isinstance(pushed_at_obj, str) and pushed_at_obj.strip():
                 subscriber_payload["pushed_at"] = pushed_at_obj.strip()
-            features_obj = entry.get("features")
-            if isinstance(features_obj, Mapping):
-                subscriber_payload["features"] = {
-                    key: bool(value)
-                    for key, value in features_obj.items()
-                    if isinstance(key, str)
-                }
-            attachments_obj = entry.get("attachments")
-            if isinstance(attachments_obj, Iterable):
-                attachments_payload: list[dict[str, Any]] = []
-                for attachment in attachments_obj:
-                    if not isinstance(attachment, Mapping):
-                        continue
-                    attachment_payload: dict[str, Any] = {}
-                    for attr_key in ("owner_id", "name", "subscribed_at", "pushed_at"):
-                        value = attachment.get(attr_key)
-                        if value is not None:
-                            attachment_payload[attr_key] = value
-                    features = attachment.get("features")
-                    if isinstance(features, Mapping):
-                        attachment_payload["features"] = {
-                            key: bool(val)
-                            for key, val in features.items()
-                            if isinstance(key, str)
-                        }
-                    metadata = attachment.get("metadata")
-                    if isinstance(metadata, Mapping):
-                        attachment_payload["metadata"] = dict(metadata)
-                    if attachment_payload:
-                        attachments_payload.append(attachment_payload)
-                if attachments_payload:
-                    subscriber_payload["attachments"] = attachments_payload
             subscribers.append(subscriber_payload)
 
-    computed_total = sum(entry.get("reference_count", 0) for entry in subscribers)
     if owner_count is None:
         owner_count = len(subscribers)
-    if total_references is None and computed_total > 0:
-        total_references = computed_total
 
     payload: dict[str, Any] = {
         "subscribers": subscribers,
@@ -224,7 +178,7 @@ def _separate_stream_metadata(
         return general, streams
     for key, value in metadata.items():
         if key in {"dom", "ticker", "bars"} and isinstance(value, Mapping):
-            streams[key] = _normalise_stream_block(value)
+            streams[key] = _normalise_stream_block(key, value)
         else:
             general[key] = value
     return general, streams
