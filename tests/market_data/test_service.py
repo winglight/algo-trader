@@ -1501,6 +1501,54 @@ def test_compute_dom_metrics_includes_sec_type(
 
 
 @pytest.mark.anyio
+async def test_list_active_serializes_subscriber_timestamps(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory()
+    service = MarketDataService(settings)
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=True,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+    owner_id = "alpha"
+    owner_state = SubscriptionFeatureState()
+    owner_state.add_reference(owner_id, subscription)
+    owner_state.record_activity(
+        "dom", timestamp=datetime(2024, 1, 1, tzinfo=timezone.utc)
+    )
+    service._subscription_owners[subscription.subscription_id] = {
+        owner_id: owner_state
+    }
+    handle = _SubscriptionHandle(service, subscription, contract=None)
+    service._subscriptions[subscription.subscription_id] = handle
+
+    snapshots = await service.list_active()
+    assert snapshots, "Expected list_active to return a snapshot"
+    snapshot = snapshots[0]
+    owner_payload = snapshot.owners.get(owner_id)
+    assert owner_payload is not None
+    attachments = owner_payload.get("attachments", [])
+    assert attachments, "Expected owner attachments to include entries"
+    latest_attachment = attachments[-1]
+    subscribed_iso = latest_attachment["subscribed_at"]
+    pushed_iso = latest_attachment["pushed_at"]
+    assert datetime.fromisoformat(subscribed_iso).tzinfo is not None
+    assert datetime.fromisoformat(pushed_iso).tzinfo is not None
+    dom_stream = snapshot.streams.get("dom") or {}
+    dom_subscribers = dom_stream.get("subscribers", [])
+    assert dom_subscribers, "Expected DOM subscribers to be populated"
+    dom_entry = dom_subscribers[0]
+    assert datetime.fromisoformat(dom_entry["subscribed_at"]).tzinfo is not None
+    assert datetime.fromisoformat(dom_entry["pushed_at"]).tzinfo is not None
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "error_message",
     [

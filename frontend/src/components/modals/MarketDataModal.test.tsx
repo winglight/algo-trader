@@ -697,7 +697,18 @@ await (async () => {
     if (!strategyAlphaRow.textContent?.includes('秒前')) {
       throw new Error('Latest push timestamp should render as a relative duration');
     }
-    
+
+    const scannerRow = Array.from(rows).find(row => row.textContent?.includes('Scanner'));
+    if (!scannerRow) {
+      throw new Error('Ticker subscriber row should be rendered for Scanner');
+    }
+    if (!scannerRow.textContent?.includes('10 小时前')) {
+      throw new Error('Ticker subscriber subscribedAt timestamp should render as relative hours');
+    }
+    if (!scannerRow.textContent?.includes('40 分钟前')) {
+      throw new Error('Ticker subscriber pushedAt timestamp should render as relative minutes');
+    }
+
     const empty = document.querySelector('[data-testid="market-data-subs-empty"]');
     if (empty) {
       throw new Error('Empty state should be hidden once subscriptions are available');
