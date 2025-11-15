@@ -109,7 +109,7 @@ const mapStrategyRecord = (payload: StrategyRecordPayload): StrategySummary => {
 };
 
 export const listStrategies = async (token: string): Promise<StrategySummary[]> => {
-  // 优先尝试新的约定路径 `/strategy`，若后端未提供（404），回退到 `/strategies`
+  // 优先尝试新的约定路径 `/strategies`，若后端未提供（404），回退到 `/strategy`
   const headers = resolveHeaders(token);
 
   const tryParse = async (resp: Response): Promise<StrategyListResponsePayload> => {
@@ -123,9 +123,9 @@ export const listStrategies = async (token: string): Promise<StrategySummary[]> 
     return JSON.parse(text) as StrategyListResponsePayload;
   };
 
-  let response = await fetch(resolveRequestUrl('/strategy'), { headers });
+  let response = await fetch(resolveRequestUrl('/strategies'), { headers });
   if (response.status === 404) {
-    response = await fetch(resolveRequestUrl('/strategies'), { headers });
+    response = await fetch(resolveRequestUrl('/strategy'), { headers });
   }
 
   const json = await tryParse(response);
