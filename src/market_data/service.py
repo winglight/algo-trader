@@ -303,7 +303,7 @@ def _derive_attachment_source(
     owner_id: str,
     metadata: Mapping[str, Any] | None,
     name: str | None = None,
-) -> str:
+) -> str | None:
     if metadata:
         for key in ("source", "strategy_id", "strategyId", "strategyID"):
             candidate = metadata.get(key)
@@ -313,10 +313,7 @@ def _derive_attachment_source(
     name_token = _normalise_string(name)
     if name_token:
         return name_token
-    owner_token = _normalise_string(owner_id)
-    if owner_token:
-        return owner_token
-    return _DEFAULT_OWNER_ID
+    return None
 
 
 def _config_signature(config: MarketDataSubscription) -> tuple[Any, ...]:
@@ -772,7 +769,7 @@ class _OwnerAttachment:
     enable_bars: bool
     metadata: dict[str, Any]
     name: str
-    source: str
+    source: str | None
     subscribed_at: datetime
     pushed_at: datetime | None = None
 
@@ -2533,6 +2530,9 @@ class MarketDataService:
                 "restarted": restarted,
             },
         )
+
+    async def resubscribe_all(self) -> None:
+        await self._resubscribe_active_streams()
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         contract = config.contract
