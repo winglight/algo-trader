@@ -784,6 +784,7 @@ class StrategyMarketDataCoordinator:
             "reference_count",
             "name",
             "subscribed_at",
+            "pushed_at",
             "features",
             "attachments",
             "metadata",
