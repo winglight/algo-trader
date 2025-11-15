@@ -1978,6 +1978,7 @@ class MarketDataSubscriptionSubscriber(BaseModel):
         None,
         ge=0,
         description="Number of active references held by the subscriber",
+        exclude=True,
     )
     name: str | None = Field(None, description="Human friendly subscriber name")
     subscribed_at: datetime | None = Field(
@@ -1987,14 +1988,17 @@ class MarketDataSubscriptionSubscriber(BaseModel):
         None, description="Timestamp when data was last pushed to the subscriber"
     )
     features: dict[str, Any] | None = Field(
-        None, description="Feature flags enabled for the subscriber"
+        None, description="Feature flags enabled for the subscriber",
+        exclude=True,
     )
     attachments: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Additional attachments associated with the subscriber",
+        exclude=True,
     )
     metadata: dict[str, Any] | None = Field(
-        None, description="Merged metadata collected for the subscriber"
+        None, description="Merged metadata collected for the subscriber",
+        exclude=True,
     )
 
     @model_validator(mode="before")
@@ -2123,6 +2127,7 @@ class MarketDataSubscriptionConfig(BaseModel):
     subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the subscription",
+        exclude=True,
     )
     dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,

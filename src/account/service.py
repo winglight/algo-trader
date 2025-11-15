@@ -496,7 +496,7 @@ class AccountDataService:
         """Configure the bootstrapper used to ensure market data streams."""
 
         self._market_data_helper = helper
-        self._market_data_owner_id = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else None
+        self._market_data_owner_id = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else "account-service"
 
         prefix = channel_prefix.strip() if isinstance(channel_prefix, str) else None
         ticker_value = ticker_channel.strip() if isinstance(ticker_channel, str) else None

@@ -1104,10 +1104,25 @@ class StrategyMarketDataCoordinator:
             # Defensive: if composing payload fails, continue without metadata
             metadata_payload = None
 
+        # 选择策略名作为来源；从订阅者快照的 metadata 中提取 strategy_name
+        strategy_name: str | None = None
+        try:
+            async with self._lock:
+                if state is not None and state.subscribers:
+                    for info in state.subscribers.values():
+                        meta = getattr(info, "metadata", None)
+                        if isinstance(meta, dict):
+                            token = str(meta.get("strategy_name") or "").strip()
+                            if token:
+                                strategy_name = token
+                                break
+        except Exception:
+            strategy_name = None
+
         request = MarketDataSubscriptionBootstrapper._build_start_request(
             subscription_id=subscription_id,
             owner_id=self._owner_id,
-            source=self._owner_id,
+            source=(strategy_name or self._owner_id),
             symbol=symbol,
             streams=desired_streams,
             throttles=self._throttles,
