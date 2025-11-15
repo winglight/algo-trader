@@ -105,8 +105,12 @@ def test_publish_stage_update_reports_zero_volume_ratio() -> None:
 
     strategy._telemetry_log = lambda *args, **kwargs: None  # type: ignore[assignment]
 
-    def fake_update_phase_metrics(phase: str, metrics: dict[str, object]) -> None:
-        telemetry_calls.append((phase, dict(metrics)))
+    def fake_update_phase_metrics(
+        phase: str, metrics: dict[str, object], **extra: object
+    ) -> None:
+        combined = dict(metrics)
+        combined.update(extra)
+        telemetry_calls.append((phase, combined))
 
     strategy._telemetry_update_phase_metrics = fake_update_phase_metrics  # type: ignore[assignment]
 
@@ -128,10 +132,14 @@ def test_publish_stage_update_reports_zero_volume_ratio() -> None:
 
     assert telemetry_calls
     phase, snapshot = telemetry_calls[-1]
-    assert phase == "signals"
+    assert phase == strategy._PHASE_AGGREGATION
     assert snapshot[f"{stage.name}.volume_ratio"] == 0.0
     assert snapshot["stage"] == stage.name
     assert snapshot["pipeline_status"] == "awaiting_breakout"
+    assert "stage_cache" in snapshot
+    stage_cache_entry = snapshot["stage_cache"][0]
+    assert stage_cache_entry["stage"] == stage.name
+    assert stage_cache_entry["candles_processed"] == stage.candles_processed
     assert stage.last_metrics == snapshot
 
 
@@ -150,8 +158,12 @@ def test_publish_stage_update_skips_indicator_only_logs() -> None:
     ) -> None:
         log_calls.append({"message": message, "details": dict(details)})
 
-    def fake_update_phase_metrics(phase: str, metrics: dict[str, object]) -> None:
-        telemetry_calls.append((phase, dict(metrics)))
+    def fake_update_phase_metrics(
+        phase: str, metrics: dict[str, object], **extra: object
+    ) -> None:
+        combined = dict(metrics)
+        combined.update(extra)
+        telemetry_calls.append((phase, combined))
 
     strategy._telemetry_log = fake_log  # type: ignore[assignment]
     strategy._telemetry_update_phase_metrics = fake_update_phase_metrics  # type: ignore[assignment]
@@ -201,6 +213,41 @@ def test_publish_stage_update_skips_indicator_only_logs() -> None:
     assert log_calls[-1]["details"]["breakouts_up"] == stage.breakout_up
     assert log_calls[-1]["details"]["status_code"] == "breakout_up"
     assert log_calls[-1]["details"]["cause_code"].endswith("breakout_up")
+
+
+def test_publish_stage_update_includes_stage_cache_snapshot() -> None:
+    strategy = DynamicORBStrategy()
+
+    telemetry_calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_update_phase_metrics(
+        phase: str, metrics: dict[str, object], **extra: object
+    ) -> None:
+        combined = dict(metrics)
+        combined.update(extra)
+        telemetry_calls.append((phase, combined))
+
+    strategy._telemetry_update_phase_metrics = fake_update_phase_metrics  # type: ignore[assignment]
+
+    stage = strategy._stage_cache["ORB15"]
+    stage.enabled = False
+    stage.candles_processed = stage.candles_required
+    stage.completed_at = datetime(2024, 1, 2, 9, 40, tzinfo=timezone.utc)
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 45, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert telemetry_calls
+    phase, metrics = telemetry_calls[-1]
+    assert phase == strategy._PHASE_AGGREGATION
+    stage_cache = metrics["stage_cache"]
+    assert isinstance(stage_cache, list)
+    orb15_entry = next(entry for entry in stage_cache if entry.get("stage") == "ORB15")
+    assert orb15_entry["enabled"] is False
+    assert orb15_entry["minutes"] == stage.minutes
 
 
 def test_publish_stage_update_logs_on_position_change() -> None:
