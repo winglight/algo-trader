@@ -12,6 +12,8 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import re
+from urllib.parse import urlparse
 from _env_shared import (
     apply_overrides,
     apply_root_env_overrides,
@@ -155,7 +157,25 @@ def _default_content() -> str:
 
     apply_root_env_overrides(config)
 
-    return render_env_template(TEMPLATE_PATH, config)
+    def _normalise_redis_url(url: str) -> str:
+        p = urlparse(url)
+        userinfo = ''
+        if p.username:
+            userinfo = p.username
+        if p.password:
+            userinfo = f"{userinfo}:{p.password}" if userinfo else f":{p.password}"
+        netloc = f"{userinfo}@redis:6379" if userinfo else "redis:6379"
+        path = p.path or "/0"
+        scheme = "redis"
+        return f"{scheme}://{netloc}{path}"
+
+    base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+    redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")
+    content = render_env_template(TEMPLATE_PATH, config)
+    if redis_url:
+        norm = _normalise_redis_url(redis_url)
+        content = re.sub(r"^REDIS_URL=.*$", f"REDIS_URL={norm}", content, flags=re.MULTILINE)
+    return content
 
 
 def generate_optimizer_env(path: Path, *, overwrite: bool = False) -> Path:

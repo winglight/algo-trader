@@ -12,11 +12,9 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     environment:
-      REDIS_URL: redis://:change_me@redis:6379/0
-      SERVICE_DISCOVERY_ENABLED: "true"
       SERVICE_DISCOVERY_REGISTRY_KEY: services:registry
 
-    command: ["uvicorn", "server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
+    command: ["./scripts/backend.sh", "--no-reload", "api"]
 
   # Account service
   account-service:
@@ -120,6 +118,10 @@ networks:
   default:
     name: stack
     external: true
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.20.0.0/16
 
 volumes:
   redis-data:

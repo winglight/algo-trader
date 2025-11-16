@@ -13,6 +13,8 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import re
+from urllib.parse import urlparse
 from _env_shared import (
     apply_overrides,
     apply_root_env_overrides,
@@ -121,7 +123,41 @@ def _default_content() -> str:
 
     apply_root_env_overrides(config)
 
-    return render_env_template(TEMPLATE_PATH, config)
+    def _normalise_redis_url(url: str) -> str:
+        p = urlparse(url)
+        userinfo = ''
+        if p.username:
+            userinfo = p.username
+        if p.password:
+            userinfo = f"{userinfo}:{p.password}" if userinfo else f":{p.password}"
+        netloc = f"{userinfo}@redis:6379" if userinfo else "redis:6379"
+        path = p.path or "/0"
+        scheme = "redis"
+        return f"{scheme}://{netloc}{path}"
+
+    def _normalise_mariadb_url(url: str) -> str:
+        p = urlparse(url)
+        scheme = p.scheme or "mysql"
+        userinfo = ''
+        if p.username:
+            userinfo = p.username
+        if p.password:
+            userinfo = f"{userinfo}:{p.password}" if userinfo else f":{p.password}"
+        netloc = f"{userinfo}@mariadb:3306" if userinfo else "mariadb:3306"
+        path = p.path or "/algo_trader"
+        return f"{scheme}://{netloc}{path}"
+
+    content = render_env_template(TEMPLATE_PATH, config)
+    base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+    redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")
+    if redis_url:
+        norm = _normalise_redis_url(redis_url)
+        content = re.sub(r"^REDIS_URL=.*$", f"REDIS_URL={norm}", content, flags=re.MULTILINE)
+    mariadb_url = base_env.get("MARIADB_URL") or config.get("MARIADB_URL")
+    if mariadb_url:
+        norm_db = _normalise_mariadb_url(mariadb_url)
+        content = re.sub(r"^MARIADB_URL=.*$", f"MARIADB_URL={norm_db}", content, flags=re.MULTILINE)
+    return content
 
 
 def generate_account_env(path: Path, *, overwrite: bool = False) -> Path:

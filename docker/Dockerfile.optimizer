@@ -4,22 +4,31 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 # Set working directory
 WORKDIR /app
 
-# Copy common source code and configuration
-COPY src ./src
-COPY config ./config
-COPY scripts ./scripts
-COPY ./_env_shared.py ./
+# Copy only required source code
+COPY src/__init__.py ./src/__init__.py
+COPY src/config.py ./src/config.py
+COPY src/optimizer_service ./src/optimizer_service
+COPY src/common ./src/common
+COPY src/app_logging ./src/app_logging
+COPY src/data_layer ./src/data_layer
+COPY src/database ./src/database
+COPY src/parquet_io ./src/parquet_io
+COPY src/redis_client ./src/redis_client
+COPY src/queue_manager ./src/queue_manager
+COPY src/server ./src/server
 
-# Create necessary directories
-RUN mkdir -p /app/config
+# Copy only required configuration
+COPY config/optimizer_service.env* ./config/
 
-# Copy localhost replacement script and execute it
-COPY docker/replace_localhost.sh ./
+# Copy only required scripts
+COPY scripts/backend.sh ./scripts/backend.sh
+COPY scripts/_env_shared.py ./scripts/_env_shared.py
+COPY scripts/pubsub_channels.py ./scripts/pubsub_channels.py
+
+# Replace localhost with container service names in env/config
+COPY docker/replace_localhost.sh ./replace_localhost.sh
 RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh
 
-# Copy and setup entrypoint script
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
 
 # Set environment variables
 ENV PYTHONPATH=/app/src \
