@@ -928,4 +928,24 @@ async def get_market_availability(
     return availability
 
 
+@router.post(
+    "/subscription/resubscribe",
+    summary="Trigger resubscribe of all active market data subscriptions",
+)
+async def resubscribe_market_subscriptions(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_market_client(request)
+    try:
+        return await client.resubscribe_all()
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 compat_router.include_router(router)

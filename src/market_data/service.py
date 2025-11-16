@@ -12,6 +12,7 @@ from contextlib import suppress, aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 import math
+import random
 from time import monotonic
 import re
 from typing import Any, Iterable, Mapping
@@ -1199,6 +1200,7 @@ class _SubscriptionHandle:
                         )
                 
                 contract = await self.ensure_contract()
+                await asyncio.sleep(random.uniform(0.25, 0.5))
                 async with aclosing(
                     await _resolve_async_iterator(
                         client.stream_historical_bars(

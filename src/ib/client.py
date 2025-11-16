@@ -964,8 +964,13 @@ class IBAsyncClient:
             for bar in bars:
                 result.append(_build_historical_bar(bar))
             return result
-
-        return await self._run_with_ib_async(fetch)
+        for attempt in range(2):
+            try:
+                return await self._run_with_ib_async(fetch)
+            except asyncio.TimeoutError:
+                await self.reconnect(reason="timeout:reqHistoricalData")
+                continue
+        raise IBMarketDataError("Failed to fetch historical bars")
 
     async def get_historical_ticks(
         self,
@@ -1051,10 +1056,20 @@ class IBAsyncClient:
             )
 
         bars: Any | None = None
-        try:
-            bars = await self._run_with_ib_async(subscribe)
-        except Exception as exc:  # pragma: no cover - network failure
-            raise IBMarketDataError("Failed to subscribe to historical bars") from exc
+        for attempt in range(2):
+            try:
+                bars = await self._run_with_ib_async(subscribe)
+                break
+            except asyncio.TimeoutError as exc:
+                await self.reconnect(reason="timeout:reqHistoricalDataLive")
+                if attempt == 1:
+                    raise IBMarketDataError("Failed to subscribe to historical bars") from exc
+                continue
+            except Exception as exc:  # pragma: no cover - network failure
+                if attempt == 1:
+                    raise IBMarketDataError("Failed to subscribe to historical bars") from exc
+                await self.reconnect(reason="subscribe_failure")
+                continue
 
         if emit_history:
             for bar in list(bars):
@@ -1945,6 +1960,14 @@ class IBAsyncClient:
                     attempt + 1,
                 )
                 reason = f"async_call_failure:{getattr(func, '__name__', 'async_call')}"
+                await self.reconnect(reason=reason)
+            except asyncio.TimeoutError as exc:
+                last_exc = exc
+                LOGGER.warning(
+                    "IB call failed due to timeout; reconnecting (attempt %s)",
+                    attempt + 1,
+                )
+                reason = f"async_call_timeout:{getattr(func, '__name__', 'async_call')}"
                 await self.reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
@@ -2993,4 +3016,3 @@ __all__ = [
     "AccountSummaryItem",
     "PositionItem",
 ]
-
