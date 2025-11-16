@@ -112,7 +112,7 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
     page?: number;
     pageSize?: number;
   },
-  { state: RootState }
+  { state: RootState, condition: (params: { strategyId: string | number; period?: string }, api: { getState: () => RootState }) => boolean }
 >('strategies/loadPerformanceSummary', async (params, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
   if (!token) {
@@ -130,6 +130,16 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
   // Cast summary to the correct type
   const summary = response.summary as StrategyPerformanceSnapshot['summary'];
   return { id, period, summary };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const id = normalizeStrategyId(params.strategyId);
+    const status = state.strategies.summaryStatus[id];
+    if (status === 'loading') {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadStrategyPerformanceOrders = createAsyncThunk<
@@ -249,7 +259,7 @@ export const loadStrategyPerformanceCalendar = createAsyncThunk<
 export const loadStrategyDetail = createAsyncThunk<
   { id: string; detail: StrategyDetailSummary; runtime: StrategyRuntimeDetail; risk: StrategyRiskSettings },
   { strategyId: string },
-  { state: RootState }
+  { state: RootState, condition: (params: { strategyId: string }, api: { getState: () => RootState }) => boolean }
 >('strategies/loadDetail', async ({ strategyId }, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
   if (!token) {
@@ -257,6 +267,15 @@ export const loadStrategyDetail = createAsyncThunk<
   }
   const snapshot = await getStrategyDetailSnapshot(token, strategyId);
   return { id: strategyId, detail: snapshot.detail, runtime: snapshot.runtime, risk: snapshot.risk };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const status = state.strategies.detailStatus[params.strategyId];
+    if (status === 'loading') {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadStrategyRuntime = createAsyncThunk<
@@ -276,7 +295,7 @@ export const loadStrategyRuntime = createAsyncThunk<
 export const loadStrategyRiskLogs = createAsyncThunk<
   { id: string; logs: StrategyRiskLogEntry[] },
   StrategyRiskLogsParams,
-  { state: RootState }
+  { state: RootState, condition: (params: StrategyRiskLogsParams, api: { getState: () => RootState }) => boolean }
 >('strategies/loadRiskLogs', async (params, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
   if (!token) {
@@ -285,6 +304,16 @@ export const loadStrategyRiskLogs = createAsyncThunk<
   const result = await fetchStrategyRiskLogs(token, params);
   const id = normalizeStrategyId(result.strategyId);
   return { id, logs: result.entries };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const id = normalizeStrategyId(params.strategyId);
+    const status = state.strategies.riskLogsStatus[id];
+    if (status === 'loading') {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadScannerMetadata = createAsyncThunk<
@@ -299,7 +328,7 @@ export const loadScannerMetadata = createAsyncThunk<
 export const loadStrategyMetrics = createAsyncThunk<
   { id: string; metrics: StrategyMetricsSnapshot | null },
   StrategyMetricsParams,
-  { state: RootState }
+  { state: RootState, condition: (params: StrategyMetricsParams, api: { getState: () => RootState }) => boolean }
 >('strategies/loadMetrics', async (params, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
   if (!token) {
@@ -308,6 +337,17 @@ export const loadStrategyMetrics = createAsyncThunk<
   const metrics = await getStrategyMetricsSnapshot(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, metrics };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const id = normalizeStrategyId(params.strategyId);
+    const existing = state.strategies.metrics[id];
+    const periodMatches = existing?.period === params.period;
+    if (periodMatches) {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadStrategyTemplates = createAsyncThunk<

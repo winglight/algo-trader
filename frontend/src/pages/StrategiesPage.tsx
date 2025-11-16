@@ -49,6 +49,7 @@ function StrategiesPage() {
   const strategySaveStatus = useAppSelector((state) => state.strategies.saveStatus);
   const strategySaveError = useAppSelector((state) => state.strategies.saveError ?? null);
   const token = useAppSelector((state) => state.auth.token);
+  const realtimeClientId = useAppSelector((state) => state.realtime.clientId ?? null);
 
   const realtimeRef = useRef<StrategyRealtimeClient | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -131,23 +132,13 @@ function StrategiesPage() {
     }
   }, [dispatch, selectedId, sortedStrategies]);
 
-  useEffect(() => {
-    if (!selectedId || !token) {
-      return;
-    }
-    void dispatch(
-      loadStrategyPerformanceSummary({
-        strategyId: selectedId,
-        period: 'day',
-        page: 1,
-        pageSize: 10
-      })
-    );
-    void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
-  }, [dispatch, selectedId, token]);
+  // 移除父页面对选中策略的摘要与指标的自动加载，统一由详情面板按需加载
 
   useEffect(() => {
     if (!token) {
+      return;
+    }
+    if (realtimeRef.current || realtimeClientId) {
       return;
     }
     const client = new StrategyRealtimeClient({
@@ -158,10 +149,12 @@ function StrategiesPage() {
     realtimeRef.current = client;
     void client.connect();
     return () => {
-      realtimeRef.current = null;
+      if (realtimeRef.current === client) {
+        realtimeRef.current = null;
+      }
       void client.disconnect();
     };
-  }, [dispatch, store, token]);
+  }, [dispatch, store, token, realtimeClientId]);
 
   useEffect(() => {
     if (!editorOpen) {
