@@ -32,6 +32,10 @@ COPY config/scanner_metadata_fallback.json ./config/
 # Create necessary directories
 RUN mkdir -p /app/config
 
+# Provide base environment example for entrypoint to bootstrap
+COPY .env* /app/
+RUN if [ -f "/app/.env.example" ] && [ ! -f "/app/.env" ]; then cp /app/.env.example /app/.env; fi
+
 # Copy localhost replacement script and execute it
 COPY docker/replace_localhost.sh ./
 RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh
@@ -47,9 +51,6 @@ RUN chmod +x ./scripts/backend.sh
 # Copy shared env helpers used by config modules
 COPY scripts/_env_shared.py ./scripts/_env_shared.py
 COPY scripts/pubsub_channels.py ./scripts/pubsub_channels.py
-
-# Provide base environment example for entrypoint to bootstrap
-COPY .env* /app/
 
 # Set environment variables
 ENV PYTHONPATH=/app/src \
