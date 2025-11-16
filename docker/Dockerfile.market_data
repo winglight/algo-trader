@@ -4,21 +4,45 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 # Set working directory
 WORKDIR /app
 
-# Copy common source code and configuration
-COPY src ./src
-COPY config ./config
-COPY scripts ./scripts
+# Copy only required source code
+COPY src/__init__.py ./src/__init__.py
+COPY src/config.py ./src/config.py
+COPY src/market_data ./src/market_data
+COPY src/ib ./src/ib
+COPY src/dom ./src/dom
+COPY src/common ./src/common
+COPY src/app_logging ./src/app_logging
+COPY src/data_layer ./src/data_layer
+COPY src/database ./src/database
+COPY src/parquet_io ./src/parquet_io
+COPY src/redis_client ./src/redis_client
+COPY src/queue_manager ./src/queue_manager
+COPY src/server ./src/server
+COPY src/orders ./src/orders
+COPY src/shared ./src/shared
+COPY src/ai ./src/ai
+COPY src/ai_model_ops ./src/ai_model_ops
+COPY src/strategy ./src/strategy
+COPY src/strategies ./src/strategies
+COPY src/risk ./src/risk
+COPY src/account ./src/account
 
-# Create necessary directories
-RUN mkdir -p /app/config
+# Copy only required configuration
+COPY config/market_data_service.env* ./config/
+COPY .env* /app/
+RUN [ -f /app/.env ] || cp /app/.env.example /app/.env
 
-# Copy localhost replacement script and execute it
-COPY docker/replace_localhost.sh ./
-RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh
+# Copy only required scripts
+COPY scripts/backend.sh ./scripts/backend.sh
+COPY scripts/_env_shared.py ./scripts/_env_shared.py
+COPY scripts/_env_shared.py ./_env_shared.py
+COPY scripts/pubsub_channels.py ./scripts/pubsub_channels.py
+COPY scripts/generate_market_data_env.py ./scripts/generate_market_data_env.py
 
-# Copy and setup entrypoint script
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Replace localhost with container service names in env/config
+COPY docker/replace_localhost.sh ./replace_localhost.sh
+RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh && python ./scripts/generate_market_data_env.py --overwrite && ./replace_localhost.sh
+
 
 # Set environment variables
 ENV PYTHONPATH=/app/src \

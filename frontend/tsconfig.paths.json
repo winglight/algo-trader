@@ -10,8 +10,6 @@
       "@router/*": ["router/*"],
       "@store/*": ["store/*"],
       "@styles/*": ["styles/*"],
-      "@features/backtest": ["../../front-backtest/src/features/backtest/BacktestDashboard.tsx"],
-      "@features/backtest/*": ["../../front-backtest/src/features/backtest/*"],
       "@features/*": ["features/*"],
       "@services/*": ["services/*"],
       "@utils/*": ["utils/*"],
