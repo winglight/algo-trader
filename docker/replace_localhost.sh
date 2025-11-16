@@ -60,13 +60,18 @@ for file in $files_to_process; do
         sed -i 's|IB_GATEWAY_HOST=127.0.0.1|IB_GATEWAY_HOST=ib-gateway|g' "$file"
         sed -i 's|IB_GATEWAY_HOST=192.168.50.70|IB_GATEWAY_HOST=ib-gateway|g' "$file"
 
-        # 规范 DSN 形式的 URL 主机为容器名，保留用户名、密码、端口、库名
-        # MariaDB/MySQL DSN: mysql://user:pass@<host>:<port>/<db> 或 mariadb://...
-        sed -i -E 's|^(MARIADB_URL=)(mysql|mariadb)([+a-zA-Z0-9_]*)?://([^@]*@)?(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.50\.70|[0-9\.]+):(3306)(/[^\n\r# ]+)|\1\2\3://\4mariadb:\6\7|g' "$file"
-        # Redis DSN: redis://[:pass@]<host>:<port>/<db> 或 rediss://...
-        sed -i -E 's|^(REDIS_URL=)(redis|rediss)://([^@]*@)?(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.50\.70|[0-9\.]+):(6379)(/[^\n\r# ]+)|\1\2://\3redis:\5\6|g' "$file"
+        sed -i '/^MARIADB_URL=/ s|localhost:3306|mariadb:3306|g' "$file"
+        sed -i '/^MARIADB_URL=/ s|127.0.0.1:3306|mariadb:3306|g' "$file"
+        sed -i '/^MARIADB_URL=/ s|192.168.50.70:3306|mariadb:3306|g' "$file"
+        sed -i '/^REDIS_URL=/ s|localhost:6379|redis:6379|g' "$file"
+        sed -i '/^REDIS_URL=/ s|127.0.0.1:6379|redis:6379|g' "$file"
+        sed -i '/^REDIS_URL=/ s|192.168.50.70:6379|redis:6379|g' "$file"
 
-        # 不强制覆盖整行 REDIS_URL/MARIADB_URL，以免覆盖生成脚本中的密码合并逻辑；按上方规则仅替换主机名
+        sed -i 's|^ACCOUNT_SERVICE_REGISTRY_HOST=.*|ACCOUNT_SERVICE_REGISTRY_HOST=account-service|g' "$file"
+        sed -i 's|^ORDERS_SERVICE_REGISTRY_HOST=.*|ORDERS_SERVICE_REGISTRY_HOST=orders-service|g' "$file"
+        sed -i 's|^MARKET_DATA_SERVICE_REGISTRY_HOST=.*|MARKET_DATA_SERVICE_REGISTRY_HOST=market-data-service|g' "$file"
+        sed -i 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"
+        sed -i 's|^STRATEGY_SERVICE_REGISTRY_HOST=.*|STRATEGY_SERVICE_REGISTRY_HOST=strategy-service|g' "$file"
 
         echo "  完成替换: $file"
     else
