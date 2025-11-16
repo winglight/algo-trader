@@ -1139,7 +1139,12 @@ class MarketDataSubscription:
         return settings.default_bar_what_to_show
 
     def resolved_bar_use_rth(self, settings: MarketDataServiceSettings) -> bool:
-        return self.bar_use_rth if self.bar_use_rth is not None else settings.default_bar_use_rth
+        if self.bar_use_rth is not None:
+            return self.bar_use_rth
+        sec_type = (self.sec_type or "").strip().upper()
+        if sec_type in {"FUT", "FUTURE"}:
+            return False
+        return settings.default_bar_use_rth
 
     def resolved_bar_timeframe(self, settings: MarketDataServiceSettings) -> str:
         timeframe = self.bar_timeframe

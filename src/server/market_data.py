@@ -2891,6 +2891,16 @@ class MarketDataServiceClient:
         self._subscription_cache = rebuilt_cache
         return configs
 
+    async def resubscribe_all(self) -> dict[str, Any]:
+        response = await self._request(
+            "POST", "/market/subscription/resubscribe"
+        )
+        if not isinstance(response, Mapping):
+            raise MarketDataServiceResponseError(
+                500, "Market data service returned an invalid resubscribe response"
+            )
+        return dict(response)
+
     def _update_subscription_cache_entry(
         self,
         subscription_id: str,
