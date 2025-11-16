@@ -15,7 +15,6 @@ const LogsPage = lazy(() => import('@pages/LogsPage'));
 const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
 const ModelOpsWorkbenchPage = lazy(() => import('@pages/ModelOpsWorkbench'));
 const NewsWorkbenchPage = lazy(() => import('@pages/NewsWorkbench'));
-const BacktestPage = lazy(() => import('@pages/BacktestPage'));
 
 const enableTestRoutes = import.meta.env.DEV || import.meta.env.VITE_ENABLE_TEST_ROUTES === 'true';
 
@@ -106,12 +105,7 @@ const baseRoutes: RouteObject[] = [
     element: <DocumentationPage />,
     errorElement: <RouteError />
   }
-  ,
-  {
-    path: '/backtest',
-    element: <BacktestPage />,
-    errorElement: <RouteError />
-  }
+  
 ];
 
 const routes: RouteObject[] = [
