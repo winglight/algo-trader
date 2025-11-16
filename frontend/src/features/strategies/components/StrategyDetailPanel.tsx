@@ -1868,13 +1868,21 @@ function StrategyDetailPanel({
     [riskLogs]
   );
 
+  const riskLogsRequestingRef = useRef<boolean>(false);
+
   const refreshRiskLogs = useCallback(() => {
     if (!strategy?.id) {
       return;
     }
+    if (riskLogsRequestingRef.current) {
+      return;
+    }
+    riskLogsRequestingRef.current = true;
     void dispatch(
       loadStrategyRiskLogs({ strategyId: strategy.id, page: 1, limit: 50 })
-    );
+    ).finally(() => {
+      riskLogsRequestingRef.current = false;
+    });
   }, [dispatch, strategy?.id]);
 
   useEffect(() => {
@@ -1882,12 +1890,10 @@ function StrategyDetailPanel({
       const shouldFetch =
         riskLogsStatus === 'idle' || riskLogsStatus === 'failed' || !riskLogs;
       if (shouldFetch) {
-        void dispatch(
-          loadStrategyRiskLogs({ strategyId: strategy.id, page: 1, limit: 50 })
-        );
+        refreshRiskLogs();
       }
     }
-  }, [activeTab, dispatch, strategy?.id, riskLogsStatus]);
+  }, [activeTab, refreshRiskLogs, strategy?.id, riskLogsStatus]);
   const candlesSnapshot: StrategyCandlesSnapshot | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.candles[strategy.id] ?? null : null
   );
@@ -2450,11 +2456,19 @@ function StrategyDetailPanel({
     [dispatch, strategy?.id, selectedPeriod, performance?.calendar]
   );
 
+  const detailRequestingRef = useRef<boolean>(false);
   useEffect(() => {
     if (!strategy?.id) {
       return;
     }
-    void dispatch(loadStrategyDetail({ strategyId: strategy.id }));
+    if (detailRequestingRef.current) {
+      return;
+    }
+    detailRequestingRef.current = true;
+    void dispatch(loadStrategyDetail({ strategyId: strategy.id }))
+      .finally(() => {
+        detailRequestingRef.current = false;
+      });
   }, [dispatch, strategy?.id]);
 
   useEffect(() => {

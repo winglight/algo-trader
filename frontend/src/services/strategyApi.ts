@@ -2872,8 +2872,20 @@ export const fetchStrategyFiles = async (
   return requestJson<StrategyFileListResponse>('/strategy/files', token);
 };
 
-export const fetchStrategies = async (token: string): Promise<StrategyListResponse> => {
-  return requestJson<StrategyListResponse>('/strategy', token);
+export const fetchStrategies = async (
+  token: string,
+  options?: { compact?: boolean; sections?: string[] }
+): Promise<StrategyListResponse> => {
+  const searchParams = new URLSearchParams();
+  if (options?.compact) {
+    searchParams.set('compact', 'true');
+  }
+  if (options?.sections && options.sections.length) {
+    searchParams.set('sections', options.sections.join(','));
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy${query ? `?${query}` : ''}`;
+  return requestJson<StrategyListResponse>(endpoint, token);
 };
 
 // 已废弃：使用独立的标签页API替代
@@ -3568,7 +3580,7 @@ export const deleteStrategyRequest = async (
 };
 
 export const listStrategiesMapped = async (token: string): Promise<StrategyItem[]> => {
-  const response = await fetchStrategies(token);
+  const response = await fetchStrategies(token, { compact: true, sections: ['summary', 'metrics'] });
   return mapStrategyRecords(response.strategies ?? []);
 };
 

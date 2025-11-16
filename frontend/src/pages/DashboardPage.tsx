@@ -905,8 +905,6 @@ function DashboardPage() {
       setStrategyDetailId(strategy.id);
       setStrategyModalOpen(true);
       dispatch(selectStrategy(strategy.id));
-      void dispatch(loadStrategyPerformanceSummary({ strategyId: strategy.id, period: 'day', page: 1, pageSize: 50 }));
-      void dispatch(loadStrategyMetrics({ strategyId: strategy.id, period: 'day' }));
     },
     [dispatch]
   );
@@ -924,9 +922,6 @@ function DashboardPage() {
 
   const handleRefreshStrategies = useCallback(() => {
     void dispatch(loadStrategies());
-    for (const s of strategies) {
-      void dispatch(loadStrategyRuntime({ strategyId: s.id, refresh: true }));
-    }
   }, [dispatch, strategies]);
 
   const handleDeleteStrategy = useCallback(
