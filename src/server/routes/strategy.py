@@ -732,11 +732,55 @@ async def refresh_scanner_metadata(
 )
 async def list_strategies(
     request: Request,
+    compact: bool = Query(False, description="Return compact strategy records"),
+    sections: str = Query("", description="Optional comma-separated sections to include (e.g. 'summary,metrics')"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
     try:
-        return await client.list_strategies()
+        payload = await client.list_strategies()
+        if not compact:
+            return payload
+        strategies = []
+        include_summary = "summary" in {s.strip() for s in sections.split(",") if s.strip()}
+        include_metrics = "metrics" in {s.strip() for s in sections.split(",") if s.strip()}
+        if isinstance(payload, BaseModel):
+            payload_data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+        elif isinstance(payload, dict):
+            payload_data = payload
+        else:
+            payload_data = {"strategies": []}
+        for raw in payload_data.get("strategies", []):
+            item = (
+                raw.model_dump() if isinstance(raw, BaseModel) and hasattr(raw, "model_dump")
+                else (raw.dict() if isinstance(raw, BaseModel) else raw)
+            )
+            if not isinstance(item, dict):
+                continue
+            compact_item = {
+                "id": item.get("id") or item.get("strategy_id"),
+                "name": item.get("name"),
+                "title": item.get("title"),
+                "symbol": item.get("symbol"),
+                "enabled": item.get("enabled"),
+                "active": item.get("active"),
+                "state": item.get("state"),
+                "mode": item.get("mode"),
+                "strategy_type": item.get("strategy_type") or item.get("template"),
+                "last_signal": item.get("last_signal"),
+                "updated_at": item.get("updated_at"),
+                **({
+                    "metrics": item.get("metrics"),
+                    "metrics_updated_at": item.get("metrics_updated_at")
+                } if include_metrics else {}),
+            }
+            if include_summary and isinstance(item.get("performance"), dict):
+                perf = item["performance"]
+                summary = perf.get("summary") if isinstance(perf.get("summary"), dict) else None
+                if summary is not None:
+                    compact_item["performance"] = {"summary": summary, "period": perf.get("period")}
+            strategies.append(compact_item)
+        return {"strategies": strategies}
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

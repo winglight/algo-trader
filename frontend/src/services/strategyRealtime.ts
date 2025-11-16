@@ -136,7 +136,7 @@ const toIdCandidate = (value: unknown): string | number | null | undefined => {
 
 const DEFAULT_POLL_INTERVAL = 20000;
 
-const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval'> =
+const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval' | 'setTimeout' | 'clearTimeout'> =
   typeof window !== 'undefined' ? window : globalThis;
 
 
@@ -242,29 +242,7 @@ export class StrategyRealtimeClient {
   }
 
   private async prefetchInitialMetrics() {
-    if (!this.started) {
-      return;
-    }
-    const token = this.tokenProvider();
-    if (!token) {
-      return;
-    }
-    const state = this.stateProvider();
-    for (const item of state.strategies.items) {
-      const id = item.id;
-      if (!id) {
-        continue;
-      }
-      const snapshot = state.strategies.metrics[id];
-      if (
-        snapshot?.period === 'day' &&
-        snapshot.metrics &&
-        Object.keys(snapshot.metrics).length > 0
-      ) {
-        continue;
-      }
-      this.queueMetricsRefresh(id);
-    }
+    return;
   }
 
   private handleMessage(raw: string) {
@@ -450,8 +428,38 @@ export class StrategyRealtimeClient {
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }
-    this.queueMetricsRefresh(targetId);
+    
     this.queueDetailRefresh(targetId);
+    const token = this.tokenProvider();
+    if (token) {
+      const refreshedState = this.stateProvider();
+      const selectedId = refreshedState.strategies.selectedId;
+      if (selectedId && selectedId === targetId) {
+        const candlesRequest = refreshedState.strategies.candlesRequest[selectedId];
+        if (candlesRequest) {
+          void (async () => {
+            try {
+              const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
+                strategyId: selectedId,
+                interval: candlesRequest.interval
+              });
+              this.dispatch(
+                setStrategyCandles({
+                  id: selectedId,
+                  candles,
+                  request: {
+                    interval: candlesRequest.interval,
+                    intervalSeconds: candles.intervalSeconds ?? candlesRequest.intervalSeconds ?? null
+                  }
+                })
+              );
+            } catch (error) {
+              console.warn('获取策略蜡烛失败：', selectedId, error);
+            }
+          })();
+        }
+      }
+    }
   }
 
   private handleMarketData(payload: unknown, timestamp?: string) {
@@ -577,6 +585,14 @@ export class StrategyRealtimeClient {
     if (this.subscriptionsCoalesceTimer) {
       clearTimeout(this.subscriptionsCoalesceTimer);
     }
+    this.dispatch(
+      setMarketDataSubscriptions({
+        items: normalized.items,
+        updatedAt,
+        telemetry,
+        error: normalized.error ?? null
+      })
+    );
     this.subscriptionsCoalesceTimer = setTimeout(() => {
       this.subscriptionsCoalesceTimer = null;
       const list = Array.from(this.subscriptionsAccumulator.values());
@@ -620,8 +636,7 @@ export class StrategyRealtimeClient {
       return null;
     }
     const record = payload as StrategyMarketDataEventPayload & Record<string, unknown>;
-    // 仅使用 subscriptions 字段，避免误将其他事件的 items 作为订阅列表导致被清空
-    const rawSubscriptions = record.subscriptions;
+    const rawSubscriptions = (record as Record<string, unknown>).subscriptions ?? (record as Record<string, unknown>).items;
     let items: ActiveSubscriptionSummaryPayload[] | undefined;
     if (Array.isArray(rawSubscriptions)) {
       items = rawSubscriptions
@@ -729,9 +744,7 @@ export class StrategyRealtimeClient {
       result.enableTicker = enableTicker;
     }
     const enableBars = this.pickBoolean(record, 'enableBars', 'enable_bars');
-    if (enableBars !== undefined) {
-      result.enableBars = enableBars;
-    }
+    result.enableBars = false;
     const startedAt = this.pickText(record, 'startedAt', 'started_at');
     if (startedAt !== undefined) {
       result.startedAt = startedAt;
@@ -996,8 +1009,7 @@ export class StrategyRealtimeClient {
       subscribedAt: subscribedAt ?? undefined,
       pushedAt: pushedAt ?? undefined,
       features: features ?? undefined,
-      source,
-      stream: normalizedStream ?? null
+      source
     };
   }
 
@@ -1090,12 +1102,14 @@ export class StrategyRealtimeClient {
               return fromStreamEntries(streamType);
             })();
       const ownerIds = new Set(subscribers.map((subscriber) => subscriber.ownerId));
-      const totalReferences = subscribers.reduce<number | null>((sum, subscriber) => {
-        if (subscriber.referenceCount == null) {
-          return sum;
-        }
-        return (sum ?? 0) + subscriber.referenceCount;
-      }, null);
+      const totalReferences = streamType === 'dom'
+        ? null
+        : subscribers.reduce<number | null>((sum, subscriber) => {
+            if (subscriber.referenceCount == null) {
+              return sum;
+            }
+            return (sum ?? 0) + subscriber.referenceCount;
+          }, null);
       const enabledToken = record[`enable_${streamType}`];
       const enabled = typeof enabledToken === 'boolean' ? enabledToken : subscribers.length > 0 ? true : null;
       return {
@@ -1105,17 +1119,13 @@ export class StrategyRealtimeClient {
         ownerCount: ownerIds.size,
         totalReferences,
         metadata: undefined,
-        subscribers,
-        requestId: null
+        subscribers
       };
     };
 
     return (['dom', 'ticker', 'bars'] as const)
       .map((stream) => buildStream(stream))
-      .filter(
-        (stream) =>
-          Boolean(stream.enabled) || stream.ownerCount > 0 || stream.subscribers.length > 0
-      );
+      .filter((stream) => stream.ownerCount > 0 || stream.subscribers.length > 0);
   }
 
   private handleScannerChildren(payload: unknown) {
@@ -1243,19 +1253,18 @@ export class StrategyRealtimeClient {
     }
   }
 
+  private nextPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollAttempt = 0;
   private startPolling() {
-    if (this.pollTimer || !this.started) {
+    if ((this.pollTimer || this.nextPollTimer) || !this.started) {
       return;
     }
     this.dispatch(setStrategyFallbackMode('http-polling'));
-    this.pollTimer = timerHost.setInterval(() => {
-      if (!this.pollingPromise) {
-        this.pollingPromise = this.pollOnce().finally(() => {
-          this.pollingPromise = null;
-        });
-      }
-    }, this.pollIntervalMs);
-    void this.pollOnce();
+    const run = async () => {
+      const ok = await this.pollOnce();
+      this.scheduleNextPoll(ok);
+    };
+    void run();
   }
 
   private stopPolling() {
@@ -1263,32 +1272,22 @@ export class StrategyRealtimeClient {
       timerHost.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.nextPollTimer) {
+      timerHost.clearTimeout(this.nextPollTimer);
+      this.nextPollTimer = null;
+    }
   }
 
-  private async pollOnce() {
+  private async pollOnce(): Promise<boolean> {
     const token = this.tokenProvider();
     if (!token) {
-      return;
+      return true;
     }
     try {
       const strategies = await this.dependencies.listStrategiesMapped(token);
       this.dispatch(setStrategies(strategies));
       const ids = strategies.map((strategy) => strategy.id);
-      await Promise.all(
-        ids.map(async (id) => {
-          try {
-            const metrics = await this.dependencies.getStrategyMetricsSnapshot(token, {
-              strategyId: id,
-              period: 'day'
-            });
-            if (metrics) {
-              this.dispatch(setStrategyMetrics({ id, metrics }));
-            }
-          } catch (error) {
-            console.warn('获取策略指标失败：', id, error);
-          }
-        })
-      );
+      void ids;
       const state = this.stateProvider();
       const selectedId = state.strategies.selectedId;
       if (selectedId) {
@@ -1315,9 +1314,36 @@ export class StrategyRealtimeClient {
           }
         }
       }
+      return true;
     } catch (error) {
       console.warn('轮询策略列表失败：', error);
+      return false;
     }
+  }
+
+  private scheduleNextPoll(success: boolean) {
+    if (!this.started) {
+      return;
+    }
+    if (this.nextPollTimer) {
+      return;
+    }
+    if (success) {
+      this.pollAttempt = 0;
+    } else {
+      this.pollAttempt = Math.max(1, this.pollAttempt + 1);
+    }
+    const base = this.pollIntervalMs;
+    const backoffBase = 2000;
+    const maxDelay = Math.max(base, 60000);
+    let delay = success ? base : Math.min(maxDelay, backoffBase * Math.pow(2, this.pollAttempt - 1));
+    const jitter = delay * (0.1 + Math.random() * 0.1);
+    delay = Math.floor(delay + jitter);
+    this.nextPollTimer = timerHost.setTimeout(async () => {
+      this.nextPollTimer = null;
+      const ok = await this.pollOnce();
+      this.scheduleNextPoll(ok);
+    }, delay);
   }
 
   private queueDetailRefresh(id: string) {

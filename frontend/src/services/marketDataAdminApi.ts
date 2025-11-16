@@ -562,24 +562,25 @@ const extractTimestampsFromPath = (value: unknown): { start: NullableString; end
   }
   const withoutExtension = value.replace(/\.[^./\\]+$/, '');
   const tokens = collectTimestampTokens(withoutExtension);
-  const timestamps: string[] = [];
-  for (const token of tokens) {
-    const parsed = parseTimestampToken(token);
-    if (parsed) {
-      timestamps.push(parsed);
-      if (timestamps.length === 2) {
-        break;
-      }
-    }
-  }
-
-  if (timestamps.length === 0) {
+  if (tokens.length === 0) {
     return { start: null, end: null };
   }
-  if (timestamps.length === 1) {
-    return { start: timestamps[0], end: timestamps[0] };
+  if (tokens.length === 1) {
+    const s = parseTimestampToken(tokens[0])!;
+    const d = new Date(s);
+    const e = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59)).toISOString();
+    return { start: s, end: e };
   }
-  return { start: timestamps[0], end: timestamps[1] };
+  const s = parseTimestampToken(tokens[0])!;
+  const eCandidate = parseTimestampToken(tokens[1])!;
+  const isDateOnly = /^\d{8}$/.test(tokens[1]) || /^\d{4}-\d{2}-\d{2}$/.test(tokens[1]);
+  const e = isDateOnly
+    ? (() => {
+        const d = new Date(eCandidate);
+        return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59)).toISOString();
+      })()
+    : eCandidate;
+  return { start: s, end: e };
 };
 
 const maybeString = (value: unknown): string | null => {
@@ -712,8 +713,11 @@ const collectStatsFromEntry = (
 
   stats.fileCount += fileCount;
   stats.totalSize += totalSize;
-  stats.totalVolume = sumNullable(stats.totalVolume, totalVolume);
-  stats.recordCount = sumNullable(stats.recordCount, recordCount);
+  const isSnapshot = normalizedType.includes('snapshot');
+  if (!isSnapshot) {
+    stats.totalVolume = sumNullable(stats.totalVolume, totalVolume);
+    stats.recordCount = sumNullable(stats.recordCount, recordCount);
+  }
 };
 
 const aggregateCoverageBySymbol = (

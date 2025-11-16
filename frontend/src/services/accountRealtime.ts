@@ -151,17 +151,24 @@ export class AccountRealtimeClient {
     }
   }
 
+  private retryAttempt = 0;
   private scheduleRetry() {
     if (this.retryTimer || !this.started) {
       return;
     }
+    this.retryAttempt = Math.max(1, this.retryAttempt + 1);
+    const base = 2000;
+    const maxDelay = Math.max(this.pollIntervalMs, 60000);
+    let delay = Math.min(maxDelay, base * Math.pow(2, this.retryAttempt - 1));
+    const jitter = delay * (0.1 + Math.random() * 0.1);
+    delay = Math.floor(delay + jitter);
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null;
       if (!this.started) {
         return;
       }
       void this.refreshConnection();
-    }, this.pollIntervalMs);
+    }, delay);
   }
 
   private handleOffline(message?: string | null) {
@@ -231,18 +238,26 @@ export class AccountRealtimeClient {
     });
   }
 
+  private nextPollTimer: number | null = null;
+  private pollAttempt = 0;
   private startPolling() {
-    if (this.pollTimer || !this.started || this.offline) {
+    if ((this.pollTimer || this.nextPollTimer) || !this.started || this.offline) {
       return;
     }
+    const run = async () => {
+      const ok = await this.pollOnce();
+      this.scheduleNextPoll(ok);
+    };
+    void run();
     this.pollTimer = window.setInterval(() => {
       if (!this.pollingPromise) {
-        this.pollingPromise = this.pollOnce().finally(() => {
+        this.pollingPromise = (async () => {
+          await this.pollOnce();
+        })().finally(() => {
           this.pollingPromise = null;
         });
       }
     }, this.pollIntervalMs);
-    void this.pollOnce();
   }
 
   private stopPolling() {
@@ -250,15 +265,19 @@ export class AccountRealtimeClient {
       window.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.nextPollTimer) {
+      window.clearTimeout(this.nextPollTimer);
+      this.nextPollTimer = null;
+    }
   }
 
-  private async pollOnce() {
+  private async pollOnce(): Promise<boolean> {
     if (this.offline) {
-      return;
+      return true;
     }
     const token = this.tokenProvider();
     if (!token) {
-      return;
+      return true;
     }
     try {
       const [summaryResult, positionsResult] = await Promise.all([
@@ -296,7 +315,7 @@ export class AccountRealtimeClient {
         const offlineWarning =
           mergeServiceWarnings(...warningMessages) || ACCOUNT_SERVICE_OFFLINE_MESSAGE;
         this.dispatch(setAccountServiceWarning(offlineWarning));
-        return;
+        return true;
       }
 
       const combinedWarning = mergeServiceWarnings(...warningMessages);
@@ -307,9 +326,39 @@ export class AccountRealtimeClient {
           timestamp: new Date().toISOString()
         })
       );
+      return true;
     } catch (error) {
       console.warn('轮询账户数据失败：', error);
+      return false;
     }
+  }
+
+  private scheduleNextPoll(success: boolean) {
+    if (!this.started || this.offline) {
+      return;
+    }
+    if (this.pollTimer) {
+      return;
+    }
+    if (this.nextPollTimer) {
+      return;
+    }
+    if (success) {
+      this.pollAttempt = 0;
+    } else {
+      this.pollAttempt = Math.max(1, this.pollAttempt + 1);
+    }
+    const base = this.pollIntervalMs;
+    const backoffBase = 2000;
+    const maxDelay = Math.max(base, 60000);
+    let delay = success ? base : Math.min(maxDelay, backoffBase * Math.pow(2, this.pollAttempt - 1));
+    const jitter = delay * (0.1 + Math.random() * 0.1);
+    delay = Math.floor(delay + jitter);
+    this.nextPollTimer = window.setTimeout(async () => {
+      this.nextPollTimer = null;
+      const ok = await this.pollOnce();
+      this.scheduleNextPoll(ok);
+    }, delay);
   }
 
   private handleMessage(raw: string) {

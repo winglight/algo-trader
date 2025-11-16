@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import ModelFusionCard from './components/ModelFusionCard';
-import NewsSentimentSummary from './components/NewsSentimentSummary';
 import {
   fetchModelOpsOverview,
   fetchNewsOverview,
@@ -103,18 +101,7 @@ function DashboardOverview({ token }: DashboardOverviewProps) {
 
   return (
     <div className={styles.container}>
-      <ModelFusionCard
-        data={modelOpsState.data}
-        loading={modelOpsState.loading}
-        error={modelOpsState.error}
-        onRetry={loadModelOps}
-      />
-      <NewsSentimentSummary
-        data={newsState.data}
-        loading={newsState.loading}
-        error={newsState.error}
-        onRetry={loadNewsOverview}
-      />
+      {}
     </div>
   );
 }
