@@ -18,11 +18,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 if find_spec("app_logging") is not None:
-    from app_logging.config import LoggingConfig
     from app_logging.environment import build_logging_config
     from app_logging.setup import setup_logging
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.app_logging.config import LoggingConfig
     from src.app_logging.environment import build_logging_config
     from src.app_logging.setup import setup_logging
 
@@ -58,6 +56,7 @@ from .strategy import StrategyServiceClient
 from .ai_model_ops import ModelOpsServiceClient
 from .ai_model_ops_store import JobEventStore
 from .news import NewsServiceClient
+from .discovery import build_service_url, normalize_service_url
 from .config import (
     AppSettings,
     ServiceDocConfig,
@@ -529,7 +528,7 @@ def create_app(
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    def _snapshot_instance(instance: ServiceInstance) -> dict[str, object]:
+    def _snapshot_instance(instance: ServiceInstance, name: str, settings: AppSettings) -> dict[str, object]:
         metadata: dict[str, object] = {}
         for key, value in instance.metadata.items():
             if not isinstance(key, str):
@@ -538,7 +537,43 @@ def create_app(
                 metadata[key] = value
             else:
                 metadata[key] = str(value)
-        payload: dict[str, object] = {"url": instance.url}
+        fallback_map = {
+            "account": settings.account_service_url,
+            "orders": settings.orders_service_url,
+            "market-data": settings.market_data_service_url,
+            "risk": settings.risk_service_url,
+            "strategy": settings.strategy_service_url,
+            "optimizer": settings.optimizer_service_url,
+            "ai-model-ops": settings.ai_model_ops_service_url,
+            "news-service": settings.news_service_url,
+        }
+        fallback = fallback_map.get(name)
+        resolved_url = build_service_url(instance)
+        primary = normalize_service_url(resolved_url) or resolved_url or instance.url
+        secondary = normalize_service_url(fallback) or fallback
+        use_secondary = False
+        if isinstance(primary, str):
+            text = primary.strip().lower()
+            if text.startswith("http://127.0.0.1") or text.startswith("https://127.0.0.1"):
+                if isinstance(secondary, str):
+                    sec = secondary.strip().lower()
+                    use_secondary = not (
+                        sec.startswith("http://127.0.0.1")
+                        or sec.startswith("https://127.0.0.1")
+                        or sec.startswith("http://localhost")
+                        or sec.startswith("https://localhost")
+                    )
+            elif text.startswith("http://localhost") or text.startswith("https://localhost"):
+                if isinstance(secondary, str):
+                    sec = secondary.strip().lower()
+                    use_secondary = not (
+                        sec.startswith("http://127.0.0.1")
+                        or sec.startswith("https://127.0.0.1")
+                        or sec.startswith("http://localhost")
+                        or sec.startswith("https://localhost")
+                    )
+        effective = secondary if use_secondary and isinstance(secondary, str) else primary
+        payload: dict[str, object] = {"url": effective}
         if instance.status:
             payload["status"] = instance.status
         if instance.updated_at:
@@ -575,7 +610,7 @@ def create_app(
                     missing.append(name)
                     results[name] = None
                     continue
-                resolved[name] = _snapshot_instance(instance)
+                resolved[name] = _snapshot_instance(instance, name, base_settings)
                 results[name] = instance
             discovery_snapshot["resolved"] = resolved
             discovery_snapshot["missing"] = missing
@@ -1014,7 +1049,7 @@ def create_app(
                 if instance is None:
                     missing_snapshot.append(name)
                 else:
-                    resolved_snapshot[name] = _snapshot_instance(instance)
+                    resolved_snapshot[name] = _snapshot_instance(instance, name, settings)
             discovery_snapshot["resolved"] = resolved_snapshot
             discovery_snapshot["missing"] = missing_snapshot
             discovery_snapshot["errors"] = {}

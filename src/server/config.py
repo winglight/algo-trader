@@ -487,12 +487,14 @@ def _merge_managed_service_config(
     merged_metadata = dict(config.metadata)
     instance_metadata = _metadata_to_str(instance.metadata)
     if base_url:
-        instance_metadata.setdefault("url", base_url)
+        merged_metadata["url"] = base_url
     if instance.status:
-        instance_metadata.setdefault("status", instance.status)
+        merged_metadata.setdefault("status", instance.status)
     if instance.updated_at:
-        instance_metadata.setdefault("updated_at", instance.updated_at)
+        merged_metadata.setdefault("updated_at", instance.updated_at)
     for key, value in instance_metadata.items():
+        if key == "url":
+            continue
         merged_metadata.setdefault(key, value)
 
     metadata_mode, metadata_container, metadata_host = extract_restart_metadata(

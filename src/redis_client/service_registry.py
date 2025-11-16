@@ -74,8 +74,26 @@ class ServiceRegistrationConfig:
 
         now = datetime.now(timezone.utc).isoformat()
         metadata: dict[str, Any] = dict(self.metadata) if self.metadata else {}
+        url_value: str | None = None
+        config_section = metadata.get("config")
+        if isinstance(config_section, Mapping):
+            rest_section = config_section.get("rest")
+            if isinstance(rest_section, Mapping):
+                base_url = rest_section.get("base_url")
+                if isinstance(base_url, str):
+                    text = base_url.strip().rstrip("/")
+                    if text:
+                        url_value = text
+        if not url_value:
+            rest_section = metadata.get("rest")
+            if isinstance(rest_section, Mapping):
+                base_url = rest_section.get("base_url")
+                if isinstance(base_url, str):
+                    text = base_url.strip().rstrip("/")
+                    if text:
+                        url_value = text
         return {
-            "url": self.resolved_url(),
+            "url": url_value or self.resolved_url(),
             "status": self.status,
             "updated_at": now,
             "metadata": metadata,

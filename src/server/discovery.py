@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+import ast
 from datetime import datetime
 from time import monotonic
 from typing import Any, Awaitable, Callable, Mapping, Sequence
@@ -119,6 +120,31 @@ class RedisServiceDiscovery(ServiceDiscovery):
 
     @staticmethod
     def _extract_url(payload: Mapping[str, Any]) -> str | None:
+        meta = payload.get("metadata")
+        if isinstance(meta, Mapping):
+            cfg = meta.get("config")
+            if isinstance(cfg, Mapping):
+                rest = cfg.get("rest")
+                if isinstance(rest, Mapping):
+                    bu = rest.get("base_url")
+                    if isinstance(bu, str) and bu.strip():
+                        return bu.strip()
+            elif isinstance(cfg, str) and cfg.strip():
+                text = cfg.strip()
+                try:
+                    loaded = ast.literal_eval(text)
+                except Exception:
+                    loaded = None
+                if isinstance(loaded, Mapping):
+                    rest = loaded.get("rest")
+                    if isinstance(rest, Mapping):
+                        bu = rest.get("base_url")
+                        if isinstance(bu, str) and bu.strip():
+                            return bu.strip()
+            for key in ("rest_base_url", "api_base_url", "api_url", "base_url", "endpoint", "url"):
+                mv = meta.get(key)
+                if isinstance(mv, str) and mv.strip():
+                    return mv.strip()
         candidates = ("url", "base_url", "endpoint", "address")
         for key in candidates:
             value = payload.get(key)
@@ -236,6 +262,25 @@ def build_service_url(
                         else f"{effective_base}/"
                     )
                     relative_metadata.append(urljoin(base_url, text.lstrip("/")))
+        cfg = metadata.get("config")
+        if isinstance(cfg, Mapping):
+            rest = cfg.get("rest")
+            if isinstance(rest, Mapping):
+                bu = rest.get("base_url")
+                if isinstance(bu, str) and bu.strip():
+                    absolute_metadata.append(bu.strip())
+        elif isinstance(cfg, str) and cfg.strip():
+            text = cfg.strip()
+            try:
+                loaded = ast.literal_eval(text)
+            except Exception:
+                loaded = None
+            if isinstance(loaded, Mapping):
+                rest = loaded.get("rest")
+                if isinstance(rest, Mapping):
+                    bu = rest.get("base_url")
+                    if isinstance(bu, str) and bu.strip():
+                        absolute_metadata.append(bu.strip())
     fallback_candidates: list[str] = []
     if instance is not None:
         fallback_candidates.append(instance.url)
