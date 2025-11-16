@@ -21,7 +21,7 @@ class IBGatewaySettings:
     market_data_depth_rows: int = 10
     market_data_queue_size: int = 64
     # Timeout for historical data requests (bars/ticks) in seconds
-    historical_timeout: float = 15.0
+    historical_timeout: float = 60.0
 
     def validate(self) -> None:
         """Validate settings to guard against invalid configuration."""
