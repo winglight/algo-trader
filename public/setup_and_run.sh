@@ -35,11 +35,11 @@ prompt_secret() {
   printf '%s' "$value"
 }
 
-TWS_USERID="$(prompt_secret TWS_USERID "请输入 TWS_USERID")"
-TWS_PASSWORD="$(prompt_secret TWS_PASSWORD "请输入 TWS_PASSWORD")"
-VNC_SERVER_PASSWORD="$(prompt_secret VNC_SERVER_PASSWORD "请输入 VNC_SERVER_PASSWORD")"
-REDIS_PASSWORD="$(prompt_secret REDIS_PASSWORD "请输入 REDIS_PASSWORD")"
-MARIADB_PASSWORD="$(prompt_secret MARIADB_PASSWORD "请输入 MARIADB_PASSWORD")"
+TWS_USERID="$(prompt_secret TWS_USERID "Please input TWS_USERID")"
+TWS_PASSWORD="$(prompt_secret TWS_PASSWORD "Please input TWS_PASSWORD")"
+VNC_SERVER_PASSWORD="$(prompt_secret VNC_SERVER_PASSWORD "Please input VNC_SERVER_PASSWORD")"
+REDIS_PASSWORD="$(prompt_secret REDIS_PASSWORD "Please input REDIS_PASSWORD")"
+MARIADB_PASSWORD="$(prompt_secret MARIADB_PASSWORD "Please input MARIADB_PASSWORD")"
 
 # 4) update middle/.env
 sed -i '' -e "s/^TWS_USERID=.*/TWS_USERID=${TWS_USERID}/" \
