@@ -36,13 +36,7 @@ COPY config/scanner_metadata_fallback.json ./config/
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
-# Provide base environment example for entrypoint to bootstrap
-COPY .env* /app/
-RUN if [ -f "/app/.env.example" ] && [ ! -f "/app/.env" ]; then cp /app/.env.example /app/.env; fi
-
-# Copy localhost replacement script and execute it
-COPY docker/replace_localhost.sh ./
-RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh
+RUN mkdir -p ./config
 
 # Copy and setup entrypoint script
 COPY docker/entrypoint.sh /entrypoint.sh

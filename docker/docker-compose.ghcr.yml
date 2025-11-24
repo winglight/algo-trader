@@ -8,9 +8,11 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
     networks:
       default:
-        ipv4_address: 172.20.0.10
+        ipv4_address: 172.21.0.10
 
   account-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/account-service:latest
@@ -21,9 +23,11 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
     networks:
       default:
-        ipv4_address: 172.20.0.11
+        ipv4_address: 172.21.0.11
 
   orders-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/orders-service:latest
@@ -34,9 +38,11 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
     networks:
       default:
-        ipv4_address: 172.20.0.12
+        ipv4_address: 172.21.0.12
 
   market-data-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/market-data-service:latest
@@ -47,9 +53,11 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
     networks:
       default:
-        ipv4_address: 172.20.0.13
+        ipv4_address: 172.21.0.13
 
   risk-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/risk-service:latest
@@ -60,9 +68,11 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
     networks:
       default:
-        ipv4_address: 172.20.0.14
+        ipv4_address: 172.21.0.14
 
   strategy-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-service:latest
@@ -73,12 +83,14 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
     depends_on:
       orders-service:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.20.0.15
+        ipv4_address: 172.21.0.15
 
   frontend:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/frontend:latest

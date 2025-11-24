@@ -17,8 +17,7 @@ COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
 COPY src/server ./src/server
 
-# Copy only required configuration
-COPY config/optimizer_service.env* ./config/
+RUN mkdir -p ./config
 
 # Cleanup source and disable docs inside container
 COPY docker/cleanup_source.py ./cleanup_source.py
@@ -29,9 +28,7 @@ COPY scripts/backend.sh ./scripts/backend.sh
 COPY scripts/_env_shared.py ./scripts/_env_shared.py
 COPY scripts/pubsub_channels.py ./scripts/pubsub_channels.py
 
-# Replace localhost with container service names in env/config
-COPY docker/replace_localhost.sh ./replace_localhost.sh
-RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh
+# Runtime will generate config from /app/.env
 
 
 # Set environment variables

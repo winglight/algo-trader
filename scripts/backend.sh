@@ -555,6 +555,37 @@ run_service() {
   local host
   host="$(get_service_host "$key")"
 
+  generate_service_env() {
+    case "$1" in
+      account)
+        "$PYTHON_BIN" ./scripts/generate_account_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      orders)
+        "$PYTHON_BIN" ./scripts/generate_orders_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      market_data)
+        "$PYTHON_BIN" ./scripts/generate_market_data_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      risk)
+        "$PYTHON_BIN" ./scripts/generate_risk_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      strategy)
+        "$PYTHON_BIN" ./scripts/generate_strategy_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      optimizer)
+        "$PYTHON_BIN" ./scripts/generate_optimizer_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      ai_model_ops)
+        "$PYTHON_BIN" ./scripts/generate_ai_model_ops_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      news)
+        "$PYTHON_BIN" ./scripts/generate_news_service_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+    esac
+  }
+  if [ "$key" != "api" ]; then
+    generate_service_env "$key"
+  fi
   select_service_env "$key" || true
   local env_file="$SELECTED_ENV_FILE"
   local env_source="$SELECTED_ENV_SOURCE"
