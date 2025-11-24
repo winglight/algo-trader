@@ -8,7 +8,8 @@ COPY config ./config
 COPY scripts ./scripts
 COPY ./_env_shared.py ./
 
-# RUN mkdir -p /app/config
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
 
 COPY docker/replace_localhost.sh ./
 RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh

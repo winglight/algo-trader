@@ -32,6 +32,10 @@ COPY config/scanner_metadata_fallback.json ./config/
 # Create necessary directories
 # RUN mkdir -p /app/config
 
+# Cleanup source and disable docs inside container
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
 # Provide base environment example for entrypoint to bootstrap
 COPY .env* /app/
 RUN if [ -f "/app/.env.example" ] && [ ! -f "/app/.env" ]; then cp /app/.env.example /app/.env; fi

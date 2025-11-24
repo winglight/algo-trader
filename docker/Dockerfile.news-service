@@ -20,6 +20,9 @@ COPY src/queue_manager ./src/queue_manager
 # Copy only required configuration
 COPY config/news_service.yml ./config/
 
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
 ENV PYTHONPATH=/app \
     NEWS_SERVICE_CONFIG=/app/config/news_service.yml
 
