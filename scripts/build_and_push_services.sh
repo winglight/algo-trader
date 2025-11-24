@@ -7,8 +7,11 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$PROJECT_ROOT"
 
 USERNAME=""
-TAG="latest"
+TAG=""
 PLATFORMS="linux/amd64,linux/arm64"
+VERSION=""
+CURRENT_VERSION=""
+DEFAULT_VERSION="0.0.1"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -22,6 +25,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --platforms)
       PLATFORMS="$2"
+      shift 2
+      ;;
+    --version)
+      VERSION="$2"
+      shift 2
+      ;;
+    --current-version)
+      CURRENT_VERSION="$2"
       shift 2
       ;;
     *)
@@ -41,6 +52,24 @@ if [[ -z "$USERNAME" ]]; then
   echo "Missing --username" >&2
   exit 1
 fi
+
+bump_patch() {
+  local v="$1"
+  IFS='.' read -r MAJ MIN PAT <<<"$v"
+  MAJ="${MAJ:-0}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"
+  PAT=$((PAT+1))
+  echo "${MAJ}.${MIN}.${PAT}"
+}
+
+if [[ -n "$VERSION" ]]; then
+  TAG="$VERSION"
+elif [[ -n "$CURRENT_VERSION" ]]; then
+  TAG="$(bump_patch "$CURRENT_VERSION")"
+else
+  TAG="$DEFAULT_VERSION"
+fi
+
+echo "Preparing to build and push service images version: $TAG"
 
 if command -v gh >/dev/null 2>&1; then
   gh auth token | docker login ghcr.io -u "$USERNAME" --password-stdin >/dev/null 2>&1 || true
