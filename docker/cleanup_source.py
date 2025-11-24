@@ -42,8 +42,15 @@ def disable_docs_routes(text):
             continue
         out.append(line)
     text = "\n".join(out)
-    text = re.sub(r"(?m)^(\s*)openapi_url\s*=\s*.*$", r"\1openapi_url=None", text)
-    text = re.sub(r"openapi_url\s*=\s*(env(?:_map)?\.get\([^\)]*\)|[^,\)\n]+)", "openapi_url=None", text)
+
+    pattern = re.compile(r"(?m)^(?P<indent>\s*)openapi_url\s*=\s*(?P<value>.*?)(?P<trail>,\s*)?$")
+
+    def _repl(m: re.Match) -> str:
+        indent = m.group("indent") or ""
+        trail = m.group("trail") or ""
+        return f"{indent}openapi_url=None{trail}"
+
+    text = pattern.sub(_repl, text)
     return text
 
 def process_file(path):
