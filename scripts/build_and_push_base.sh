@@ -76,27 +76,30 @@ else
 fi
 
 # Build the base image
-print_status "构建基础镜像..."
-docker build \
-    -f docker/Dockerfile.base \
-    -t "$IMAGE_NAME:$TAG" \
-    -t "$IMAGE_NAME:latest" \
-    .
+PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
+print_status "构建并推送多平台基础镜像: $PLATFORMS"
 
-if [ $? -eq 0 ]; then
-    print_success "基础镜像构建成功!"
-else
-    print_error "基础镜像构建失败!"
+if ! docker buildx version >/dev/null 2>&1; then
+    print_error "Docker Buildx 未安装"
     exit 1
 fi
 
-# Push the image
-print_status "推送镜像到 GitHub Container Registry..."
-docker push "$IMAGE_NAME:$TAG"
-
-if [ "$TAG" != "latest" ]; then
-    docker push "$IMAGE_NAME:latest"
+BUILDER="${BUILDX_BUILDER_NAME:-algo-trader-builder}"
+if ! docker buildx inspect "$BUILDER" >/dev/null 2>&1; then
+    docker buildx create --name "$BUILDER" --use >/dev/null 2>&1 || docker buildx use default >/dev/null 2>&1 || true
+else
+    docker buildx use "$BUILDER" >/dev/null 2>&1 || true
 fi
+docker buildx inspect --bootstrap >/dev/null 2>&1 || true
+docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null 2>&1 || true
+
+docker buildx build \
+    --platform "$PLATFORMS" \
+    -f docker/Dockerfile.base \
+    -t "$IMAGE_NAME:$TAG" \
+    -t "$IMAGE_NAME:latest" \
+    --push \
+    .
 
 if [ $? -eq 0 ]; then
     print_success "镜像推送成功!"
