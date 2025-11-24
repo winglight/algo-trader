@@ -15,7 +15,7 @@ RUN npm ci --include=dev
 COPY frontend/ .
 COPY packages/ui-kit/src /app/packages/ui-kit/src
 COPY docker/cleanup_frontend.sh /app/cleanup_frontend.sh
-RUN npm run build && chmod +x /app/cleanup_frontend.sh && /app/cleanup_frontend.sh
+RUN npm run build
 
 # --- Runtime stage ---------------------------------------------------------
 FROM nginx:1.25-alpine AS runtime
