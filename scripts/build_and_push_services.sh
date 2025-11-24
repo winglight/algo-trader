@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "$PROJECT_ROOT"
+
+USERNAME=""
+TAG="latest"
+PLATFORMS="linux/amd64,linux/arm64"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --username)
+      USERNAME="$2"
+      shift 2
+      ;;
+    --tag)
+      TAG="$2"
+      shift 2
+      ;;
+    --platforms)
+      PLATFORMS="$2"
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -z "$USERNAME" ]]; then
+  if command -v gh >/dev/null 2>&1; then
+    USERNAME="$(gh api user --jq '.login' 2>/dev/null || echo '')"
+  fi
+fi
+
+if [[ -z "$USERNAME" ]]; then
+  echo "Missing --username" >&2
+  exit 1
+fi
+
+if command -v gh >/dev/null 2>&1; then
+  gh auth token | docker login ghcr.io -u "$USERNAME" --password-stdin >/dev/null 2>&1 || true
+fi
+
+if docker buildx version >/dev/null 2>&1; then
+  BUILDER_NAME="algo-trader-builder"
+  docker buildx inspect "$BUILDER_NAME" >/dev/null 2>&1 || docker buildx create --name "$BUILDER_NAME" --use >/dev/null 2>&1 || docker buildx use default >/dev/null 2>&1 || true
+  docker buildx inspect --bootstrap >/dev/null 2>&1 || true
+  docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null 2>&1 || true
+else
+  echo "Docker Buildx not available" >&2
+  exit 1
+fi
+
+printf "%s\n" "$USERNAME" | python3 "$PROJECT_ROOT/scripts/update_dockerfiles.py" >/dev/null 2>&1 || true
+
+services=(
+  backend
+  account-service
+  orders-service
+  market-data-service
+  risk-service
+  strategy-service
+  frontend
+)
+
+dockerfiles=(
+  docker/Dockerfile
+  docker/Dockerfile.account
+  docker/Dockerfile.orders
+  docker/Dockerfile.market_data
+  docker/Dockerfile.risk
+  docker/Dockerfile.strategy
+  docker/Dockerfile.frontend
+)
+
+for i in "${!services[@]}"; do
+  svc="${services[$i]}"
+  df="${dockerfiles[$i]}"
+  image="ghcr.io/${USERNAME}/algo-trader/${svc}:${TAG}"
+  image_latest="ghcr.io/${USERNAME}/algo-trader/${svc}:latest"
+  if [[ "$svc" == "frontend" ]]; then
+    api_base="${VITE_API_BASE_URL:-http://backend:8000}"
+    ws_url="${VITE_WS_URL:-ws://backend:8000/ws}"
+    docker buildx build \
+      --platform "$PLATFORMS" \
+      -f "$df" \
+      -t "$image" \
+      -t "$image_latest" \
+      --build-arg VITE_API_BASE_URL="$api_base" \
+      --build-arg VITE_WS_URL="$ws_url" \
+      --push \
+      .
+  else
+    docker buildx build \
+      --platform "$PLATFORMS" \
+      -f "$df" \
+      -t "$image" \
+      -t "$image_latest" \
+      --push \
+      .
+  fi
+done
+
+echo "done"
