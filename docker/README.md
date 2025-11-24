@@ -1,8 +1,13 @@
 # Docker 构建、推送与运行指南
 
 ## 本地构建与运行（基于当前项目目录）
-- 构建并启动所有服务（前后端）：
-  - `docker compose -f docker/docker-compose.yml up -d`
+- 启动基础设施（IB Gateway、Redis、MariaDB）：
+  - 推荐执行：`cd public && bash ./setup_and_run.sh`
+  - 或仅启动中间件：`cd public/middle && docker compose up -d`
+- 生成本地专用配置并启动服务（使用容器服务名）：
+  - `./scripts/run_local_compose.sh`
+- 如需直接使用 Compose 命令，需带本地覆盖文件：
+  - `docker compose -f docker/docker-compose.yml -f docker/docker-compose.local.yml up -d`
 - 查看日志或停止：
   - `docker compose -f docker/docker-compose.yml logs -f`
   - `docker compose -f docker/docker-compose.yml down`
