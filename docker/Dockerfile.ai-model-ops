@@ -22,6 +22,9 @@ COPY src/queue_manager ./src/queue_manager
 COPY config/ai_model_ops.yml ./config/
 COPY config/integration.yml ./config/
 
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
 ENV PYTHONPATH=/app \
     AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.yml
 

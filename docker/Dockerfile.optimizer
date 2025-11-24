@@ -20,6 +20,10 @@ COPY src/server ./src/server
 # Copy only required configuration
 COPY config/optimizer_service.env* ./config/
 
+# Cleanup source and disable docs inside container
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
 # Copy only required scripts
 COPY scripts/backend.sh ./scripts/backend.sh
 COPY scripts/_env_shared.py ./scripts/_env_shared.py
