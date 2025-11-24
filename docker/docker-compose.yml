@@ -11,8 +11,6 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
 
     command: ["./scripts/backend.sh", "--no-reload", "api"]
     networks:
@@ -31,8 +29,6 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
     command: ["./scripts/backend.sh", "--no-reload", "account"]
     networks:
       default:
@@ -50,8 +46,6 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
     command: ["./scripts/backend.sh", "--no-reload", "orders"]
     networks:
       default:
@@ -69,8 +63,6 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
     command: ["./scripts/backend.sh", "--no-reload", "market-data"]
     networks:
       default:
@@ -88,8 +80,6 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
     command: ["./scripts/backend.sh", "--no-reload", "risk"]
     networks:
       default:
@@ -107,8 +97,6 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
     command: ["./scripts/backend.sh", "--no-reload", "strategy"]
     depends_on:
       orders-service:
