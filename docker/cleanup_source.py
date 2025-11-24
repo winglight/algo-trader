@@ -31,6 +31,9 @@ def disable_docs_routes(text):
     paren = 0
     for line in lines:
         if not skipping and "configure_redoc_docs(" in line:
+            if line.lstrip().startswith("def configure_redoc_docs("):
+                out.append(line)
+                continue
             skipping = True
             paren = line.count("(") - line.count(")")
             continue
