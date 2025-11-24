@@ -3,12 +3,18 @@ import re
 import sys
 import ast
 
+def _ensure_nonempty_body(node):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if not node.body:
+            node.body = [ast.Pass()]
+
 def remove_docstrings(node):
     for child in ast.iter_child_nodes(node):
         remove_docstrings(child)
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
-            if child.body and isinstance(child.body[0], ast.Expr) and isinstance(child.body[0].value, ast.Constant) and isinstance(child.body[0].value.value, str):
+            if getattr(child, "body", None) and isinstance(child.body[0], ast.Expr) and isinstance(child.body[0].value, ast.Constant) and isinstance(child.body[0].value.value, str):
                 child.body = child.body[1:]
+            _ensure_nonempty_body(child)
 
 def strip_python_comments_and_docstrings(text):
     try:
