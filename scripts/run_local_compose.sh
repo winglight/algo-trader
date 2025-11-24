@@ -32,23 +32,33 @@ build_local_env() {
   else
     src_env="${PROJECT_ROOT}/.env.example"
   fi
+  mkdir -p "$(dirname "$LOCAL_ENV")"
   cp "$src_env" "$LOCAL_ENV"
 
+  # cross-platform sed -i handling
+  local uname_s
+  uname_s="$(uname -s 2>/dev/null || echo)"
+  local -a SED_INPLACE
+  if echo "$uname_s" | grep -qi "darwin"; then
+    SED_INPLACE=(-i '')
+  else
+    SED_INPLACE=(-i)
+  fi
+
   # Rewrite endpoints to container service names
-  sed -i '' -e 's|^IB_GATEWAY_HOST=.*|IB_GATEWAY_HOST=ib-gateway|' "$LOCAL_ENV"
-  sed -i '' -e 's|://[^@]*@[^:/]*:6379|://\0|g' "$LOCAL_ENV" >/dev/null 2>&1 || true
+  sed "${SED_INPLACE[@]}" -e 's|^IB_GATEWAY_HOST=.*|IB_GATEWAY_HOST=ib-gateway|' "$LOCAL_ENV"
   # REDIS_URL host:port → redis:6379  (preserve scheme/userinfo/path)
-  sed -i '' -E 's|(REDIS_URL=)(rediss?://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2redis:6379\4|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -E 's|(REDIS_URL=)(rediss?://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2redis:6379\4|' "$LOCAL_ENV"
   # MARIADB_URL host:port → mariadb:3306 (preserve scheme/userinfo/path)
-  sed -i '' -E 's|(MARIADB_URL=)([a-z]+://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2mariadb:3306\4|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -E 's|(MARIADB_URL=)([a-z]+://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2mariadb:3306\4|' "$LOCAL_ENV"
 
   # Service URLs to container names
-  sed -i '' -e 's|^ACCOUNT_SERVICE_URL=.*|ACCOUNT_SERVICE_URL=http://account-service:8100|' "$LOCAL_ENV"
-  sed -i '' -e 's|^ORDERS_SERVICE_URL=.*|ORDERS_SERVICE_URL=http://orders-service:8101|' "$LOCAL_ENV"
-  sed -i '' -e 's|^MARKET_DATA_SERVICE_URL=.*|MARKET_DATA_SERVICE_URL=http://market-data-service:8102|' "$LOCAL_ENV"
-  sed -i '' -e 's|^RISK_SERVICE_URL=.*|RISK_SERVICE_URL=http://risk-service:8103|' "$LOCAL_ENV"
-  sed -i '' -e 's|^STRATEGY_SERVICE_URL=.*|STRATEGY_SERVICE_URL=http://strategy-service:8104|' "$LOCAL_ENV"
-  sed -i '' -e 's|^OPTIMIZER_SERVICE_URL=.*|OPTIMIZER_SERVICE_URL=http://optimizer-service:8105|' "$LOCAL_ENV" || true
+  sed "${SED_INPLACE[@]}" -e 's|^ACCOUNT_SERVICE_URL=.*|ACCOUNT_SERVICE_URL=http://account-service:8100|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -e 's|^ORDERS_SERVICE_URL=.*|ORDERS_SERVICE_URL=http://orders-service:8101|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -e 's|^MARKET_DATA_SERVICE_URL=.*|MARKET_DATA_SERVICE_URL=http://market-data-service:8102|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -e 's|^RISK_SERVICE_URL=.*|RISK_SERVICE_URL=http://risk-service:8103|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -e 's|^STRATEGY_SERVICE_URL=.*|STRATEGY_SERVICE_URL=http://strategy-service:8104|' "$LOCAL_ENV"
+  sed "${SED_INPLACE[@]}" -e 's|^OPTIMIZER_SERVICE_URL=.*|OPTIMIZER_SERVICE_URL=http://optimizer-service:8105|' "$LOCAL_ENV" || true
 }
 
 generate_service_envs() {
