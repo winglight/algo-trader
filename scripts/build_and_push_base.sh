@@ -52,8 +52,40 @@ if [ -z "$GITHUB_USERNAME" ]; then
     exit 1
 fi
 
-TAG="${1:-latest}"
+VERSION=""
+CURRENT_VERSION=""
+DEFAULT_VERSION="0.0.1"
+TAG=""
 IMAGE_NAME="ghcr.io/$GITHUB_USERNAME/algo-trader/algo-trader-base"
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --version)
+            VERSION="$2"; shift 2 ;;
+        --current-version)
+            CURRENT_VERSION="$2"; shift 2 ;;
+        --tag)
+            TAG="$2"; shift 2 ;;
+        *)
+            break ;;
+    esac
+done
+
+bump_patch() {
+    local v="$1"
+    IFS='.' read -r MAJ MIN PAT <<<"$v"
+    MAJ="${MAJ:-0}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"
+    PAT=$((PAT+1))
+    echo "${MAJ}.${MIN}.${PAT}"
+}
+
+if [[ -n "$VERSION" ]]; then
+    TAG="$VERSION"
+elif [[ -n "$CURRENT_VERSION" ]]; then
+    TAG="$(bump_patch "$CURRENT_VERSION")"
+fi
+TAG="${TAG:-$DEFAULT_VERSION}"
 
 print_status "开始构建基础镜像..."
 print_status "GitHub 用户名: $GITHUB_USERNAME"
