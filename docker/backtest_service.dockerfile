@@ -8,7 +8,7 @@ COPY config ./config
 COPY scripts ./scripts
 COPY ./_env_shared.py ./
 
-RUN mkdir -p /app/config
+# RUN mkdir -p /app/config
 
 COPY docker/replace_localhost.sh ./
 RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh

@@ -30,7 +30,7 @@ COPY src/dom ./src/dom
 COPY config/scanner_metadata_fallback.json ./config/
 
 # Create necessary directories
-RUN mkdir -p /app/config
+# RUN mkdir -p /app/config
 
 # Provide base environment example for entrypoint to bootstrap
 COPY .env* /app/
