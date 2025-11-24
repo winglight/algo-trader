@@ -1,11 +1,11 @@
 #!/bin/sh
 set -e
 
-roots="/app/frontend/src /app/packages/ui-kit/src"
+roots="/app/frontend/dist"
 
 for root in $roots; do
   if [ -d "$root" ]; then
-    find "$root" -type f \( -name "*.js" -o -name "*.jsx" -o -name "*.ts" -o -name "*.tsx" -o -name "*.css" \) | while read -r file; do
+    find "$root" -type f \( -name "*.js" -o -name "*.css" \) | while read -r file; do
       awk '
       BEGIN{inb=0}
       {
