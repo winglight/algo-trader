@@ -42,7 +42,8 @@ def disable_docs_routes(text):
             continue
         out.append(line)
     text = "\n".join(out)
-    text = re.sub(r"openapi_url\s*=\s*[^,\)\n]+", "openapi_url=None", text)
+    text = re.sub(r"(?m)^(\s*)openapi_url\s*=\s*.*$", r"\1openapi_url=None", text)
+    text = re.sub(r"openapi_url\s*=\s*(env(?:_map)?\.get\([^\)]*\)|[^,\)\n]+)", "openapi_url=None", text)
     return text
 
 def process_file(path):
