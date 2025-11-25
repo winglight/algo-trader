@@ -158,14 +158,19 @@ copy_or_warn "${LOCAL_ENV}" "algo-trader-backend" "/app/.env"
 
 # service envs into /app/config
 wait_container "algo-trader-account" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-account" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/account_service.env" "algo-trader-account" "/app/config/account_service.env"
 wait_container "algo-trader-orders" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-orders" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
 wait_container "algo-trader-market-data" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-market-data" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
 wait_container "algo-trader-risk" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-risk" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
 wait_container "algo-trader-strategy" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
 
 echo "Starting containers"
