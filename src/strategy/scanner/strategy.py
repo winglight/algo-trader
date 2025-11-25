@@ -18,7 +18,7 @@ from .models import ScannerSelection, ScannerSubscriptionSpec
 __all__ = ["ScannerStrategy"]
 
 
-class ScannerStrategy(BaseStrategy, StrategyTemplate):
+class ScannerStrategy(BaseStrategy):
     """Parent strategy that runs an IB scanner and manages children.
 
     The class is intentionally lightweight. Tests use its bound methods on a
