@@ -21,6 +21,9 @@ COPY src/queue_manager ./src/queue_manager
 # Copy only required configuration
 COPY config/ai_model_ops.yml ./config/
 COPY config/integration.yml ./config/
+RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/*.env.example ./config/
 
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
