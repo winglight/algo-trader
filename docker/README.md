@@ -4,10 +4,9 @@
 - 启动基础设施（IB Gateway、Redis、MariaDB）：
   - 推荐执行：`cd public && bash ./setup_and_run.sh`
   - 或仅启动中间件：`cd public/middle && docker compose up -d`
-- 生成本地专用配置并启动服务（使用容器服务名）：
+- 启动服务并在容器内修补配置（无需挂载额外文件）：
   - `./scripts/run_local_compose.sh`
-- 如需直接使用 Compose 命令，需带本地覆盖文件：
-  - `docker compose -f docker/docker-compose.yml -f docker/docker-compose.local.yml up -d`
+  - 脚本流程：先 `docker compose -f docker/docker-compose.yml up -d` 创建容器 → 生成容器专用 `.env` 与各服务 `config/*.env` → 通过 `docker cp` 注入到容器 → 自动重启容器应用新配置
 - 查看日志或停止：
   - `docker compose -f docker/docker-compose.yml logs -f`
   - `docker compose -f docker/docker-compose.yml down`
