@@ -40,6 +40,7 @@ from .performance_repository import (
     OrderPageResult,
     StrategyPerformanceRepository,
 )
+from .scanner.strategy import ScannerStrategy
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
 from .registry import StrategyConfigModel, StrategyRegistry
@@ -2151,6 +2152,9 @@ class StrategyServiceResources:
     _metrics_handlers_attached: bool = field(
         default=False, init=False, repr=False
     )
+    _runtime_snapshot_handlers_attached: bool = field(
+        default=False, init=False, repr=False
+    )
     _position_cache: dict[str, "_CachedPositionEntry"] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -2173,6 +2177,9 @@ class StrategyServiceResources:
     _market_data_snapshot_seeded: bool = field(default=False, init=False, repr=False)
     _market_data_event_loop: asyncio.AbstractEventLoop | None = field(
         default=None, init=False, repr=False
+    )
+    _runtime_snapshot_intervals: dict[str, asyncio.Handle] = field(
+        default_factory=dict, init=False, repr=False
     )
 
     def __post_init__(self) -> None:
@@ -2219,6 +2226,44 @@ class StrategyServiceResources:
         if has_source and not self._market_data_snapshot_seeded:
             self._schedule_market_data_snapshot_publish()
             self._market_data_snapshot_seeded = True
+
+    def _cancel_runtime_snapshot_interval(self, strategy_id: str) -> None:
+        handle = self._runtime_snapshot_intervals.pop(strategy_id, None)
+        if handle is not None:
+            handle.cancel()
+
+    def _start_runtime_snapshot_interval(
+        self, strategy: BaseStrategy, *, interval_seconds: float = 3.0
+    ) -> None:
+        if isinstance(strategy, ScannerStrategy):
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop is not None and loop.is_running():
+            self._capture_market_data_event_loop(loop)
+
+        target_loop = self._market_data_event_loop
+        if target_loop is None or target_loop.is_closed() or not target_loop.is_running():
+            LOGGER.debug(
+                "Unable to schedule runtime telemetry snapshot; event loop unavailable",
+            )
+            return
+
+        def _tick() -> None:
+            if not strategy.active:
+                self._cancel_runtime_snapshot_interval(strategy.name)
+                return
+            self._schedule_market_data_snapshot_publish()
+            handle = target_loop.call_later(interval_seconds, _tick)
+            self._runtime_snapshot_intervals[strategy.name] = handle
+
+        self._cancel_runtime_snapshot_interval(strategy.name)
+        handle = target_loop.call_later(interval_seconds, _tick)
+        self._runtime_snapshot_intervals[strategy.name] = handle
 
     def _schedule_market_data_snapshot_publish(self) -> None:
         try:
@@ -3283,6 +3328,8 @@ class StrategyServiceResources:
             self.attach_market_data_handlers(runner)
         if self.metrics_scheduler is not None and not self._metrics_handlers_attached:
             self.attach_metrics_scheduler_handlers(runner)
+        if not self._runtime_snapshot_handlers_attached:
+            self.attach_runtime_snapshot_handlers(runner)
         return runner
 
     def _configure_scheduler_dispatcher(
@@ -4353,6 +4400,22 @@ class StrategyServiceResources:
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._metrics_handlers_attached = True
+
+    def attach_runtime_snapshot_handlers(self, runner: StrategyRunner) -> None:
+        if self._runtime_snapshot_handlers_attached:
+            return
+
+        async def _on_started(strategy: BaseStrategy) -> None:
+            if isinstance(strategy, ScannerStrategy):
+                return
+            self._schedule_market_data_snapshot_publish()
+            self._start_runtime_snapshot_interval(strategy)
+
+        async def _on_stopped(strategy: BaseStrategy) -> None:
+            self._cancel_runtime_snapshot_interval(strategy.name)
+
+        runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
+        self._runtime_snapshot_handlers_attached = True
 
     async def seed_market_data_subscriptions(self) -> bool:
         coordinator = self.subscription_coordinator
