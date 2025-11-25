@@ -584,7 +584,16 @@ run_service() {
     esac
   }
   if [ "$key" != "api" ]; then
-    generate_service_env "$key"
+    local upper_key
+    upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+    upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
+    local override_var="BACKEND_${upper_key}_ENV"
+    local override_path="${!override_var:-}"
+    local default_path
+    default_path="$(get_service_default_env "$key" 2>/dev/null || true)"
+    if [ -z "$override_path" ] && { [ -z "$default_path" ] || [ ! -f "$default_path" ]; }; then
+      generate_service_env "$key"
+    fi
   fi
   select_service_env "$key" || true
   local env_file="$SELECTED_ENV_FILE"
