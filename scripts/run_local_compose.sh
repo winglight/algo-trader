@@ -105,48 +105,10 @@ build_local_env() {
 }
 
 generate_service_envs() {
-  mkdir -p "$LOCAL_CONFIG_DIR"
   local pybin="python3"
   command -v "$pybin" >/dev/null 2>&1 || pybin=python
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_account_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/account_service.env" >/dev/null 2>&1 || true
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_orders_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/orders_service.env" >/dev/null 2>&1 || true
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_market_data_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/market_data_service.env" >/dev/null 2>&1 || true
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_risk_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/risk_service.env" >/dev/null 2>&1 || true
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_strategy_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/strategy_service.env" >/dev/null 2>&1 || true
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_optimizer_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/optimizer_service.env" >/dev/null 2>&1 || true
-
-  local -a services=(
-    "account_service"
-    "orders_service"
-    "market_data_service"
-    "risk_service"
-    "strategy_service"
-    "optimizer_service"
-  )
-  for svc in "${services[@]}"; do
-    local out_path="${LOCAL_CONFIG_DIR}/${svc}.env"
-    local example_path="${PROJECT_ROOT}/config/${svc}.env.example"
-    if [ ! -f "$out_path" ] && [ -f "$example_path" ]; then
-      cp "$example_path" "$out_path"
-      local uname_s
-      uname_s="$(uname -s 2>/dev/null || echo)"
-      local -a SED_INPLACE
-      if echo "$uname_s" | grep -qi "darwin"; then
-        SED_INPLACE=(-i '')
-      else
-        SED_INPLACE=(-i)
-      fi
-      sed "${SED_INPLACE[@]}" -E 's|(REDIS_URL=)(rediss?://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2redis:6379\4|' "$out_path" || true
-      sed "${SED_INPLACE[@]}" -E 's|(MARIADB_URL=)([a-z]+://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2mariadb:3306\4|' "$out_path" || true
-      echo "[local-compose] Fallback copied example for ${svc} -> ${out_path}"
-    fi
-    if [ ! -f "$out_path" ]; then
-      echo "[local-compose] Missing env for ${svc} (no generated file or example)"
-    fi
-  done
-
-  # Run address replacement on the tmp directory files
-  bash "${PROJECT_ROOT}/docker/replace_localhost.sh" "${TMP_DIR}" ".env.container" || true
+  "$pybin" "${PROJECT_ROOT}/scripts/generate_all_envs.sh" || true
+  bash "${PROJECT_ROOT}/docker/replace_localhost.sh" "${PROJECT_ROOT}" ".env" || true
 }
 
 ensure_network
@@ -194,19 +156,19 @@ wait_container() {
 }
 
 wait_container "algo-trader-backend" || true
-copy_or_warn "$LOCAL_ENV" "algo-trader-backend" "/app/.env"
+copy_or_warn "${PROJECT_ROOT}/.env" "algo-trader-backend" "/app/.env"
 
 # service envs into /app/config
 wait_container "algo-trader-account" || true
-copy_or_warn "${LOCAL_CONFIG_DIR}/account_service.env" "algo-trader-account" "/app/config/account_service.env"
+copy_or_warn "${PROJECT_ROOT}/config/account_service.env" "algo-trader-account" "/app/config/account_service.env"
 wait_container "algo-trader-orders" || true
-copy_or_warn "${LOCAL_CONFIG_DIR}/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
+copy_or_warn "${PROJECT_ROOT}/config/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
 wait_container "algo-trader-market-data" || true
-copy_or_warn "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
+copy_or_warn "${PROJECT_ROOT}/config/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
 wait_container "algo-trader-risk" || true
-copy_or_warn "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
+copy_or_warn "${PROJECT_ROOT}/config/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
 wait_container "algo-trader-strategy" || true
-copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
+copy_or_warn "${PROJECT_ROOT}/config/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
 
 echo "Starting containers"
 docker compose -f "$COMPOSE_BASE" start
