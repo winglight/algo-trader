@@ -5,9 +5,9 @@ IFS=$'\n\t'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 COMPOSE_BASE="${PROJECT_ROOT}/docker/docker-compose.yml"
-COMPOSE_LOCAL="${PROJECT_ROOT}/docker/docker-compose.local.yml"
-LOCAL_ENV="${PROJECT_ROOT}/docker/.env.local"
-LOCAL_CONFIG_DIR="${PROJECT_ROOT}/docker/local-config"
+TMP_DIR="${PROJECT_ROOT}/docker/tmp"
+LOCAL_ENV="${TMP_DIR}/.env.container"
+LOCAL_CONFIG_DIR="${TMP_DIR}/config"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -77,6 +77,37 @@ ensure_network
 build_local_env
 generate_service_envs
 
-echo "Starting local stack with overlay config and env"
-docker compose -f "$COMPOSE_BASE" -f "$COMPOSE_LOCAL" up -d
+echo "Starting stack"
+docker compose -f "$COMPOSE_BASE" up -d
+
+copy_into() {
+  local src="$1" dst_container="$2" dst_path="$3"
+  if [ -f "$src" ]; then
+    docker cp "$src" "${dst_container}:${dst_path}"
+  fi
+}
+
+restart_container() {
+  local name="$1"
+  docker restart "$name" >/dev/null 2>&1 || true
+}
+
+# backend API needs root .env
+copy_into "$LOCAL_ENV" "algo-trader-backend" "/app/.env"
+
+# service envs into /app/config
+copy_into "${LOCAL_CONFIG_DIR}/account_service.env" "algo-trader-account" "/app/config/account_service.env"
+copy_into "${LOCAL_CONFIG_DIR}/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
+copy_into "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
+copy_into "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
+copy_into "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
+
+# restart services to apply new env files
+restart_container "algo-trader-backend"
+restart_container "algo-trader-account"
+restart_container "algo-trader-orders"
+restart_container "algo-trader-market-data"
+restart_container "algo-trader-risk"
+restart_container "algo-trader-strategy"
+
 echo "Done"
