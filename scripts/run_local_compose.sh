@@ -107,8 +107,30 @@ build_local_env() {
 generate_service_envs() {
   local pybin="python3"
   command -v "$pybin" >/dev/null 2>&1 || pybin=python
-  "$pybin" "${PROJECT_ROOT}/scripts/generate_all_envs.sh" || true
-  bash "${PROJECT_ROOT}/docker/replace_localhost.sh" "${PROJECT_ROOT}" ".env" || true
+  "$pybin" "${PROJECT_ROOT}/scripts/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
+    generate_account_env.py \
+    generate_orders_env.py \
+    generate_market_data_env.py \
+    generate_risk_env.py \
+    generate_strategy_env.py \
+    generate_optimizer_env.py || true
+  mkdir -p "${LOCAL_CONFIG_DIR}"
+  local examples=(
+    account_service.env
+    orders_service.env
+    market_data_service.env
+    risk_service.env
+    strategy_service.env
+    optimizer_service.env
+  )
+  for name in "${examples[@]}"; do
+    local out_path="${LOCAL_CONFIG_DIR}/${name}"
+    local example_path="${PROJECT_ROOT}/config/${name}.example"
+    if [ ! -f "$out_path" ] && [ -f "$example_path" ]; then
+      cp "$example_path" "$out_path" || true
+    fi
+  done
+  bash "${PROJECT_ROOT}/docker/replace_localhost.sh" "${TMP_DIR}" ".env.container" || true
 }
 
 ensure_network
@@ -156,19 +178,19 @@ wait_container() {
 }
 
 wait_container "algo-trader-backend" || true
-copy_or_warn "${PROJECT_ROOT}/.env" "algo-trader-backend" "/app/.env"
+copy_or_warn "${LOCAL_ENV}" "algo-trader-backend" "/app/.env"
 
 # service envs into /app/config
 wait_container "algo-trader-account" || true
-copy_or_warn "${PROJECT_ROOT}/config/account_service.env" "algo-trader-account" "/app/config/account_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/account_service.env" "algo-trader-account" "/app/config/account_service.env"
 wait_container "algo-trader-orders" || true
-copy_or_warn "${PROJECT_ROOT}/config/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
 wait_container "algo-trader-market-data" || true
-copy_or_warn "${PROJECT_ROOT}/config/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
 wait_container "algo-trader-risk" || true
-copy_or_warn "${PROJECT_ROOT}/config/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
 wait_container "algo-trader-strategy" || true
-copy_or_warn "${PROJECT_ROOT}/config/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
 
 echo "Starting containers"
 docker compose -f "$COMPOSE_BASE" start
