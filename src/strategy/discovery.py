@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Iterable, Type
 
 from .base import BaseStrategy
+from src.strategies.templates import StrategyTemplate
 
 LOGGER = logging.getLogger(__name__)
 
@@ -52,9 +53,10 @@ def _iter_modules(package: str) -> Iterable[ModuleType]:
 def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
     """Return concrete strategy template classes available in ``package``.
 
-    A template class is defined as any subclass of :class:`BaseStrategy` that
-    exposes a non-empty ``strategy_type`` attribute.  This matches the contract
-    implemented by ``StrategyTemplate`` and generated optimiser strategies.
+    A template class is defined as any subclass of :class:`StrategyTemplate`
+    (and therefore :class:`BaseStrategy`) that exposes a non-empty
+    ``strategy_type`` attribute.  This matches the contract implemented by
+    ``StrategyTemplate`` and generated optimiser strategies.
     """
 
     discovered: list[Type[BaseStrategy]] = []
@@ -63,7 +65,11 @@ def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
         for _, candidate in inspect.getmembers(module, inspect.isclass):
             if not issubclass(candidate, BaseStrategy):
                 continue
+            if not issubclass(candidate, StrategyTemplate):
+                continue
             if candidate is BaseStrategy:
+                continue
+            if candidate is StrategyTemplate:
                 continue
             identifier = getattr(candidate, "strategy_type", "") or ""
             if not identifier:
