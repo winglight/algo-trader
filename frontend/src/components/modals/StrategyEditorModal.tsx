@@ -180,7 +180,12 @@ const defaultFormState: FormState = {
 
 const STRATEGY_FILE_BASE = 'src/strategies';
 
-const normalizeTemplateIdentifier = (value: unknown): string | null => {
+const normalizeTemplateIdentifier = (
+  value: unknown,
+  options: { transform?: boolean } = {}
+): string | null => {
+  const { transform = true } = options;
+
   if (typeof value !== 'string') {
     return null;
   }
@@ -188,7 +193,7 @@ const normalizeTemplateIdentifier = (value: unknown): string | null => {
   if (!trimmed) {
     return null;
   }
-  if (/^[a-z0-9_]+$/.test(trimmed)) {
+  if (!transform || /^[A-Za-z0-9_]+$/.test(trimmed)) {
     return trimmed;
   }
   const segments = trimmed.split('.');
@@ -379,7 +384,7 @@ function StrategyEditorModal({
     const map = new Map<string, StrategyTemplateItem>();
 
     templates.forEach((template) => {
-      const identifier = normalizeTemplateIdentifier(template?.id);
+      const identifier = normalizeTemplateIdentifier(template?.id, { transform: false });
       if (!identifier) {
         return;
       }
