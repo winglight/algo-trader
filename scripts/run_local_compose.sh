@@ -77,14 +77,20 @@ ensure_network
 build_local_env
 generate_service_envs
 
-echo "Creating stack containers (no start)"
-docker compose -f "$COMPOSE_BASE" up --no-start
+echo "Creating stack containers"
+docker compose -f "$COMPOSE_BASE" create
 
-copy_into() {
+copy_or_warn() {
   local src="$1" dst_container="$2" dst_path="$3"
-  if [ -f "$src" ]; then
-    docker cp "$src" "${dst_container}:${dst_path}"
+  if [ ! -f "$src" ]; then
+    echo "[local-compose] Source missing: $src (skip)"
+    return 0
   fi
+  if ! docker ps -a --format '{{.Names}}' | grep -q "^${dst_container}$"; then
+    echo "[local-compose] Container missing: $dst_container (skip)"
+    return 0
+  fi
+  docker cp "$src" "${dst_container}:${dst_path}" && echo "[local-compose] Copied $src -> ${dst_container}:${dst_path}"
 }
 
 restart_container() {
@@ -107,19 +113,19 @@ wait_container() {
 }
 
 wait_container "algo-trader-backend" || true
-copy_into "$LOCAL_ENV" "algo-trader-backend" "/app/.env"
+copy_or_warn "$LOCAL_ENV" "algo-trader-backend" "/app/.env"
 
 # service envs into /app/config
 wait_container "algo-trader-account" || true
-copy_into "${LOCAL_CONFIG_DIR}/account_service.env" "algo-trader-account" "/app/config/account_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/account_service.env" "algo-trader-account" "/app/config/account_service.env"
 wait_container "algo-trader-orders" || true
-copy_into "${LOCAL_CONFIG_DIR}/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/orders_service.env" "algo-trader-orders" "/app/config/orders_service.env"
 wait_container "algo-trader-market-data" || true
-copy_into "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-data" "/app/config/market_data_service.env"
 wait_container "algo-trader-risk" || true
-copy_into "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
 wait_container "algo-trader-strategy" || true
-copy_into "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
 
 echo "Starting containers"
 docker compose -f "$COMPOSE_BASE" start
