@@ -5,8 +5,6 @@ import { logout } from '@store/slices/authSlice';
 import {
   mapAccountSummary,
   mapAccountPositions,
-  fetchAccountSummary,
-  fetchAccountPositions,
   subscribeAccount,
   unsubscribeAccount,
   type AccountSummaryPayload,
@@ -14,7 +12,6 @@ import {
   type AccountSubscriptionStatus,
   type FetchJsonResult,
   isAccountServiceUnavailable,
-  mergeServiceWarnings,
   ACCOUNT_SERVICE_OFFLINE_MESSAGE
 } from './accountApi';
 import {
@@ -26,7 +23,6 @@ import {
 interface AccountRealtimeClientOptions {
   dispatch: AppDispatch;
   tokenProvider: () => string | null;
-  pollIntervalMs?: number;
 }
 
 interface WebSocketEventPayload {
@@ -38,40 +34,30 @@ interface WebSocketEventPayload {
   action?: string;
 }
 
-const DEFAULT_POLL_INTERVAL = 2500;
-
 export interface AccountRealtimeDependencies {
   subscribeAccount: typeof subscribeAccount;
   unsubscribeAccount: typeof unsubscribeAccount;
-  fetchAccountSummary: typeof fetchAccountSummary;
-  fetchAccountPositions: typeof fetchAccountPositions;
   subscribeWebSocket: typeof subscribeWebSocket;
 }
 
 export const accountRealtimeDependencies: AccountRealtimeDependencies = {
   subscribeAccount,
   unsubscribeAccount,
-  fetchAccountSummary,
-  fetchAccountPositions,
   subscribeWebSocket
 };
 
 export class AccountRealtimeClient {
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
-  private readonly pollIntervalMs: number;
   private socketHandle: WebSocketSubscription | null = null;
-  private pollTimer: number | null = null;
   private started = false;
   private subscribed = false;
-  private pollingPromise: Promise<void> | null = null;
   private offline = false;
   private retryTimer: number | null = null;
 
   constructor(options: AccountRealtimeClientOptions) {
     this.dispatch = options.dispatch;
     this.tokenProvider = options.tokenProvider;
-    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
   }
 
   async connect() {
@@ -85,7 +71,6 @@ export class AccountRealtimeClient {
   async disconnect() {
     this.started = false;
     this.clearRetryTimer();
-    this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
     this.offline = false;
@@ -109,6 +94,7 @@ export class AccountRealtimeClient {
       this.offline = false;
       this.subscribed = true;
       this.clearRetryTimer();
+      this.retryAttempt = 0;
       return true;
     } catch (error) {
       console.warn('Failed to subscribe account updates:', error);
@@ -141,7 +127,9 @@ export class AccountRealtimeClient {
     }
     if (subscribed) {
       this.openSocket();
+      return;
     }
+    this.scheduleRetry();
   }
 
   private clearRetryTimer() {
@@ -158,7 +146,7 @@ export class AccountRealtimeClient {
     }
     this.retryAttempt = Math.max(1, this.retryAttempt + 1);
     const base = 2000;
-    const maxDelay = Math.max(this.pollIntervalMs, 60000);
+    const maxDelay = 60000;
     let delay = Math.min(maxDelay, base * Math.pow(2, this.retryAttempt - 1));
     const jitter = delay * (0.1 + Math.random() * 0.1);
     delay = Math.floor(delay + jitter);
@@ -181,7 +169,6 @@ export class AccountRealtimeClient {
     if (!this.offline) {
       this.offline = true;
       this.dispatch(setConnectionStatus({ channel: 'account', status: 'offline' }));
-      this.stopPolling();
       this.socketHandle?.dispose();
       this.socketHandle = null;
     }
@@ -206,7 +193,7 @@ export class AccountRealtimeClient {
     }
     if (!token) {
       this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
-      this.startPolling();
+      this.scheduleRetry();
       return;
     }
     this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
@@ -216,7 +203,6 @@ export class AccountRealtimeClient {
       tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'connected' }));
-        this.stopPolling();
         this.send({ action: 'subscribe', topics: ['account.snapshot', 'positions.update'] });
       },
       onMessage: (data) => {
@@ -231,135 +217,11 @@ export class AccountRealtimeClient {
           return;
         }
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
-        if (this.started) {
-          this.startPolling();
-        }
+        this.scheduleRetry();
       }
     });
   }
 
-  private nextPollTimer: number | null = null;
-  private pollAttempt = 0;
-  private startPolling() {
-    if ((this.pollTimer || this.nextPollTimer) || !this.started || this.offline) {
-      return;
-    }
-    const run = async () => {
-      const ok = await this.pollOnce();
-      this.scheduleNextPoll(ok);
-    };
-    void run();
-    this.pollTimer = window.setInterval(() => {
-      if (!this.pollingPromise) {
-        this.pollingPromise = (async () => {
-          await this.pollOnce();
-        })().finally(() => {
-          this.pollingPromise = null;
-        });
-      }
-    }, this.pollIntervalMs);
-  }
-
-  private stopPolling() {
-    if (this.pollTimer) {
-      window.clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
-    if (this.nextPollTimer) {
-      window.clearTimeout(this.nextPollTimer);
-      this.nextPollTimer = null;
-    }
-  }
-
-  private async pollOnce(): Promise<boolean> {
-    if (this.offline) {
-      return true;
-    }
-    const token = this.tokenProvider();
-    if (!token) {
-      return true;
-    }
-    try {
-      const [summaryResult, positionsResult] = await Promise.all([
-        accountRealtimeDependencies.fetchAccountSummary(token, { refresh: true }),
-        accountRealtimeDependencies.fetchAccountPositions(token, { refresh: true })
-      ]);
-
-      const summaryOffline = isAccountServiceUnavailable(summaryResult.serviceStatus);
-      const positionsOffline = isAccountServiceUnavailable(positionsResult.serviceStatus);
-      const warningMessages: string[] = [];
-
-      if (summaryOffline) {
-        warningMessages.push(
-          summaryResult.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE
-        );
-      } else {
-        this.dispatch(setAccountSummary(mapAccountSummary(summaryResult.data)));
-        if (summaryResult.serviceStatus) {
-          warningMessages.push(summaryResult.serviceStatus.trim());
-        }
-      }
-
-      if (positionsOffline) {
-        warningMessages.push(
-          positionsResult.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE
-        );
-      } else {
-        this.dispatch(setPositions(mapAccountPositions(positionsResult.data)));
-        if (positionsResult.serviceStatus) {
-          warningMessages.push(positionsResult.serviceStatus.trim());
-        }
-      }
-
-      if (summaryOffline || positionsOffline) {
-        const offlineWarning =
-          mergeServiceWarnings(...warningMessages) || ACCOUNT_SERVICE_OFFLINE_MESSAGE;
-        this.dispatch(setAccountServiceWarning(offlineWarning));
-        return true;
-      }
-
-      const combinedWarning = mergeServiceWarnings(...warningMessages);
-      this.dispatch(setAccountServiceWarning(combinedWarning));
-      this.dispatch(
-        setHeartbeat({
-          channel: 'account',
-          timestamp: new Date().toISOString()
-        })
-      );
-      return true;
-    } catch (error) {
-      console.warn('轮询账户数据失败：', error);
-      return false;
-    }
-  }
-
-  private scheduleNextPoll(success: boolean) {
-    if (!this.started || this.offline) {
-      return;
-    }
-    if (this.pollTimer) {
-      return;
-    }
-    if (this.nextPollTimer) {
-      return;
-    }
-    if (success) {
-      this.pollAttempt = 0;
-    } else {
-      this.pollAttempt = Math.max(1, this.pollAttempt + 1);
-    }
-    const base = this.pollIntervalMs;
-    const backoffBase = 2000;
-    const maxDelay = Math.max(base, 60000);
-    let delay = success ? base : Math.min(maxDelay, backoffBase * Math.pow(2, this.pollAttempt - 1));
-    const jitter = delay * (0.1 + Math.random() * 0.1);
-    delay = Math.floor(delay + jitter);
-    this.nextPollTimer = window.setTimeout(async () => {
-      this.nextPollTimer = null;
-      const ok = await this.pollOnce();
-      this.scheduleNextPoll(ok);
-    }, delay);
-  }
 
   private handleMessage(raw: string) {
     try {
