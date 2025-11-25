@@ -37,6 +37,8 @@ COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
 RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/*.env.example ./config/
 
 # Copy and setup entrypoint script
 COPY docker/entrypoint.sh /entrypoint.sh
