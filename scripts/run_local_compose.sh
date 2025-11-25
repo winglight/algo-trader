@@ -9,6 +9,36 @@ TMP_DIR="${PROJECT_ROOT}/docker/tmp"
 LOCAL_ENV="${TMP_DIR}/.env.container"
 LOCAL_CONFIG_DIR="${TMP_DIR}/config"
 
+# Defaults: automatically rebuild and force recreate containers
+DO_BUILD=1
+DO_PULL=0
+FORCE_RECREATE=1
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [options]
+
+Options:
+  --build            Build images before (default)
+  --no-build         Skip building images
+  --pull             Pull base layers when building
+  --force-recreate   Force recreate containers (default)
+  --no-recreate      Do not force recreate containers
+  -h, --help         Show this help
+EOF
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --no-build) DO_BUILD=0 ;;
+    --build) DO_BUILD=1 ;;
+    --pull) DO_PULL=1 ;;
+    --no-recreate) FORCE_RECREATE=0 ;;
+    --force-recreate) FORCE_RECREATE=1 ;;
+    -h|--help) usage; exit 0 ;;
+  esac
+done
+
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
     echo "Missing required command: $1" >&2
@@ -22,6 +52,19 @@ require_cmd sed
 ensure_network() {
   if ! docker network inspect stack >/dev/null 2>&1; then
     docker network create stack --subnet 172.21.0.0/16 >/dev/null 2>&1 || true
+  fi
+}
+
+build_images() {
+  if [ "$DO_BUILD" -eq 1 ]; then
+    echo "Building images (pull=$DO_PULL)"
+    if [ "$DO_PULL" -eq 1 ]; then
+      docker compose -f "$COMPOSE_BASE" build --pull
+    else
+      docker compose -f "$COMPOSE_BASE" build
+    fi
+  else
+    echo "Skip image build (--no-build)"
   fi
 }
 
@@ -71,14 +114,49 @@ generate_service_envs() {
   "$pybin" "${PROJECT_ROOT}/scripts/generate_risk_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/risk_service.env" >/dev/null 2>&1 || true
   "$pybin" "${PROJECT_ROOT}/scripts/generate_strategy_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/strategy_service.env" >/dev/null 2>&1 || true
   "$pybin" "${PROJECT_ROOT}/scripts/generate_optimizer_env.py" --overwrite --output "${LOCAL_CONFIG_DIR}/optimizer_service.env" >/dev/null 2>&1 || true
+
+  local -a services=(
+    "account_service"
+    "orders_service"
+    "market_data_service"
+    "risk_service"
+    "strategy_service"
+    "optimizer_service"
+  )
+  for svc in "${services[@]}"; do
+    local out_path="${LOCAL_CONFIG_DIR}/${svc}.env"
+    local example_path="${PROJECT_ROOT}/config/${svc}.env.example"
+    if [ ! -f "$out_path" ] && [ -f "$example_path" ]; then
+      cp "$example_path" "$out_path"
+      local uname_s
+      uname_s="$(uname -s 2>/dev/null || echo)"
+      local -a SED_INPLACE
+      if echo "$uname_s" | grep -qi "darwin"; then
+        SED_INPLACE=(-i '')
+      else
+        SED_INPLACE=(-i)
+      fi
+      sed "${SED_INPLACE[@]}" -E 's|(REDIS_URL=)(rediss?://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2redis:6379\4|' "$out_path" || true
+      sed "${SED_INPLACE[@]}" -E 's|(MARIADB_URL=)([a-z]+://[^@]*@)?[^:/]+:([0-9]+)(/[^\s]*)?|\1\2mariadb:3306\4|' "$out_path" || true
+      echo "[local-compose] Fallback copied example for ${svc} -> ${out_path}"
+    fi
+    if [ ! -f "$out_path" ]; then
+      echo "[local-compose] Missing env for ${svc} (no generated file or example)"
+    fi
+  done
 }
 
 ensure_network
+build_images
 build_local_env
 generate_service_envs
 
-echo "Creating stack containers"
-docker compose -f "$COMPOSE_BASE" create
+echo "Creating/Recreating stack containers"
+if [ "$FORCE_RECREATE" -eq 1 ]; then
+  docker compose -f "$COMPOSE_BASE" up -d --no-start --force-recreate
+else
+  docker compose -f "$COMPOSE_BASE" up -d --no-start
+fi
 
 copy_or_warn() {
   local src="$1" dst_container="$2" dst_path="$3"
