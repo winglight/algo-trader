@@ -11,6 +11,7 @@ from src.strategy.scanner.models import (
     ScannerSubscriptionSpec,
 )
 from src.strategy.scanner.strategy import ScannerStrategy as BaseScannerStrategy
+from .templates import StrategyTemplate
 
 __all__ = ["GenericScannerStrategy", "HighDemandLowSupplyScannerStrategy"]
 
@@ -40,7 +41,7 @@ def _coerce_subscription(
 
 
 @dataclass(slots=True, kw_only=True)
-class GenericScannerStrategy(BaseScannerStrategy):
+class GenericScannerStrategy(BaseScannerStrategy, StrategyTemplate):
     """Configurable base template for Interactive Brokers scanner strategies."""
 
     strategy_type: ClassVar[str] = "scanner_generic"
