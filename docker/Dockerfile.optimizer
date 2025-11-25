@@ -18,6 +18,8 @@ COPY src/queue_manager ./src/queue_manager
 COPY src/server ./src/server
 
 RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/*.env.example ./config/
 
 # Cleanup source and disable docs inside container
 COPY docker/cleanup_source.py ./cleanup_source.py
