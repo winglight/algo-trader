@@ -144,6 +144,9 @@ generate_service_envs() {
       echo "[local-compose] Missing env for ${svc} (no generated file or example)"
     fi
   done
+
+  # Run address replacement on the tmp directory files
+  bash "${PROJECT_ROOT}/docker/replace_localhost.sh" "${TMP_DIR}" ".env.container" || true
 }
 
 ensure_network
