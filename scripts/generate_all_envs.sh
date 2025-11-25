@@ -15,6 +15,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from _env_shared import load_env_file, render_env_template  # noqa: E402
+import re
+from urllib.parse import urlparse, urlunparse
 
 DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_root_env.py",
@@ -94,9 +96,20 @@ def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Pat
                         print(f"Failed to copy example for {script_name}: {exc}")
             continue
 
+        written_path: pathlib.Path | None = None
+        if dest_path is not None:
+            written_path = dest_path
+        else:
+            target_rel = GENERATOR_OUTPUTS.get(script_name)
+            if target_rel:
+                written_path = script_dir.parent / target_rel
+        if written_path and written_path.exists():
+            _synchronise_url_hosts_in_file(written_path)
+
     if output_dir is not None:
         print(f"Environment files generated in {output_dir / 'config'}")
         _synchronise_env_service_urls_in_dir(output_dir)
+        _synchronise_url_hosts_in_file(output_dir / ".env.container")
     else:
         print(f"Environment files generated in {script_dir.parent / 'config'}")
         _synchronise_root_env_service_urls()
@@ -277,6 +290,86 @@ def _synchronise_env_service_urls_in_dir(output_dir: pathlib.Path) -> None:
     merged.update(current_values)
     rendered = render_env_template(template_path, merged)
     output_path.write_text(rendered, encoding="utf-8")
+
+
+def _synchronise_url_hosts_in_file(path: pathlib.Path) -> None:
+    if not path.exists():
+        return
+    base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+    redis_url = base_env.get("REDIS_URL")
+    mariadb_url = base_env.get("MARIADB_URL")
+    ib_host = base_env.get("IB_GATEWAY_HOST")
+    ib_port = base_env.get("IB_GATEWAY_PORT")
+    if not any((redis_url, mariadb_url, ib_host, ib_port)):
+        return
+
+    def _extract_host_port(url: str) -> tuple[str | None, str | None]:
+        p = urlparse(url.strip().strip('"').strip("'"))
+        host = p.hostname
+        port = str(p.port) if p.port is not None else None
+        return host, port
+
+    def _replace_host_port(url: str, new_host: str | None, new_port: str | None) -> str:
+        raw = url.strip()
+        quote: str | None = None
+        if raw and raw[0] == raw[-1] and raw[0] in {'"', "'"}:
+            quote = raw[0]
+            raw = raw[1:-1]
+        p = urlparse(raw)
+        userinfo = ""
+        if p.username:
+            userinfo = p.username
+        if p.password:
+            userinfo = f"{userinfo}:{p.password}" if userinfo else f":{p.password}"
+        host = new_host or p.hostname or ""
+        port = new_port or (str(p.port) if p.port is not None else "")
+        netloc = f"{userinfo}@{host}{(':' + port) if port else ''}" if userinfo else f"{host}{(':' + port) if port else ''}"
+        rebuilt = urlunparse((p.scheme or "", netloc, p.path or "", p.params or "", p.query or "", p.fragment or ""))
+        if quote:
+            return f"{quote}{rebuilt}{quote}"
+        return rebuilt
+
+    content = path.read_text(encoding="utf-8")
+    changed = False
+
+    if redis_url:
+        new_host, new_port = _extract_host_port(redis_url)
+        def _sub_redis(m: re.Match[str]) -> str:
+            current = m.group(1)
+            return f"REDIS_URL={_replace_host_port(current, new_host, new_port)}"
+        new_content = re.sub(r"^REDIS_URL=(.*)$", _sub_redis, content, flags=re.MULTILINE)
+        if new_content != content:
+            content = new_content
+            changed = True
+
+    if mariadb_url:
+        new_host, new_port = _extract_host_port(mariadb_url)
+        def _sub_mariadb(m: re.Match[str]) -> str:
+            current = m.group(1)
+            return f"MARIADB_URL={_replace_host_port(current, new_host, new_port)}"
+        new_content = re.sub(r"^MARIADB_URL=(.*)$", _sub_mariadb, content, flags=re.MULTILINE)
+        if new_content != content:
+            content = new_content
+            changed = True
+
+    if ib_host is not None:
+        def _sub_ib_host(_: re.Match[str]) -> str:
+            return f"IB_GATEWAY_HOST={ib_host}"
+        new_content = re.sub(r"^IB_GATEWAY_HOST=.*$", _sub_ib_host, content, flags=re.MULTILINE)
+        if new_content != content:
+            content = new_content
+            changed = True
+
+    if ib_port is not None:
+        def _sub_ib_port(_: re.Match[str]) -> str:
+            return f"IB_GATEWAY_PORT={ib_port}"
+        new_content = re.sub(r"^IB_GATEWAY_PORT=.*$", _sub_ib_port, content, flags=re.MULTILINE)
+        if new_content != content:
+            content = new_content
+            changed = True
+
+    if changed:
+        path.write_text(content, encoding="utf-8")
 
 
 def main(argv: list[str]) -> None:
