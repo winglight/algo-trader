@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import types
 from typing import Any, Dict
 
@@ -55,7 +56,19 @@ def _normalise_name(
     if not candidate:
         class_name = getattr(strategy_cls, "__name__", None)
         if isinstance(class_name, str) and class_name.strip():
-            candidate = class_name.strip()
+            class_name = class_name.strip()
+            if class_name:
+                words = re.findall(
+                    r"[A-Z]+(?=[A-Z][a-z0-9]|[0-9]|$)|[A-Z][a-z]+|[0-9]+", class_name
+                )
+                if words:
+                    formatted_words = [
+                        word if (word.isupper() and len(word) > 1) else word.capitalize()
+                        for word in words
+                    ]
+                    candidate = " ".join(formatted_words)
+                else:
+                    candidate = class_name
     return candidate or identifier
 
 
