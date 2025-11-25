@@ -85,7 +85,6 @@ for file in $files_to_process; do
     sed "${SED_INPLACE[@]}" '/^REDIS_URL=/ s|localhost:6379|redis:6379|g' "$file"
     sed "${SED_INPLACE[@]}" '/^REDIS_URL=/ s|127.0.0.1:6379|redis:6379|g' "$file"
     sed "${SED_INPLACE[@]}" '/^REDIS_URL=/ s|192.168.50.70:6379|redis:6379|g' "$file"
-    sed -E "${SED_INPLACE[@]}" '/^REDIS_URL=/ s|^REDIS_URL=rediss?://[^@]*@|REDIS_URL=redis://|' "$file"
 
     sed "${SED_INPLACE[@]}" 's|^ACCOUNT_SERVICE_REGISTRY_HOST=.*|ACCOUNT_SERVICE_REGISTRY_HOST=account-service|g' "$file"
     sed "${SED_INPLACE[@]}" 's|^ORDERS_SERVICE_REGISTRY_HOST=.*|ORDERS_SERVICE_REGISTRY_HOST=orders-service|g' "$file"
