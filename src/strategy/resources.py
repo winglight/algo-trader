@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -2178,12 +2179,44 @@ class StrategyServiceResources:
     _market_data_event_loop: asyncio.AbstractEventLoop | None = field(
         default=None, init=False, repr=False
     )
+    _market_data_event_loop_thread: threading.Thread | None = field(
+        default=None, init=False, repr=False
+    )
     _runtime_snapshot_intervals: dict[str, asyncio.Handle] = field(
         default_factory=dict, init=False, repr=False
     )
 
     def __post_init__(self) -> None:
         self._market_data_snapshot_lock = asyncio.Lock()
+
+    def _ensure_market_data_event_loop(self) -> None:
+        loop = self._market_data_event_loop
+        if loop is not None and loop.is_running() and not loop.is_closed():
+            return
+
+        if loop is not None and loop.is_closed():
+            self._market_data_event_loop = None
+            loop = None
+
+        existing_thread = self._market_data_event_loop_thread
+        if (
+            loop is not None
+            and existing_thread is not None
+            and existing_thread.is_alive()
+        ):
+            return
+
+        def _run_loop(target: asyncio.AbstractEventLoop) -> None:
+            asyncio.set_event_loop(target)
+            target.run_forever()
+
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(
+            target=_run_loop, name="strategy-market-data-loop", args=(loop,), daemon=True
+        )
+        thread.start()
+        self._market_data_event_loop = loop
+        self._market_data_event_loop_thread = thread
 
     def _capture_market_data_event_loop(
         self, loop: asyncio.AbstractEventLoop | None = None
@@ -2246,6 +2279,8 @@ class StrategyServiceResources:
         if loop is not None and loop.is_running():
             self._capture_market_data_event_loop(loop)
 
+        self._ensure_market_data_event_loop()
+
         target_loop = self._market_data_event_loop
         if target_loop is None or target_loop.is_closed() or not target_loop.is_running():
             LOGGER.debug(
@@ -2262,8 +2297,11 @@ class StrategyServiceResources:
             self._runtime_snapshot_intervals[strategy.name] = handle
 
         self._cancel_runtime_snapshot_interval(strategy.name)
-        handle = target_loop.call_later(interval_seconds, _tick)
-        self._runtime_snapshot_intervals[strategy.name] = handle
+        target_loop.call_soon_threadsafe(
+            lambda: self._runtime_snapshot_intervals.update(
+                {strategy.name: target_loop.call_later(interval_seconds, _tick)}
+            )
+        )
 
     def _schedule_market_data_snapshot_publish(self) -> None:
         try:
@@ -4408,11 +4446,13 @@ class StrategyServiceResources:
         async def _on_started(strategy: BaseStrategy) -> None:
             if isinstance(strategy, ScannerStrategy):
                 return
+            self._ensure_market_data_event_loop()
             self._schedule_market_data_snapshot_publish()
             self._start_runtime_snapshot_interval(strategy)
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
             self._cancel_runtime_snapshot_interval(strategy.name)
+            self._schedule_market_data_snapshot_publish()
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._runtime_snapshot_handlers_attached = True
