@@ -131,6 +131,21 @@ def _load_service_registry_url(
     return f"{scheme}://{host}:{port}"
 
 
+def _load_service_registry_host(
+    env_path: pathlib.Path,
+    *,
+    registry_prefix: str,
+) -> str | None:
+    if not env_path.exists():
+        return None
+
+    values = load_env_file(env_path)
+    host = values.get(f"{registry_prefix}_SERVICE_REGISTRY_HOST")
+    if not host:
+        return None
+    return str(host).strip() or None
+
+
 def _update_root_env(values: dict[str, str]) -> None:
     if not values:
         return
@@ -199,6 +214,41 @@ def _synchronise_env_service_urls_in_dir(output_dir: pathlib.Path) -> None:
     )
     if news_url:
         updates["NEWS_SERVICE_URL"] = news_url
+
+    account_host = _load_service_registry_host(
+        output_dir / "config/account_service.env",
+        registry_prefix="ACCOUNT",
+    )
+    if account_host:
+        updates["ACCOUNT_SERVICE_REGISTRY_HOST"] = account_host
+
+    orders_host = _load_service_registry_host(
+        output_dir / "config/orders_service.env",
+        registry_prefix="ORDERS",
+    )
+    if orders_host:
+        updates["ORDERS_SERVICE_REGISTRY_HOST"] = orders_host
+
+    market_host = _load_service_registry_host(
+        output_dir / "config/market_data_service.env",
+        registry_prefix="MARKET_DATA",
+    )
+    if market_host:
+        updates["MARKET_DATA_SERVICE_REGISTRY_HOST"] = market_host
+
+    risk_host = _load_service_registry_host(
+        output_dir / "config/risk_service.env",
+        registry_prefix="RISK",
+    )
+    if risk_host:
+        updates["RISK_SERVICE_REGISTRY_HOST"] = risk_host
+
+    strategy_host = _load_service_registry_host(
+        output_dir / "config/strategy_service.env",
+        registry_prefix="STRATEGY",
+    )
+    if strategy_host:
+        updates["STRATEGY_SERVICE_REGISTRY_HOST"] = strategy_host
 
     if not updates:
         return
