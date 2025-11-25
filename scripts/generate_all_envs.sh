@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import pathlib
 import subprocess
@@ -28,7 +29,20 @@ DEFAULT_GENERATORS: tuple[str, ...] = (
 )
 
 
-def _run_generators(generator_scripts: Iterable[str]) -> None:
+GENERATOR_OUTPUTS: dict[str, str] = {
+    "generate_root_env.py": ".env",
+    "generate_ai_model_ops_env.py": "config/ai_model_ops_service.env",
+    "generate_news_service_env.py": "config/news_service.env",
+    "generate_account_env.py": "config/account_service.env",
+    "generate_market_data_env.py": "config/market_data_service.env",
+    "generate_optimizer_env.py": "config/optimizer_service.env",
+    "generate_orders_env.py": "config/orders_service.env",
+    "generate_risk_env.py": "config/risk_service.env",
+    "generate_strategy_env.py": "config/strategy_service.env",
+}
+
+
+def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Path | None = None) -> None:
     script_dir = pathlib.Path(__file__).resolve().parent
     python_executable = sys.executable
     # Client IDs increase by 10 per service to avoid accidental reuse:
@@ -45,20 +59,47 @@ def _run_generators(generator_scripts: Iterable[str]) -> None:
     for script_name in generator_scripts:
         script_path = script_dir / script_name
         if not script_path.exists():
-            raise FileNotFoundError(f"Cannot find generator script: {script_path}")
+            print(f"Skipping missing generator script: {script_path}")
+            continue
         print(f"Running {script_name}...")
         env = os.environ.copy()
         if script_name in client_id_mapping:
             env["IB_CLIENT_ID"] = str(client_id_mapping[script_name])
-        subprocess.run(
-            [python_executable, str(script_path), "--overwrite"],
-            check=True,
+        cmd = [python_executable, str(script_path), "--overwrite"]
+        dest_path: pathlib.Path | None = None
+        target_rel = GENERATOR_OUTPUTS.get(script_name)
+        if output_dir is not None and target_rel is not None:
+            dest_path = output_dir / target_rel
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            cmd.extend(["--output", str(dest_path)])
+        completed = subprocess.run(
+            cmd,
+            check=False,
             env=env,
+            capture_output=True,
+            text=True,
         )
+        if completed.returncode != 0:
+            print(
+                f"Generator {script_name} failed (exit {completed.returncode}); skipping.\n"
+                f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+            )
+            if dest_path is not None and not dest_path.exists() and target_rel is not None:
+                example = ROOT_DIR / f"{target_rel}.example"
+                if example.exists():
+                    try:
+                        dest_path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+                        print(f"Copied example to {dest_path}")
+                    except Exception as exc:
+                        print(f"Failed to copy example for {script_name}: {exc}")
+            continue
 
-    print(f"Environment files generated in {script_dir.parent / 'config'}")
-
-    _synchronise_root_env_service_urls()
+    if output_dir is not None:
+        print(f"Environment files generated in {output_dir / 'config'}")
+        _synchronise_env_service_urls_in_dir(output_dir)
+    else:
+        print(f"Environment files generated in {script_dir.parent / 'config'}")
+        _synchronise_root_env_service_urls()
 
 
 def _load_service_registry_url(
@@ -142,13 +183,64 @@ def _synchronise_root_env_service_urls() -> None:
     _update_root_env(updates)
 
 
-def main(args: list[str]) -> None:
-    if args:
-        generators = tuple(args)
+def _synchronise_env_service_urls_in_dir(output_dir: pathlib.Path) -> None:
+    updates: dict[str, str] = {}
+
+    ai_url = _load_service_registry_url(
+        output_dir / "config/ai_model_ops_service.env",
+        registry_prefix="AI_MODEL_OPS",
+    )
+    if ai_url:
+        updates["AI_MODEL_OPS_SERVICE_URL"] = ai_url
+
+    news_url = _load_service_registry_url(
+        output_dir / "config/news_service.env",
+        registry_prefix="NEWS_SERVICE",
+    )
+    if news_url:
+        updates["NEWS_SERVICE_URL"] = news_url
+
+    if not updates:
+        return
+
+    template_path = ROOT_DIR / ".env.example"
+    output_path = output_dir / ".env.container"
+    if not output_path.exists() or not template_path.exists():
+        return
+
+    template_values = load_env_file(template_path, keep_quotes=True)
+    current_values = load_env_file(output_path, keep_quotes=True)
+
+    changed = False
+    for key, value in updates.items():
+        if not value:
+            continue
+        text = str(value)
+        if current_values.get(key) == text:
+            continue
+        current_values[key] = text
+        changed = True
+    if not changed:
+        return
+
+    merged: dict[str, str] = dict(template_values)
+    merged.update(current_values)
+    rendered = render_env_template(template_path, merged)
+    output_path.write_text(rendered, encoding="utf-8")
+
+
+def main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("generators", nargs="*", help="Specific generator scripts to run")
+    parser.add_argument("--output-dir", type=pathlib.Path, default=None, help="Directory to write generated env files")
+    args = parser.parse_args(argv)
+
+    if args.generators:
+        generators = tuple(args.generators)
     else:
         generators = DEFAULT_GENERATORS
 
-    _run_generators(generators)
+    _run_generators(generators, output_dir=args.output_dir)
 
 
 if __name__ == "__main__":
