@@ -275,8 +275,8 @@ export class OrdersRealtimeClient {
     }
     this.accountRefreshTimer = window.setTimeout(() => {
       this.accountRefreshTimer = null;
-      void this.dispatch(refreshAccountPositions({ refresh: true }));
-      void this.dispatch(refreshAccountSummary({ refresh: true }));
+      void this.dispatch(refreshAccountPositions());
+      void this.dispatch(refreshAccountSummary());
     }, this.refreshDebounceMs);
   }
 

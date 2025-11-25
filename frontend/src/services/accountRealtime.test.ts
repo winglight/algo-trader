@@ -33,8 +33,6 @@ const originalDependencies = { ...accountRealtimeDependencies };
 const restoreDependencies = () => {
   accountRealtimeDependencies.subscribeAccount = originalDependencies.subscribeAccount;
   accountRealtimeDependencies.unsubscribeAccount = originalDependencies.unsubscribeAccount;
-  accountRealtimeDependencies.fetchAccountSummary = originalDependencies.fetchAccountSummary;
-  accountRealtimeDependencies.fetchAccountPositions = originalDependencies.fetchAccountPositions;
   accountRealtimeDependencies.subscribeWebSocket = originalDependencies.subscribeWebSocket;
 };
 
@@ -99,27 +97,28 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
   serviceStatus: 'Account unavailable'
 };
 
-// Test: offline response suppresses websocket and polling
+// Test: offline response suppresses websocket and schedules retry
 {
   const { actions, dispatch } = createDispatch();
   const timers = setupFakeTimers();
+  let socketOpened = false;
   let client: AccountRealtimeClient | null = null;
   try {
     accountRealtimeDependencies.subscribeAccount = async () => offlineResult;
-    accountRealtimeDependencies.fetchAccountSummary = async () => {
-      throw new Error('Polling should not occur while offline');
-    };
-    accountRealtimeDependencies.fetchAccountPositions = async () => {
-      throw new Error('Polling should not occur while offline');
-    };
     accountRealtimeDependencies.subscribeWebSocket = () => {
-      throw new Error('WebSocket should not open while account service is offline');
+      socketOpened = true;
+      return {
+        send: () => true,
+        isOpen: () => false,
+        dispose: () => {
+          /* noop */
+        }
+      };
     };
 
     client = new AccountRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
-      pollIntervalMs: 25
+      tokenProvider: () => 'token'
     });
 
     await client.connect();
@@ -131,15 +130,11 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
         action.payload?.status === 'offline'
     );
     assert(offlineAction, 'Client should dispatch offline status when service unavailable');
-    await (client as unknown as { pollOnce: () => Promise<void> }).pollOnce();
+    assert(!socketOpened, 'WebSocket should not open while service is offline');
 
     assert(
       timers.timers.size === 1,
       'Client should schedule a retry timer when service is offline'
-    );
-    assert(
-      timers.intervals.length === 0,
-      'Polling interval should remain disabled while service is offline'
     );
   } finally {
     if (client) {
@@ -152,27 +147,11 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
   }
 }
 
-// Test: service recovery re-enables websocket and polling
+// Test: service recovery re-enables websocket connection
 {
   const { actions, dispatch } = createDispatch();
   const timers = setupFakeTimers();
-  const summaryPayload: AccountSummaryPayload = {
-    account: 'DEMO',
-    currency: 'USD',
-    updated_at: '2024-05-01T00:00:00Z',
-    fields: {},
-    metrics: {}
-  };
-  const positionsPayload: AccountPositionsPayload = {
-    account: 'DEMO',
-    currency: 'USD',
-    updated_at: '2024-05-01T00:00:00Z',
-    positions: [],
-    count: 0
-  };
   let subscribeCalls = 0;
-  let summaryCalls = 0;
-  let positionsCalls = 0;
   let socketOpened = false;
   let client: AccountRealtimeClient | null = null;
   let resolveRecovery: (() => void) | null = null;
@@ -194,14 +173,6 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
       data: { status: 'unsubscribed', subscriptions: 0 },
       serviceStatus: null
     });
-    accountRealtimeDependencies.fetchAccountSummary = async () => {
-      summaryCalls += 1;
-      return { data: summaryPayload, serviceStatus: null };
-    };
-    accountRealtimeDependencies.fetchAccountPositions = async () => {
-      positionsCalls += 1;
-      return { data: positionsPayload, serviceStatus: null };
-    };
     accountRealtimeDependencies.subscribeWebSocket = (options) => {
       socketOpened = true;
       options.onOpen?.(new Event('open'));
@@ -216,8 +187,7 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
 
     client = new AccountRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
-      pollIntervalMs: 25
+      tokenProvider: () => 'token'
     });
 
     await client.connect();
@@ -236,17 +206,13 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
     assert(socketOpened, 'Client should open WebSocket once service recovers');
     assert(subscribeCalls === 2, 'Client should retry subscription after offline response');
 
-    const connectingAction = actions.find(
+    const connectedAction = actions.find(
       (action) =>
         action.type === 'realtime/setConnectionStatus' &&
         action.payload?.channel === 'account' &&
-        action.payload?.status === 'connecting'
+        action.payload?.status === 'connected'
     );
-    assert(connectingAction, 'Client should transition to connecting when retry succeeds');
-
-    await (client as unknown as { pollOnce: () => Promise<void> }).pollOnce();
-    assert(summaryCalls === 1, 'Polling should resume when service is back online');
-    assert(positionsCalls === 1, 'Polling should refresh positions after recovery');
+    assert(connectedAction, 'Client should transition to connected when websocket opens');
   } finally {
     if (client) {
       await client.disconnect();
@@ -256,53 +222,21 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
   }
 }
 
-console.log('accountRealtime offline handling tests passed');
-
-// Test: polling fallback performs immediate refresh to reduce latency
+// Test: websocket events update account state
 {
-  const { dispatch } = createDispatch();
+  const { actions, dispatch } = createDispatch();
   const timers = setupFakeTimers();
-  const summaryPayload: AccountSummaryPayload = {
-    account: 'DEMO',
-    currency: 'USD',
-    updated_at: '2024-05-01T00:00:00Z',
-    fields: {},
-    metrics: {}
-  };
-  const positionsPayload: AccountPositionsPayload = {
-    account: 'DEMO',
-    currency: 'USD',
-    updated_at: '2024-05-01T00:00:00Z',
-    positions: [],
-    count: 0
-  };
-  let summaryCalls = 0;
-  let positionsCalls = 0;
+  let pushMessage: ((data: string) => void) | null = null;
   let client: AccountRealtimeClient | null = null;
-  let pollCompletedResolve: (() => void) | null = null;
-
-  const awaitPollCompletion = () =>
-    new Promise<void>((resolve) => {
-      pollCompletedResolve = resolve;
-    });
 
   try {
     accountRealtimeDependencies.subscribeAccount = async () => ({
       data: { status: 'subscribed', subscriptions: 1 },
       serviceStatus: null
     });
-    accountRealtimeDependencies.fetchAccountSummary = async () => {
-      summaryCalls += 1;
-      return { data: summaryPayload, serviceStatus: null };
-    };
-    accountRealtimeDependencies.fetchAccountPositions = async () => {
-      positionsCalls += 1;
-      pollCompletedResolve?.();
-      pollCompletedResolve = null;
-      return { data: positionsPayload, serviceStatus: null };
-    };
     accountRealtimeDependencies.subscribeWebSocket = (options) => {
       options.onOpen?.(new Event('open'));
+      pushMessage = (data: string) => options.onMessage?.(data);
       return {
         send: () => true,
         isOpen: () => true,
@@ -314,18 +248,53 @@ console.log('accountRealtime offline handling tests passed');
 
     client = new AccountRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
-      pollIntervalMs: 25
+      tokenProvider: () => 'token'
     });
 
     await client.connect();
-    const pollCompleted = awaitPollCompletion();
-    (client as unknown as { startPolling: () => void }).startPolling();
-    await pollCompleted;
 
-    assert(summaryCalls === 1, 'Polling fallback should refresh account summary immediately');
-    assert(positionsCalls === 1, 'Polling fallback should refresh positions immediately');
-    assert(timers.intervals.length === 1, 'Polling fallback should schedule periodic refreshes');
+    pushMessage?.(
+      JSON.stringify({
+        type: 'event',
+        event: 'account.snapshot',
+        payload: {
+          account: 'DEMO',
+          currency: 'USD',
+          updated_at: '2024-05-01T00:00:00Z',
+          fields: {},
+          metrics: { NetLiquidation: 1000 }
+        } satisfies AccountSummaryPayload
+      })
+    );
+
+    pushMessage?.(
+      JSON.stringify({
+        type: 'event',
+        event: 'positions.update',
+        payload: {
+          account: 'DEMO',
+          currency: 'USD',
+          updated_at: '2024-05-01T00:00:00Z',
+          positions: [
+            {
+              account: 'DEMO',
+              symbol: 'ABC',
+              exchange: 'TEST',
+              sec_type: 'STK',
+              currency: 'USD',
+              position: 1,
+              avg_cost: 10
+            }
+          ],
+          count: 1
+        } satisfies AccountPositionsPayload
+      })
+    );
+
+    const summaryAction = actions.find((action) => action.type === 'account/setAccountSummary');
+    const positionsAction = actions.find((action) => action.type === 'account/setPositions');
+    assert(summaryAction, 'Account snapshot should dispatch summary update');
+    assert(positionsAction, 'Positions update should dispatch positions update');
   } finally {
     if (client) {
       await client.disconnect();
@@ -334,5 +303,3 @@ console.log('accountRealtime offline handling tests passed');
     timers.restore();
   }
 }
-
-console.log('accountRealtime polling fallback tests passed');
