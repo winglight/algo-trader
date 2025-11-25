@@ -395,29 +395,15 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
 };
 
 export const fetchAccountSummary = async (
-  token: string,
-  { refresh = false }: { refresh?: boolean } = {}
+  token: string
 ): Promise<FetchJsonResult<AccountSummaryPayload>> => {
-  const searchParams = new URLSearchParams();
-  if (refresh) {
-    searchParams.set('refresh', 'true');
-  }
-  const query = searchParams.toString();
-  const endpoint = query ? `/account/summary?${query}` : '/account/summary';
-  return fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
+  return fetchJson<AccountSummaryPayload>('/account/summary', token, { method: 'GET' });
 };
 
 export const fetchAccountPositions = async (
-  token: string,
-  { refresh = false }: { refresh?: boolean } = {}
+  token: string
 ): Promise<FetchJsonResult<AccountPositionsPayload>> => {
-  const searchParams = new URLSearchParams();
-  if (refresh) {
-    searchParams.set('refresh', 'true');
-  }
-  const query = searchParams.toString();
-  const endpoint = query ? `/account/positions?${query}` : '/account/positions';
-  return fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
+  return fetchJson<AccountPositionsPayload>('/account/positions', token, { method: 'GET' });
 };
 
 export const subscribeAccount = async (

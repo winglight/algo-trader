@@ -19,13 +19,11 @@ const requireToken = (state: RootState): string => {
   return token;
 };
 
-type RefreshOptions = { refresh?: boolean } | undefined;
-
-export const refreshAccountSummary = createAsyncThunk<void, RefreshOptions, { state: RootState }>(
+export const refreshAccountSummary = createAsyncThunk<void, void, { state: RootState }>(
   'account/refreshSummary',
-  async (options, thunkAPI) => {
+  async (_, thunkAPI) => {
     const token = requireToken(thunkAPI.getState());
-    const result = await fetchAccountSummary(token, { refresh: Boolean(options?.refresh) });
+    const result = await fetchAccountSummary(token);
     if (isAccountServiceUnavailable(result.serviceStatus)) {
       thunkAPI.dispatch(
         setAccountServiceWarning(result.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE)
@@ -37,11 +35,11 @@ export const refreshAccountSummary = createAsyncThunk<void, RefreshOptions, { st
   }
 );
 
-export const refreshAccountPositions = createAsyncThunk<void, RefreshOptions, { state: RootState }>(
+export const refreshAccountPositions = createAsyncThunk<void, void, { state: RootState }>(
   'account/refreshPositions',
-  async (options, thunkAPI) => {
+  async (_, thunkAPI) => {
     const token = requireToken(thunkAPI.getState());
-    const result = await fetchAccountPositions(token, { refresh: Boolean(options?.refresh) });
+    const result = await fetchAccountPositions(token);
     if (isAccountServiceUnavailable(result.serviceStatus)) {
       thunkAPI.dispatch(
         setAccountServiceWarning(result.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE)
