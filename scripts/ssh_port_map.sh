@@ -62,6 +62,15 @@ kill_existing() {
   if pids=$(pgrep -f "ssh .*${USER_HOST}.* -R"); then
     kill_pids "${pids}"
   fi
+  if pids=$(pgrep -f "ssh .* -N .* -L .* ${USER_HOST}"); then
+    kill_pids "${pids}"
+  fi
+  if pids=$(pgrep -f "ssh .* -L .* ${USER_HOST}"); then
+    kill_pids "${pids}"
+  fi
+  if pids=$(pgrep -f "ssh .* -R .* ${USER_HOST}"); then
+    kill_pids "${pids}"
+  fi
 }
 
 free_ports() {
@@ -70,6 +79,17 @@ free_ports() {
       pids=$(lsof -n -iTCP:"${p}" -sTCP:LISTEN -Fp 2>/dev/null | sed -n 's/^p//p' | sort -u | tr '\n' ' ' || true)
       if [ -n "${pids}" ]; then
         echo "释放端口 ${p}，杀进程: ${pids}"
+        kill_pids "${pids}"
+      fi
+    fi
+  done
+}
+
+free_ports_ssh() {
+  for p in "${PORTS[@]}"; do
+    if command -v lsof >/dev/null 2>&1; then
+      pids=$(lsof -n -iTCP:"${p}" -sTCP:LISTEN -Fp -a -c ssh 2>/dev/null | sed -n 's/^p//p' | sort -u | tr '\n' ' ' || true)
+      if [ -n "${pids}" ]; then
         kill_pids "${pids}"
       fi
     fi
@@ -123,7 +143,10 @@ start_map() {
   fi
 
   sleep 0.5
-  if pids=$(pgrep -f "ssh .*${USER_HOST}.* -L"); then
+  if pids=$(pgrep -f "ssh .* -L .* ${USER_HOST}"); then
+    echo "${pids}" > "${PIDFILE}"
+    echo "端口映射已启动: ${USER_HOST}，PIDs: ${pids}"
+  elif pids=$(pgrep -f "ssh .*${USER_HOST}.* -L"); then
     echo "${pids}" > "${PIDFILE}"
     echo "端口映射已启动: ${USER_HOST}，PIDs: ${pids}"
   else
@@ -133,6 +156,7 @@ start_map() {
 
 stop_map() {
   kill_existing
+  free_ports_ssh
   echo "端口映射已停止"
 }
 

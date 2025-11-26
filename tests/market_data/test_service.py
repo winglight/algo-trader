@@ -26,6 +26,9 @@ from src.market_data.service import (
     _infer_future_expiry,
     _normalise_index_future_exchange,
     _format_ib_timestamp,
+    _is_bar_stream_reset_error,
+    _is_dom_qualification_error,
+    _is_dom_reset_error,
     SubscriptionFeatureState,
     SubscriptionNotFoundError,
 )
@@ -2649,3 +2652,21 @@ def test_format_ib_timestamp_handles_naive_datetime() -> None:
     formatted = _format_ib_timestamp(timestamp)
 
     assert formatted == "20240501-12:30:00"
+
+
+def test_is_dom_qualification_error_detects_common_markers() -> None:
+    assert _is_dom_qualification_error("Error 2157: Unable to subscribe - conId missing")
+    assert _is_dom_qualification_error("Failed to QUALIFY contract")
+    assert not _is_dom_qualification_error("Depth stream timeout")
+
+
+def test_is_dom_reset_error_detects_depth_reset() -> None:
+    assert _is_dom_reset_error("Error 317: Market depth data has been reset")
+    assert _is_dom_reset_error("market depth data has been reset by IB")
+    assert not _is_dom_reset_error("Error 2154")
+
+
+def test_is_bar_stream_reset_error_detects_historical_resets() -> None:
+    assert _is_bar_stream_reset_error("Error 366: No historical data query found")
+    assert _is_bar_stream_reset_error("no historical data query found for request")
+    assert not _is_bar_stream_reset_error("Bar stream disconnected")
