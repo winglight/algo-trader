@@ -2647,47 +2647,20 @@ class MarketDataServiceClient:
                     LOGGER.debug("Failed to close market data client on current loop", exc_info=True)
             elif client_loop.is_running():
                 try:
-                    coro = _close()
-                    future = asyncio.run_coroutine_threadsafe(coro, client_loop)
+                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
                     future.result()
                 except Exception:
-                    try:
-                        coro.close()
-                    except Exception:
-                        pass
                     LOGGER.debug("Failed to close market data client on background loop", exc_info=True)
             else:
                 try:
-                    asyncio.run(_close())
+                    await _close()
                 except Exception:
-                    try:
-                        if running_loop is not None:
-                            coro = _close()
-                            try:
-                                running_loop.create_task(coro)
-                            except Exception:
-                                try:
-                                    coro.close()
-                                except Exception:
-                                    pass
-                    except Exception:
-                        LOGGER.debug("Fallback close scheduling failed", exc_info=True)
+                    LOGGER.debug("Fallback close failed", exc_info=True)
         else:
             try:
-                asyncio.run(_close())
+                await _close()
             except Exception:
-                try:
-                    if running_loop is not None:
-                        coro = _close()
-                        try:
-                            running_loop.create_task(coro)
-                        except Exception:
-                            try:
-                                coro.close()
-                            except Exception:
-                                pass
-                except Exception:
-                    LOGGER.debug("Failed to schedule client close on running loop", exc_info=True)
+                LOGGER.debug("Failed to close market data client", exc_info=True)
 
     async def fetch_historical(
         self,
