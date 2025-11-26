@@ -15,9 +15,6 @@ import type {
   ScannerSelectionLite,
   ScannerRuntimeState,
   StrategyRiskLogEntry,
-  StrategySubscriptionStatusEntry,
-  StrategySignalTimelineItem,
-  StrategyProcessingLogEntry,
   ScannerFilterDefinition
 } from '@features/dashboard/types';
 import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
@@ -36,7 +33,6 @@ import {
   updateStrategy,
   loadStrategyDetail,
   loadStrategyRuntime,
-  loadStrategyTelemetry,
   updateStrategySummarySettings,
   loadStrategyRiskSettings,
   saveStrategyRiskSettings,
@@ -119,16 +115,6 @@ interface StrategiesState {
   riskLogs: Record<string, StrategyRiskLogEntry[] | null>;
   riskLogsStatus: Record<string, RequestStatus>;
   riskLogsError: Record<string, string | undefined>;
-  subscriptionStatuses: Record<string, StrategySubscriptionStatusEntry[] | null>;
-  subscriptionStatusesStatus: Record<string, RequestStatus>;
-  subscriptionStatusesError: Record<string, string | undefined>;
-  signalTimeline: Record<string, StrategySignalTimelineItem[] | null>;
-  signalTimelineStatus: Record<string, RequestStatus>;
-  signalTimelineError: Record<string, string | undefined>;
-  processingLog: Record<string, StrategyProcessingLogEntry[] | null>;
-  processingLogStatus: Record<string, RequestStatus>;
-  processingLogError: Record<string, string | undefined>;
-  telemetryRefreshedAt: Record<string, string | null>;
   summaryStatus: Record<string, RequestStatus>;
   summaryError: Record<string, string | undefined>;
   riskSaveStatus: Record<string, RequestStatus>;
@@ -388,16 +374,6 @@ const initialState: StrategiesState = {
   riskLogs: {},
   riskLogsStatus: {},
   riskLogsError: {},
-  subscriptionStatuses: {},
-  subscriptionStatusesStatus: {},
-  subscriptionStatusesError: {},
-  signalTimeline: {},
-  signalTimelineStatus: {},
-  signalTimelineError: {},
-  processingLog: {},
-  processingLogStatus: {},
-  processingLogError: {},
-  telemetryRefreshedAt: {},
   summaryStatus: {},
   summaryError: {},
   riskSaveStatus: {},
@@ -496,16 +472,6 @@ const strategiesSlice = createSlice({
       delete state.riskLogs[action.payload];
       delete state.riskLogsStatus[action.payload];
       delete state.riskLogsError[action.payload];
-      delete state.subscriptionStatuses[action.payload];
-      delete state.subscriptionStatusesStatus[action.payload];
-      delete state.subscriptionStatusesError[action.payload];
-      delete state.signalTimeline[action.payload];
-      delete state.signalTimelineStatus[action.payload];
-      delete state.signalTimelineError[action.payload];
-      delete state.processingLog[action.payload];
-      delete state.processingLogStatus[action.payload];
-      delete state.processingLogError[action.payload];
-      delete state.telemetryRefreshedAt[action.payload];
       delete state.summaryStatus[action.payload];
       delete state.summaryError[action.payload];
       delete state.riskSaveStatus[action.payload];
@@ -912,37 +878,6 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.runtimeStatus[id] = 'failed';
         state.runtimeError[id] = action.error.message;
-      })
-      .addCase(loadStrategyTelemetry.pending, (state, action) => {
-        const id = normalizeStrategyId(action.meta.arg.strategyId);
-        state.subscriptionStatusesStatus[id] = 'loading';
-        state.subscriptionStatusesError[id] = undefined;
-        state.signalTimelineStatus[id] = 'loading';
-        state.signalTimelineError[id] = undefined;
-        state.processingLogStatus[id] = 'loading';
-        state.processingLogError[id] = undefined;
-      })
-      .addCase(loadStrategyTelemetry.fulfilled, (state, action) => {
-        const { id, subscriptions, signals, processingLog, refreshedAt } = action.payload;
-        state.subscriptionStatuses[id] = subscriptions;
-        state.subscriptionStatusesStatus[id] = 'succeeded';
-        state.subscriptionStatusesError[id] = undefined;
-        state.signalTimeline[id] = signals;
-        state.signalTimelineStatus[id] = 'succeeded';
-        state.signalTimelineError[id] = undefined;
-        state.processingLog[id] = processingLog;
-        state.processingLogStatus[id] = 'succeeded';
-        state.processingLogError[id] = undefined;
-        state.telemetryRefreshedAt[id] = refreshedAt ?? null;
-      })
-      .addCase(loadStrategyTelemetry.rejected, (state, action) => {
-        const id = normalizeStrategyId(action.meta.arg.strategyId);
-        state.subscriptionStatusesStatus[id] = 'failed';
-        state.subscriptionStatusesError[id] = action.error.message;
-        state.signalTimelineStatus[id] = 'failed';
-        state.signalTimelineError[id] = action.error.message;
-        state.processingLogStatus[id] = 'failed';
-        state.processingLogError[id] = action.error.message;
       })
       .addCase(resyncStrategySubscription.pending, (state, action) => {
         const id = normalizeStrategyId(action.meta.arg.strategyId);
