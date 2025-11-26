@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -31,15 +31,21 @@ _DATETIME_FORMATS: tuple[str, ...] = (
 )
 
 
+def _log_timezone() -> tzinfo:
+    tz = datetime.now().astimezone().tzinfo
+    return tz or timezone.utc
+
+
 def _parse_timestamp(value: str | None) -> datetime | None:
     if not value:
         return None
+    tz = _log_timezone()
     for fmt in _DATETIME_FORMATS:
         try:
             parsed = datetime.strptime(value, fmt)
             if parsed.tzinfo is not None:
                 return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-            return parsed
+            return parsed.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
         except ValueError:
             continue
     try:
@@ -48,7 +54,7 @@ def _parse_timestamp(value: str | None) -> datetime | None:
         return None
     if parsed.tzinfo is not None:
         return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-    return parsed
+    return parsed.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _normalize_level(level: str | None) -> str | None:
