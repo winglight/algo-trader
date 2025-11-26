@@ -381,16 +381,17 @@ function StrategyEditorModal({
   const [metadataAppliedFor, setMetadataAppliedFor] = useState<string | null>(null);
 
   const availableTemplates = useMemo(() => {
-    const map = new Map<string, StrategyTemplateItem>();
+    const merged: StrategyTemplateItem[] = [];
 
     templates.forEach((template) => {
       const identifier = normalizeTemplateIdentifier(template?.id, { transform: false });
       if (!identifier) {
         return;
       }
-      map.set(identifier, {
+      const name = template.name?.trim() || identifier;
+      merged.push({
         id: identifier,
-        name: template.name?.trim() || identifier,
+        name,
         description: template.description ?? null,
         parameters: template.parameters ?? null
       });
@@ -405,19 +406,26 @@ function StrategyEditorModal({
       if (!baseId) {
         return;
       }
-      const existing = map.get(baseId);
+      const existingIndex = merged.findIndex((template) => template.id === baseId);
+      const existing = existingIndex >= 0 ? merged[existingIndex] : null;
       const name = metadata.strategyName?.trim() || metadata.baseClass?.trim() || existing?.name || baseId;
       const parameters = metadata.parameters?.length ? metadata.parameters : existing?.parameters ?? null;
       const description = metadata.description ?? existing?.description ?? null;
-      map.set(baseId, {
+      const nextTemplate: StrategyTemplateItem = {
         id: baseId,
         name,
         description,
         parameters
-      });
+      };
+
+      if (existingIndex >= 0) {
+        merged[existingIndex] = nextTemplate;
+      } else {
+        merged.push(nextTemplate);
+      }
     });
 
-    return Array.from(map.values()).sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+    return merged.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
   }, [files, templates]);
 
   useEffect(() => {
