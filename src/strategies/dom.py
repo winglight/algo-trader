@@ -361,6 +361,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     dom_metadata_tag: str | None = None
 
     strategy_type: ClassVar[str] = "DOMSubscriptionStrategy"
+    data_feed_mode: ClassVar[str] = "dom"
+    required_market_data_streams: ClassVar[tuple[str, ...]] = ("dom",)
     _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
     parameter_definitions: ClassVar[Mapping[str, Mapping[str, Any]]] = {
         "symbol": {
