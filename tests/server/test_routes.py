@@ -1202,6 +1202,39 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "last_triggered_at": "2024-05-01T09:55:00+00:00",
     }
 
+    runtime_payload["snapshot"]["telemetry"] = {
+        "refreshed_at": "2024-05-01T10:00:00+00:00",
+        "subscriptions": [
+            {
+                "symbol": "MNQ",
+                "interval": "1m",
+                "subscribed_at": "2024-05-01T09:50:00+00:00",
+                "refreshed_at": "2024-05-01T10:00:00+00:00",
+            }
+        ],
+        "signals": [
+            {
+                "timestamp": "2024-05-01T09:58:00+00:00",
+                "side": "BUY",
+                "stage": "dispatch",
+                "quantity": 2,
+                "risk": {"result": "pass"},
+                "notes": "breakout detected",
+            }
+        ],
+        "processing_log": [
+            {
+                "timestamp": "2024-05-01T09:57:30+00:00",
+                "step": "risk-check",
+                "metric": 0.8,
+                "threshold": 0.5,
+                "comparison": ">=",
+                "passed": True,
+                "stage": "evaluate",
+            }
+        ],
+    }
+
     risk_payload = {
         "risk_settings": {
             "id": 77,
@@ -2486,6 +2519,20 @@ def test_strategy_proxy_routes(
     assert runtime_body["name"] == "mean-reversion"
     assert runtime_body["status"]["enabled"] is True
 
+    telemetry_response = client.get(
+        "/strategy/101/telemetry",
+        params={"refresh": True},
+        headers=headers,
+    )
+    assert telemetry_response.status_code == 200
+    telemetry_payload = telemetry_response.json()
+    assert telemetry_payload["subscriptions"]
+    assert telemetry_payload["subscriptions"][0]["symbol"] == "MNQ"
+    assert telemetry_payload["signals"]
+    assert telemetry_payload["signals"][0]["risk"]["result"] == "pass"
+    assert telemetry_payload["processing_log"]
+    assert telemetry_payload["processing_log"][0]["step"] == "risk-check"
+
     performance = client.get(
         "/strategy/101/performance",
         params={"period": "week", "page": 2, "page_size": 10},
@@ -2642,7 +2689,7 @@ def test_strategy_proxy_routes(
     ]
     assert len(metadata_entries) == 1
 
-    assert len(captured) == 31
+    assert len(captured) == 32
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
