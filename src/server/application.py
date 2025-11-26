@@ -718,6 +718,8 @@ def create_app(
         notification_settings_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
+        strategy_push_task: asyncio.Task | None = None
+        strategy_push_stop: asyncio.Event | None = None
         orders_snapshot_broadcaster: OrdersSnapshotBroadcaster | None = None
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
@@ -798,6 +800,71 @@ def create_app(
                     event_hook=_cache_strategy_market_data,
                 )
             )
+
+            async def _strategy_push_worker() -> None:
+                interval = max(float(getattr(settings, "service_status_refresh_interval", 30.0)), 5.0)
+                hub = getattr(app.state, "websocket_hub", None)
+                client = getattr(app.state, "strategy_client", None)
+                if hub is None or client is None:
+                    return
+                try:
+                    while True:
+                        try:
+                            listing = await client.list_strategies()
+                        except Exception:
+                            pass
+                        else:
+                            records = []
+                            if hasattr(listing, "strategies"):
+                                records = getattr(listing, "strategies", []) or []
+                            elif isinstance(listing, dict):
+                                records = listing.get("strategies") or []
+                            payloads: list[dict[str, object]] = []
+                            ids: list[str] = []
+                            for rec in records:
+                                if hasattr(rec, "model_dump"):
+                                    d = rec.model_dump()
+                                elif hasattr(rec, "dict"):
+                                    d = rec.dict()
+                                elif isinstance(rec, dict):
+                                    d = rec
+                                else:
+                                    d = {}
+                                payloads.append(d)
+                                sid = d.get("id") or d.get("strategy_id")
+                                if sid is not None:
+                                    ids.append(str(sid))
+                            if ids:
+                                metric_tasks = [client.get_realtime_metrics(i) for i in ids]
+                                metric_results = await asyncio.gather(*metric_tasks, return_exceptions=True)
+                                for i, res in enumerate(metric_results):
+                                    if isinstance(res, Exception):
+                                        continue
+                                    m = res.model_dump() if hasattr(res, "model_dump") else (
+                                        res.dict() if hasattr(res, "dict") else res
+                                    )
+                                    if isinstance(m, dict):
+                                        metrics_payload = m.get("metrics")
+                                        updated = m.get("updated_at") or m.get("updatedAt")
+                                        if metrics_payload is not None:
+                                            payloads[i]["metrics"] = metrics_payload
+                                        if updated is not None:
+                                            payloads[i]["metrics_updated_at"] = updated
+                            for p in payloads:
+                                try:
+                                    await hub.broadcast("strategy.status", p)
+                                except Exception:
+                                    continue
+                        try:
+                            await asyncio.wait_for(strategy_push_stop.wait(), timeout=interval)
+                        except asyncio.TimeoutError:
+                            continue
+                        break
+                except asyncio.CancelledError:
+                    raise
+
+            strategy_push_stop = asyncio.Event()
+            strategy_push_task = asyncio.create_task(_strategy_push_worker())
 
         if pending_discovery_task is not None:
             try:
@@ -921,6 +988,12 @@ def create_app(
                 redis_forward_stop.set()
             if redis_forward_task is not None:
                 await redis_forward_task
+            if strategy_push_stop is not None:
+                strategy_push_stop.set()
+            if strategy_push_task is not None:
+                strategy_push_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await strategy_push_task
             if notification_settings_repository is not None:
                 await notification_settings_manager.configure_repository(None)
                 app.state.notification_settings_repository = None
