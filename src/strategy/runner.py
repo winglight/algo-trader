@@ -193,6 +193,14 @@ class StrategyRunner:
         subscriptions: list[_StreamSubscription] = []
         for stream in streams:
             stream_interval = interval if stream == "bar" else None
+            if (
+                stream == "bar"
+                and getattr(strategy, "is_kline_strategy", False)
+                and stream_interval is None
+            ):
+                raise StrategyError(
+                    f"Strategy '{strategy.name}' requires a valid bar interval/timeframe"
+                )
             subscriptions.append(
                 _StreamSubscription(
                     stream=stream, symbol=symbol, interval=stream_interval
@@ -244,8 +252,11 @@ class StrategyRunner:
                 continue
             if subscription.symbol and event_symbol and subscription.symbol != event_symbol:
                 continue
-            if subscription.interval and event_interval and subscription.interval != event_interval:
-                continue
+            if subscription.interval:
+                if not event_interval:
+                    continue
+                if subscription.interval != event_interval:
+                    continue
             matches.append(subscription)
         return tuple(matches)
 
@@ -265,7 +276,7 @@ class StrategyRunner:
             candidates.append("bar")
         for candidate in candidates:
             normalised = StrategyRunner._normalise_stream(candidate)
-            if normalised:
+            if normalised in {"bar", "dom", "ticker"}:
                 return normalised
         return None
 
