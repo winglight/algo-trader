@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from '@i18n';
 import Modal from './Modal';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
@@ -9,7 +9,10 @@ import type {
   StrategyFallbackMode,
   StrategyItem,
   StrategyMetricsSnapshot,
-  StrategyPerformanceSnapshot
+  StrategyPerformanceSnapshot,
+  StrategyProcessingLogEntry,
+  StrategySignalTimelineItem,
+  StrategySubscriptionStatusEntry
 } from '@features/dashboard/types';
 import styles from './StrategyDetailModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -22,6 +25,18 @@ interface StrategyTelemetrySectionProps {
 
 export function StrategyTelemetrySection({ strategyId, open }: StrategyTelemetrySectionProps) {
   const dispatch = useAppDispatch();
+
+  const lastSuccessfulTelemetryRef = useRef<
+    Record<
+      string,
+      {
+        subscriptions: StrategySubscriptionStatusEntry[];
+        signals: StrategySignalTimelineItem[];
+        processingLog: StrategyProcessingLogEntry[];
+        refreshedAt: string | null;
+      }
+    >
+  >({});
 
   const subscriptionStatusEntries = useAppSelector((state) => {
     return strategyId ? state.strategies.subscriptionStatuses[strategyId] ?? [] : [];
@@ -52,6 +67,56 @@ export function StrategyTelemetrySection({ strategyId, open }: StrategyTelemetry
     dispatch(loadStrategyTelemetry({ strategyId })).catch(() => undefined);
   }, [dispatch, open, strategyId]);
 
+  useEffect(() => {
+    if (!strategyId) {
+      return;
+    }
+
+    const allSucceeded =
+      subscriptionStatus === 'succeeded' &&
+      signalTimelineStatus === 'succeeded' &&
+      processingLogStatus === 'succeeded';
+
+    if (allSucceeded) {
+      lastSuccessfulTelemetryRef.current[strategyId] = {
+        subscriptions: subscriptionStatusEntries,
+        signals: signalTimeline,
+        processingLog,
+        refreshedAt: telemetryRefreshedAt
+      };
+    }
+  }, [
+    processingLog,
+    processingLogStatus,
+    signalTimeline,
+    signalTimelineStatus,
+    strategyId,
+    subscriptionStatus,
+    subscriptionStatusEntries,
+    telemetryRefreshedAt
+  ]);
+
+  const cachedTelemetry = useMemo(() => {
+    return strategyId ? lastSuccessfulTelemetryRef.current[strategyId] : undefined;
+  }, [strategyId]);
+
+  const displaySubscriptions =
+    subscriptionStatus === 'loading' && cachedTelemetry
+      ? cachedTelemetry.subscriptions
+      : subscriptionStatusEntries;
+  const displaySignals =
+    signalTimelineStatus === 'loading' && cachedTelemetry
+      ? cachedTelemetry.signals
+      : signalTimeline;
+  const displayProcessingLog =
+    processingLogStatus === 'loading' && cachedTelemetry
+      ? cachedTelemetry.processingLog
+      : processingLog;
+  const displayRefreshedAt =
+    subscriptionStatus === 'loading' && cachedTelemetry
+      ? cachedTelemetry.refreshedAt
+      : telemetryRefreshedAt;
+
   const handleRefreshTelemetry = useCallback(() => {
     if (!strategyId) {
       return;
@@ -66,18 +131,18 @@ export function StrategyTelemetrySection({ strategyId, open }: StrategyTelemetry
   return (
     <div className={styles.telemetryGrid}>
       <SubscriptionStatusPanel
-        entries={subscriptionStatusEntries}
+        entries={displaySubscriptions}
         status={subscriptionStatus}
-        refreshedAt={telemetryRefreshedAt}
+        refreshedAt={displayRefreshedAt}
         onRefresh={handleRefreshTelemetry}
       />
       <SignalTimelinePanel
-        entries={signalTimeline}
+        entries={displaySignals}
         status={signalTimelineStatus}
         onRefresh={handleRefreshTelemetry}
       />
       <ProcessingLogPanel
-        entries={processingLog}
+        entries={displayProcessingLog}
         status={processingLogStatus}
         onRefresh={handleRefreshTelemetry}
       />
