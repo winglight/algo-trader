@@ -18,6 +18,6 @@ test('renders staged signals with quantities and risk hints', () => {
   expect(screen.getByText('entry')).toBeInTheDocument();
   expect(screen.getByText('BUY')).toBeInTheDocument();
   expect(screen.getByText(/qty 3/)).toBeInTheDocument();
-  expect(screen.getByText(/high/)).toBeInTheDocument();
+  expect(screen.getByText(/score: high/)).toBeInTheDocument();
   expect(screen.getByText(/entered on momentum/)).toBeInTheDocument();
 });
