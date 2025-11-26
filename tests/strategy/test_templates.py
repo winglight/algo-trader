@@ -466,3 +466,47 @@ def test_mean_reversion_ignores_intrabar_updates():
 
     assert intrabar_orders == []
     assert closed_orders, "Expected closed 5m candle to trigger signal"
+
+
+def test_mean_reversion_skips_duplicate_closed_candles():
+    strategy = MeanReversionStrategy(name="mean-test")
+    strategy.cooldown_seconds = 0
+    strategy.signal_frequency_seconds = 0
+    strategy.lookback = 3
+    strategy.entry_zscore = 1.0
+    strategy.exit_zscore = 0.5
+
+    def closed_candle(price: float, end: int) -> dict[str, Any]:
+        return {
+            "type": "candle",
+            "close": price,
+            "interval": "5m",
+            "is_closed": True,
+            "end": end,
+        }
+
+    async def scenario():
+        warmup = [
+            closed_candle(100.0, 1),
+            closed_candle(101.0, 2),
+            closed_candle(102.0, 3),
+        ]
+        for candle in warmup:
+            await strategy.on_market_event(candle)
+
+        await strategy.on_market_event(closed_candle(104.0, 4))
+        await strategy.on_market_event(closed_candle(104.0, 4))
+        first_batch = await strategy.generate_orders()
+
+        await strategy.on_market_event(closed_candle(98.0, 5))
+        second_batch = await strategy.generate_orders()
+
+        return first_batch, second_batch
+
+    entry_orders, exit_orders = asyncio.run(scenario())
+
+    assert len(entry_orders) == 1, "Expected only one entry from duplicate candle"
+    assert entry_orders[0]["reason"].startswith("mean-reversion-entry")
+
+    assert len(exit_orders) == 1, "Expected exit signal on new candle"
+    assert exit_orders[0]["reason"].startswith("mean-reversion-exit")
