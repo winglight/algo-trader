@@ -3825,6 +3825,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         super().__post_init__()
         self._history: Deque[float] = deque(maxlen=int(getattr(self, "lookback", 20)))
         self._position: int = 0
+        self._last_closed_candle_id: Any | None = None
 
     def _telemetry_record_signal(self, side: str) -> None:
         telemetry = getattr(self, "runtime_telemetry", None)
@@ -3869,6 +3870,15 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             price = candle.get("price")
         if price is None:
             return
+
+        candle_id = candle.get("end")
+        if candle_id is None:
+            candle_id = candle.get("sequence")
+
+        if candle_id is not None:
+            if self._last_closed_candle_id == candle_id:
+                return
+            self._last_closed_candle_id = candle_id
 
         price_value = float(price)
 
