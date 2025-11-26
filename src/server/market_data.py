@@ -22,7 +22,6 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
-    computed_field,
     model_validator,
 )
 
@@ -2570,12 +2569,24 @@ class MarketDataServiceClient:
                 running_loop = None
 
             if running_loop is client_loop:
-                running_loop.create_task(_close())
+                coro = _close()
+                try:
+                    running_loop.create_task(coro)
+                except Exception:
+                    try:
+                        coro.close()
+                    except Exception:
+                        pass
             elif client_loop.is_running():
                 try:
-                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
+                    coro = _close()
+                    future = asyncio.run_coroutine_threadsafe(coro, client_loop)
                     future.result()
-                except Exception:  # pragma: no cover - defensive cleanup logging
+                except Exception:
+                    try:
+                        coro.close()
+                    except Exception:
+                        pass
                     LOGGER.debug("Failed to close market data client on background loop", exc_info=True)
             else:  # pragma: no cover - loop is not running, fallback to blocking close
                 try:
@@ -2588,7 +2599,14 @@ class MarketDataServiceClient:
                     except RuntimeError:
                         running_loop = None
                     if running_loop is not None:
-                        running_loop.create_task(_close())
+                        coro = _close()
+                        try:
+                            running_loop.create_task(coro)
+                        except Exception:
+                            try:
+                                coro.close()
+                            except Exception:
+                                pass
         else:
             try:
                 asyncio.run(_close())
@@ -2629,9 +2647,14 @@ class MarketDataServiceClient:
                     LOGGER.debug("Failed to close market data client on current loop", exc_info=True)
             elif client_loop.is_running():
                 try:
-                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
+                    coro = _close()
+                    future = asyncio.run_coroutine_threadsafe(coro, client_loop)
                     future.result()
                 except Exception:
+                    try:
+                        coro.close()
+                    except Exception:
+                        pass
                     LOGGER.debug("Failed to close market data client on background loop", exc_info=True)
             else:
                 try:
@@ -2639,7 +2662,14 @@ class MarketDataServiceClient:
                 except Exception:
                     try:
                         if running_loop is not None:
-                            running_loop.create_task(_close())
+                            coro = _close()
+                            try:
+                                running_loop.create_task(coro)
+                            except Exception:
+                                try:
+                                    coro.close()
+                                except Exception:
+                                    pass
                     except Exception:
                         LOGGER.debug("Fallback close scheduling failed", exc_info=True)
         else:
@@ -2648,7 +2678,14 @@ class MarketDataServiceClient:
             except Exception:
                 try:
                     if running_loop is not None:
-                        running_loop.create_task(_close())
+                        coro = _close()
+                        try:
+                            running_loop.create_task(coro)
+                        except Exception:
+                            try:
+                                coro.close()
+                            except Exception:
+                                pass
                 except Exception:
                     LOGGER.debug("Failed to schedule client close on running loop", exc_info=True)
 
@@ -3946,7 +3983,7 @@ class MarketDataServiceClient:
                 client = await self._ensure_client()
                 try:
                     response = await client.request(method, path, params=params, json=json)
-                except Exception as exc2:
+                except Exception:
                     try:
                         self.set_base_url(self._base_url or None)
                     except Exception:
@@ -3955,8 +3992,8 @@ class MarketDataServiceClient:
                     client = await self._ensure_client()
                     try:
                         response = await client.request(method, path, params=params, json=json)
-                    except Exception as exc3:
-                        raise MarketDataServiceUnavailable("Event loop is closed", retryable=True) from exc3
+                    except Exception:
+                        raise MarketDataServiceUnavailable("Event loop is closed", retryable=True)
             else:
                 raise MarketDataServiceUnavailable("Market data service request failed", retryable=True) from exc
         except httpx.TimeoutException as exc:

@@ -410,8 +410,12 @@ async def forward_redis_events(
         return
 
     try:
-        redis = await redis_manager.get_client()
-    except Exception as exc:  # pragma: no cover - depends on redis installation
+        get_pubsub_client = getattr(redis_manager, "get_pubsub_client", None)
+        if callable(get_pubsub_client):
+            redis = await get_pubsub_client()
+        else:
+            redis = await redis_manager.get_client()
+    except Exception as exc:
         LOGGER.error("Unable to obtain Redis client for WebSocket forwarding: %s", exc)
         return
 
@@ -426,10 +430,46 @@ async def forward_redis_events(
                     ignore_subscribe_messages=True,
                     timeout=listen_timeout,
                 )
-            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+            except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # pragma: no cover - redis runtime errors
+            except Exception as exc:
                 LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
+                try:
+                    await pubsub.punsubscribe(*channels)
+                except Exception:
+                    pass
+                try:
+                    close_fn = getattr(pubsub, "close", None)
+                    if close_fn is not None:
+                        result = close_fn()
+                        if asyncio.iscoroutine(result):
+                            await result
+                except Exception:
+                    pass
+                try:
+                    ensure_connected = getattr(redis_manager, "ensure_connected", None)
+                    if callable(ensure_connected):
+                        await ensure_connected()
+                except Exception:
+                    LOGGER.debug("ensure_connected failed; proceeding to resubscribe")
+                try:
+                    get_pubsub_client = getattr(redis_manager, "get_pubsub_client", None)
+                    if callable(get_pubsub_client):
+                        try:
+                            release_fn = getattr(redis_manager, "close_pubsub_client", None)
+                            if callable(release_fn):
+                                await release_fn()
+                        except Exception:
+                            pass
+                        redis = await get_pubsub_client()
+                    else:
+                        redis = await redis_manager.get_client()
+                    pubsub = redis.pubsub()
+                    await pubsub.psubscribe(*channels)
+                except Exception as sub_exc:
+                    LOGGER.warning("Failed to resubscribe Redis Pub/Sub: %s", sub_exc)
+                    await asyncio.sleep(0.5)
+                    continue
                 await asyncio.sleep(0.5)
                 continue
 
@@ -479,7 +519,19 @@ async def forward_redis_events(
         try:
             await pubsub.punsubscribe(*channels)
         finally:
-            await pubsub.close()
+            try:
+                close_fn = getattr(pubsub, "close", None)
+                if close_fn is not None:
+                    result = close_fn()
+                    if asyncio.iscoroutine(result):
+                        await result
+            finally:
+                try:
+                    release_fn = getattr(redis_manager, "close_pubsub_client", None)
+                    if callable(release_fn):
+                        await release_fn()
+                except Exception:
+                    pass
         LOGGER.info("Stopped forwarding Redis events for channel patterns: %s", ", ".join(channels))
 
 
