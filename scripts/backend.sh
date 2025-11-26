@@ -7,7 +7,7 @@ usage() {
 Usage: scripts/backend.sh [--reload|--no-reload] <command> [uvicorn-args...]
 
 Commands:
-  start                 Start the API gateway and all backend microservices together
+  start                 Start selected services: market_data, account, orders, risk, strategy, api
   main                  Start only core services: market_data, account, strategy, orders, risk, api
   stop                  Stop all backend microservices started via this script
   api                   Run only the API gateway
@@ -685,6 +685,23 @@ start_services_in_background() {
   done
 }
 
+start_selected_services_in_background() {
+  for key in "${SERVICE_ORDER[@]}"; do
+    case "$key" in
+      api|account|orders|market_data|risk|strategy)
+        if [ "$#" -gt 0 ]; then
+          run_service "$key" background "$@"
+        else
+          run_service "$key" background
+        fi
+        sleep 3
+        ;;
+      *)
+        ;;
+    esac
+  done
+}
+
 start_main_services_in_background() {
   local -a main_order=(
     market_data
@@ -870,7 +887,7 @@ fi
 
 case "$command" in
   start)
-    start_services_in_background "$@"
+    start_selected_services_in_background "$@"
     if [ "${#pids[@]}" -gt 0 ]; then
       persist_pid_file
     fi
