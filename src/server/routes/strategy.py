@@ -120,16 +120,21 @@ def _bool_or_none(value: Any) -> bool | None:
     return None
 
 
-def _map_subscription_entries(payload: Any) -> list[StrategySubscriptionStatus]:
+def _map_subscription_entries(
+    payload: Any, *, fallback_interval: str | None = None
+) -> list[StrategySubscriptionStatus]:
     if not isinstance(payload, list):
         return []
     entries: list[StrategySubscriptionStatus] = []
     for item in payload:
         if not isinstance(item, Mapping):
             continue
+        interval = _string_or_none(item.get("interval") or item.get("timeframe"))
+        if interval is None:
+            interval = fallback_interval
         entry = StrategySubscriptionStatus(
             symbol=_string_or_none(item.get("symbol")),
-            interval=_string_or_none(item.get("interval") or item.get("timeframe")),
+            interval=interval,
             subscribed_at=_timestamp_or_none(
                 item.get("subscribed_at") or item.get("subscribedAt")
             ),
@@ -238,10 +243,28 @@ def _collect_telemetry_containers(root: Any) -> list[Mapping[str, Any]]:
             continue
         seen.add(identifier)
         containers.append(candidate)
-        for key in ("telemetry", "runtime", "snapshot", "state"):
-            nested = candidate.get(key)
-            if isinstance(nested, Mapping):
+        for key, nested in candidate.items():
+            if isinstance(nested, Mapping) and key in (
+                "telemetry",
+                "runtime",
+                "snapshot",
+                "state",
+                "config",
+                "metadata",
+                "settings",
+                "context",
+                "parameters",
+                "subscription",
+                "bar_subscription",
+                "barSubscription",
+                "processing",
+                "stages",
+            ):
                 stack.append(nested)
+            if isinstance(nested, (list, tuple)):
+                for item in nested:
+                    if isinstance(item, Mapping):
+                        stack.append(item)
 
     return containers
 
@@ -261,7 +284,30 @@ def _first_list_from_containers(
     return []
 
 
-def _derive_subscription_entries(containers: list[Mapping[str, Any]]) -> list[Any]:
+def _find_interval_from_containers(containers: list[Mapping[str, Any]]) -> str | None:
+    interval_keys = (
+        "interval",
+        "timeframe",
+        "bar_interval",
+        "barInterval",
+        "candle_interval",
+        "candleInterval",
+        "subscription_interval",
+        "subscriptionInterval",
+        "default_interval",
+        "defaultInterval",
+    )
+    for container in containers:
+        for key in interval_keys:
+            interval = container.get(key)
+            if isinstance(interval, str) and interval.strip():
+                return interval.strip()
+    return None
+
+
+def _derive_subscription_entries(
+    containers: list[Mapping[str, Any]], *, fallback_interval: str | None = None
+) -> list[Any]:
     for container in containers:
         for key in ("subscription", "subscription_status", "subscriptionStatus"):
             value = container.get(key)
@@ -271,7 +317,9 @@ def _derive_subscription_entries(containers: list[Mapping[str, Any]]) -> list[An
         if isinstance(data_push, Mapping):
             derived = {
                 "symbol": data_push.get("symbol"),
-                "interval": data_push.get("interval") or data_push.get("timeframe"),
+                "interval": data_push.get("interval")
+                or data_push.get("timeframe")
+                or fallback_interval,
                 "subscribed_at": data_push.get("last_data_timestamp")
                 or data_push.get("timestamp"),
                 "refreshed_at": data_push.get("status_cause_at")
@@ -285,29 +333,44 @@ def _derive_subscription_entries(containers: list[Mapping[str, Any]]) -> list[An
 
 def _derive_signal_entries(containers: list[Mapping[str, Any]]) -> list[Any]:
     derived: list[Any] = []
+    candidate_keys = (
+        "signals",
+        "signal_log",
+        "signalLog",
+        "signal_events",
+        "signalEvents",
+        "signal_history",
+        "signalHistory",
+    )
+
     for container in containers:
+        for key in candidate_keys:
+            candidate_list = container.get(key)
+            if isinstance(candidate_list, list):
+                logs = candidate_list
+            elif isinstance(candidate_list, Mapping):
+                logs = [candidate_list]
+            else:
+                logs = None
+            if logs:
+                for entry in logs:
+                    _append_signal_entry(derived, entry)
         logs = container.get("logs")
-        if not isinstance(logs, list):
-            continue
-        for entry in logs:
-            if not isinstance(entry, Mapping):
-                continue
-            timestamp = entry.get("timestamp") or entry.get("time")
-            side = entry.get("side") or entry.get("signal")
-            if timestamp is None or side is None:
-                continue
-            derived.append(
-                {
-                    "timestamp": timestamp,
-                    "side": side,
-                    "stage": entry.get("stage") or entry.get("phase"),
-                    "quantity": entry.get("quantity") or entry.get("qty"),
-                    "risk": entry.get("risk")
-                    or entry.get("risk_result")
-                    or entry.get("riskResult"),
-                    "notes": entry.get("notes") or entry.get("message"),
-                }
-            )
+        if isinstance(logs, list):
+            for entry in logs:
+                _append_signal_entry(derived, entry)
+        stages = container.get("stages")
+        if isinstance(stages, list):
+            for stage in stages:
+                if not isinstance(stage, Mapping):
+                    continue
+                stage_name = _string_or_none(stage.get("name") or stage.get("stage"))
+                for key in ("signals", "events", "logs"):
+                    stage_logs = stage.get(key)
+                    if not isinstance(stage_logs, list):
+                        continue
+                    for entry in stage_logs:
+                        _append_signal_entry(derived, entry, default_stage=stage_name)
     return derived
 
 
@@ -317,34 +380,81 @@ def _derive_processing_log_entries(
     derived: list[Any] = []
     for container in containers:
         logs = container.get("logs")
-        if not isinstance(logs, list):
-            continue
-        for entry in logs:
-            if not isinstance(entry, Mapping):
-                continue
-            timestamp = entry.get("timestamp") or entry.get("time")
-            has_processing_fields = any(
-                entry.get(field) is not None
-                for field in ("metric", "threshold", "comparison", "operator", "passed")
-            )
-            if timestamp is None or not has_processing_fields:
-                continue
-            derived.append(
-                {
-                    "timestamp": timestamp,
-                    "step": entry.get("step")
-                    or entry.get("stage")
-                    or entry.get("message")
-                    or "step",
-                    "metric": entry.get("metric"),
-                    "threshold": entry.get("threshold"),
-                    "comparison": entry.get("comparison") or entry.get("operator"),
-                    "passed": entry.get("passed"),
-                    "stage": entry.get("stage"),
-                    "details": entry.get("details"),
-                }
-            )
+        if isinstance(logs, list):
+            for entry in logs:
+                _append_processing_entry(derived, entry)
+        stages = container.get("stages")
+        if isinstance(stages, list):
+            for stage in stages:
+                if not isinstance(stage, Mapping):
+                    continue
+                stage_name = _string_or_none(stage.get("name") or stage.get("stage"))
+                for key in ("steps", "entries", "logs", "processing"):
+                    stage_logs = stage.get(key)
+                    if not isinstance(stage_logs, list):
+                        continue
+                    for entry in stage_logs:
+                        _append_processing_entry(
+                            derived, entry, default_stage=stage_name, default_step=stage_name
+                        )
     return derived
+
+
+def _append_signal_entry(
+    collection: list[Any], entry: Any, *, default_stage: str | None = None
+) -> None:
+    if not isinstance(entry, Mapping):
+        return
+    timestamp = entry.get("timestamp") or entry.get("time")
+    side = entry.get("side") or entry.get("signal")
+    if timestamp is None or side is None:
+        return
+    collection.append(
+        {
+            "timestamp": timestamp,
+            "side": side,
+            "stage": entry.get("stage") or entry.get("phase") or default_stage,
+            "quantity": entry.get("quantity") or entry.get("qty"),
+            "risk": entry.get("risk")
+            or entry.get("risk_result")
+            or entry.get("riskResult"),
+            "notes": entry.get("notes") or entry.get("message"),
+        }
+    )
+
+
+def _append_processing_entry(
+    collection: list[Any],
+    entry: Any,
+    *,
+    default_stage: str | None = None,
+    default_step: str | None = None,
+) -> None:
+    if not isinstance(entry, Mapping):
+        return
+    timestamp = entry.get("timestamp") or entry.get("time")
+    has_processing_fields = any(
+        entry.get(field) is not None
+        for field in ("metric", "threshold", "comparison", "operator", "passed")
+    )
+    if timestamp is None or not has_processing_fields:
+        return
+    collection.append(
+        {
+            "timestamp": timestamp,
+            "step": entry.get("step")
+            or entry.get("stage")
+            or entry.get("message")
+            or default_step
+            or "step",
+            "metric": entry.get("metric"),
+            "threshold": entry.get("threshold"),
+            "comparison": entry.get("comparison") or entry.get("operator"),
+            "passed": entry.get("passed"),
+            "stage": entry.get("stage") or default_stage,
+            "details": entry.get("details"),
+        }
+    )
 
 
 class StrategyCreateRequest(BaseModel):
@@ -1557,13 +1667,18 @@ async def get_strategy_telemetry(
         raise _handle_response_error(exc) from exc
 
     containers = _collect_telemetry_containers(runtime_payload)
+    fallback_interval = _find_interval_from_containers(containers)
 
     subscriptions_source = _first_list_from_containers(
         ("subscriptions", "subscription_status", "subscriptionStatus"), containers
     )
     if not subscriptions_source:
-        subscriptions_source = _derive_subscription_entries(containers)
-    subscriptions = _map_subscription_entries(subscriptions_source)
+        subscriptions_source = _derive_subscription_entries(
+            containers, fallback_interval=fallback_interval
+        )
+    subscriptions = _map_subscription_entries(
+        subscriptions_source, fallback_interval=fallback_interval
+    )
 
     signals_source = _first_list_from_containers(
         ("signals", "signal_timeline", "signalTimeline"), containers
