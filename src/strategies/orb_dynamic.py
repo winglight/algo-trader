@@ -757,6 +757,76 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             stage.last_log_snapshot = snapshot_for_log
             stage.last_position_open = position_open
+            if (
+                self._dispatch_event is not None
+                and not position_open
+                and status_code in {"breakout_up", "breakout_down"}
+            ):
+                side = "BUY" if status_code == "breakout_up" else "SELL"
+                quantity = max(1, int(self.default_quantity))
+                order_payload: Dict[str, Any] = {
+                    "side": side,
+                    "quantity": float(quantity),
+                    "order_type": "MARKET",
+                    "symbol": self.symbol,
+                    "reason": f"orb_breakout_{stage.name.lower()}",
+                    "metadata": {
+                        "stage": stage.name,
+                        "range_high": float(stage.range_high or 0.0),
+                        "range_low": float(stage.range_low or 0.0),
+                        "atr_ratio": float(stage.atr_ratio or 0.0) if stage.atr_ratio is not None else None,
+                        "volume_ratio": float(stage.volume_ratio or 0.0) if stage.volume_ratio is not None else None,
+                        "breakout_state": stage.active_breakout,
+                        "status_code": status_code,
+                        "cause_code": cause_code,
+                        "timestamp": close_time.isoformat(),
+                        "quantity": float(quantity),
+                    },
+                }
+                risk_manager = getattr(self, "risk_manager", None)
+                if risk_manager is not None:
+                    checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
+                    if callable(checker):
+                        try:
+                            allowed, reason = checker()
+                        except Exception:
+                            allowed, reason = False, "risk_check_failed"
+                        if not allowed:
+                            self._telemetry_log(
+                                "Risk manager blocked ORB breakout",
+                                level="WARN",
+                                tone="warning",
+                                phase=self._PHASE_DISPATCH,
+                                details={"stage": stage.name, "reason": reason},
+                            )
+                            return
+                queued = self.queue_order(order_payload)
+                if queued:
+                    self._telemetry_log(
+                        "Queued ORB breakout order",
+                        level="INFO",
+                        tone="positive",
+                        phase=self._PHASE_DISPATCH,
+                        details={
+                            "stage": stage.name,
+                            "side": side,
+                            "quantity": float(quantity),
+                        },
+                        deduplicate=False,
+                    )
+                else:
+                    self._telemetry_log(
+                        "Failed to queue ORB breakout order",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_DISPATCH,
+                        details={
+                            "stage": stage.name,
+                            "side": side,
+                            "quantity": float(quantity),
+                        },
+                        deduplicate=False,
+                    )
         snapshot = stage.telemetry_payload()
         if snapshot != stage.last_metrics:
             stage_cache_snapshot: list[dict[str, Any]] = []
@@ -770,7 +840,9 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 snapshot,
                 stage_cache=stage_cache_snapshot,
             )
-            stage.last_metrics = snapshot
+            enriched = dict(snapshot)
+            enriched["stage_cache"] = stage_cache_snapshot
+            stage.last_metrics = enriched
 
     def _stage_event_codes(
         self,
