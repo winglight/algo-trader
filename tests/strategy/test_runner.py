@@ -56,6 +56,43 @@ class _RecordingStrategy(BaseStrategy):
         return []
 
 
+class _BarStrategy(BaseStrategy):
+    required_market_data_streams = ("bar",)
+
+    def __init__(self, name: str, symbol: str, interval: str) -> None:
+        super().__init__(name=name)
+        self.symbol = symbol
+        self.interval = interval
+        self.events: list[Mapping[str, Any]] = []
+        self.event_processed: asyncio.Event | None = None
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        self.events.append(dict(event))
+        if self.event_processed is not None:
+            self.event_processed.set()
+
+    async def generate_orders(self) -> list[Mapping[str, Any]]:
+        return []
+
+
+class _DomStrategy(BaseStrategy):
+    required_market_data_streams = ("dom",)
+
+    def __init__(self, name: str, symbol: str) -> None:
+        super().__init__(name=name)
+        self.symbol = symbol
+        self.events: list[Mapping[str, Any]] = []
+        self.event_processed: asyncio.Event | None = None
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        self.events.append(dict(event))
+        if self.event_processed is not None:
+            self.event_processed.set()
+
+    async def generate_orders(self) -> list[Mapping[str, Any]]:
+        return []
+
+
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
 def test_strategy_runner_start_stop_and_dispatch():
     manager = StrategyManager()
@@ -142,3 +179,57 @@ def test_events_queued_during_start_are_processed():
 
     assert strategy.events
     assert strategy.events[0]["type"] == "warmup"
+
+
+@pytest.mark.asyncio
+async def test_mixed_strategy_events_are_filtered():
+    manager = StrategyManager()
+    bar_strategy = _BarStrategy("bar", symbol="ES", interval="1m")
+    dom_strategy = _DomStrategy("dom", symbol="NQ")
+    manager.register(bar_strategy)
+    manager.register(dom_strategy)
+
+    runner = StrategyRunner(manager)
+
+    bar_strategy.event_processed = asyncio.Event()
+    dom_strategy.event_processed = asyncio.Event()
+
+    await runner.start_strategy("bar", ignore_schedule=True)
+    await runner.start_strategy("dom", ignore_schedule=True)
+
+    await runner.dispatch_market_event(
+        "bar",
+        {
+            "symbol": "ES",
+            "interval": "1m",
+            "open": 1,
+            "high": 2,
+            "low": 0,
+            "close": 1.5,
+        },
+    )
+    await runner.dispatch_market_event(
+        "dom",
+        {"type": "dom", "symbol": "NQ", "bid_volume": 10, "ask_volume": 5},
+    )
+    await runner.dispatch_market_event(
+        "bar",
+        {
+            "symbol": "CL",
+            "interval": "5m",
+            "open": 1,
+            "high": 1,
+            "low": 1,
+            "close": 1,
+        },
+    )
+
+    await asyncio.wait_for(bar_strategy.event_processed.wait(), timeout=1)
+    await asyncio.wait_for(dom_strategy.event_processed.wait(), timeout=1)
+
+    await runner.shutdown()
+
+    assert len(bar_strategy.events) == 1
+    assert bar_strategy.events[0]["symbol"] == "ES"
+    assert len(dom_strategy.events) == 1
+    assert dom_strategy.events[0]["symbol"] == "NQ"
