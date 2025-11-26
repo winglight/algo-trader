@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+import importlib
+import os
+import time
 from pathlib import Path
+
+import pytest
 
 from src.server.logs import AggregateLogReader, LogQuery, LogReader, discover_log_files
 
@@ -49,6 +54,28 @@ def test_log_reader_tail_filters_by_sequence_and_limit(tmp_path: Path) -> None:
     assert stream.has_more is True
     assert tuple(stream.available_levels) == ("ERROR", "INFO", "WARNING")
     assert stream.source_path == log_path
+
+
+def test_parse_timestamp_localizes_naive_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    original_tz = os.environ.get("TZ")
+
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    if hasattr(time, "tzset"):
+        time.tzset()
+
+    import src.server.logs as logs
+    try:
+        reloaded = importlib.reload(logs)
+        parsed = reloaded._parse_timestamp("2024-06-01 12:00:00")
+
+        assert parsed == datetime(2024, 6, 1, 4, 0)
+    finally:
+        if original_tz is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", original_tz)
+        if hasattr(time, "tzset"):
+            time.tzset()
 
 
 def test_log_reader_tail_respects_timestamp_filter(tmp_path: Path) -> None:
