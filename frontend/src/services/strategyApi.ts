@@ -1717,7 +1717,9 @@ const mapSubscriptionStatuses = (
         symbol: toStringOrNull(record.symbol),
         interval: toStringOrNull(record.interval ?? record.timeframe),
         subscribedAt: normaliseTimestamp(record.subscribed_at ?? record.subscribedAt),
-        refreshedAt: normaliseTimestamp(record.refreshed_at ?? record.refreshedAt)
+        refreshedAt: normaliseTimestamp(
+          record.refreshed_at ?? record.refreshedAt ?? record.updated_at ?? record.updatedAt
+        )
       };
       return entry;
     })
@@ -1740,12 +1742,18 @@ const mapSignalTimeline = (payload: unknown): StrategySignalTimelineItem[] | nul
       if (!timestamp) {
         return null;
       }
+      let risk: Record<string, unknown> | null = null;
+      if (record.risk && typeof record.risk === 'object') {
+        risk = record.risk as Record<string, unknown>;
+      } else if (typeof record.risk === 'string') {
+        risk = { result: record.risk };
+      }
       const entry: StrategySignalTimelineItem = {
         stage: toStringOrNull(record.stage),
         side: toStringOrNull(record.side) ?? 'UNKNOWN',
         quantity: toNumber(record.quantity),
         timestamp,
-        risk: (record.risk as Record<string, unknown>) ?? null,
+        risk,
         notes: toStringOrNull(record.notes ?? record.summary)
       };
       if (!entry.stage) {
@@ -1772,13 +1780,23 @@ const mapProcessingLog = (payload: unknown): StrategyProcessingLogEntry[] | null
       if (!timestamp) {
         return null;
       }
+      const passedRaw = record.passed ?? record.result;
+      let passed: boolean | null = toBooleanOrNull(passedRaw);
+      if (passed === null && typeof passedRaw === 'string') {
+        const lowered = passedRaw.trim().toLowerCase();
+        if (lowered === 'pass') {
+          passed = true;
+        } else if (lowered === 'fail') {
+          passed = false;
+        }
+      }
       const entry: StrategyProcessingLogEntry = {
         step: toStringOrNull(record.step ?? record.stage ?? 'step') ?? 'step',
         metric: record.metric ?? toNumber(record.metric),
         threshold: record.threshold ?? toNumber(record.threshold),
         comparison: toStringOrNull(record.comparison ?? record.operator),
-        passed: toBooleanOrNull(record.passed),
-        stage: toStringOrNull(record.stage),
+        passed,
+        stage: toStringOrNull(record.stage ?? record.phase),
         timestamp,
         details: (record.details as Record<string, unknown>) ?? null
       };

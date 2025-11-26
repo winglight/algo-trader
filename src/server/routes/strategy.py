@@ -68,6 +68,159 @@ legacy_router = APIRouter(
 )
 
 
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    try:
+        return str(value)
+    except Exception:  # pragma: no cover - defensive
+        return None
+
+
+def _timestamp_or_none(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        else:
+            value = value.astimezone(timezone.utc)
+        return value.isoformat()
+    text = _string_or_none(value)
+    return text if text else None
+
+
+def _number_or_none(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _bool_or_none(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "pass", "passed", "yes"}:
+            return True
+        if lowered in {"false", "fail", "failed", "no"}:
+            return False
+    return None
+
+
+def _map_subscription_entries(payload: Any) -> list[StrategySubscriptionStatus]:
+    if not isinstance(payload, list):
+        return []
+    entries: list[StrategySubscriptionStatus] = []
+    for item in payload:
+        if not isinstance(item, Mapping):
+            continue
+        entry = StrategySubscriptionStatus(
+            symbol=_string_or_none(item.get("symbol")),
+            interval=_string_or_none(item.get("interval") or item.get("timeframe")),
+            subscribed_at=_timestamp_or_none(
+                item.get("subscribed_at") or item.get("subscribedAt")
+            ),
+            refreshed_at=_timestamp_or_none(
+                item.get("refreshed_at")
+                or item.get("refreshedAt")
+                or item.get("updated_at")
+                or item.get("updatedAt")
+            ),
+        )
+        entries.append(entry)
+    return entries
+
+
+def _map_signal_entries(payload: Any) -> list[StrategySignalTimelineEntry]:
+    if not isinstance(payload, list):
+        return []
+    entries: list[StrategySignalTimelineEntry] = []
+    for item in payload:
+        if not isinstance(item, Mapping):
+            continue
+        timestamp = _timestamp_or_none(item.get("timestamp") or item.get("time"))
+        if timestamp is None:
+            continue
+        stage = _string_or_none(item.get("stage") or item.get("phase"))
+        side = _string_or_none(item.get("side") or item.get("signal")) or "UNKNOWN"
+        quantity = _number_or_none(item.get("quantity") or item.get("qty"))
+        risk_raw = (
+            item.get("risk")
+            or item.get("risk_result")
+            or item.get("riskResult")
+            or item.get("riskEvaluation")
+        )
+        risk = risk_raw if isinstance(risk_raw, Mapping) else None
+        if risk is None and isinstance(risk_raw, str):
+            risk = {"result": risk_raw}
+        notes = _string_or_none(
+            item.get("notes") or item.get("summary") or item.get("description")
+        )
+        entries.append(
+            StrategySignalTimelineEntry(
+                stage=stage,
+                side=side,
+                quantity=quantity,
+                risk=risk,
+                timestamp=timestamp,
+                notes=notes,
+            )
+        )
+    return entries
+
+
+def _map_processing_log(payload: Any) -> list[StrategyProcessingLogEntry]:
+    if not isinstance(payload, list):
+        return []
+    entries: list[StrategyProcessingLogEntry] = []
+    for item in payload:
+        if not isinstance(item, Mapping):
+            continue
+        timestamp = _timestamp_or_none(item.get("timestamp") or item.get("time"))
+        if timestamp is None:
+            continue
+        step = _string_or_none(item.get("step") or item.get("stage") or "step") or "step"
+        metric = item.get("metric")
+        threshold = item.get("threshold")
+        comparison = _string_or_none(item.get("comparison") or item.get("operator"))
+        passed = _bool_or_none(item.get("passed"))
+        stage = _string_or_none(item.get("stage"))
+        metric_value = _number_or_none(metric)
+        threshold_value = _number_or_none(threshold)
+        if metric_value is None:
+            metric_value = metric if metric is None or isinstance(metric, (str, int, float)) else None
+        if threshold_value is None:
+            threshold_value = (
+                threshold
+                if threshold is None or isinstance(threshold, (str, int, float))
+                else None
+            )
+        details = item.get("details") if isinstance(item.get("details"), Mapping) else None
+        entries.append(
+            StrategyProcessingLogEntry(
+                step=step,
+                metric=metric_value,
+                threshold=threshold_value,
+                comparison=comparison,
+                passed=passed,
+                stage=stage,
+                timestamp=timestamp,
+                details=details,
+            )
+        )
+    return entries
+
+
 class StrategyCreateRequest(BaseModel):
     """Payload accepted when creating a new strategy instance."""
 
@@ -1229,36 +1382,36 @@ async def get_strategy_telemetry(
     if telemetry_source is None and isinstance(runtime_payload, Mapping):
         telemetry_source = runtime_payload
 
-    subscriptions = []
-    signals = []
-    processing_log = []
+    subscriptions: list[StrategySubscriptionStatus] = []
+    signals: list[StrategySignalTimelineEntry] = []
+    processing_log: list[StrategyProcessingLogEntry] = []
     refreshed_at = None
     if isinstance(telemetry_source, Mapping):
-        subscriptions = telemetry_source.get("subscriptions") or telemetry_source.get(
-            "subscription_status", []
+        subscriptions = _map_subscription_entries(
+            telemetry_source.get("subscriptions")
+            or telemetry_source.get("subscription_status", [])
         )
-        signals = telemetry_source.get("signals") or telemetry_source.get(
-            "signal_timeline", []
+        signals = _map_signal_entries(
+            telemetry_source.get("signals")
+            or telemetry_source.get("signal_timeline", [])
         )
-        processing_log = telemetry_source.get("processing_log") or telemetry_source.get(
-            "processingLog", []
+        processing_log = _map_processing_log(
+            telemetry_source.get("processing_log")
+            or telemetry_source.get("processingLog", [])
         )
         refreshed_at = telemetry_source.get("refreshed_at") or telemetry_source.get(
             "updated_at"
         )
     if refreshed_at is None and isinstance(runtime_payload, Mapping):
         refreshed_at = runtime_payload.get("refreshed_at") or runtime_payload.get("updated_at")
-    if isinstance(refreshed_at, datetime):
-        refreshed_at = refreshed_at.isoformat()
-    elif refreshed_at is not None:
-        refreshed_at = str(refreshed_at)
+    refreshed_at = _timestamp_or_none(refreshed_at)
 
     return StrategyTelemetryResponse(
         strategy_id=str(strategy_id),
         refreshed_at=refreshed_at,
-        subscriptions=subscriptions if isinstance(subscriptions, list) else [],
-        signals=signals if isinstance(signals, list) else [],
-        processing_log=processing_log if isinstance(processing_log, list) else [],
+        subscriptions=subscriptions,
+        signals=signals,
+        processing_log=processing_log,
     )
 
 
