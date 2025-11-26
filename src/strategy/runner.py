@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Mapping
+
+from src.common.market_data import normalize_interval_token
 
 from .base import BaseStrategy, StrategyError, StrategyManager
 
@@ -17,6 +20,13 @@ LOGGER = logging.getLogger(__name__)
 
 StrategyEvent = Mapping[str, Any]
 OrderHandler = Callable[[BaseStrategy, list[Mapping[str, Any]]], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _StreamSubscription:
+    stream: str
+    symbol: str | None
+    interval: str | None
 
 
 class StrategyRunner:
@@ -33,7 +43,9 @@ class StrategyRunner:
         if order_handler is not None:
             self._order_handlers.append(order_handler)
         self._tasks: Dict[str, asyncio.Task[None]] = {}
-        self._event_queues: Dict[str, asyncio.Queue[StrategyEvent]] = {}
+        self._event_queues: Dict[str, Dict[_StreamSubscription, asyncio.Queue[StrategyEvent]]]
+        self._event_queues = {}
+        self._subscriptions: Dict[str, tuple[_StreamSubscription, ...]] = {}
         self._configs: Dict[str, Mapping[str, Any]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
         self._on_started: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
@@ -86,21 +98,32 @@ class StrategyRunner:
         started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
         if not started and not strategy.active:
             return
-        queue: asyncio.Queue[StrategyEvent] = asyncio.Queue()
-        self._event_queues[strategy_id] = queue
+        subscriptions = self._build_subscriptions(strategy)
+        queue_map: Dict[_StreamSubscription, asyncio.Queue[StrategyEvent]] = {
+            subscription: asyncio.Queue() for subscription in subscriptions
+        }
+        if not queue_map:
+            queue_map[_StreamSubscription(stream="bar", symbol=None, interval=None)] = (
+                asyncio.Queue()
+            )
+        self._subscriptions[strategy_id] = tuple(queue_map.keys())
+        self._event_queues[strategy_id] = queue_map
         stop_event = asyncio.Event()
         self._stop_signals[strategy_id] = stop_event
         self._starting.add(strategy_id)
         try:
             if started:
                 await self._dispatch_started(strategy)
-            task = asyncio.create_task(self._strategy_loop(strategy, queue, stop_event))
+            task = asyncio.create_task(
+                self._strategy_loop(strategy, queue_map, stop_event)
+            )
             self._tasks[strategy_id] = task
         finally:
             self._starting.discard(strategy_id)
             if strategy_id not in self._tasks:
                 self._event_queues.pop(strategy_id, None)
                 self._stop_signals.pop(strategy_id, None)
+                self._subscriptions.pop(strategy_id, None)
 
     # ------------------------------------------------------------------
     async def stop_strategy(self, strategy_id: str) -> None:
@@ -108,24 +131,26 @@ class StrategyRunner:
         if strategy_id in self._stop_signals:
             self._stop_signals[strategy_id].set()
         self._manager.stop(strategy_id)
-        queue = self._event_queues.get(strategy_id)
-        if queue is not None:
-            queue.put_nowait({"__stop__": True})
+        queue_map = self._event_queues.get(strategy_id)
+        if queue_map:
+            for queue in queue_map.values():
+                queue.put_nowait({"__stop__": True})
         task = self._tasks.pop(strategy_id, None)
         if task is not None:
             with suppress(asyncio.CancelledError):
                 await task
         self._event_queues.pop(strategy_id, None)
         self._stop_signals.pop(strategy_id, None)
+        self._subscriptions.pop(strategy_id, None)
 
     # ------------------------------------------------------------------
     async def dispatch_market_event(self, strategy_id: str, event: StrategyEvent) -> None:
         strategy = self._manager.get(strategy_id)
-        queue = self._event_queues.get(strategy_id)
+        queue_map = self._event_queues.get(strategy_id)
         task = self._tasks.get(strategy_id)
         loop_running = task is not None and not task.done()
         is_starting = strategy_id in self._starting
-        if queue is None or (not loop_running and not is_starting):
+        if queue_map is None or (not loop_running and not is_starting):
             event_type = None
             event_getter = getattr(event, "get", None)
             if callable(event_getter):
@@ -140,10 +165,140 @@ class StrategyRunner:
             return
         if not strategy.active:
             return
+        matched_subscriptions = self._match_subscriptions(strategy_id, event)
+        if not matched_subscriptions:
+            LOGGER.debug(
+                "Dropping market event for strategy %s due to unmatched subscription criteria: %s",
+                strategy_id,
+                event,
+            )
+            return
         LOGGER.debug(
             "Queueing market event for strategy %s: %s", strategy_id, event
         )
-        await queue.put(event)
+        for subscription in matched_subscriptions:
+            queue = queue_map.get(subscription)
+            if queue is not None:
+                await queue.put(event)
+
+    # ------------------------------------------------------------------
+    def _build_subscriptions(self, strategy: BaseStrategy) -> tuple[_StreamSubscription, ...]:
+        streams = self._infer_streams(strategy)
+        symbol = self._normalise_symbol(getattr(strategy, "symbol", None))
+        interval = self._normalise_interval(
+            getattr(strategy, "interval", None)
+            or getattr(strategy, "timeframe", None)
+            or getattr(strategy, "bar_timeframe", None)
+        )
+        subscriptions: list[_StreamSubscription] = []
+        for stream in streams:
+            stream_interval = interval if stream == "bar" else None
+            subscriptions.append(
+                _StreamSubscription(
+                    stream=stream, symbol=symbol, interval=stream_interval
+                )
+            )
+        return tuple(subscriptions)
+
+    def _infer_streams(self, strategy: BaseStrategy) -> tuple[str, ...]:
+        streams: list[str] = []
+        explicit_streams = getattr(strategy, "required_market_data_streams", None)
+        if explicit_streams:
+            try:
+                for stream in explicit_streams:
+                    normalised = self._normalise_stream(stream)
+                    if normalised:
+                        streams.append(normalised)
+            except TypeError:
+                normalised = self._normalise_stream(explicit_streams)
+                if normalised:
+                    streams.append(normalised)
+        if not streams:
+            data_feed_mode = getattr(strategy, "data_feed_mode", None)
+            if isinstance(data_feed_mode, str):
+                normalised_mode = data_feed_mode.strip().lower()
+                if normalised_mode in {"kline", "bar", "bars", "candle", "candles"}:
+                    streams.append("bar")
+                elif normalised_mode in {"dom", "depth", "order_book", "book"}:
+                    streams.append("dom")
+        if not streams:
+            streams.append("bar")
+        return tuple(dict.fromkeys(streams))
+
+    def _match_subscriptions(
+        self, strategy_id: str, event: StrategyEvent
+    ) -> tuple[_StreamSubscription, ...]:
+        subscriptions = self._subscriptions.get(strategy_id)
+        if not subscriptions:
+            return tuple()
+        event_stream = self._infer_event_stream(event)
+        event_symbol = self._normalise_symbol(event.get("symbol"))
+        event_interval = self._normalise_interval(
+            event.get("interval")
+            or event.get("timeframe")
+            or event.get("bar_timeframe")
+        )
+        matches: list[_StreamSubscription] = []
+        for subscription in subscriptions:
+            if event_stream and subscription.stream != event_stream:
+                continue
+            if subscription.symbol and event_symbol and subscription.symbol != event_symbol:
+                continue
+            if subscription.interval and event_interval and subscription.interval != event_interval:
+                continue
+            matches.append(subscription)
+        return tuple(matches)
+
+    @staticmethod
+    def _infer_event_stream(event: StrategyEvent) -> str | None:
+        candidates = []
+        for key in ("stream", "data_stream"):
+            value = event.get(key)
+            if isinstance(value, str):
+                candidates.append(value)
+        event_type = event.get("type")
+        if isinstance(event_type, str):
+            candidates.append(event_type)
+        if any(key in event for key in ("bid_volume", "ask_volume", "best_bid", "best_ask")):
+            candidates.append("dom")
+        if {"open", "high", "low", "close"}.issubset(set(event.keys())):
+            candidates.append("bar")
+        for candidate in candidates:
+            normalised = StrategyRunner._normalise_stream(candidate)
+            if normalised:
+                return normalised
+        return None
+
+    @staticmethod
+    def _normalise_stream(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = value.strip().lower()
+        if not text:
+            return None
+        if text in {"bar", "bars", "candle", "candles", "kline"}:
+            return "bar"
+        if text in {"dom", "depth", "order_book", "book"}:
+            return "dom"
+        if text in {"ticker", "tick", "ticks"}:
+            return "ticker"
+        return text
+
+    @staticmethod
+    def _normalise_symbol(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = value.strip().upper()
+        return text or None
+
+    @staticmethod
+    def _normalise_interval(value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            value = str(value)
+        token = normalize_interval_token(value)
+        return token
 
     # ------------------------------------------------------------------
     async def shutdown(self) -> None:
@@ -154,52 +309,85 @@ class StrategyRunner:
     async def _strategy_loop(
         self,
         strategy: BaseStrategy,
-        queue: asyncio.Queue[StrategyEvent],
+        queues: Mapping[_StreamSubscription, asyncio.Queue[StrategyEvent]],
         stop_event: asyncio.Event,
     ) -> None:
+        pending: Dict[asyncio.Task[StrategyEvent], _StreamSubscription] = {}
         try:
             await strategy.on_start()
+            pending: Dict[asyncio.Task[StrategyEvent], _StreamSubscription] = {
+                asyncio.create_task(queue.get()): subscription
+                for subscription, queue in queues.items()
+            }
             while strategy.active and not stop_event.is_set():
-                event = await queue.get()
-                if event.get("__stop__"):
-                    break
-                LOGGER.debug(
-                    "Strategy %s dequeued market event: %s", strategy.name, event
+                if not pending:
+                    await asyncio.sleep(0.01)
+                    continue
+                stop_task = asyncio.create_task(stop_event.wait())
+                done, _ = await asyncio.wait(
+                    set(pending.keys()) | {stop_task},
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-                await strategy.on_market_event(event)
-                orders = await strategy.generate_orders()
-                if not orders:
+                if stop_task in done:
+                    stop_task.result()
+                    break
+                stop_task.cancel()
+                for task in done:
+                    subscription = pending.pop(task, None)
+                    if subscription is None:
+                        continue
+                    try:
+                        event = task.result()
+                    finally:
+                        pending[asyncio.create_task(queues[subscription].get())] = (
+                            subscription
+                        )
+                    if event.get("__stop__"):
+                        stop_event.set()
+                        break
                     LOGGER.debug(
-                        "Strategy %s generated no orders for event: %s",
+                        "Strategy %s dequeued market event (%s): %s",
                         strategy.name,
+                        subscription,
                         event,
                     )
-                    continue
-                payload = list(orders)
-                LOGGER.debug(
-                    "Strategy %s generated %d order(s): %s",
-                    strategy.name,
-                    len(payload),
-                    payload,
-                )
-                if self._order_handlers:
-                    for handler in self._order_handlers:
+                    await strategy.on_market_event(event)
+                    orders = await strategy.generate_orders()
+                    if not orders:
                         LOGGER.debug(
-                            "Dispatching %d order(s) from %s to handler %s",
-                            len(payload),
+                            "Strategy %s generated no orders for event: %s",
                             strategy.name,
-                            getattr(handler, "__qualname__", repr(handler)),
+                            event,
                         )
-                        await handler(strategy, list(payload))
+                        continue
+                    payload = list(orders)
+                    LOGGER.debug(
+                        "Strategy %s generated %d order(s): %s",
+                        strategy.name,
+                        len(payload),
+                        payload,
+                    )
+                    if self._order_handlers:
+                        for handler in self._order_handlers:
+                            LOGGER.debug(
+                                "Dispatching %d order(s) from %s to handler %s",
+                                len(payload),
+                                strategy.name,
+                                getattr(handler, "__qualname__", repr(handler)),
+                            )
+                            await handler(strategy, list(payload))
         except Exception as exc:  # pragma: no cover - defensive logging
             strategy.logger.exception("Strategy loop crashed: %s", exc)
             raise StrategyError(f"Strategy '{strategy.name}' loop failed") from exc
         finally:
+            for task in pending:
+                task.cancel()
             await strategy.on_stop()
             strategy.stop()
             self._tasks.pop(strategy.name, None)
             self._event_queues.pop(strategy.name, None)
             self._stop_signals.pop(strategy.name, None)
+            self._subscriptions.pop(strategy.name, None)
             await self._dispatch_stopped(strategy)
 
     async def _dispatch_started(self, strategy: BaseStrategy) -> None:
