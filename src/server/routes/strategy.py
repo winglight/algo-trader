@@ -22,11 +22,14 @@ from ..strategy import (
     StrategyMetricsPayload,
     StrategyParametersResponse,
     StrategyPerformancePayload,
+    StrategyProcessingLogEntry,
     StrategyScheduleConfig,
     StrategyScheduleWindow,
     StrategyServiceClient,
     StrategyServiceResponseError,
     StrategyServiceUnavailable,
+    StrategySignalTimelineEntry,
+    StrategySubscriptionStatus,
     StrategyTelemetryResponse,
     StrategyTemplatePayload,
     StrategyTemplateList,
@@ -219,6 +222,129 @@ def _map_processing_log(payload: Any) -> list[StrategyProcessingLogEntry]:
             )
         )
     return entries
+
+
+def _collect_telemetry_containers(root: Any) -> list[Mapping[str, Any]]:
+    containers: list[Mapping[str, Any]] = []
+    seen: set[int] = set()
+    stack: list[Any] = [root]
+
+    while stack:
+        candidate = stack.pop()
+        if not isinstance(candidate, Mapping):
+            continue
+        identifier = id(candidate)
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        containers.append(candidate)
+        for key in ("telemetry", "runtime", "snapshot", "state"):
+            nested = candidate.get(key)
+            if isinstance(nested, Mapping):
+                stack.append(nested)
+
+    return containers
+
+
+def _first_list_from_containers(
+    keys: tuple[str, ...], containers: list[Mapping[str, Any]]
+) -> list[Any]:
+    for container in containers:
+        for key in keys:
+            value = container.get(key)
+            if isinstance(value, list):
+                return value
+            if isinstance(value, tuple):
+                return list(value)
+            if isinstance(value, Mapping):
+                return [value]
+    return []
+
+
+def _derive_subscription_entries(containers: list[Mapping[str, Any]]) -> list[Any]:
+    for container in containers:
+        for key in ("subscription", "subscription_status", "subscriptionStatus"):
+            value = container.get(key)
+            if isinstance(value, Mapping):
+                return [value]
+        data_push = container.get("data_push") or container.get("dataPush")
+        if isinstance(data_push, Mapping):
+            derived = {
+                "symbol": data_push.get("symbol"),
+                "interval": data_push.get("interval") or data_push.get("timeframe"),
+                "subscribed_at": data_push.get("last_data_timestamp")
+                or data_push.get("timestamp"),
+                "refreshed_at": data_push.get("status_cause_at")
+                or data_push.get("status_at")
+                or data_push.get("refreshed_at"),
+            }
+            if any(value is not None for value in derived.values()):
+                return [derived]
+    return []
+
+
+def _derive_signal_entries(containers: list[Mapping[str, Any]]) -> list[Any]:
+    derived: list[Any] = []
+    for container in containers:
+        logs = container.get("logs")
+        if not isinstance(logs, list):
+            continue
+        for entry in logs:
+            if not isinstance(entry, Mapping):
+                continue
+            timestamp = entry.get("timestamp") or entry.get("time")
+            side = entry.get("side") or entry.get("signal")
+            if timestamp is None or side is None:
+                continue
+            derived.append(
+                {
+                    "timestamp": timestamp,
+                    "side": side,
+                    "stage": entry.get("stage") or entry.get("phase"),
+                    "quantity": entry.get("quantity") or entry.get("qty"),
+                    "risk": entry.get("risk")
+                    or entry.get("risk_result")
+                    or entry.get("riskResult"),
+                    "notes": entry.get("notes") or entry.get("message"),
+                }
+            )
+    return derived
+
+
+def _derive_processing_log_entries(
+    containers: list[Mapping[str, Any]]
+) -> list[Any]:
+    derived: list[Any] = []
+    for container in containers:
+        logs = container.get("logs")
+        if not isinstance(logs, list):
+            continue
+        for entry in logs:
+            if not isinstance(entry, Mapping):
+                continue
+            timestamp = entry.get("timestamp") or entry.get("time")
+            has_processing_fields = any(
+                entry.get(field) is not None
+                for field in ("metric", "threshold", "comparison", "operator", "passed")
+            )
+            if timestamp is None or not has_processing_fields:
+                continue
+            derived.append(
+                {
+                    "timestamp": timestamp,
+                    "step": entry.get("step")
+                    or entry.get("stage")
+                    or entry.get("message")
+                    or "step",
+                    "metric": entry.get("metric"),
+                    "threshold": entry.get("threshold"),
+                    "comparison": entry.get("comparison") or entry.get("operator"),
+                    "passed": entry.get("passed"),
+                    "stage": entry.get("stage"),
+                    "details": entry.get("details"),
+                }
+            )
+    return derived
 
 
 class StrategyCreateRequest(BaseModel):
@@ -1374,37 +1500,43 @@ async def get_strategy_telemetry(
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
-    telemetry_source: Mapping[str, Any] | None = None
-    if isinstance(runtime_payload, Mapping):
-        telemetry_source = runtime_payload.get("telemetry")
-        if telemetry_source is None and isinstance(runtime_payload.get("runtime"), Mapping):
-            telemetry_source = runtime_payload.get("runtime")
-    if telemetry_source is None and isinstance(runtime_payload, Mapping):
-        telemetry_source = runtime_payload
+    containers = _collect_telemetry_containers(runtime_payload)
 
-    subscriptions: list[StrategySubscriptionStatus] = []
-    signals: list[StrategySignalTimelineEntry] = []
-    processing_log: list[StrategyProcessingLogEntry] = []
-    refreshed_at = None
-    if isinstance(telemetry_source, Mapping):
-        subscriptions = _map_subscription_entries(
-            telemetry_source.get("subscriptions")
-            or telemetry_source.get("subscription_status", [])
+    subscriptions_source = _first_list_from_containers(
+        ("subscriptions", "subscription_status", "subscriptionStatus"), containers
+    )
+    if not subscriptions_source:
+        subscriptions_source = _derive_subscription_entries(containers)
+    subscriptions = _map_subscription_entries(subscriptions_source)
+
+    signals_source = _first_list_from_containers(
+        ("signals", "signal_timeline", "signalTimeline"), containers
+    )
+    if not signals_source:
+        signals_source = _derive_signal_entries(containers)
+    signals = _map_signal_entries(signals_source)
+
+    processing_source = _first_list_from_containers(
+        ("processing_log", "processingLog", "processing_log_entries"), containers
+    )
+    if not processing_source:
+        processing_source = _derive_processing_log_entries(containers)
+    processing_log = _map_processing_log(processing_source)
+
+    refreshed_at_value: Any = None
+    for container in containers:
+        refreshed_at_value = (
+            container.get("refreshed_at")
+            or container.get("refreshedAt")
+            or container.get("updated_at")
+            or container.get("updatedAt")
         )
-        signals = _map_signal_entries(
-            telemetry_source.get("signals")
-            or telemetry_source.get("signal_timeline", [])
-        )
-        processing_log = _map_processing_log(
-            telemetry_source.get("processing_log")
-            or telemetry_source.get("processingLog", [])
-        )
-        refreshed_at = telemetry_source.get("refreshed_at") or telemetry_source.get(
-            "updated_at"
-        )
-    if refreshed_at is None and isinstance(runtime_payload, Mapping):
-        refreshed_at = runtime_payload.get("refreshed_at") or runtime_payload.get("updated_at")
-    refreshed_at = _timestamp_or_none(refreshed_at)
+        timestamp = _timestamp_or_none(refreshed_at_value)
+        if timestamp is not None:
+            refreshed_at_value = timestamp
+            break
+
+    refreshed_at = _timestamp_or_none(refreshed_at_value)
 
     return StrategyTelemetryResponse(
         strategy_id=str(strategy_id),
@@ -1821,7 +1953,9 @@ async def legacy_list_strategies(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
-    return await list_strategies(request=request, user=user)
+    return await list_strategies(
+        request=request, compact=False, sections="", user=user
+    )
 
 
 @legacy_router.post("", status_code=status.HTTP_201_CREATED)
