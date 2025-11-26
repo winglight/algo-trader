@@ -15,9 +15,6 @@ import OrdersPanel from '@features/dashboard/components/OrdersPanel';
 import RiskRulesPanel from '@features/dashboard/components/RiskRulesPanel';
 import StrategiesPanel from '@features/dashboard/components/StrategiesPanel';
 import MarketMonitorPanel from '@features/dashboard/components/MarketMonitorPanel';
-import SubscriptionStatusPanel from '@features/dashboard/components/SubscriptionStatusPanel';
-import SignalTimelinePanel from '@features/dashboard/components/SignalTimelinePanel';
-import ProcessingLogPanel from '@features/dashboard/components/ProcessingLogPanel';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import StrategyDetailModal from '@components/modals/StrategyDetailModal';
@@ -63,7 +60,6 @@ import {
   createStrategy,
   updateStrategy,
   loadStrategyRuntime,
-  loadStrategyTelemetry,
   type SaveStrategyArgs
 } from '@store/thunks/strategies';
 import styles from './DashboardPage.module.css';
@@ -222,12 +218,6 @@ function DashboardPage() {
       return fallbackDuration;
     });
   }, [fallbackDuration]);
-
-  useEffect(() => {
-    if (selectedStrategy?.id) {
-      dispatch(loadStrategyTelemetry({ strategyId: selectedStrategy.id }));
-    }
-  }, [dispatch, selectedStrategy?.id]);
 
   const chartDurationSeconds = useMemo(() => {
     const resolved = resolveDurationSeconds(chartDuration);
@@ -934,12 +924,6 @@ function DashboardPage() {
     void dispatch(loadStrategies());
   }, [dispatch, strategies]);
 
-  const handleRefreshTelemetry = useCallback(() => {
-    if (selectedStrategy?.id) {
-      void dispatch(loadStrategyTelemetry({ strategyId: selectedStrategy.id }));
-    }
-  }, [dispatch, selectedStrategy?.id]);
-
   const handleDeleteStrategy = useCallback(
     (strategyId: string) => {
       void dispatch(deleteStrategy({ strategyId }));
@@ -1009,35 +993,6 @@ function DashboardPage() {
     () => strategies.find((strategy) => strategy.id === strategyDetailId) ?? null,
     [strategies, strategyDetailId]
   );
-
-  const subscriptionStatusEntries = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.subscriptionStatuses[id] ?? [] : [];
-  });
-  const subscriptionStatus = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.subscriptionStatusesStatus[id] ?? 'idle' : 'idle';
-  });
-  const signalTimeline = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.signalTimeline[id] ?? [] : [];
-  });
-  const signalTimelineStatus = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.signalTimelineStatus[id] ?? 'idle' : 'idle';
-  });
-  const processingLog = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.processingLog[id] ?? [] : [];
-  });
-  const processingLogStatus = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.processingLogStatus[id] ?? 'idle' : 'idle';
-  });
-  const telemetryRefreshedAt = useAppSelector((state) => {
-    const id = selectedStrategy?.id;
-    return id ? state.strategies.telemetryRefreshedAt[id] ?? null : null;
-  });
 
   const strategyMetrics = useMemo(() => {
     if (!strategyDetailId) {
@@ -1144,22 +1099,6 @@ function DashboardPage() {
             performanceById={strategyPerformanceSnapshots}
             runtimeById={strategyRuntimeMap}
             onSelectSymbol={handleSelectSymbol}
-          />
-          <SubscriptionStatusPanel
-            entries={subscriptionStatusEntries}
-            status={subscriptionStatus}
-            refreshedAt={telemetryRefreshedAt}
-            onRefresh={handleRefreshTelemetry}
-          />
-          <SignalTimelinePanel
-            entries={signalTimeline}
-            status={signalTimelineStatus}
-            onRefresh={handleRefreshTelemetry}
-          />
-          <ProcessingLogPanel
-            entries={processingLog}
-            status={processingLogStatus}
-            onRefresh={handleRefreshTelemetry}
           />
         </div>
         {monitorActive ? (
