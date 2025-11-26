@@ -4,7 +4,7 @@ from typing import Any, Mapping
 
 import pytest
 
-from src.strategy.base import BaseStrategy, StrategyManager
+from src.strategy.base import BaseStrategy, StrategyError, StrategyManager
 from src.strategy.registry import StrategyConfigModel, StrategyRegistry
 from src.strategy.runner import StrategyRunner
 from src.strategy.templates import DomMomentumStrategy
@@ -90,6 +90,23 @@ class _DomStrategy(BaseStrategy):
             self.event_processed.set()
 
     async def generate_orders(self) -> list[Mapping[str, Any]]:
+        return []
+
+
+class _KlineStrategy(BaseStrategy):
+    required_market_data_streams = ("bar",)
+    is_kline_strategy = True
+
+    def __init__(self, name: str, *, symbol: str = "ES", interval=None, timeframe=None):
+        super().__init__(name=name)
+        self.symbol = symbol
+        self.interval = interval
+        self.timeframe = timeframe
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:  # pragma: no cover - not used
+        return None
+
+    async def generate_orders(self) -> list[Mapping[str, Any]]:  # pragma: no cover - not used
         return []
 
 
@@ -233,3 +250,73 @@ async def test_mixed_strategy_events_are_filtered():
     assert bar_strategy.events[0]["symbol"] == "ES"
     assert len(dom_strategy.events) == 1
     assert dom_strategy.events[0]["symbol"] == "NQ"
+
+
+@pytest.mark.asyncio
+async def test_bar_events_missing_interval_are_dropped():
+    manager = StrategyManager()
+    bar_strategy = _BarStrategy("bar", symbol="ES", interval="5m")
+    manager.register(bar_strategy)
+
+    runner = StrategyRunner(manager)
+
+    bar_strategy.event_processed = asyncio.Event()
+
+    await runner.start_strategy("bar", ignore_schedule=True)
+
+    await runner.dispatch_market_event(
+        "bar",
+        {
+            "symbol": "ES",
+            "open": 1,
+            "high": 2,
+            "low": 0,
+            "close": 1.5,
+        },
+    )
+
+    await asyncio.sleep(0.05)
+
+    assert not bar_strategy.event_processed.is_set()
+    assert not bar_strategy.events
+
+    bar_strategy.event_processed = asyncio.Event()
+
+    await runner.dispatch_market_event(
+        "bar",
+        {
+            "symbol": "ES",
+            "timeframe": "bar_5m",
+            "open": 1,
+            "high": 2,
+            "low": 0,
+            "close": 1.5,
+        },
+    )
+
+    await asyncio.wait_for(bar_strategy.event_processed.wait(), timeout=1)
+    await runner.shutdown()
+
+    assert len(bar_strategy.events) == 1
+    assert bar_strategy.events[0]["timeframe"] == "bar_5m"
+
+
+def test_kline_subscription_requires_interval():
+    manager = StrategyManager()
+    strategy = _KlineStrategy("kline", interval=None, timeframe="bar_5m")
+    manager.register(strategy)
+    runner = StrategyRunner(manager)
+
+    subscriptions = runner._build_subscriptions(strategy)
+
+    assert subscriptions[0].interval == "5m"
+
+
+def test_kline_subscription_without_interval_raises():
+    manager = StrategyManager()
+    strategy = _KlineStrategy("kline_missing")
+    manager.register(strategy)
+    runner = StrategyRunner(manager)
+
+    with pytest.raises(StrategyError):
+        runner._build_subscriptions(strategy)
