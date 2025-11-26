@@ -3778,6 +3778,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     """Simple mean reversion strategy using rolling z-score."""
 
     strategy_type = "mean_reversion"
+    interval: str = "5m"
     parameter_definitions = {
         "symbol": {
             "type": "str",
@@ -3820,6 +3821,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     }
 
     def __post_init__(self) -> None:
+        self.interval = "5m"
         super().__post_init__()
         self._history: Deque[float] = deque(maxlen=int(getattr(self, "lookback", 20)))
         self._position: int = 0
@@ -3837,6 +3839,29 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def _process_candle_event(self, candle: Mapping[str, Any]) -> None:
         if candle.get("type") not in {None, "candle"}:
+            return
+
+        if not bool(candle.get("is_closed", False)):
+            self._log_skip(
+                "Ignoring intrabar candle update for mean reversion",
+                details={
+                    "interval": candle.get("interval") or getattr(self, "interval", ""),
+                    "symbol": candle.get("symbol") or getattr(self, "symbol", ""),
+                },
+            )
+            return
+
+        expected_interval = getattr(self, "interval", "")
+        interval = candle.get("interval")
+        if interval and expected_interval and interval != expected_interval:
+            self._log_skip(
+                "Skipping candle with unexpected interval for mean reversion",
+                details={
+                    "interval": interval,
+                    "expected_interval": expected_interval,
+                    "symbol": candle.get("symbol") or getattr(self, "symbol", ""),
+                },
+            )
             return
 
         price = candle.get("close")
@@ -4048,5 +4073,6 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         if getattr(self, "_use_unified_data", False) and event.get("type") == "candle":
-            return
+            if not bool(event.get("is_closed", False)):
+                return
         self._process_candle_event(event)
