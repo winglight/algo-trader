@@ -284,6 +284,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         super().__post_init__()
         if self.symbol:
             self.symbol = self.symbol.upper()
+        interval_hint = (
+            self.interval
+            or getattr(self, "timeframe", None)
+            or getattr(self, "bar_timeframe", None)
+        )
+        normalised_interval = _normalize_interval_token(interval_hint) or "1m"
+        self.interval = normalised_interval
         try:
             self._interval_delta = _interval_to_delta(self.interval)
         except ValueError:
