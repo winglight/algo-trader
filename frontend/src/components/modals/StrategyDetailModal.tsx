@@ -1,7 +1,10 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useTranslation } from '@i18n';
 import Modal from './Modal';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
+import SubscriptionStatusPanel from '@features/dashboard/components/SubscriptionStatusPanel';
+import SignalTimelinePanel from '@features/dashboard/components/SignalTimelinePanel';
+import ProcessingLogPanel from '@features/dashboard/components/ProcessingLogPanel';
 import type {
   StrategyFallbackMode,
   StrategyItem,
@@ -9,6 +12,78 @@ import type {
   StrategyPerformanceSnapshot
 } from '@features/dashboard/types';
 import styles from './StrategyDetailModal.module.css';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import { loadStrategyTelemetry } from '@store/thunks/strategies';
+
+interface StrategyTelemetrySectionProps {
+  strategyId: string | null;
+  open: boolean;
+}
+
+export function StrategyTelemetrySection({ strategyId, open }: StrategyTelemetrySectionProps) {
+  const dispatch = useAppDispatch();
+
+  const subscriptionStatusEntries = useAppSelector((state) => {
+    return strategyId ? state.strategies.subscriptionStatuses[strategyId] ?? [] : [];
+  });
+  const subscriptionStatus = useAppSelector((state) => {
+    return strategyId ? state.strategies.subscriptionStatusesStatus[strategyId] ?? 'idle' : 'idle';
+  });
+  const signalTimeline = useAppSelector((state) => {
+    return strategyId ? state.strategies.signalTimeline[strategyId] ?? [] : [];
+  });
+  const signalTimelineStatus = useAppSelector((state) => {
+    return strategyId ? state.strategies.signalTimelineStatus[strategyId] ?? 'idle' : 'idle';
+  });
+  const processingLog = useAppSelector((state) => {
+    return strategyId ? state.strategies.processingLog[strategyId] ?? [] : [];
+  });
+  const processingLogStatus = useAppSelector((state) => {
+    return strategyId ? state.strategies.processingLogStatus[strategyId] ?? 'idle' : 'idle';
+  });
+  const telemetryRefreshedAt = useAppSelector((state) => {
+    return strategyId ? state.strategies.telemetryRefreshedAt[strategyId] ?? null : null;
+  });
+
+  useEffect(() => {
+    if (!open || !strategyId) {
+      return;
+    }
+    dispatch(loadStrategyTelemetry({ strategyId })).catch(() => undefined);
+  }, [dispatch, open, strategyId]);
+
+  const handleRefreshTelemetry = useCallback(() => {
+    if (!strategyId) {
+      return;
+    }
+    void dispatch(loadStrategyTelemetry({ strategyId }));
+  }, [dispatch, strategyId]);
+
+  if (!strategyId) {
+    return null;
+  }
+
+  return (
+    <div className={styles.telemetryGrid}>
+      <SubscriptionStatusPanel
+        entries={subscriptionStatusEntries}
+        status={subscriptionStatus}
+        refreshedAt={telemetryRefreshedAt}
+        onRefresh={handleRefreshTelemetry}
+      />
+      <SignalTimelinePanel
+        entries={signalTimeline}
+        status={signalTimelineStatus}
+        onRefresh={handleRefreshTelemetry}
+      />
+      <ProcessingLogPanel
+        entries={processingLog}
+        status={processingLogStatus}
+        onRefresh={handleRefreshTelemetry}
+      />
+    </div>
+  );
+}
 
 interface StrategyDetailModalProps {
   open: boolean;
@@ -30,6 +105,7 @@ function StrategyDetailModal({
   onDelete
 }: StrategyDetailModalProps) {
   const { t } = useTranslation();
+  const strategyId = strategy?.id ?? null;
   const handleDelete = useCallback(() => {
     if (!strategy || !onDelete) {
       return;
@@ -71,12 +147,15 @@ function StrategyDetailModal({
         ) : undefined
       }
     >
-      <StrategyDetailPanel
-        strategy={strategy}
-        metrics={metrics}
-        performance={performance}
-        fallbackMode={fallbackMode}
-      />
+      <div className={styles.content}>
+        <StrategyDetailPanel
+          strategy={strategy}
+          metrics={metrics}
+          performance={performance}
+          fallbackMode={fallbackMode}
+        />
+        <StrategyTelemetrySection strategyId={strategyId} open={open} />
+      </div>
     </Modal>
   );
 }

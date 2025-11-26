@@ -74,6 +74,7 @@
     "src/pages/ModelOpsWorkbench/__tests__/JobMonitor.test.tsx",
     "src/pages/NewsWorkbench/__tests__/NewsSearch.test.tsx",
     "src/pages/NewsWorkbench/__tests__/TrainingDashboard.test.tsx",
+    "src/components/modals/__tests__/StrategyDetailModal.test.tsx",
     "src/components/modals/MarketDataModal.test.tsx",
     "src/components/OrderSummaryCard.test.tsx",
     "types/**/*.d.ts"
