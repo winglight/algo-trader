@@ -26,7 +26,10 @@ import type {
   ScannerChildRuntime,
   ScannerRuntimeState,
   ScannerFilterDefinition,
-  ScannerFilterOption
+  ScannerFilterOption,
+  StrategySubscriptionStatusEntry,
+  StrategySignalTimelineItem,
+  StrategyProcessingLogEntry
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 import { normalizeTimestampToUtc } from '../utils/timezone.js';
@@ -378,6 +381,15 @@ export interface StrategyRuntimeResponsePayload {
   snapshot?: Record<string, unknown> | null;
   trigger_count?: number | null;
   last_triggered_at?: string | null;
+}
+
+export interface StrategyTelemetryResponsePayload {
+  strategy_id?: number | string | null;
+  refreshed_at?: string | null;
+  subscriptions?: Array<Record<string, unknown>> | null;
+  signals?: Array<Record<string, unknown>> | null;
+  processing_log?: Array<Record<string, unknown>> | null;
+  processingLog?: Array<Record<string, unknown>> | null;
 }
 
 export interface StrategyCandlesPayloadGroup {
@@ -1661,7 +1673,7 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
     return null;
   }
   const entries = payload
-    .map((item, index) => {
+    .map((item) => {
       if (!item || typeof item !== 'object') {
         return null;
       }
@@ -1682,6 +1694,97 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
       return entry;
     })
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+  return entries.length ? entries : null;
+};
+
+const mapSubscriptionStatuses = (
+  payload: unknown
+): StrategySubscriptionStatusEntry[] | null => {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const normaliseTimestamp = (value: unknown) => {
+    const raw = toStringOrNull(value);
+    return raw ? normalizeTimestampToUtc(raw) ?? raw : null;
+  };
+  const entries = payload
+    .map((item) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as Record<string, unknown>;
+      const entry: StrategySubscriptionStatusEntry = {
+        symbol: toStringOrNull(record.symbol),
+        interval: toStringOrNull(record.interval ?? record.timeframe),
+        subscribedAt: normaliseTimestamp(record.subscribed_at ?? record.subscribedAt),
+        refreshedAt: normaliseTimestamp(record.refreshed_at ?? record.refreshedAt)
+      };
+      return entry;
+    })
+    .filter((entry): entry is StrategySubscriptionStatusEntry => Boolean(entry));
+  return entries.length ? entries : null;
+};
+
+const mapSignalTimeline = (payload: unknown): StrategySignalTimelineItem[] | null => {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const entries = payload
+    .map((item, index) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as Record<string, unknown>;
+      const timestampRaw = record.timestamp ?? record.time ?? null;
+      const timestamp = timestampRaw ? normalizeTimestampToUtc(String(timestampRaw)) : null;
+      if (!timestamp) {
+        return null;
+      }
+      const entry: StrategySignalTimelineItem = {
+        stage: toStringOrNull(record.stage),
+        side: toStringOrNull(record.side) ?? 'UNKNOWN',
+        quantity: toNumber(record.quantity),
+        timestamp,
+        risk: (record.risk as Record<string, unknown>) ?? null,
+        notes: toStringOrNull(record.notes ?? record.summary)
+      };
+      if (!entry.stage) {
+        entry.stage = toStringOrNull(record.phase) ?? null;
+      }
+      return entry;
+    })
+    .filter((entry): entry is StrategySignalTimelineItem => Boolean(entry));
+  return entries.length ? entries : null;
+};
+
+const mapProcessingLog = (payload: unknown): StrategyProcessingLogEntry[] | null => {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const entries = payload
+    .map((item) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as Record<string, unknown>;
+      const timestampRaw = record.timestamp ?? record.time ?? null;
+      const timestamp = timestampRaw ? normalizeTimestampToUtc(String(timestampRaw)) : null;
+      if (!timestamp) {
+        return null;
+      }
+      const entry: StrategyProcessingLogEntry = {
+        step: toStringOrNull(record.step ?? record.stage ?? 'step') ?? 'step',
+        metric: record.metric ?? toNumber(record.metric),
+        threshold: record.threshold ?? toNumber(record.threshold),
+        comparison: toStringOrNull(record.comparison ?? record.operator),
+        passed: toBooleanOrNull(record.passed),
+        stage: toStringOrNull(record.stage),
+        timestamp,
+        details: (record.details as Record<string, unknown>) ?? null
+      };
+      return entry;
+    })
+    .filter((entry): entry is StrategyProcessingLogEntry => Boolean(entry));
   return entries.length ? entries : null;
 };
 
@@ -1877,6 +1980,18 @@ const mapRuntimeSnapshot = (
     if ('scanner' in payload) {
       snapshot.scanner = mapScannerRuntimeState(payload.scanner);
     }
+    const subscriptions = mapSubscriptionStatuses(payload.subscriptions ?? payload.subscription_status);
+    if (subscriptions) {
+      snapshot.subscriptions = subscriptions;
+    }
+    const signals = mapSignalTimeline(payload.signals ?? payload.signal_timeline);
+    if (signals) {
+      snapshot.signals = signals;
+    }
+    const processingLog = mapProcessingLog(payload.processing_log ?? payload.processingLog);
+    if (processingLog) {
+      snapshot.processingLog = processingLog;
+    }
 
     for (const [key, value] of Object.entries(payload)) {
       if (
@@ -1886,7 +2001,13 @@ const mapRuntimeSnapshot = (
         key === 'data_push' ||
         key === 'stop_levels' ||
         key === 'logs' ||
-        key === 'scanner'
+        key === 'scanner' ||
+        key === 'subscriptions' ||
+        key === 'subscription_status' ||
+        key === 'signals' ||
+        key === 'signal_timeline' ||
+        key === 'processing_log' ||
+        key === 'processingLog'
       ) {
         continue;
       }
@@ -3834,6 +3955,29 @@ export const getStrategyRuntimeSnapshot = async (
   const payload = await fetchStrategyRuntimeDetail(token, params);
   const strategyKey = ensureStrategyId(params.strategyId);
   return mapRuntimeDetailFromPayload(strategyKey, payload);
+};
+
+export const getStrategyTelemetrySlices = async (
+  token: string,
+  strategyId: string | number
+): Promise<{
+  strategyId: string;
+  subscriptions: StrategySubscriptionStatusEntry[];
+  signals: StrategySignalTimelineItem[];
+  processingLog: StrategyProcessingLogEntry[];
+  refreshedAt: string | null;
+}> => {
+  const key = ensureStrategyId(strategyId);
+  const payload = await requestJson<StrategyTelemetryResponsePayload>(
+    `/strategy/${key}/telemetry`,
+    token
+  );
+  const subscriptions = mapSubscriptionStatuses(payload.subscriptions) ?? [];
+  const signals = mapSignalTimeline(payload.signals) ?? [];
+  const processingLog =
+    mapProcessingLog(payload.processing_log ?? payload.processingLog) ?? [];
+  const refreshedAt = toStringOrNull(payload.refreshed_at) ?? null;
+  return { strategyId: key, subscriptions, signals, processingLog, refreshedAt };
 };
 
 export const updateStrategySummary = async (
