@@ -34,10 +34,14 @@ __all__ = [
     "ScannerFilterOption",
     "ScannerMetadataResponse",
     "ScannerSummaryResponse",
+    "StrategyProcessingLogEntry",
     "StrategyServiceClient",
     "StrategyServiceError",
     "StrategyServiceResponseError",
     "StrategyServiceUnavailable",
+    "StrategySignalTimelineEntry",
+    "StrategySubscriptionStatus",
+    "StrategyTelemetryResponse",
 ]
 
 LOGGER = logging.getLogger(__name__)
@@ -447,6 +451,70 @@ class ScannerSummaryResponse(BaseModel):
     scanner: dict[str, Any] | None = Field(
         default=None,
         description="Latest scanner execution metadata returned by the runtime",
+    )
+
+
+class StrategySubscriptionStatus(BaseModel):
+    """Represents a market data subscription status entry."""
+
+    symbol: str | None = Field(None, description="Instrument or ticker symbol")
+    interval: str | None = Field(None, description="Requested market data interval")
+    subscribed_at: str | None = Field(None, description="Timestamp of the subscription request")
+    refreshed_at: str | None = Field(None, description="Latest refresh timestamp")
+
+
+class StrategySignalTimelineEntry(BaseModel):
+    """Represents a structured signal emitted by a strategy."""
+
+    stage: str | None = Field(None, description="Execution stage of the signal")
+    side: str = Field(..., description="Signal side such as BUY or SELL")
+    quantity: float | None = Field(None, description="Quantity associated with the signal")
+    timestamp: str = Field(..., description="Timestamp of the signal event")
+    risk: dict[str, Any] | None = Field(
+        default=None, description="Optional risk assessment metadata for the signal"
+    )
+    notes: str | None = Field(None, description="Free-form annotation for the signal")
+
+
+class StrategyProcessingLogEntry(BaseModel):
+    """Represents a processing step recorded during signal evaluation."""
+
+    step: str = Field(..., description="Name of the processing step or check performed")
+    metric: float | str | None = Field(
+        None, description="Observed metric value during the processing step"
+    )
+    threshold: float | str | None = Field(
+        None, description="Threshold the metric was compared against"
+    )
+    comparison: str | None = Field(
+        None, description="Comparison operator used for the threshold evaluation"
+    )
+    passed: bool | None = Field(None, description="Whether the check passed")
+    stage: str | None = Field(None, description="Lifecycle stage associated with the step")
+    timestamp: str = Field(..., description="Timestamp of the processing step")
+    details: dict[str, Any] | None = Field(
+        default=None, description="Additional context captured alongside the step"
+    )
+
+
+class StrategyTelemetryResponse(BaseModel):
+    """Structured runtime telemetry slices for a strategy."""
+
+    strategy_id: str = Field(..., description="Canonical strategy identifier")
+    refreshed_at: str | None = Field(
+        None, description="Timestamp of the latest telemetry refresh"
+    )
+    subscriptions: list[StrategySubscriptionStatus] = Field(
+        default_factory=list,
+        description="Recent subscription events for market data streams",
+    )
+    signals: list[StrategySignalTimelineEntry] = Field(
+        default_factory=list,
+        description="Normalized signal timeline entries",
+    )
+    processing_log: list[StrategyProcessingLogEntry] = Field(
+        default_factory=list,
+        description="Ordered processing log entries from runtime signal handling",
     )
 
 
