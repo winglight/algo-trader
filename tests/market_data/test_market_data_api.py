@@ -1492,6 +1492,93 @@ async def test_upsert_subscription_upgrades_features_in_place(
 
 
 @pytest.mark.anyio()
+async def test_upsert_subscription_restarts_streams_on_identical_payload(
+    monkeypatch, market_data_service_settings_factory
+) -> None:
+    settings = market_data_service_settings_factory()
+    service = MarketDataService(settings)
+
+    bootstrap_calls: list[str] = []
+    start_calls: list[str] = []
+    dom_calls: list[str] = []
+    ticker_calls: list[str] = []
+    bar_calls: list[str] = []
+
+    async def fake_bootstrap(self: MarketDataService, handle: service_module._SubscriptionHandle) -> None:
+        bootstrap_calls.append(handle.config.subscription_id)
+
+    async def fake_start(self: service_module._SubscriptionHandle) -> None:
+        start_calls.append(self.config.subscription_id)
+
+    async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
+        return object()
+
+    def fake_dom_start(self: service_module._SubscriptionHandle) -> None:
+        dom_calls.append(self.config.subscription_id)
+
+    def fake_ticker_start(self: service_module._SubscriptionHandle) -> None:
+        ticker_calls.append(self.config.subscription_id)
+
+    def fake_bar_start(self: service_module._SubscriptionHandle) -> None:
+        bar_calls.append(self.config.subscription_id)
+
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_bootstrap_subscription",
+        fake_bootstrap,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_resolve_contract",
+        fake_resolve_contract,
+        raising=False,
+    )
+    monkeypatch.setattr(service_module._SubscriptionHandle, "start", fake_start, raising=False)
+    monkeypatch.setattr(
+        service_module._SubscriptionHandle,
+        "ensure_dom_stream_started",
+        fake_dom_start,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module._SubscriptionHandle,
+        "ensure_ticker_stream_started",
+        fake_ticker_start,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module._SubscriptionHandle,
+        "ensure_bar_stream_started",
+        fake_bar_start,
+        raising=False,
+    )
+
+    config = MarketDataSubscription(
+        symbol="ES",
+        enable_dom=True,
+        enable_ticker=True,
+        enable_bars=True,
+    )
+
+    first = await service.upsert_subscription(config, owner_id="alpha")
+    assert first.created_new_stream is True
+    assert start_calls == ["ES"]
+    assert bootstrap_calls == ["ES"]
+    assert dom_calls == []
+    assert ticker_calls == []
+    assert bar_calls == []
+
+    second = await service.upsert_subscription(config, owner_id="alpha")
+    assert second.created_new_stream is False
+    assert start_calls == ["ES"]
+    assert bootstrap_calls == ["ES"]
+    assert dom_calls == ["ES"]
+    assert ticker_calls == ["ES"]
+    assert bar_calls == ["ES"]
+
+
+@pytest.mark.anyio()
 async def test_remove_subscription_only_stops_on_last_owner(
     monkeypatch, market_data_service_settings_factory
 ) -> None:
