@@ -2604,11 +2604,53 @@ class MarketDataServiceClient:
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
+        client = self._client
+        if client is None:
+            return
 
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
-            self._client_loop = None
+        client_loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+
+        async def _close() -> None:
+            with suppress(Exception):
+                await client.aclose()
+
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if client_loop is not None and not client_loop.is_closed():
+            if running_loop is client_loop:
+                try:
+                    await _close()
+                except Exception:
+                    LOGGER.debug("Failed to close market data client on current loop", exc_info=True)
+            elif client_loop.is_running():
+                try:
+                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
+                    future.result()
+                except Exception:
+                    LOGGER.debug("Failed to close market data client on background loop", exc_info=True)
+            else:
+                try:
+                    asyncio.run(_close())
+                except Exception:
+                    try:
+                        if running_loop is not None:
+                            running_loop.create_task(_close())
+                    except Exception:
+                        LOGGER.debug("Fallback close scheduling failed", exc_info=True)
+        else:
+            try:
+                asyncio.run(_close())
+            except Exception:
+                try:
+                    if running_loop is not None:
+                        running_loop.create_task(_close())
+                except Exception:
+                    LOGGER.debug("Failed to schedule client close on running loop", exc_info=True)
 
     async def fetch_historical(
         self,
@@ -3900,11 +3942,21 @@ class MarketDataServiceClient:
             except Exception:
                 pass
             if "Event loop is closed" in text:
+                await asyncio.sleep(0.05)
                 client = await self._ensure_client()
                 try:
                     response = await client.request(method, path, params=params, json=json)
                 except Exception as exc2:
-                    raise MarketDataServiceUnavailable("Event loop is closed", retryable=True) from exc2
+                    try:
+                        self.set_base_url(self._base_url or None)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.05)
+                    client = await self._ensure_client()
+                    try:
+                        response = await client.request(method, path, params=params, json=json)
+                    except Exception as exc3:
+                        raise MarketDataServiceUnavailable("Event loop is closed", retryable=True) from exc3
             else:
                 raise MarketDataServiceUnavailable("Market data service request failed", retryable=True) from exc
         except httpx.TimeoutException as exc:
