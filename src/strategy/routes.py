@@ -3728,13 +3728,18 @@ async def save_strategy_risk_settings(
     return payload
 
 
+def _log_timezone() -> timezone:
+    tz = datetime.now().astimezone().tzinfo
+    return tz or timezone.utc
+
+
 def _normalise_timestamp(value: datetime | None) -> tuple[datetime | None, str | None]:
     if value is None:
         return None, None
+    tz = _log_timezone()
     if value.tzinfo is None:
-        aware = value.replace(tzinfo=timezone.utc)
-    else:
-        aware = value.astimezone(timezone.utc)
+        value = value.replace(tzinfo=tz)
+    aware = value.astimezone(timezone.utc)
     return aware, aware.isoformat()
 
 
