@@ -296,6 +296,8 @@ export const loadStrategyRuntime = createAsyncThunk<
   return { id, runtime };
 });
 
+const TELEMETRY_FRESHNESS_WINDOW_MS = 15_000;
+
 export const loadStrategyTelemetry = createAsyncThunk<
   {
     id: string;
@@ -305,21 +307,43 @@ export const loadStrategyTelemetry = createAsyncThunk<
     refreshedAt: string | null;
   },
   { strategyId: string | number },
-  { state: RootState }
->('strategies/loadTelemetry', async ({ strategyId }, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法加载运行时遥测数据');
+  { state: RootState, condition: (params: { strategyId: string | number }, api: { getState: () => RootState }) => boolean }
+>(
+  'strategies/loadTelemetry',
+  async ({ strategyId }, thunkAPI) => {
+    const token = thunkAPI.getState().auth.token;
+    if (!token) {
+      throw new Error('缺少访问令牌，无法加载运行时遥测数据');
+    }
+    const telemetry = await getStrategyTelemetrySlices(token, strategyId);
+    return {
+      id: telemetry.strategyId,
+      subscriptions: telemetry.subscriptions,
+      signals: telemetry.signals,
+      processingLog: telemetry.processingLog,
+      refreshedAt: telemetry.refreshedAt
+    };
+  },
+  {
+    condition: (params, { getState }) => {
+      const state = getState();
+      const id = normalizeStrategyId(params.strategyId);
+      const status = state.strategies.subscriptionStatusesStatus[id];
+      if (status === 'loading') {
+        return false;
+      }
+      const refreshedAt = state.strategies.telemetryRefreshedAt[id];
+      if (!refreshedAt) {
+        return true;
+      }
+      const refreshedAtMs = Date.parse(refreshedAt);
+      if (Number.isNaN(refreshedAtMs)) {
+        return true;
+      }
+      return Date.now() - refreshedAtMs > TELEMETRY_FRESHNESS_WINDOW_MS;
+    }
   }
-  const telemetry = await getStrategyTelemetrySlices(token, strategyId);
-  return {
-    id: telemetry.strategyId,
-    subscriptions: telemetry.subscriptions,
-    signals: telemetry.signals,
-    processingLog: telemetry.processingLog,
-    refreshedAt: telemetry.refreshedAt
-  };
-});
+);
 
 export const loadStrategyRiskLogs = createAsyncThunk<
   { id: string; logs: StrategyRiskLogEntry[] },
