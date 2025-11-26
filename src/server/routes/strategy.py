@@ -1014,6 +1014,7 @@ async def list_strategies(
     request: Request,
     compact: bool = Query(False, description="Return compact strategy records"),
     sections: str = Query("", description="Optional comma-separated sections to include (e.g. 'summary,metrics')"),
+    period: str = Query("day", description="Performance period for summary and metrics"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
@@ -1024,12 +1025,19 @@ async def list_strategies(
         strategies = []
         include_summary = "summary" in {s.strip() for s in sections.split(",") if s.strip()}
         include_metrics = "metrics" in {s.strip() for s in sections.split(",") if s.strip()}
+        snapshot = getattr(request.app.state, "strategy_market_data_snapshot", None)
+        snapshot_items: list[Mapping[str, Any]] = []
+        if isinstance(snapshot, Mapping):
+            items = snapshot.get("subscriptions") or snapshot.get("items") or []
+            if isinstance(items, list):
+                snapshot_items = [i for i in items if isinstance(i, Mapping)]
         if isinstance(payload, BaseModel):
             payload_data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
         elif isinstance(payload, dict):
             payload_data = payload
         else:
             payload_data = {"strategies": []}
+        index_id_pairs: list[tuple[int, str]] = []
         for raw in payload_data.get("strategies", []):
             item = (
                 raw.model_dump() if isinstance(raw, BaseModel) and hasattr(raw, "model_dump")
@@ -1037,6 +1045,7 @@ async def list_strategies(
             )
             if not isinstance(item, dict):
                 continue
+            strategy_id = item.get("id") or item.get("strategy_id")
             compact_item = {
                 "id": item.get("id") or item.get("strategy_id"),
                 "name": item.get("name"),
@@ -1059,7 +1068,54 @@ async def list_strategies(
                 summary = perf.get("summary") if isinstance(perf.get("summary"), dict) else None
                 if summary is not None:
                     compact_item["performance"] = {"summary": summary, "period": perf.get("period")}
+            if snapshot_items and compact_item.get("symbol"):
+                symbol = str(compact_item.get("symbol") or "")
+                for si in snapshot_items:
+                    s = si.get("symbol") or si.get("id")
+                    if s and str(s) == symbol:
+                        refreshed = si.get("updatedAt") or si.get("updated_at")
+                        timeframe = si.get("timeframe") or si.get("interval")
+                        compact_item["subscription_status"] = [{
+                            "symbol": symbol,
+                            "interval": timeframe if isinstance(timeframe, str) else None,
+                            "subscribed_at": si.get("startedAt") or si.get("subscribed_at") or si.get("subscribedAt"),
+                            "refreshed_at": refreshed,
+                        }]
+                        break
             strategies.append(compact_item)
+            if strategy_id:
+                index_id_pairs.append((len(strategies) - 1, str(strategy_id)))
+
+        if include_metrics and index_id_pairs:
+            tasks = [client.get_realtime_metrics(i, period=period) for _, i in index_id_pairs]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for (idx, _), res in zip(index_id_pairs, results):
+                if isinstance(res, Exception):
+                    continue
+                data = res.model_dump() if hasattr(res, "model_dump") else (
+                    res.dict() if hasattr(res, "dict") else res
+                )
+                if isinstance(data, Mapping):
+                    metrics_payload = data.get("metrics")
+                    updated = data.get("updated_at") or data.get("updatedAt")
+                    if metrics_payload is not None:
+                        strategies[idx]["metrics"] = metrics_payload
+                    if updated is not None:
+                        strategies[idx]["metrics_updated_at"] = updated
+
+        if include_summary and index_id_pairs:
+            tasks = [client.get_performance(i, period=period, page=1, page_size=1) for _, i in index_id_pairs]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for (idx, _), res in zip(index_id_pairs, results):
+                if isinstance(res, Exception):
+                    continue
+                data = res.model_dump() if hasattr(res, "model_dump") else (
+                    res.dict() if hasattr(res, "dict") else res
+                )
+                if isinstance(data, Mapping):
+                    summary = data.get("summary") if isinstance(data.get("summary"), Mapping) else None
+                    if summary is not None:
+                        strategies[idx]["performance"] = {"summary": summary, "period": period}
         return {"strategies": strategies}
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
