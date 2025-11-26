@@ -204,15 +204,20 @@ class StrategyRunner:
         streams: list[str] = []
         explicit_streams = getattr(strategy, "required_market_data_streams", None)
         if explicit_streams:
-            try:
-                for stream in explicit_streams:
-                    normalised = self._normalise_stream(stream)
-                    if normalised:
-                        streams.append(normalised)
-            except TypeError:
+            if isinstance(explicit_streams, str):
                 normalised = self._normalise_stream(explicit_streams)
                 if normalised:
                     streams.append(normalised)
+            else:
+                try:
+                    for stream in explicit_streams:
+                        normalised = self._normalise_stream(stream)
+                        if normalised:
+                            streams.append(normalised)
+                except TypeError:
+                    normalised = self._normalise_stream(explicit_streams)
+                    if normalised:
+                        streams.append(normalised)
         if not streams:
             data_feed_mode = getattr(strategy, "data_feed_mode", None)
             if isinstance(data_feed_mode, str):
