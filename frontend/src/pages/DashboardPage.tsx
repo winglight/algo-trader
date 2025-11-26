@@ -223,11 +223,7 @@ function DashboardPage() {
     });
   }, [fallbackDuration]);
 
-  useEffect(() => {
-    if (selectedStrategy?.id) {
-      dispatch(loadStrategyTelemetry({ strategyId: selectedStrategy.id }));
-    }
-  }, [dispatch, selectedStrategy?.id]);
+  
 
   const chartDurationSeconds = useMemo(() => {
     const resolved = resolveDurationSeconds(chartDuration);
@@ -935,10 +931,10 @@ function DashboardPage() {
   }, [dispatch, strategies]);
 
   const handleRefreshTelemetry = useCallback(() => {
-    if (selectedStrategy?.id) {
-      void dispatch(loadStrategyTelemetry({ strategyId: selectedStrategy.id }));
+    if (strategyDetailId) {
+      void dispatch(loadStrategyTelemetry({ strategyId: strategyDetailId }));
     }
-  }, [dispatch, selectedStrategy?.id]);
+  }, [dispatch, strategyDetailId]);
 
   const handleDeleteStrategy = useCallback(
     (strategyId: string) => {
@@ -1009,6 +1005,12 @@ function DashboardPage() {
     () => strategies.find((strategy) => strategy.id === strategyDetailId) ?? null,
     [strategies, strategyDetailId]
   );
+
+  useEffect(() => {
+    if (strategyDetailId) {
+      void dispatch(loadStrategyTelemetry({ strategyId: strategyDetailId }));
+    }
+  }, [dispatch, strategyDetailId]);
 
   const subscriptionStatusEntries = useAppSelector((state) => {
     const id = selectedStrategy?.id;

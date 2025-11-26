@@ -1673,7 +1673,7 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
     return null;
   }
   const entries = payload
-    .map((item) => {
+    .map((item, index) => {
       if (!item || typeof item !== 'object') {
         return null;
       }
@@ -1774,8 +1774,18 @@ const mapProcessingLog = (payload: unknown): StrategyProcessingLogEntry[] | null
       }
       const entry: StrategyProcessingLogEntry = {
         step: toStringOrNull(record.step ?? record.stage ?? 'step') ?? 'step',
-        metric: record.metric ?? toNumber(record.metric),
-        threshold: record.threshold ?? toNumber(record.threshold),
+        metric:
+          typeof record.metric === 'number'
+            ? record.metric
+            : typeof record.metric === 'string'
+              ? record.metric
+              : toNumber(record.metric),
+        threshold:
+          typeof record.threshold === 'number'
+            ? record.threshold
+            : typeof record.threshold === 'string'
+              ? record.threshold
+              : toNumber(record.threshold),
         comparison: toStringOrNull(record.comparison ?? record.operator),
         passed: toBooleanOrNull(record.passed),
         stage: toStringOrNull(record.stage),
