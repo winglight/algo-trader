@@ -59,7 +59,8 @@ const baseStrategy: StrategyItem = {
 
 const refreshedAt = '2024-06-02T00:00:00Z';
 
-const createStore = () => {
+const createStore = (options?: { telemetryDelayMs?: number }) => {
+  const telemetryDelayMs = options?.telemetryDelayMs ?? 0;
   const initialStrategiesState: StrategiesState = {
     ...strategiesReducer(undefined, { type: '@@INIT' } as never),
     items: [baseStrategy],
@@ -126,11 +127,25 @@ const createStore = () => {
           refreshedAt
         };
         const fulfilledAction = { type: loadStrategyTelemetry.fulfilled.type, payload, meta };
-        originalDispatch(fulfilledAction);
-        const promise = Promise.resolve(fulfilledAction) as Promise<typeof fulfilledAction> & {
-          unwrap: () => Promise<typeof payload>;
-        };
-        promise.unwrap = () => Promise.resolve(payload);
+        const promise = new Promise<typeof fulfilledAction>((resolve) => {
+          const dispatchFulfilled = () => {
+            originalDispatch(fulfilledAction);
+            resolve(fulfilledAction);
+          };
+          if (telemetryDelayMs > 0) {
+            window.setTimeout(dispatchFulfilled, telemetryDelayMs);
+          } else {
+            dispatchFulfilled();
+          }
+        }) as Promise<typeof fulfilledAction> & { unwrap: () => Promise<typeof payload> };
+        promise.unwrap = () =>
+          new Promise<typeof payload>((resolve) => {
+            if (telemetryDelayMs > 0) {
+              window.setTimeout(() => resolve(payload), telemetryDelayMs);
+            } else {
+              resolve(payload);
+            }
+          });
         return promise;
       }
       return (thunk as (
@@ -172,5 +187,41 @@ await (async () => {
   assert(screen.getByText('Evaluate threshold'), 'Processing log step should be rendered');
   assert(screen.getByText('Metric'), 'Processing metric label should be rendered');
 
+  cleanup();
+})();
+
+await (async () => {
+  const store = createStore({ telemetryDelayMs: 25 });
+  const container = window.document.createElement('div');
+  window.document.body.appendChild(container);
+
+  render(
+    <Provider store={store}>
+      <StrategyTelemetrySection strategyId={strategyId} open />
+    </Provider>,
+    { container }
+  );
+
+  const subscriptionSection = screen.getByText('Subscription status').closest('section');
+  const listItemsBefore = subscriptionSection?.querySelectorAll('li').length ?? 0;
+
+  const refreshButtons = screen.getAllByRole('button', { name: 'Refresh' });
+  assert(refreshButtons.length > 0, 'Refresh buttons should be rendered');
+  refreshButtons[0].click();
+
+  const refreshingButtons = screen.getAllByRole('button', { name: 'Refreshing…' });
+  assert(refreshingButtons.length > 0, 'Refresh button should enter loading state');
+
+  const listItemsDuring = subscriptionSection?.querySelectorAll('li').length ?? 0;
+  assert(
+    listItemsDuring === listItemsBefore,
+    'Subscription list should remain mounted while refreshing telemetry'
+  );
+  assert(
+    !screen.queryByText('No active subscriptions.'),
+    'Loading state should not show empty placeholder'
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 35));
   cleanup();
 })();
