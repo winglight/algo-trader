@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import asyncio
 from datetime import datetime
 import logging
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, Callable, Awaitable
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -187,11 +188,14 @@ class AccountServiceClient:
         *,
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         self._base_url = self.normalize_base_url(base_url)
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -205,6 +209,11 @@ class AccountServiceClient:
         """Return the normalized base URL for the downstream service."""
 
         return self._base_url
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        self._base_url_resolver = resolver
 
     async def reset(self) -> None:
         """Close the cached client and transport so the instance can be reused."""
@@ -261,6 +270,7 @@ class AccountServiceClient:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        await self._maybe_refresh_base_url()
         client = await self._ensure_client()
         try:
             response = await client.request(method, path, params=params, json=json)
@@ -333,3 +343,27 @@ class AccountServiceClient:
         if normalized.lower().endswith("/account"):
             normalized = normalized[: -len("/account")]
         return normalized or "/"
+
+    async def _maybe_refresh_base_url(self) -> None:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return
+        async with self._base_url_lock:
+            resolver = self._base_url_resolver
+            if resolver is None:
+                return
+            try:
+                resolved = await resolver()
+            except Exception:
+                LOGGER.exception("Account base URL resolver failed")
+                return
+            if not isinstance(resolved, str):
+                return
+            normalized = self.normalize_base_url(resolved)
+            if normalized and normalized != self._base_url:
+                await self.aclose()
+                self._base_url = normalized
+                try:
+                    LOGGER.info("Account client base URL updated to %s", normalized)
+                except Exception:
+                    pass
