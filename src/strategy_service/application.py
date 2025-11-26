@@ -43,13 +43,14 @@ from ..redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
+from ..server.discovery import RedisServiceDiscovery
 from ..server.market_data import MarketDataServiceUnavailable
 from ..data_layer import reset_data_source_manager
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.scanner.events import ScannerEventPublisher
 from ..strategy.runner import StrategyRunner
-from ..strategy.orders_client import OrdersEventBridge
+from ..strategy.orders_client import AsyncOrdersClient, OrdersEventBridge
+from ..server.account import AccountServiceClient
 from ..strategy.routes import include_routes
 from ..shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
@@ -622,7 +623,7 @@ def create_app(
         }
 
         account_config_resolver = ServiceConfigResolver(
-            "account-service",  # Account service name
+            settings.account_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
             explicit_base_url=None,  # No explicit base URL for account service
@@ -775,6 +776,11 @@ def create_app(
             if market_data_config_resolver is not None
             else None
         )
+        account_endpoint = (
+            account_config_resolver.endpoint
+            if account_config_resolver is not None
+            else None
+        )
 
         if orders_endpoint is not None:
             await orders_endpoint.refresh(force=True)
@@ -798,6 +804,8 @@ def create_app(
 
         if market_data_endpoint is not None:
             await market_data_endpoint.refresh(force=True)
+        if account_endpoint is not None:
+            await account_endpoint.refresh(force=True)
 
         async def _ensure_market_data_helper() -> bool:
             nonlocal market_data_helper, helper_created
@@ -845,6 +853,48 @@ def create_app(
                         "Failed to update data layer manager resolver", exc_info=True
                     )
         await _ensure_market_data_helper()
+
+        account_url = settings.account_service_base_url
+        account_client = resources.account_client
+        if account_client is None:
+            candidate_url = account_url
+            if not candidate_url and account_endpoint is not None:
+                candidate_url = account_endpoint.current()
+                if not candidate_url:
+                    candidate_url = await account_endpoint.refresh(force=True)
+            if candidate_url:
+                account_client = AccountServiceClient(
+                    candidate_url,
+                    timeout=getattr(settings, "account_service_timeout", 30.0),
+                    base_url_resolver=(account_endpoint.resolve if account_endpoint else None),
+                )
+                resources.account_client = account_client
+        elif account_client is not None:
+            account_client.set_base_url_resolver(
+                account_endpoint.resolve if account_endpoint else None
+            )
+        if account_client is not None:
+            app.state.account_client = account_client
+            try:
+                resources._ensure_account_observers()
+            except Exception:
+                LOGGER.debug(
+                    "Failed to initialise account observers", exc_info=True
+                )
+            try:
+                position_provider = resources._create_position_provider()
+            except Exception:
+                position_provider = None
+            if position_provider is not None:
+                resources.shared_dependencies["position_provider"] = position_provider
+                if resources.order_executor is not None:
+                    try:
+                        resources.order_executor._position_provider = position_provider
+                    except Exception:
+                        LOGGER.debug(
+                            "Failed to update order executor position provider",
+                            exc_info=True,
+                        )
 
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)

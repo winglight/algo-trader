@@ -126,6 +126,7 @@ class StrategyServiceSettings:
     orders_service_name: str = "orders"
     risk_service_name: str = "risk"
     market_data_service_name: str = "market-data"
+    account_service_name: str = "account"
     scanner_defaults: ScannerDefaults = field(default_factory=ScannerDefaults)
     predictive: PredictiveSettings = field(default_factory=PredictiveSettings)
 
@@ -343,6 +344,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ACCOUNT_POSITIONS_CHANNEL": defaults.account_positions_channel,
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
+        "STRATEGY_ACCOUNT_SERVICE_NAME": defaults.account_service_name,
         "STRATEGY_SCANNER_MAX_CHILDREN": defaults.scanner_defaults.max_children,
         "STRATEGY_SCANNER_SCAN_CODE": defaults.scanner_defaults.scan_code,
         "STRATEGY_SCANNER_LOCATION_CODE": defaults.scanner_defaults.location_code,
@@ -711,6 +713,9 @@ def load_strategy_service_settings(
     market_data_service_name = env_map.get(
         "STRATEGY_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
     )
+    account_service_name = env_map.get(
+        "STRATEGY_ACCOUNT_SERVICE_NAME", defaults.account_service_name
+    )
 
     scanner_defaults = defaults.scanner_defaults
     scanner_max_children = _coerce_int(
@@ -819,6 +824,7 @@ def load_strategy_service_settings(
         orders_service_name=orders_service_name,
         risk_service_name=risk_service_name,
         market_data_service_name=market_data_service_name,
+        account_service_name=account_service_name,
         scanner_defaults=ScannerDefaults(
             max_children=scanner_max_children,
             scan_code=scanner_scan_code,
