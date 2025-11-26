@@ -464,6 +464,40 @@ def _detect_dom_unsupported(exc: BaseException) -> str | None:
             current = None
     return None
 
+
+def _normalise_error_text(value: Any) -> str:
+    """Return a lowercase representation of an error message."""
+
+    if isinstance(value, BaseException):
+        text = str(value)
+    else:
+        text = str(value or "")
+    return text.strip().lower()
+
+
+def _is_dom_qualification_error(message: Any) -> bool:
+    text = _normalise_error_text(message)
+    if not text:
+        return False
+    tokens = ("qualify", "conid", "subscribe")
+    return any(token in text for token in tokens)
+
+
+def _is_dom_reset_error(message: Any) -> bool:
+    text = _normalise_error_text(message)
+    if not text:
+        return False
+    tokens = ("error 317", "market depth data has been reset")
+    return any(token in text for token in tokens)
+
+
+def _is_bar_stream_reset_error(message: Any) -> bool:
+    text = _normalise_error_text(message)
+    if not text:
+        return False
+    tokens = ("error 366", "no historical data query found")
+    return any(token in text for token in tokens)
+
 _CONTRACT_MONTH_CODES: dict[str, int] = {
     "F": 1,
     "G": 2,
@@ -1230,6 +1264,24 @@ class _SubscriptionHandle:
                     exc,
                 )
                 break
+            except IBMarketDataError as exc:
+                error_text = str(exc)
+                if _is_bar_stream_reset_error(error_text):
+                    LOGGER.warning(
+                        "Bar stream reset for %s: %s",
+                        self.config.subscription_id,
+                        error_text,
+                    )
+                else:
+                    LOGGER.exception(
+                        "Bar stream failed for %s", self.config.subscription_id
+                    )
+                if not self.config.should_auto_restart(self.service.settings):
+                    break
+                await asyncio.sleep(
+                    max(0.1, self.config.restart_delay(self.service.settings))
+                )
+                continue
             except Exception:
                 LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)
                 if not self.config.should_auto_restart(self.service.settings):
@@ -1332,16 +1384,40 @@ class _SubscriptionHandle:
                         )
                         self.config.enable_dom = False
                         break
-                    # 对资格化失败或未获取到 conId 的异常不进行自动重启
-                    error_text = str(exc).lower()
-                    if not had_data and (
-                        "qualify" in error_text or "conid" in error_text or "subscribe" in error_text
-                    ):
-                        LOGGER.error(
-                            "Depth stream failed for %s",
+                    error_text = str(exc)
+                    if _is_dom_reset_error(error_text):
+                        LOGGER.warning(
+                            "Depth stream reset for %s: %s",
                             self.config.subscription_id,
+                            error_text,
                         )
-                        break
+                        async with self.service._state_lock:
+                            self.service._latest_dom.pop(
+                                self.config.subscription_id, None
+                            )
+                            self.service._dom_processors.pop(
+                                self.config.subscription_id, None
+                            )
+                        if not self.config.should_auto_restart(
+                            self.service.settings
+                        ):
+                            break
+                        await asyncio.sleep(
+                            max(0.1, self.config.restart_delay(self.service.settings))
+                        )
+                        continue
+                    if not had_data and _is_dom_qualification_error(error_text):
+                        retry_delay = min(
+                            1.0, max(0.25, self.config.restart_delay(self.service.settings))
+                        )
+                        LOGGER.warning(
+                            "Depth stream qualification failed for %s, retrying in %.2fs: %s",
+                            self.config.subscription_id,
+                            retry_delay,
+                            error_text,
+                        )
+                        await asyncio.sleep(retry_delay)
+                        continue
                     LOGGER.exception(
                         "Depth stream failed for %s", self.config.subscription_id
                     )
@@ -1640,6 +1716,7 @@ class MarketDataService:
                     existing_handle.config = config
                     self._subscription_owners[subscription_id] = baseline_owners
                     if not upgrade_features and not metadata_changed:
+                        self._ensure_handle_streams(existing_handle)
                         return SubscriptionUpsertResult(
                             subscription_id=subscription_id,
                             created_new_stream=False,
@@ -1660,11 +1737,7 @@ class MarketDataService:
         if plan_action == "upgrade" and upgrade_handle is not None:
             if "bars" in upgrade_features:
                 await self._bootstrap_subscription(upgrade_handle)
-                upgrade_handle.ensure_bar_stream_started()
-            if "dom" in upgrade_features:
-                upgrade_handle.ensure_dom_stream_started()
-            if "ticker" in upgrade_features:
-                upgrade_handle.ensure_ticker_stream_started()
+            self._ensure_handle_streams(upgrade_handle)
             return SubscriptionUpsertResult(
                 subscription_id=subscription_id,
                 created_new_stream=False,
@@ -2384,6 +2457,16 @@ class MarketDataService:
             payload = self._serialize_bar_snapshot(handle, combined_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
             await self._mark_stream_push(handle.config.subscription_id, "bars")
+
+    def _ensure_handle_streams(self, handle: _SubscriptionHandle) -> None:
+        """Start any requested streams that are not currently running."""
+
+        if handle.config.enable_bars:
+            handle.ensure_bar_stream_started()
+        if handle.config.enable_dom:
+            handle.ensure_dom_stream_started()
+        if handle.config.enable_ticker:
+            handle.ensure_ticker_stream_started()
 
     async def _try_connect_ib(self) -> Any:
         """Try to connect to IB with retry logic and timeout."""
