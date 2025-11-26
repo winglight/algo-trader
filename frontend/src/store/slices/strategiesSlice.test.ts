@@ -9,7 +9,8 @@ import reducer, {
 import {
   loadScannerMetadata,
   loadScannerSelections,
-  runScannerChildStrategies
+  runScannerChildStrategies,
+  loadStrategyTelemetry
 } from '../thunks/strategies';
 
 const assert = (condition: unknown, message: string): void => {
@@ -392,4 +393,53 @@ const createBaseState = () => reducer(undefined, { type: '@@INIT' } as never);
   const rejectedError = rejectedState.scannerChildRunError[strategyId];
   assert(rejectedStatus?.AAPL === 'failed', 'rejected run should mark status as failed');
   assert(rejectedError?.AAPL === '触发失败', 'rejected run should capture the error message');
+})();
+
+(() => {
+  const baseState = createBaseState();
+  const fulfilled = reducer(
+    baseState,
+    loadStrategyTelemetry.fulfilled(
+      {
+        id: 'dom-strategy',
+        subscriptions: [
+          { symbol: 'ES', interval: '1m', subscribedAt: '2024-07-10T00:00:00Z', refreshedAt: '2024-07-10T00:00:30Z' }
+        ],
+        signals: [
+          { stage: 'entry', side: 'BUY', quantity: 2, timestamp: '2024-07-10T00:00:35Z', risk: { score: 'medium' } }
+        ],
+        processingLog: [
+          {
+            step: 'risk-check',
+            metric: 1.2,
+            threshold: 1.5,
+            comparison: '>=',
+            passed: false,
+            stage: 'risk',
+            timestamp: '2024-07-10T00:00:36Z'
+          }
+        ],
+        refreshedAt: '2024-07-10T00:00:40Z'
+      },
+      'telemetry-request',
+      { strategyId: 'dom-strategy' }
+    )
+  );
+
+  const subscriptionStatus = fulfilled.subscriptionStatusesStatus['dom-strategy'];
+  const signalStatus = fulfilled.signalTimelineStatus['dom-strategy'];
+  const processingStatus = fulfilled.processingLogStatus['dom-strategy'];
+  assert(subscriptionStatus === 'succeeded', 'telemetry fulfilled should mark subscription status succeeded');
+  assert(signalStatus === 'succeeded', 'telemetry fulfilled should mark signal status succeeded');
+  assert(processingStatus === 'succeeded', 'telemetry fulfilled should mark processing status succeeded');
+  assert(fulfilled.subscriptionStatuses['dom-strategy']?.length === 1, 'telemetry should store subscription entries');
+  assert(fulfilled.signalTimeline['dom-strategy']?.[0]?.stage === 'entry', 'telemetry should store signal timeline');
+  assert(
+    fulfilled.processingLog['dom-strategy']?.[0]?.comparison === '>=',
+    'telemetry should store processing log comparison'
+  );
+  assert(
+    fulfilled.telemetryRefreshedAt['dom-strategy'] === '2024-07-10T00:00:40Z',
+    'telemetry should record refreshed timestamp'
+  );
 })();

@@ -15,7 +15,10 @@ import type {
   ScannerChildRuntime,
   ScannerRuntimeState,
   ScannerSelectionLite,
-  StrategyRiskLogEntry
+  StrategyRiskLogEntry,
+  StrategySubscriptionStatusEntry,
+  StrategySignalTimelineItem,
+  StrategyProcessingLogEntry
 } from '@features/dashboard/types';
 import type { RootState } from '@store/index';
 import {
@@ -71,7 +74,8 @@ import {
   type ScannerChildConfigUpdateParams,
   type ScannerMetadataPayload,
   StrategyApiError,
-  runScannerChildStrategiesRequest
+  runScannerChildStrategiesRequest,
+  getStrategyTelemetrySlices
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -290,6 +294,31 @@ export const loadStrategyRuntime = createAsyncThunk<
   const runtime = await getStrategyRuntimeSnapshot(token, params);
   const id = normalizeStrategyId(params.strategyId);
   return { id, runtime };
+});
+
+export const loadStrategyTelemetry = createAsyncThunk<
+  {
+    id: string;
+    subscriptions: StrategySubscriptionStatusEntry[];
+    signals: StrategySignalTimelineItem[];
+    processingLog: StrategyProcessingLogEntry[];
+    refreshedAt: string | null;
+  },
+  { strategyId: string | number },
+  { state: RootState }
+>('strategies/loadTelemetry', async ({ strategyId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载运行时遥测数据');
+  }
+  const telemetry = await getStrategyTelemetrySlices(token, strategyId);
+  return {
+    id: telemetry.strategyId,
+    subscriptions: telemetry.subscriptions,
+    signals: telemetry.signals,
+    processingLog: telemetry.processingLog,
+    refreshedAt: telemetry.refreshedAt
+  };
 });
 
 export const loadStrategyRiskLogs = createAsyncThunk<

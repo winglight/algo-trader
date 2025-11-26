@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -27,6 +27,7 @@ from ..strategy import (
     StrategyServiceClient,
     StrategyServiceResponseError,
     StrategyServiceUnavailable,
+    StrategyTelemetryResponse,
     StrategyTemplatePayload,
     StrategyTemplateList,
 )
@@ -1196,6 +1197,69 @@ async def get_strategy_runtime(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/telemetry",
+    response_model=StrategyTelemetryResponse,
+    summary="Fetch structured runtime telemetry slices",
+)
+async def get_strategy_telemetry(
+    strategy_id: str,
+    request: Request,
+    refresh: bool = Query(False, description="Force refresh telemetry before returning"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyTelemetryResponse:
+    client = _get_strategy_client(request)
+    try:
+        runtime_payload = await client.get_runtime_detail(strategy_id, refresh=refresh)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+    telemetry_source: Mapping[str, Any] | None = None
+    if isinstance(runtime_payload, Mapping):
+        telemetry_source = runtime_payload.get("telemetry")
+        if telemetry_source is None and isinstance(runtime_payload.get("runtime"), Mapping):
+            telemetry_source = runtime_payload.get("runtime")
+    if telemetry_source is None and isinstance(runtime_payload, Mapping):
+        telemetry_source = runtime_payload
+
+    subscriptions = []
+    signals = []
+    processing_log = []
+    refreshed_at = None
+    if isinstance(telemetry_source, Mapping):
+        subscriptions = telemetry_source.get("subscriptions") or telemetry_source.get(
+            "subscription_status", []
+        )
+        signals = telemetry_source.get("signals") or telemetry_source.get(
+            "signal_timeline", []
+        )
+        processing_log = telemetry_source.get("processing_log") or telemetry_source.get(
+            "processingLog", []
+        )
+        refreshed_at = telemetry_source.get("refreshed_at") or telemetry_source.get(
+            "updated_at"
+        )
+    if refreshed_at is None and isinstance(runtime_payload, Mapping):
+        refreshed_at = runtime_payload.get("refreshed_at") or runtime_payload.get("updated_at")
+    if isinstance(refreshed_at, datetime):
+        refreshed_at = refreshed_at.isoformat()
+    elif refreshed_at is not None:
+        refreshed_at = str(refreshed_at)
+
+    return StrategyTelemetryResponse(
+        strategy_id=str(strategy_id),
+        refreshed_at=refreshed_at,
+        subscriptions=subscriptions if isinstance(subscriptions, list) else [],
+        signals=signals if isinstance(signals, list) else [],
+        processing_log=processing_log if isinstance(processing_log, list) else [],
+    )
 
 
 @router.get(
