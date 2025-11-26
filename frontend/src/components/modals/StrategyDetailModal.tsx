@@ -219,7 +219,6 @@ function StrategyDetailModal({
           performance={performance}
           fallbackMode={fallbackMode}
         />
-        <StrategyTelemetrySection strategyId={strategyId} open={open} />
       </div>
     </Modal>
   );
