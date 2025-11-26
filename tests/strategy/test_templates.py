@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
-from typing import Mapping
+from typing import Any, Mapping
 
 import pytest
 
@@ -394,14 +394,22 @@ def test_mean_reversion_strategy_generates_orders():
     strategy.signal_frequency_seconds = 0
     strategy.order_quantity = 3.75
 
+    def closed_candle(price: float) -> dict[str, Any]:
+        return {
+            "type": "candle",
+            "close": price,
+            "interval": "5m",
+            "is_closed": True,
+        }
+
     async def scenario():
         for price in range(100, 140):
-            await strategy.on_market_event({"price": float(price)})
-        await strategy.on_market_event({"price": 160.0})
+            await strategy.on_market_event(closed_candle(float(price)))
+        await strategy.on_market_event(closed_candle(160.0))
         first = await strategy.generate_orders()
-        await strategy.on_market_event({"price": 130.0})
-        await strategy.on_market_event({"price": 110.0})
-        await strategy.on_market_event({"price": 90.0})
+        await strategy.on_market_event(closed_candle(130.0))
+        await strategy.on_market_event(closed_candle(110.0))
+        await strategy.on_market_event(closed_candle(90.0))
         second = await strategy.generate_orders()
         return first, second
 
@@ -425,3 +433,36 @@ def test_mean_reversion_strategy_generates_orders():
     assert exit_metadata["quantity_requested_raw"] == pytest.approx(3.75)
     assert entry_metadata["quantity_fractional_discarded"] == pytest.approx(0.75)
     assert exit_metadata["quantity_fractional_discarded"] == pytest.approx(0.75)
+
+
+def test_mean_reversion_ignores_intrabar_updates():
+    strategy = MeanReversionStrategy(name="mean-test")
+    strategy.cooldown_seconds = 0
+    strategy.signal_frequency_seconds = 0
+
+    def closed_candle(price: float) -> dict[str, Any]:
+        return {
+            "type": "candle",
+            "close": price,
+            "interval": "5m",
+            "is_closed": True,
+        }
+
+    intrabar = {"type": "candle", "close": 500.0, "interval": "5m", "is_closed": False}
+
+    async def scenario():
+        warmup_prices = [100.0, 101.0] * 10
+        for price in warmup_prices:
+            await strategy.on_market_event(closed_candle(price))
+
+        await strategy.on_market_event(intrabar)
+        intrabar_orders = await strategy.generate_orders()
+
+        await strategy.on_market_event(closed_candle(500.0))
+        closed_orders = await strategy.generate_orders()
+        return intrabar_orders, closed_orders
+
+    intrabar_orders, closed_orders = asyncio.run(scenario())
+
+    assert intrabar_orders == []
+    assert closed_orders, "Expected closed 5m candle to trigger signal"
