@@ -1282,15 +1282,33 @@ def create_app(
             if configured_market_url
             else None
         )
-        if market_data_client is None and normalized_market_url:
+
+        async def _resolve_market_base_url() -> str | None:
+            discovery = resources.service_discovery
+            if discovery is None or not settings.service_discovery_enabled:
+                return None
+            try:
+                instance = await discovery.get_service("market-data")
+            except Exception:
+                return None
+            if instance is None:
+                return None
+            return build_service_url(instance)
+
+        resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
+
+        if market_data_client is None and (normalized_market_url or resolver_available):
             market_data_client = MarketDataServiceClient(
-                normalized_market_url,
+                normalized_market_url or "",
                 timeout=settings.market_data_request_timeout,
+                base_url_resolver=_resolve_market_base_url if resolver_available else None,
             )
             resources.market_data_client = market_data_client
         elif market_data_client is not None:
-            target_url = normalized_market_url or ""
-            if market_data_client.base_url != target_url:
+            if resolver_available:
+                market_data_client.set_base_url_resolver(_resolve_market_base_url)
+            target_url = normalized_market_url or market_data_client.base_url or ""
+            if normalized_market_url is not None and market_data_client.base_url != target_url:
                 market_data_client.set_base_url(target_url or None)
         app.state.market_data_client = market_data_client
 
@@ -1338,6 +1356,7 @@ def create_app(
             backfill_worker is None
             and backfill_queue is not None
             and market_data_client is not None
+            and market_data_client.base_url
         ):
             try:
                 backfill_worker = MarketDataBackfillWorker(
@@ -1354,7 +1373,7 @@ def create_app(
         elif (
             backfill_worker is None
             and settings.backfill_queue_name
-            and market_data_client is None
+            and (market_data_client is None or not market_data_client.base_url)
             and not backfill_warning_emitted
         ):
             LOGGER.warning(
