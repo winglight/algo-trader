@@ -336,33 +336,6 @@ export interface StrategyRuntimeLogEntry {
   details?: unknown;
 }
 
-export interface StrategySubscriptionStatusEntry {
-  symbol: string | null;
-  interval: string | null;
-  subscribedAt: string | null;
-  refreshedAt: string | null;
-}
-
-export interface StrategySignalTimelineItem {
-  stage?: string | null;
-  side: string;
-  quantity?: number | null;
-  timestamp: string;
-  risk?: Record<string, unknown> | null;
-  notes?: string | null;
-}
-
-export interface StrategyProcessingLogEntry {
-  step: string;
-  metric?: number | string | null;
-  threshold?: number | string | null;
-  comparison?: string | null;
-  passed?: boolean | null;
-  stage?: string | null;
-  timestamp: string;
-  details?: Record<string, unknown> | null;
-}
-
 export interface StrategyRuntimeDataPush {
   symbol?: string | null;
   subscription?: string | null;
@@ -460,9 +433,6 @@ export interface StrategyRuntimeSnapshotData {
   stop_levels?: StrategyRuntimeStopLevels | null;
   logs?: StrategyRuntimeLogEntry[] | null;
   scanner?: ScannerRuntimeState | null;
-  subscriptions?: StrategySubscriptionStatusEntry[] | null;
-  signals?: StrategySignalTimelineItem[] | null;
-  processingLog?: StrategyProcessingLogEntry[] | null;
   [key: string]: unknown;
 }
 
