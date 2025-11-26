@@ -43,6 +43,77 @@ class _LogEntry:
 
 
 @dataclass(slots=True)
+class _SubscriptionStatus:
+    """Represents a single market data subscription status entry."""
+
+    symbol: str | None
+    interval: str | None
+    subscribed_at: datetime
+    refreshed_at: datetime | None = None
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "interval": self.interval,
+            "subscribed_at": self.subscribed_at.isoformat(),
+            "refreshed_at": self.refreshed_at.isoformat() if self.refreshed_at else None,
+        }
+
+
+@dataclass(slots=True)
+class _SignalTimelineEntry:
+    """Represents a single signal emitted by a strategy."""
+
+    stage: str | None
+    side: str
+    quantity: float | None
+    risk: Mapping[str, Any] | None
+    timestamp: datetime
+    notes: str | None = None
+
+    def as_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "stage": self.stage,
+            "side": self.side,
+            "quantity": self.quantity,
+            "timestamp": self.timestamp.isoformat(),
+        }
+        if self.risk is not None:
+            payload["risk"] = dict(self.risk)
+        if self.notes:
+            payload["notes"] = self.notes
+        return payload
+
+
+@dataclass(slots=True)
+class _ProcessingStep:
+    """Represents a processing log entry captured during on_market_event."""
+
+    step: str
+    metric: float | str | None
+    threshold: float | str | None
+    comparison: str | None
+    passed: bool | None
+    stage: str | None
+    timestamp: datetime
+    details: Mapping[str, Any] | None = None
+
+    def as_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "step": self.step,
+            "metric": self.metric,
+            "threshold": self.threshold,
+            "comparison": self.comparison,
+            "passed": self.passed,
+            "stage": self.stage,
+            "timestamp": self.timestamp.isoformat(),
+        }
+        if self.details is not None:
+            payload["details"] = dict(self.details)
+        return payload
+
+
+@dataclass(slots=True)
 class _Session:
     """Mutable session state for an individual strategy."""
 
@@ -73,6 +144,9 @@ class _Session:
     _logs: List[_LogEntry] = field(default_factory=list)
     stale_logged: bool = False
     phases: Dict[str, "_PhaseState"] = field(default_factory=dict)
+    subscriptions: List[_SubscriptionStatus] = field(default_factory=list)
+    signal_timeline: List[_SignalTimelineEntry] = field(default_factory=list)
+    processing_log: List[_ProcessingStep] = field(default_factory=list)
 
     def append_log(self, entry: _LogEntry, *, max_logs: int) -> None:
         self._logs.append(entry)
@@ -96,6 +170,23 @@ class _Session:
 
     def iter_phases(self) -> List["_PhaseState"]:
         return list(self.phases.values())
+
+    def upsert_subscription(self, entry: _SubscriptionStatus) -> None:
+        for idx, current in enumerate(self.subscriptions):
+            if current.symbol == entry.symbol and current.interval == entry.interval:
+                self.subscriptions[idx] = entry
+                return
+        self.subscriptions.append(entry)
+
+    def append_signal(self, entry: _SignalTimelineEntry, *, max_logs: int) -> None:
+        self.signal_timeline.append(entry)
+        if len(self.signal_timeline) > max_logs:
+            self.signal_timeline[:] = self.signal_timeline[-max_logs:]
+
+    def append_processing_step(self, entry: _ProcessingStep, *, max_logs: int) -> None:
+        self.processing_log.append(entry)
+        if len(self.processing_log) > max_logs:
+            self.processing_log[:] = self.processing_log[-max_logs:]
 
 
 @dataclass(slots=True)
@@ -296,13 +387,45 @@ class DomRuntimeTelemetryService:
             symbol=symbol,
         )
 
+    def record_subscription_status(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        symbol: str | None,
+        interval: str | None,
+        subscribed_at: datetime | None = None,
+        refreshed_at: datetime | None = None,
+    ) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        subscribed_ts = self._normalise_timestamp(subscribed_at) if subscribed_at else self._now()
+        refreshed_ts = self._normalise_timestamp(refreshed_at) if refreshed_at else None
+        entry = _SubscriptionStatus(
+            symbol=symbol,
+            interval=interval,
+            subscribed_at=subscribed_ts,
+            refreshed_at=refreshed_ts,
+        )
+        session.upsert_subscription(entry)
+        self._notify_update()
+
     def record_threshold_hit(self, strategy_id: StrategyIdentifier) -> None:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         session.threshold_hits += 1
         self._notify_update()
 
-    def record_signal(self, strategy_id: StrategyIdentifier, side: str) -> None:
+    def record_signal(
+        self,
+        strategy_id: StrategyIdentifier,
+        side: str,
+        *,
+        stage: str | None = None,
+        quantity: float | int | None = None,
+        risk: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
+        notes: str | None = None,
+    ) -> None:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         normalised = side.upper()
@@ -312,6 +435,45 @@ class DomRuntimeTelemetryService:
             session.sell_signals += 1
         else:
             raise ValueError(f"Unsupported signal side: {side!r}")
+        ts = self._normalise_timestamp(timestamp)
+        entry = _SignalTimelineEntry(
+            stage=stage,
+            side=normalised,
+            quantity=float(quantity) if quantity is not None else None,
+            risk=risk,
+            timestamp=ts,
+            notes=notes,
+        )
+        session.append_signal(entry, max_logs=self._max_logs)
+        self._notify_update()
+
+    def log_processing_step(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        step: str,
+        metric: float | str | None = None,
+        threshold: float | str | None = None,
+        comparison: str | None = None,
+        passed: bool | None = None,
+        stage: str | None = None,
+        timestamp: datetime | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        ts = self._normalise_timestamp(timestamp)
+        entry = _ProcessingStep(
+            step=step,
+            metric=metric,
+            threshold=threshold,
+            comparison=comparison,
+            passed=passed,
+            stage=stage,
+            timestamp=ts,
+            details=details,
+        )
+        session.append_processing_step(entry, max_logs=self._max_logs)
         self._notify_update()
 
     def record_stop_levels(
@@ -488,6 +650,9 @@ class DomRuntimeTelemetryService:
         }
         logs = [entry.as_dict() for entry in session.iter_logs()]
         phases = [phase.as_dict() for phase in session.iter_phases()]
+        subscriptions = [entry.as_dict() for entry in session.subscriptions]
+        signal_timeline = [entry.as_dict() for entry in session.signal_timeline]
+        processing_log = [entry.as_dict() for entry in session.processing_log]
         return {
             "summary": summary,
             "data_push": data_push,
@@ -495,6 +660,9 @@ class DomRuntimeTelemetryService:
             "logs": logs,
             "phases": phases,
             "phase_states": list(phases),
+            "subscriptions": subscriptions,
+            "signals": signal_timeline,
+            "processing_log": processing_log,
         }
 
     # ------------------------------------------------------------------
