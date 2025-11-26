@@ -19,7 +19,7 @@ test('renders processing steps with threshold comparisons', () => {
   render(<ProcessingLogPanel entries={entries} status="succeeded" />);
   expect(screen.getByText('threshold-check')).toBeInTheDocument();
   expect(screen.getByText(/Metric/)).toBeInTheDocument();
-  expect(screen.getByText(/Threshold/)).toBeInTheDocument();
+  expect(screen.getByText(/Condition/)).toBeInTheDocument();
   expect(screen.getByText(/>= 1.5/)).toBeInTheDocument();
   expect(screen.getByText(/fail/)).toBeInTheDocument();
 });
