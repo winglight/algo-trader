@@ -2288,12 +2288,193 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to log telemetry event")
+        if isinstance(details, Mapping):
+            self._telemetry_record_condition_evaluations(details, phase)
+
+    def _telemetry_log_processing_step(
+        self,
+        *,
+        step: str,
+        metric: float | str | None = None,
+        threshold: float | str | None = None,
+        comparison: str | None = None,
+        passed: bool | None = None,
+        stage: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        stage_name = stage or self._PHASE_DISPATCH
+        try:
+            telemetry.log_processing_step(
+                self._telemetry_strategy_id(),
+                step=step,
+                metric=metric,
+                threshold=threshold,
+                comparison=comparison,
+                passed=passed,
+                stage=stage_name,
+                details=details,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record telemetry processing step")
+
+    def _telemetry_log_phase_detail(
+        self,
+        *,
+        phase: str,
+        message: str,
+        level: str = "INFO",
+        tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.log_event(
+                self._telemetry_strategy_id(),
+                message,
+                level=level,
+                tone=tone,
+                details=details,
+                phase=phase,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to append telemetry phase detail")
 
     def _coordinator_facade(self) -> Any | None:
         facade = getattr(self, "market_data_subscription_health", None)
         if facade is not None:
             return facade
         return self._market_data_subscription_health
+
+    def _telemetry_record_condition_evaluations(
+        self,
+        details: Mapping[str, Any],
+        phase: str | None,
+    ) -> None:
+        evaluations = details.get("evaluations")
+        if not isinstance(evaluations, Sequence):
+            return
+        stage_name = phase or "signals"
+        symbol = getattr(self, "symbol", "") or ""
+        interval = getattr(self, "interval", "") or ""
+        for index, evaluation in enumerate(evaluations):
+            if not isinstance(evaluation, Mapping):
+                continue
+            condition = evaluation.get("condition") or evaluation.get("label")
+            condition_text = str(condition or f"condition_{index + 1}")
+            step_name = condition_text
+            comparison = evaluation.get("comparison")
+            threshold_value = evaluation.get("threshold")
+            current_value = evaluation.get("current")
+            passed = evaluation.get("passed")
+            if comparison is None and isinstance(condition_text, str):
+                for operator in ("<=", ">=", "==", "!=", "<", ">"):
+                    if operator in condition_text:
+                        lhs, _, rhs = condition_text.partition(operator)
+                        if not comparison:
+                            comparison = operator
+                        step_name = lhs.strip() or condition_text
+                        rhs_value = rhs.strip()
+                        if threshold_value is None and rhs_value:
+                            parsed_rhs = self._telemetry_normalise_metric_value(rhs_value)
+                            if parsed_rhs is not None:
+                                threshold_value = parsed_rhs
+                        break
+            metric_scalar = self._telemetry_normalise_metric_value(current_value)
+            threshold_scalar = self._telemetry_normalise_metric_value(threshold_value)
+            extra_details: dict[str, Any] = {
+                "symbol": symbol,
+                "interval": interval,
+                "condition": condition_text,
+            }
+            if isinstance(current_value, Mapping):
+                for key, value in current_value.items():
+                    extra_details[f"current.{key}"] = value
+            elif current_value is not None:
+                extra_details["current"] = current_value
+            if threshold_value is not None:
+                if isinstance(threshold_value, Mapping):
+                    for key, value in threshold_value.items():
+                        extra_details[f"threshold.{key}"] = value
+                else:
+                    extra_details.setdefault("threshold", threshold_value)
+            context_details = evaluation.get("details")
+            if isinstance(context_details, Mapping):
+                for key, value in context_details.items():
+                    extra_details.setdefault(str(key), value)
+            self._telemetry_log_processing_step(
+                step=step_name,
+                metric=metric_scalar,
+                threshold=threshold_scalar,
+                comparison=comparison,
+                passed=passed if isinstance(passed, bool) else None,
+                stage=stage_name,
+                details=extra_details,
+            )
+            status_label: str
+            level: str
+            tone: str
+            if passed is True:
+                status_label = "PASS"
+                level = "INFO"
+                tone = "positive"
+            elif passed is False:
+                status_label = "FAIL"
+                level = "WARN"
+                tone = "warning"
+            else:
+                status_label = "EVAL"
+                level = "INFO"
+                tone = "neutral"
+            metric_source = metric_scalar if metric_scalar is not None else current_value
+            threshold_source = (
+                threshold_scalar if threshold_scalar is not None else threshold_value
+            )
+            metric_text = self._telemetry_format_value(metric_source)
+            threshold_text = self._telemetry_format_value(threshold_source)
+            comparator = comparison or "vs"
+            if metric_text is None:
+                metric_text = extra_details.get("current")
+            if threshold_text is None:
+                threshold_text = extra_details.get("threshold")
+            message = f"{step_name}: {metric_text} {comparator} {threshold_text} -> {status_label}"
+            phase_details = dict(extra_details)
+            phase_details.setdefault("result", status_label)
+            self._telemetry_log_phase_detail(
+                phase=stage_name,
+                message=message,
+                level=level,
+                tone=tone,
+                details=phase_details,
+            )
+
+    @staticmethod
+    def _telemetry_normalise_metric_value(value: Any) -> float | str | None:
+        if isinstance(value, (int, float)):
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                return str(value)
+            return numeric
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                parsed = float(text)
+            except ValueError:
+                return text
+            if math.isfinite(parsed):
+                return parsed
+            return text
+        return None
 
     # ------------------------------------------------------------------
     def _schedule_periodic_health_check(self) -> None:

@@ -1060,30 +1060,39 @@ class AccountDataService:
         pubsub = self._pubsub
         if pubsub is None:
             return False
-        try:
-            await asyncio.wait_for(
-                pubsub.publish(channel, payload), timeout=_REDIS_PUBLISH_TIMEOUT
-            )
-        except asyncio.CancelledError:
-            raise
-        except asyncio.TimeoutError as exc:
-            LOGGER.warning(
-                "Redis publish timed out on channel %s: %s - disabling pubsub",
-                channel,
-                exc,
-            )
-            self._pubsub = None
-            return False
-        except _REDIS_FAILURE_EXCEPTIONS as exc:
-            LOGGER.warning(
-                "Redis publish failed on channel %s: %s - disabling pubsub",
-                channel,
-                exc,
-                exc_info=True,
-            )
-            self._pubsub = None
-            return False
-        return True
+        attempts = 2
+        delay = 0.25
+        for i in range(attempts + 1):
+            try:
+                await asyncio.wait_for(
+                    pubsub.publish(channel, payload), timeout=_REDIS_PUBLISH_TIMEOUT
+                )
+                return True
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError as exc:
+                LOGGER.warning(
+                    "Redis publish timed out on channel %s: %s - retrying",
+                    channel,
+                    exc,
+                )
+            except _REDIS_FAILURE_EXCEPTIONS as exc:
+                LOGGER.warning(
+                    "Redis publish failed on channel %s: %s - retrying",
+                    channel,
+                    exc,
+                    exc_info=True,
+                )
+            try:
+                manager = self._redis_manager
+                if manager is not None:
+                    await manager.ensure_connected()
+            except Exception:
+                pass
+            if i < attempts:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 1.0)
+        return False
 
     async def _sync_market_data_subscriptions(
         self, snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]]

@@ -10,6 +10,7 @@ Commands:
   start                 Start selected services: market_data, account, orders, risk, strategy, api
   main                  Start only core services: market_data, account, strategy, orders, risk, api
   stop                  Stop all backend microservices started via this script
+  restart               Stop then start selected services
   api                   Run only the API gateway
   account               Run only the account service
   orders                Run only the orders service
@@ -842,6 +843,12 @@ fi
 
 if [ "$command" = "reload" ]; then
   info "Reloading all backend services"
+  stop_services_from_file || true
+  stop_services_by_port || true
+  command="start"
+fi
+
+if [ "$command" = "restart" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
   command="start"

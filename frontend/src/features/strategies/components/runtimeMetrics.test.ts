@@ -557,7 +557,28 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
           }
         ]
       }
-    }
+    },
+    processing_log: [
+      {
+        timestamp: '2024-05-01T00:01:45Z',
+        stage: 'signals',
+        step: 'MA Gap Check',
+        metric: -0.0025,
+        threshold: -0.001,
+        comparison: '<=',
+        passed: true,
+        details: { symbol: 'ES', interval: '5m' }
+      },
+      {
+        timestamp: '2024-05-01T00:01:30Z',
+        stage: 'signals',
+        step: 'RSI Oversold',
+        metric: 42.1,
+        threshold: 35,
+        comparison: '<=',
+        passed: false
+      }
+    ]
   }
 };
 
@@ -631,6 +652,48 @@ if (signalPhase) {
   );
   const lastSignalEvent = signalPhase.signalEvents[signalPhase.signalEvents.length - 1];
   assertEqual(lastSignalEvent?.side, 'BUY', '第十条信号事件应保持时间顺序');
+  assert(signalPhase.logs.length >= 2, '信号阶段应包含处理日志');
+  const processingLog = signalPhase.logs[0];
+  assert(processingLog?.message.includes('MA Gap Check'), '处理日志应显示步骤名称');
+  const metricDetail = processingLog?.details.find((detail) => detail.key === '当前值');
+  assert(metricDetail, '处理日志应包含当前值详情');
+}
+
+const evaluationDetail: StrategyRuntimeDetail = {
+  strategyId: 'demo/buy_dip',
+  status: { active: true, enabled: true },
+  snapshot: {
+    phases: [
+      {
+        name: 'signals',
+        logs: [
+          {
+            id: 'eval-1',
+            level: 'info',
+            timestamp: '2024-05-01T00:00:00Z',
+            message: 'Buy-the-dip conditions evaluated',
+            details: {
+              evaluations: [
+                { condition: 'ma_gap<=-0.001', passed: false },
+                { condition: 'rsi<=35', passed: false }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+};
+
+const evaluationMetrics = buildKlineRuntimeMetrics(evaluationDetail);
+const evaluationSignals = evaluationMetrics.phases.find((phase) => phase.key === 'signal_generation');
+assert(evaluationSignals, '应存在信号生成阶段');
+if (evaluationSignals) {
+  assertEqual(
+    evaluationSignals.signalEvents.length,
+    0,
+    '条件评估日志不应被当作交易信号呈现'
+  );
 }
 
 const executionPhase = klineMetrics.phases.find((phase) => phase.key === 'order_execution');

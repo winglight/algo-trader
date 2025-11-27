@@ -37,7 +37,7 @@ indicator("Luxy BIG beautiful Dynamic ORB - v5", shorttitle = "Luxy Big Beautifu
 // CREDITS:
 // • Based on Opening Range Breakout concepts by Mark Fisher
 // • Enhanced with modern technical analysis techniques
-// • Original implementation by Luxy Trading
+// • Original implementation by OrenLuxy 
 //
 
 // =========================================== TYPE DEFINITIONS ======================================
@@ -81,7 +81,6 @@ grp_volume   = "📊 VOLUME FILTER ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬
 grp_trend    = "📈 TREND FILTER ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬"
 grp_dash     = "📊 DASHBOARD ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬"
 grp_htf      = "📈 HIGHER TIMEFRAME ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬"
-grp_alerts   = "🔔 ALERTS ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬"
 
 // ============================================ CONSTANTS ============================================
 
@@ -104,101 +103,111 @@ enableORB60Signals = input.bool(true, "Enable ORB60", group=grp_colors, inline="
 orb60LineColor = input.color(color.purple, "", inline = "30-60", group=grp_colors)
 showMidLine = input.bool(true, "Mid-Range Line", group=grp_colors, tooltip="Display a thin line at the midpoint between ORB High and Low\n\nUSEFUL FOR:\n• Visual center reference\n• Mean reversion trading\n• Support/resistance level\n• Range symmetry analysis\n\nThe line uses the same color as the ORB boundaries but thinner\n\nON = Midpoint line visible\nOFF = Only High/Low lines")
 
-sessionMode = input.string("Auto-Detect", "Session Mode", options=["Auto-Detect", "New-York", "London", "Tokyo", "Sydney", "Frankfurt", "Custom"], group=grp_session, tooltip="Define trading session for ORB calculation\n\nIMPORTANT - DST/TIMEZONE FIX:\nIf ORB appears 1 hour off, fix your chart timezone:\nRight-click chart → Settings → Symbol → Timezone\n\nRECOMMENDED TIMEZONE SETTINGS:\n• NYSE/NASDAQ → America/New_York\n• LSE → Europe/London\n• TSE → Asia/Tokyo\n• ASX → Australia/Sydney\n\nAUTO-DETECT: Uses symbol's native hours (recommended)\n  • Stocks: Uses exchange hours automatically\n  • Crypto: 24/7\n\nNEW YORK: 09:30-16:00 (local NY time)\nLONDON: 08:00-16:30 (local London time)\nTOKYO: 09:00-15:00 JST (TSE)\nSYDNEY: 10:00-16:00 AEST (ASX)\nFRANKFURT: 09:00-17:30 CET (XETRA)\nCUSTOM: Define your own session\n\nORB resets at session start")
+sessionMode = input.string("Auto-Detect", "Session Mode", options=["Auto-Detect", "Custom"], group=grp_session, tooltip="Define trading session for ORB calculation\n\n🎯 AUTO-DETECT (Recommended):\n• TradingView automatically detects symbol's native hours\n• Stocks: Exchange hours (NYSE 9:30-16:00, LSE 8:00-16:30, etc.)\n• E-mini Futures: See 'Futures Trading Hours' setting below\n• Crypto: 24/7\n• Forex: Native forex session\n• Works perfectly for 99% of cases!\n\n⚙️ CUSTOM:\n• Define your own session hours manually\n• Use format: HHMM-HHMM (e.g., '0930-1600')\n• Set in 'Custom Session Hours' below\n• Timezone: Chart timezone\n\n💡 TIP: Auto-Detect handles timezone/DST automatically!\nIf ORB appears 1 hour off, check chart timezone:\nRight-click chart → Settings → Symbol → Timezone")
 customSession = input.session("0930-1600", "Custom Session Hours", group=grp_session, tooltip="Custom trading session definition\n\nONLY ACTIVE when Session Mode = Custom\n\nFORMAT: HHMM-HHMM (24-hour)\n\nEXAMPLES:\n• 0930-1600 = NYSE regular hours\n• 0400-2000 = Extended trading\n• 0000-2359 = Full 24 hours\n\nTIMEZONE: Chart timezone")
 
 enableExtendedHours = input.bool(false, "Include Extended Hours", group=grp_session, inline="ext1", tooltip="Include pre-market and after-hours trading\n\n🌅 PRE-MARKET: 04:00-09:30 EST\n🌆 REGULAR: 09:30-16:00 EST\n🌃 AFTER-HOURS: 16:00-20:00 EST\n\nWhen ENABLED:\n• ORB tracking works 04:00-20:00\n• Dashboard shows 'OPEN' during extended hours\n• Breakouts detected in extended hours\n\nWhen DISABLED:\n• ORB tracking only 09:30-16:00 (regular)\n• Dashboard shows 'CLOSED' outside regular hours\n\nRECOMMENDED: Enable if you trade extended hours")
 extendedPreMarket = input.session("0400-0930", "Pre-Market", group=grp_session, inline="ext2", tooltip="Pre-market trading hours\n\nDEFAULT: 04:00-09:30 (NYSE)\n\nDefine the pre-market session window.\nOnly the START time (04:00) is used for extended hours calculation.")
 extendedAfterHours = input.session("1600-2000", "After-Hours", group=grp_session, inline="ext3", tooltip="After-hours trading session\n\nDEFAULT: 16:00-20:00 (NYSE)\n\nDefine the after-hours session window.\nOnly the END time (20:00) is used for extended hours calculation.")
 
+futuresTradingHours = input.string("Auto-Detect", "Futures Trading Hours", options=["Auto-Detect", "RTH Only (9:30-16:00)", "Electronic Full Day (24hr)"],  group=grp_session, tooltip="Control how ORB tracks E-mini futures (ES, NQ, RTY, YM)\n\n🔹 RTH ONLY (9:30-16:00):\n• ORB resets at 9:30 AM ET\n• Tracking ends at 4:00 PM ET\n• Total: 6.5 hours\n• Best for: Day traders focusing on regular session\n\n🔹 ELECTRONIC FULL DAY (24hr):\n• ORB resets at 9:30 AM ET daily\n• Tracking continues 24 hours until next 9:30 AM\n• Covers full Globex session (18:00-17:00)\n• Best for: Swing traders, overnight positions\n\n🔹 AUTO-DETECT (recommended):\n• Checks for volume outside RTH hours\n• If volume detected → Electronic mode\n• If no volume → RTH mode\n• Adapts automatically to your trading style\n\nNOTE: This setting only affects E-mini futures.\nStocks use 'Extended Hours' setting above.")
+
 string tradingSession = "0930-1600:23456"  // Default: NYSE hours, Mon-Fri
+string sessionTimezone = syminfo.timezone  // Default: use symbol's native timezone
 var int sessionStartHour = na
 var int sessionStartMinute = na
 var int sessionEndHour = na
 var int sessionEndMinute = na
+bool useElectronicFullDay = false  // Track if E-mini futures using Electronic Full Day mode (24hr from 9:30-9:30)
 
 if sessionMode == "Auto-Detect"
-    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+    // Use native session detection for all asset types
+    // TradingView automatically handles timezone and session hours
+    if syminfo.type == "futures"
+        // Futures: use native session (E-mini override below)
+        tradingSession := ""
+    else if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf"
         if enableExtendedHours
             string preMarketStart = str.split(extendedPreMarket, "-").get(0)
             string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
             tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
         else
-            tradingSession := "0930-1600:23456"
+            // Use NATIVE session - TradingView knows the correct hours and timezone!
+            tradingSession := ""
     else if syminfo.type == "crypto"
-        // Crypto: 24/7 trading
-        tradingSession := "0000-2359:1234567"
+        // Use native 24/7 session
+        tradingSession := ""
     else if syminfo.type == "forex"
-        // Forex: 24-hour weekday trading (Sunday evening to Friday evening)
-        tradingSession := "1700-1700:12345"
+        // Use native forex session
+        tradingSession := ""
     else
-        // Other assets: assume 24/7
-        tradingSession := "0000-2359:1234567"
+        // Use native session for other assets
+        tradingSession := ""
     // Parse session string to extract hours and minutes
 
-else if sessionMode == "New-York"
-    // NYSE/NASDAQ hours: 09:30-16:00 EST (regular) or 04:00-20:00 EST (extended)
-    if enableExtendedHours
-        string preMarketStart = str.split(extendedPreMarket, "-").get(0)
-        string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
-        tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
-    else
-        tradingSession := "0930-1600:23456"
-    
-else if sessionMode == "London"
-    // LSE hours: 08:00-16:30 GMT (regular) or extended if enabled
-    if enableExtendedHours
-        string preMarketStart = str.split(extendedPreMarket, "-").get(0)
-        string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
-        tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
-    else
-        tradingSession := "0800-1630:23456"
-    
-else if sessionMode == "Tokyo"
-    // TSE hours: 09:00-15:00 JST (regular) or extended if enabled
-    if enableExtendedHours
-        string preMarketStart = str.split(extendedPreMarket, "-").get(0)
-        string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
-        tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
-    else
-        tradingSession := "0900-1500:23456"
-    
-else if sessionMode == "Sydney"
-    // ASX hours: 10:00-16:00 AEST (regular) or extended if enabled
-    if enableExtendedHours
-        string preMarketStart = str.split(extendedPreMarket, "-").get(0)
-        string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
-        tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
-    
-else if sessionMode == "Frankfurt"
-    // XETRA hours: 09:00-17:30 CET (regular) or extended if enabled
-    if enableExtendedHours
-        string preMarketStart = str.split(extendedPreMarket, "-").get(0)
-        string afterHoursEnd = str.split(extendedAfterHours, "-").get(1)
-        tradingSession := preMarketStart + "-" + afterHoursEnd + ":23456"
-    else
-        tradingSession := "0900-1730:23456"
-    
 else if sessionMode == "Custom"
     if str.contains(customSession, ":")
         tradingSession := customSession
     else
         tradingSession := customSession + ":23456"
 
-string sessionTimeOnly = str.contains(tradingSession, ":") ? str.split(tradingSession, ":").get(0) : tradingSession
-array<string> sessionParts = str.split(sessionTimeOnly, "-")
+// Only parse session string if it's not empty (native session uses empty string)
+if tradingSession != ""
+    string sessionTimeOnly = str.contains(tradingSession, ":") ? str.split(tradingSession, ":").get(0) : tradingSession
+    array<string> sessionParts = str.split(sessionTimeOnly, "-")
 
-if array.size(sessionParts) == 2
-    string startTime = array.get(sessionParts, 0)
-    string endTime = array.get(sessionParts, 1)
-    
-    if str.length(startTime) == 4
-        sessionStartHour := int(str.tonumber(str.substring(startTime, 0, 2)))
-        sessionStartMinute := int(str.tonumber(str.substring(startTime, 2, 4)))
-    
-    if str.length(endTime) == 4
-        sessionEndHour := int(str.tonumber(str.substring(endTime, 0, 2)))
-        sessionEndMinute := int(str.tonumber(str.substring(endTime, 2, 4)))
+    if array.size(sessionParts) == 2
+        string startTime = array.get(sessionParts, 0)
+        string endTime = array.get(sessionParts, 1)
+
+        if str.length(startTime) == 4
+            sessionStartHour := int(str.tonumber(str.substring(startTime, 0, 2)))
+            sessionStartMinute := int(str.tonumber(str.substring(startTime, 2, 4)))
+
+        if str.length(endTime) == 4
+            sessionEndHour := int(str.tonumber(str.substring(endTime, 0, 2)))
+            sessionEndMinute := int(str.tonumber(str.substring(endTime, 2, 4)))
+
+// ========================================================================================
+// E-MINI FUTURES GLOBAL OVERRIDE
+// ========================================================================================
+// This section ensures 'Futures Trading Hours' setting works REGARDLESS of Session Mode
+// ONLY affects: ES, NQ, RTY, YM (E-mini futures)
+// All other assets (stocks, crypto, forex, commodities): NOT affected
+// ========================================================================================
+if syminfo.type == "futures"
+    if str.contains(syminfo.ticker, "ES") or str.contains(syminfo.ticker, "NQ") or str.contains(syminfo.ticker, "RTY") or str.contains(syminfo.ticker, "YM")
+        // CME E-mini futures: Electronic hours 18:00-17:00 CT (23 hours with 1-hour break)
+        // RTH (Regular Trading Hours): 09:30-16:00 ET
+        sessionTimezone := "America/New_York"  // Always use ET timezone for E-minis
+
+        // Determine which mode to use based on futuresTradingHours setting
+        if futuresTradingHours == "Electronic Full Day (24hr)"
+            // Electronic Full Day: ORB resets at 9:30 AM ET, tracks 24 hours until next 9:30 AM
+            tradingSession := ""  // Use native 24/7 session
+            useElectronicFullDay := true
+        else if futuresTradingHours == "RTH Only (9:30-16:00)"
+            // RTH Only: Standard trading hours 9:30 AM - 4:00 PM ET, Monday-Friday
+            tradingSession := "0930-1600:23456"  // Mon-Fri (fixed from 12345)
+            useElectronicFullDay := false
+        else  // Auto-Detect
+            // Auto-detect: Check if there's volume outside RTH hours
+            // If trading detected before 9:30 AM or after 4:00 PM → Electronic mode
+            int currentHour = hour(time, sessionTimezone)
+            int currentMinute = minute(time, sessionTimezone)
+            bool outsideRTH = (currentHour < 9 or (currentHour == 9 and currentMinute < 30) or currentHour >= 16)
+            bool hasVolumeOutsideRTH = outsideRTH and volume > 0
+
+            if hasVolumeOutsideRTH
+                // Electronic mode detected
+                tradingSession := ""
+                useElectronicFullDay := true
+            else
+                // RTH mode (default)
+                tradingSession := "0930-1600:23456"  // Mon-Fri (fixed from 12345)
+                useElectronicFullDay := false
+
+// ========================================================================================
 
 enableBreakout = input.bool(true, "Enable Breakout Detection", inline = "Show", group=grp_breakout)
 showBreakLabels = input.bool(true, "Show Breakout Labels", group=grp_breakout, inline = "Show", tooltip="Detect and label breakouts above ORB High or below ORB Low\n\nON: Shows breakout labels when price exits ORB range\nOFF: Only displays ORB levels without signals\n\nBreakouts detected on CLOSE (no repaint)")
@@ -244,7 +253,7 @@ showTP1_5 = input.bool(false, "TP1.5 (1.5R)", group=grp_targets, inline="show")
 showTP2 = input.bool(true, "TP2 (2R)", group=grp_targets, inline="show")
 showTP3 = input.bool(false, "TP3 (3R)", group=grp_targets, inline="show", tooltip="Select which Take Profit levels to display\n\nR = RISK UNITS (1R = distance from entry to stop-loss)\n\nTP1 (1R): Conservative target, 1:1 risk/reward\nTP1.5 (1.5R): Intermediate target\nTP2 (2R): Balanced target, 2:1 risk/reward\nTP3 (3R): Aggressive target, 3:1 risk/reward\n\nRECOMMENDED COMBINATIONS:\n• Scalping: TP1 + TP1.5\n• Day Trading: TP1 + TP2 ⭐\n• Swing Trading: TP1 + TP2 + TP3\n\nLines and labels stop updating when last enabled TP is hit")
 
-stopMode = input.string("Smart Adaptive", "Stop Method", options=["ATR", "ORB %", "Swing", "Safer", "Scaled ATR", "% Based", "Smart Adaptive"], group=grp_targets, inline="tgt", tooltip="How to calculate Stop Loss placement\n\n🆕 ATR-BASED VOLATILITY SYSTEM:\n\nSMART ADAPTIVE (Recommended) ⭐:\n• Adjusts to ACTUAL volatility (not price)\n• ATR < 1.5% = Tight stop (0.7× ATR)\n• ATR 1.5-3% = Normal stop (1.0× ATR)\n• ATR > 3% = Wide stop (1.5× ATR)\n• Perfect for: ALL assets automatically\n\nSCALED ATR:\n• Dynamic multiplier based on volatility %\n• Very volatile (>5% ATR): 2.5× ATR\n• High volatility (3-5%): 2.0× ATR\n• Normal (1.5-3%): 1.5× ATR\n• Low (<1.5%): 1.2× ATR\n• Good for: Mixed portfolios\n\nATR:\n• Standard ATR with volatility adjustment\n• Multiplier adjusts to market conditions\n• Formula: SL = Entry ± (ATR × Multiplier × VolAdjust)\n• Good for: Traditional traders\n\n% BASED:\n• Fixed percentage from entry\n• You set the % (e.g., 1.0%)\n• Simple and consistent\n• Good for: Beginners\n\n────────────────────────\n\n🔥 NEW VOLATILITY PROTECTION:\n\nALL METHODS NOW USE ATR-BASED MINIMUMS:\n• Crypto: Min 1.0× ATR (wider for volatility)\n• Forex: Min 0.3× ATR (tighter for stability)\n• Stocks: Min 0.5-1.5× ATR (based on volatility)\n\nABSOLUTE MINIMUMS:\n• Crypto: 1.0% of price\n• Forex: 0.2% of price\n• Stocks: 0.3% of price\n\n────────────────────────\n\nORB %:\n• Fixed percentage beyond ORB level\n• Simple and predictable\n• Formula: SL = ORB_Level ± (ORB_Range × %)\n• Good for: ORB-focused trading\n\nSWING:\n• Placed at recent swing high/low\n• Technical support/resistance\n• Respects chart structure\n• May be far from entry\n• Good for: Technical traders\n\nSAFER:\n• Widest stop of all methods\n• Lowest chance of stop-out\n• Largest potential loss\n• Good for: Risk-averse traders")
+stopMode = input.string("ATR", "Stop Method", options=["ATR", "ORB %", "Swing", "Safer", "Scaled ATR", "% Based", "Smart Adaptive"], group=grp_targets, inline="tgt", tooltip="How to calculate Stop Loss placement\n\n🆕 ATR-BASED VOLATILITY SYSTEM:\n\nSMART ADAPTIVE (Recommended) ⭐:\n• Adjusts to ACTUAL volatility (not price)\n• ATR < 1.5% = Tight stop (0.7× ATR)\n• ATR 1.5-3% = Normal stop (1.0× ATR)\n• ATR > 3% = Wide stop (1.5× ATR)\n• Perfect for: ALL assets automatically\n\nSCALED ATR:\n• Dynamic multiplier based on volatility %\n• Very volatile (>5% ATR): 2.5× ATR\n• High volatility (3-5%): 2.0× ATR\n• Normal (1.5-3%): 1.5× ATR\n• Low (<1.5%): 1.2× ATR\n• Good for: Mixed portfolios\n\nATR:\n• Standard ATR with volatility adjustment\n• Multiplier adjusts to market conditions\n• Formula: SL = Entry ± (ATR × Multiplier × VolAdjust)\n• Good for: Traditional traders\n\n% BASED:\n• Fixed percentage from entry\n• You set the % (e.g., 1.0%)\n• Simple and consistent\n• Good for: Beginners\n\n────────────────────────\n\n🔥 NEW VOLATILITY PROTECTION:\n\nALL METHODS NOW USE ATR-BASED MINIMUMS:\n• Crypto: Min 1.0× ATR (wider for volatility)\n• Forex: Min 0.3× ATR (tighter for stability)\n• Stocks: Min 0.5-1.5× ATR (based on volatility)\n\nABSOLUTE MINIMUMS:\n• Crypto: 1.0% of price\n• Forex: 0.2% of price\n• Stocks: 0.3% of price\n\n────────────────────────\n\nORB %:\n• Fixed percentage beyond ORB level\n• Simple and predictable\n• Formula: SL = ORB_Level ± (ORB_Range × %)\n• Good for: ORB-focused trading\n\nSWING:\n• Placed at recent swing high/low\n• Technical support/resistance\n• Respects chart structure\n• May be far from entry\n• Good for: Technical traders\n\nSAFER:\n• Widest stop of all methods\n• Lowest chance of stop-out\n• Largest potential loss\n• Good for: Risk-averse traders")
 atrLength = input.int(14, "ATR", minval=5, maxval=50, group=grp_targets, inline="atr2", tooltip="ATR calculation period\n\nATR = Average True Range = How much price moves\n\nSHORTER = More reactive to recent volatility\nLONGER = Smoother, stable average\n\nRECOMMENDATIONS:\n• 7-10: Day trading, responsive\n• 14: Standard, balanced (recommended) ⭐\n• 20-30: Swing trading, smooth\n\nUSED FOR: ATR-based targets and stops")
 atrMultiplier = input.float(1.5, "×", minval=0.5, maxval=3, step=0.1, group=grp_targets, inline="atr2", tooltip="ATR multiplier for stop-loss distance\n\nSL = Entry ± (ATR × Multiplier)\n\nLOWER = Tighter stop, less risk, more stop-outs\nHIGHER = Wider stop, more risk, fewer stop-outs\n\nRECOMMENDATIONS:\n• 1.0×: Tight stop (aggressive)\n• 1.5×: Balanced (recommended) ⭐\n• 2.0×: Loose stop (conservative)\n• 2.5×+: Very loose (volatile stocks)\n\nONLY AFFECTS: ATR stop method")
 percentBasedStop = input.float(1.0, "% Based Stop", minval=0.1, maxval=5.0, step=0.1, group=grp_targets, inline="pct", tooltip="Stop Loss percentage from entry\n\nONLY USED when Stop Method = % Based\n\nFORMULA:\n• LONG: SL = Entry × (1 - Stop%)\n• SHORT: SL = Entry × (1 + Stop%)\n\nEXAMPLE: Entry = $100, Stop = 1.0%\n• LONG SL: $99.00 (1% below)\n• SHORT SL: $101.00 (1% above)\n\nRECOMMENDATIONS:\n• 0.5%: Tight (day trading, scalping)\n• 1.0%: Balanced (recommended) ⭐\n• 1.5%: Medium (swing trading)\n• 2.0%+: Wide (position trading)\n\nPERFECT FOR:\n• High-price assets (BTC, TSLA)\n• Consistent risk management\n• Easy to understand")
@@ -265,7 +274,7 @@ showVol = input.bool(true, "Show Volume", group=grp_dash, inline="rows2", toolti
 showTrend = input.bool(true, "Show Trend", group=grp_dash, inline="rows2", tooltip="Display trend direction\n\nONLY SHOWN when Trend Filter enabled\n\nSHOWS:\nâ€¢ Trend direction (UP/DOWN/NEUTRAL)\nâ€¢ Method used (VWAP/EMA/etc.)\nâ€¢ âœ… Aligned / âŒ Against trend\n\nUseful for context")
 showRisk = input.bool(true, "Show Risk/Reward", group=grp_dash, inline="rows2", tooltip="Display Risk/Reward ratio\n\nSHOWS: Ratio of potential profit to risk\n\nFORMAT: '1:2.5' means:\n• Risk: $100\n• Reward: $250\n\nINDICATORS:\n• ✅ Ratio ≥ 2.0 (good)\n• ⚠️ Ratio 1.5-2.0 (acceptable)\n• ❌ Ratio < 1.5 (poor)\n\nBased on highest enabled TP")
 showVolatilityMeter = input.bool(true, "Show Volatility Meter", group=grp_dash, inline="rows3", tooltip="Display current market volatility level\n\nMEASURES: ATR as percentage of price\n\nLEVELS:\n🔥🔥🔥 EXTREME (>3%): Very volatile, wider stops needed\n🔥🔥 HIGH (2-3%): Active movement, standard stops\n🔥 MEDIUM (1-2%): Normal trading range\n⚪ LOW (<1%): Quiet market, tight stops possible\n\nUSE FOR:\n• Adjusting position size\n• Setting appropriate stops\n• Understanding market conditions\n\nHigh volatility = Bigger potential moves but more risk")
-showDailyStats = input.bool(true, "Show Daily Stats", group=grp_dash, inline="rows3", tooltip="Track today's breakout activity\n\nCOUNTS:\n🔼 Breakouts UP\n🔽 Breakouts DOWN\n🔁 Retests (pullbacks after breakout)\n❌ Failed breaks (returned inside ORB)\n\nRESTARTS: Each trading day at session open\n\nUSEFUL FOR:\n• Monitoring daily activity\n• Understanding market behavior\n• Pattern recognition\n• Trade journal data\n\nExample display: '🔼2 🔽1 | 🔁3 | ❌1'\nMeans: 2 up, 1 down, 3 retests, 1 failed")
+ 
 enablePosSizing = input.bool(true, "Calculate Position Size", group=grp_dash, tooltip="Calculate shares to buy based on risk management\n\nCALCULATES:\n• Max shares to buy\n• Position dollar value\n• Risk amount\n• TP profit projections\n• TP allocation splits\n\nWHY:\n• Consistent risk per trade\n• Proper position sizing\n• Prevents over-leveraging\n\nSHOWS: Extra section in dashboard\n\nON: Shows position sizing\nOFF: Only price levels")
 riskMode = input.string("$ Amount", "Risk", options=["$ Amount", "% of Account"], group=grp_dash, inline="risk", tooltip="How to define your risk per trade\n\n$ AMOUNT:\n• Risk fixed dollar amount\n• Simple and direct\n• Example: '$150 per trade'\n• Good for: Consistent trading\n\n% OF ACCOUNT:\n• Risk percentage of total account\n• Scales with account size\n• Example: '1% of $25,000 = $250'\n• Good for: Account growth\n\nRECOMMENDED: % of Account")
 fixedRisk = input.float(150, "$", minval=10, maxval=10000, group=grp_dash, inline="risk", tooltip="Fixed dollar amount to risk per trade\n\nONLY USED when Risk Mode = $ Amount\n\nEXAMPLE: Fixed Risk = $150\n• Entry: $10.00\n• Stop: $9.50 (50¢ risk per share)\n• Position: 300 shares ($150 ÷ $0.50)\n• Total position value: $3,000\n\nRECOMMENDATIONS:\n• $50-100: Small accounts\n• $150-300: Medium accounts ⭐\n• $500+: Large accounts")
@@ -275,7 +284,7 @@ maxPositionPct = input.float(25.0, "Max Position %", minval=5, maxval=100, step=
 
 accountCurrency = input.string("USD", "Account Currency", options=["USD", "EUR", "GBP", "JPY", "INR", "CAD", "AUD", "CHF"], group=grp_dash, inline="currency", tooltip="Currency of your trading account\n\nUSD: U.S. Dollar\nEUR: Euro\nGBP: British Pound\nJPY: Japanese Yen\nINR: Indian Rupee\nCAD: Canadian Dollar\nAUD: Australian Dollar\nCHF: Swiss Franc\n\nIMPORTANT: Affects position sizing calculations\nAll risk and position values are shown in this currency")
 useDynamicRates = input.bool(true, "Live Exchange Rates", group=grp_dash, inline="exchange", tooltip="Fetch live exchange rates from market data\n\nON: Uses real-time rates from TradingView (recommended)\nOFF: Use manual rate input\n\nNOTE: Live rates may not be available for all pairs")
-manualRate = input.float(1.0, "Manual Rate", minval=0.001, maxval=10000, step=0.1, group=grp_dash, inline="exchange", tooltip="Fallback exchange rate when live rates unavailable\n\nFrom USD to your account currency\n\nEXAMPLES:\n• USD to INR = 83.0\n• USD to EUR = 0.92\n• USD to JPY = 150.0")
+manualRate = input.float(1.0, "/ Or set manual Rate: $1=", minval=0.001, maxval=10000, step=0.1, group=grp_dash, inline="exchange", tooltip="Fallback exchange rate when live rates unavailable\n\nFrom USD to your account currency\n\nEXAMPLES:\n• USD to INR = 83.0\n• USD to EUR = 0.92\n• USD to JPY = 150.0")
 
 symbolCurrency = syminfo.currency
 
@@ -316,11 +325,13 @@ htfEMA = input.int(20, "MA", minval=5, maxval=200, group=grp_htf, inline="htf2",
 htfMinStrength = input.float(2.0, "Min Distance %", minval=0.0, maxval=10.0, step=0.5, group=grp_htf, inline="htf2", tooltip="Moving average period for HTF trend\n\nONLY USED when Method = Price vs MA\n\nSHORTER = More reactive, frequent changes\nLONGER = Smoother, stable trend\n\nRECOMMENDATIONS:\n• 10-20: Responsive (short-term trend)\n• 20-50: Balanced (recommended) ⭐\n• 50-100: Smooth (intermediate trend)\n• 100-200: Very smooth (long-term trend)\n\nCOMMON CHOICES:\n• Daily TF + 20 EMA: Classic\n• Daily TF + 50 EMA: Swing trading\n• Weekly TF + 20 EMA: Position trading\n\nMinimum distance from MA to consider trend valid\n\nPrice must be at least X% away from MA\n\nLOWER = Accept weak trends\nHIGHER = Only strong trends\n\nRECOMMENDATIONS:\n• 0-1%: Very permissive\n• 1-2%: Balanced ⭐\n• 2-3%: Conservative\n• 3%+: Very selective\n\nHELPS AVOID:\n• Choppy/sideways markets\n• Weak trend signals\n• False breakouts")
 
 // ============================================= ALERTS ==============================================
+// All alerts enabled by default - no user controls (internal use only)
 bool enableAlerts = true
 bool alertBreakouts = true
 bool alertRetests = true
 bool alertFailedBreaks = true
 bool alertStageComplete = true
+bool alertTradeManagement = true
 
 // ========================================= INPUT VALIDATION ========================================
 if breakoutBuffer < 0 or breakoutBuffer > 5
@@ -369,19 +380,37 @@ if enableTrendFilter
     
     if supertrendMult < 0.1 or supertrendMult > 10
         runtime.error("❌ SuperTrend Multiplier must be between 0.1-10. Current: " + str.tostring(supertrendMult))
-if enableTargets
-    int tpCount = 0
-    if showTP1
-        tpCount += 1
-    if showTP1_5
-        tpCount += 1
-    if showTP2
-        tpCount += 1
-    if showTP3
-        tpCount += 1
-    
-    if tpCount == 0
-        runtime.error("❌ Enable at least one Target (TP1, TP2, etc.) when 'Enable Targets' is ON")
+// TP validation removed - allowing all TPs to be disabled while keeping ORB functionality
+
+// ========================================= SESSION DETECTION =======================================
+// Fix for crypto session handling - credit to Crucialblockchain (Reddit credit: u/Crucialblockchain)
+// Issue: Crypto was always inSession=true, ignoring custom session times (e.g., London 08:00-16:30)
+// Solution: Check if 24/7 mode first, otherwise respect session hours
+
+// Detect if using native session (empty tradingSession string)
+bool useNativeSession = tradingSession == ""
+
+// 24/7 market detection: crypto with native session OR explicit 24/7 string
+bool is24_7Market = syminfo.type == "crypto" and (useNativeSession or tradingSession == "0000-2359:1234567")
+
+inSession = false
+if useNativeSession
+    // Use TradingView's native session detection (no session parameter)
+    // This automatically handles timezone conversions!
+    inSession := not na(time(timeframe.period))
+else
+    // Use custom session string (Extended Hours, timezone modes, Custom mode) with timezone support
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf" or syminfo.type == "futures"
+        inSession := not na(time(timeframe.period, tradingSession, sessionTimezone))
+    else if syminfo.type == "crypto"
+        if is24_7Market
+            inSession := true  // 24/7 trading - always in session
+        else
+            inSession := not na(time(timeframe.period, tradingSession, sessionTimezone))  // Respect custom session hours
+    else if syminfo.type == "forex"
+        inSession := not na(time(timeframe.period, tradingSession, sessionTimezone))
+    else
+        inSession := not na(time(timeframe.period, tradingSession, sessionTimezone))
 
 // ============================================== VARIABLES ==========================================
 var label labH = na
@@ -412,11 +441,7 @@ var int sessionBreakoutsDown = 0
 var int sessionRetestsUp = 0
 var int sessionRetestsDown = 0 
 
-var int dailyBreakoutsUp = 0
-var int dailyBreakoutsDown = 0
-var int dailyRetestsUp = 0
-var int dailyRetestsDown = 0
-var int dailyFailedBreaks = 0
+ 
 
 var string alertMsgRetestUp = ""
 var string alertMsgRetestDown = ""
@@ -431,10 +456,14 @@ bool alertRetestDownTriggered = false
 bool alertFailedUpTriggered = false
 bool alertFailedDownTriggered = false
 bool alertStageCompleteTriggered = false
-var bool alertEntryLongTriggered = false
-var bool alertEntryShortTriggered = false
-var int alertEntryLongBar = na
-var int alertEntryShortBar = na
+
+// Trade management alert triggers
+bool alertEntryTriggered = false
+bool alertSLTriggered = false
+bool alertTP1Triggered = false
+bool alertTP1_5Triggered = false
+bool alertTP2Triggered = false
+bool alertTP3Triggered = false
 
 var int barsOutsideAfterBreakUp = 0
 var int barsOutsideAfterBreakDown = 0
@@ -906,7 +935,7 @@ isTrendDown(mode, closePrice, vwapVal, ema12Val, emaCustomVal, stDir) =>
 isTradingDay() =>
     bool isTrading = true
     
-    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf" or syminfo.type == "futures"
         int currentDayOfWeek = dayofweek(timenow)
         // 1=Sunday, 2=Monday, ..., 7=Saturday
         // Trading days: Monday(2) to Friday(6)
@@ -947,25 +976,29 @@ isReplayMode() =>
 
 isWithinSessionHours() =>
     bool withinHours = false
-    
-    bool useReplayTime = isReplayMode()
-    int timeToCheck = useReplayTime ? time : timenow
-    
-    int currentDayOfWeek = dayofweek(timeToCheck)
-    bool isTradingDay = syminfo.type == "stock" ? (currentDayOfWeek >= 2 and currentDayOfWeek <= 6) : true
-    
-    if not isTradingDay and syminfo.type == "stock"
-        withinHours := false
-    else if not na(sessionStartHour) and not na(sessionEndHour)
-        // Get time components from appropriate source
-        int currentHour = hour(timeToCheck)
-        int currentMinute = minute(timeToCheck)
-        
-        int currentMinutesFromMidnight = currentHour * 60 + currentMinute
-        int sessionStartMinutes = sessionStartHour * 60 + sessionStartMinute
-        int sessionEndMinutes = sessionEndHour * 60 + sessionEndMinute
-        
-        withinHours := currentMinutesFromMidnight >= sessionStartMinutes and currentMinutesFromMidnight <= sessionEndMinutes
+
+    // If using native session, use TradingView's inSession variable
+    if useNativeSession
+        withinHours := inSession
+    else
+        bool useReplayTime = isReplayMode()
+        int timeToCheck = useReplayTime ? time : timenow
+
+        int currentDayOfWeek = dayofweek(timeToCheck)
+        bool isTradingDay = syminfo.type == "stock" ? (currentDayOfWeek >= 2 and currentDayOfWeek <= 6) : true
+
+        if not isTradingDay and syminfo.type == "stock"
+            withinHours := false
+        else if not na(sessionStartHour) and not na(sessionEndHour)
+            // Get time components from appropriate source
+            int currentHour = hour(timeToCheck)
+            int currentMinute = minute(timeToCheck)
+
+            int currentMinutesFromMidnight = currentHour * 60 + currentMinute
+            int sessionStartMinutes = sessionStartHour * 60 + sessionStartMinute
+            int sessionEndMinutes = sessionEndHour * 60 + sessionEndMinute
+
+            withinHours := currentMinutesFromMidnight >= sessionStartMinutes and currentMinutesFromMidnight <= sessionEndMinutes
 
     withinHours
 
@@ -1077,7 +1110,7 @@ isWithinDisplayHours() =>
     bool useReplayTime = isReplayMode()
     int timeToCheck = useReplayTime ? time : timenow
     
-    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf" or syminfo.type == "futures"
         int currentDayOfWeek = dayofweek(timeToCheck)
         bool isTradingDay = currentDayOfWeek >= 2 and currentDayOfWeek <= 6
         
@@ -1107,7 +1140,7 @@ isInRegularHours() =>
     bool useReplayTime = isReplayMode()
     int timeToCheck = useReplayTime ? time : timenow
     
-    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+    if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf" or syminfo.type == "futures"
         int currentDayOfWeek = dayofweek(timeToCheck)
         bool isTradingDay = currentDayOfWeek >= 2 and currentDayOfWeek <= 6
         
@@ -1120,15 +1153,16 @@ isInRegularHours() =>
             
             int regularStartMinutes = 9 * 60 + 30  // Default: 09:30
             int regularEndMinutes = 16 * 60        // Default: 16:00
-            
-            if not na(sessionStartHour) and not na(sessionEndHour)
+
+            // Only use custom session hours when NOT in native session mode
+            if not useNativeSession and not na(sessionStartHour) and not na(sessionEndHour)
                 if enableExtendedHours
                     regularStartMinutes := 9 * 60 + 30
                     regularEndMinutes := 16 * 60
                 else
                     regularStartMinutes := sessionStartHour * 60 + sessionStartMinute
                     regularEndMinutes := sessionEndHour * 60 + sessionEndMinute
-            
+
             inRegular := currentMinutesFromMidnight >= regularStartMinutes and currentMinutesFromMidnight <= regularEndMinutes
     else if syminfo.type == "crypto"
         inRegular := true  // Crypto is always "regular" (24/7)
@@ -1138,29 +1172,31 @@ isInRegularHours() =>
     inRegular
 
 // ========================================= NEW DAY/SESSION RESET ===================================
-// Fix for crypto session handling - credit to Crucialblockchain (Reddit credit: u/Crucialblockchain)
-// Issue: Crypto was always inSession=true, ignoring custom session times (e.g., London 08:00-16:30)
-// Solution: Check if 24/7 mode first, otherwise respect session hours
-
-bool is24_7Market = syminfo.type == "crypto" and tradingSession == "0000-2359:1234567"
-
-inSession = false
-if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
-    inSession := not na(time(timeframe.period, tradingSession))
-else if syminfo.type == "crypto"
-    if is24_7Market
-        inSession := true  // 24/7 trading - always in session
-    else
-        inSession := not na(time(timeframe.period, tradingSession))  // Respect custom session hours
-else if syminfo.type == "forex"
-    inSession := not na(time(timeframe.period, tradingSession))
-else
-    inSession := not na(time(timeframe.period, tradingSession))
-
 isNewSession = false
 isNewDay = false
 
-if is24_7Market
+// Special reset logic for E-mini Electronic Full Day mode
+// ORB resets daily at 9:30 AM ET, even though trading is 24/7
+if useElectronicFullDay
+    // Get current and previous bar times in sessionTimezone (America/New_York for E-minis)
+    int currentHour = hour(time, sessionTimezone)
+    int currentMinute = minute(time, sessionTimezone)
+    int prevHour = hour(time[1], sessionTimezone)
+    int prevMinute = minute(time[1], sessionTimezone)
+
+    // Calculate minutes from midnight for easier comparison
+    int currentMinutesFromMidnight = currentHour * 60 + currentMinute
+    int prevMinutesFromMidnight = prevHour * 60 + prevMinute
+    int resetTimeMinutes = 9 * 60 + 30  // 9:30 AM = 570 minutes
+
+    // Check if we crossed the 9:30 AM threshold
+    // Current bar is at or after 9:30, previous bar was before 9:30
+    bool nowAfter930 = currentMinutesFromMidnight >= resetTimeMinutes
+    bool prevBefore930 = prevMinutesFromMidnight < resetTimeMinutes
+
+    isNewSession := nowAfter930 and prevBefore930
+    isNewDay := false  // Don't use day change logic for Electronic Full Day
+else if is24_7Market
     currentDay = dayofmonth(time)
     prevDay = dayofmonth(time[1])
     isNewDay := currentDay != prevDay
@@ -1253,11 +1289,7 @@ if shouldReset
     sessionRetestsUp := 0
     sessionRetestsDown := 0
 
-    dailyBreakoutsUp := 0
-    dailyBreakoutsDown := 0
-    dailyRetestsUp := 0
-    dailyRetestsDown := 0
-    dailyFailedBreaks := 0
+    // daily counters reset removed
 
     session_wins := 0
     session_losses := 0
@@ -1312,10 +1344,6 @@ if shouldReset
     pendingShortEntry := false
     pendingLongBar := na
     pendingShortBar := na
-    alertEntryLongTriggered := false
-    alertEntryShortTriggered := false
-    alertEntryLongBar := na
-    alertEntryShortBar := na
 
     if not na(orbEntryLine)
         line.delete(orbEntryLine)
@@ -1455,7 +1483,7 @@ if not isHTF and minsFromOpen >= 0 and (barstate.isconfirmed or barstate.islast)
                         orbObj.mid := prevOrb.mid
                         orbObj.orbRange := prevOrb.orbRange
 
-                if minsFromOpen <= orbObj.minutes
+                if minsFromOpen < orbObj.minutes
                     orbObj.high := math.max(nz(orbObj.high, high), high)
                     orbObj.low := math.min(nz(orbObj.low, low), low)
                     orbObj.mid := (orbObj.high + orbObj.low) / 2
@@ -1538,11 +1566,11 @@ volumeMA := cachedVolumeMA
 
 // ============================= PENDING ENTRY PROCESSING (NEXT BAR AFTER BREAKOUT) ================
 if pendingLongEntry and bar_index > pendingLongBar
-    if showTPSLLines and enableTargets
+    if enableTargets
         // Get active ORB levels
         float activeHigh = not na(activeORB) ? activeORB.high : na
         float activeLow = not na(activeORB) ? activeORB.low : na
-        
+
         if not na(activeHigh) and not na(activeLow)
             // Delete old lines first
             if not na(orbEntryLine)
@@ -1610,58 +1638,58 @@ if pendingLongEntry and bar_index > pendingLongBar
             positionValue := posValue
             maxLoss := maxLossCalc
 
+            // Entry line - ALWAYS shown
             orbEntryLine := line.new(orbEntryBar, orbEntryPrice, bar_index, orbEntryPrice, xloc=xloc.bar_index, extend=extend.none, color=orbLineColor, width=1, style=line.style_solid)
             cleanupLine(orbEntryLine)
             string entryText = labelFormat == "Simple" ? "ENTRY" : str.format("ENTRY: ${0}", str.tostring(orbEntryPrice, "#.##"))
             orbEntryLabel := label.new(orbEntryBar, orbEntryPrice, entryText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=orbLineColor, size=getLabelSize(labelSize))
 
-            alertEntryLongTriggered := true
-            alertEntryLongBar := bar_index
-            if enableAlerts
-                string longEntryAlertMsg = "🟢 ORB ENTRY LONG - " + syminfo.ticker + " @ " + str.tostring(orbEntryPrice, "#.##")
-                alert(longEntryAlertMsg, alert.freq_once_per_bar_close)
+            // SL and TP lines - only if showTPSLLines is enabled
+            if showTPSLLines
+                orbSLLine := line.new(orbEntryBar, orbSLPrice, bar_index, orbSLPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=1, style=line.style_solid)
+                cleanupLine(orbSLLine)
+                string slText = labelFormat == "Simple" ? "SL" : str.format("SL: ${0}", str.tostring(orbSLPrice, "#.##"))
+                orbSLLabel := label.new(orbEntryBar, orbSLPrice, slText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.red, 0), size=getLabelSize(labelSize))
 
-            orbSLLine := line.new(orbEntryBar, orbSLPrice, bar_index, orbSLPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=1, style=line.style_solid)
-            cleanupLine(orbSLLine)
-            string slText = labelFormat == "Simple" ? "SL" : str.format("SL: ${0}", str.tostring(orbSLPrice, "#.##"))
-            orbSLLabel := label.new(orbEntryBar, orbSLPrice, slText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.red, 0), size=getLabelSize(labelSize))
+                if showTP1
+                    orbTP1Line := line.new(orbEntryBar, orbTP1Price, bar_index, orbTP1Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP1Line)
+                    float tp1Pct = ((orbTP1Price - entry) / entry) * 100
+                    string tp1Text = labelFormat == "Simple" ? "TP1" : str.format("TP1: ${0} +{1}%", str.tostring(orbTP1Price, "#.##"), str.tostring(tp1Pct, "#.#"))
+                    orbTP1Label := label.new(orbEntryBar, orbTP1Price, tp1Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
 
-            if showTP1
-                orbTP1Line := line.new(orbEntryBar, orbTP1Price, bar_index, orbTP1Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP1Line)
-                float tp1Pct = ((orbTP1Price - entry) / entry) * 100
-                string tp1Text = labelFormat == "Simple" ? "TP1" : str.format("TP1: ${0} +{1}%", str.tostring(orbTP1Price, "#.##"), str.tostring(tp1Pct, "#.#"))
-                orbTP1Label := label.new(orbEntryBar, orbTP1Price, tp1Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+                if showTP1_5
+                    orbTP1_5Line := line.new(orbEntryBar, orbTP1_5Price, bar_index, orbTP1_5Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP1_5Line)
+                    float tp1_5Pct = ((orbTP1_5Price - entry) / entry) * 100
+                    string tp1_5Text = labelFormat == "Simple" ? "TP1.5" : str.format("TP1.5: ${0} +{1}%", str.tostring(orbTP1_5Price, "#.##"), str.tostring(tp1_5Pct, "#.#"))
+                    orbTP1_5Label := label.new(orbEntryBar, orbTP1_5Price, tp1_5Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
 
-            if showTP1_5
-                orbTP1_5Line := line.new(orbEntryBar, orbTP1_5Price, bar_index, orbTP1_5Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP1_5Line)
-                float tp1_5Pct = ((orbTP1_5Price - entry) / entry) * 100
-                string tp1_5Text = labelFormat == "Simple" ? "TP1.5" : str.format("TP1.5: ${0} +{1}%", str.tostring(orbTP1_5Price, "#.##"), str.tostring(tp1_5Pct, "#.#"))
-                orbTP1_5Label := label.new(orbEntryBar, orbTP1_5Price, tp1_5Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+                if showTP2
+                    orbTP2Line := line.new(orbEntryBar, orbTP2Price, bar_index, orbTP2Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP2Line)
+                    float tp2Pct = ((orbTP2Price - entry) / entry) * 100
+                    string tp2Text = labelFormat == "Simple" ? "TP2" : str.format("TP2: ${0} +{1}%", str.tostring(orbTP2Price, "#.##"), str.tostring(tp2Pct, "#.#"))
+                    orbTP2Label := label.new(orbEntryBar, orbTP2Price, tp2Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
 
-            if showTP2
-                orbTP2Line := line.new(orbEntryBar, orbTP2Price, bar_index, orbTP2Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP2Line)
-                float tp2Pct = ((orbTP2Price - entry) / entry) * 100
-                string tp2Text = labelFormat == "Simple" ? "TP2" : str.format("TP2: ${0} +{1}%", str.tostring(orbTP2Price, "#.##"), str.tostring(tp2Pct, "#.#"))
-                orbTP2Label := label.new(orbEntryBar, orbTP2Price, tp2Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+                if showTP3
+                    orbTP3Line := line.new(orbEntryBar, orbTP3Price, bar_index, orbTP3Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP3Line)
+                    float tp3Pct = ((orbTP3Price - entry) / entry) * 100
+                    string tp3Text = labelFormat == "Simple" ? "TP3" : str.format("TP3: ${0} +{1}%", str.tostring(orbTP3Price, "#.##"), str.tostring(tp3Pct, "#.#"))
+                    orbTP3Label := label.new(orbEntryBar, orbTP3Price, tp3Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
 
-            if showTP3
-                orbTP3Line := line.new(orbEntryBar, orbTP3Price, bar_index, orbTP3Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP3Line)
-                float tp3Pct = ((orbTP3Price - entry) / entry) * 100
-                string tp3Text = labelFormat == "Simple" ? "TP3" : str.format("TP3: ${0} +{1}%", str.tostring(orbTP3Price, "#.##"), str.tostring(tp3Pct, "#.#"))
-                orbTP3Label := label.new(orbEntryBar, orbTP3Price, tp3Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+    // Trigger entry alert for long position
+    alertEntryTriggered := true
 
     pendingLongEntry := false
     pendingLongBar := na
 
 if pendingShortEntry and bar_index > pendingShortBar
-    if showTPSLLines and enableTargets
+    if enableTargets
         float activeHigh = not na(activeORB) ? activeORB.high : na
         float activeLow = not na(activeORB) ? activeORB.low : na
-        
+
         if not na(activeHigh) and not na(activeLow)
             // Delete old lines first
             if not na(orbEntryLine)
@@ -1700,14 +1728,14 @@ if pendingShortEntry and bar_index > pendingShortBar
             if not na(orbTP3Label)
                 label.delete(orbTP3Label)
                 orbTP3Label := na
- 
+
             float entry = open
             float atr = cachedATR
             float sl = calculateStopLoss(entry, activeHigh, activeLow, activeHigh - activeLow, atr, stopMode, false)
             [tp1, tp1_5, tp2, tp3] = calculateTargets(entry, sl, false)
 
             [shares, posValue, maxLossCalc, riskAmount] = calculatePositionSize(entry, sl)
-            
+
             orbEntryPrice := entry
             breakoutEntryPrice := entry  // Sync with global entry price
             orbEntryBar := bar_index
@@ -1729,63 +1757,55 @@ if pendingShortEntry and bar_index > pendingShortBar
             positionValue := posValue
             maxLoss := maxLossCalc
 
+            // Entry line - ALWAYS shown
             orbEntryLine := line.new(orbEntryBar, orbEntryPrice, bar_index, orbEntryPrice, xloc=xloc.bar_index, extend=extend.none, color=orbLineColor, width=1, style=line.style_solid)
             cleanupLine(orbEntryLine)
             string entryText = labelFormat == "Simple" ? "ENTRY" : str.format("ENTRY: ${0}", str.tostring(orbEntryPrice, "#.##"))
             orbEntryLabel := label.new(orbEntryBar, orbEntryPrice, entryText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=orbLineColor, size=getLabelSize(labelSize))
 
-            alertEntryShortTriggered := true
-            alertEntryShortBar := bar_index
-            if enableAlerts
-                string shortEntryAlertMsg = "🔻 ORB ENTRY SHORT - " + syminfo.ticker + " @ " + str.tostring(orbEntryPrice, "#.##")
-                alert(shortEntryAlertMsg, alert.freq_once_per_bar_close)
+            // SL and TP lines - only if showTPSLLines is enabled
+            if showTPSLLines
+                orbSLLine := line.new(orbEntryBar, orbSLPrice, bar_index, orbSLPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=1, style=line.style_solid)
+                cleanupLine(orbSLLine)
+                string slText = labelFormat == "Simple" ? "SL" : str.format("SL: ${0}", str.tostring(orbSLPrice, "#.##"))
+                orbSLLabel := label.new(orbEntryBar, orbSLPrice, slText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.red, 0), size=getLabelSize(labelSize))
 
-            orbSLLine := line.new(orbEntryBar, orbSLPrice, bar_index, orbSLPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.red, 0), width=1, style=line.style_solid)
-            cleanupLine(orbSLLine)
-            string slText = labelFormat == "Simple" ? "SL" : str.format("SL: ${0}", str.tostring(orbSLPrice, "#.##"))
-            orbSLLabel := label.new(orbEntryBar, orbSLPrice, slText, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.red, 0), size=getLabelSize(labelSize))
+                if showTP1
+                    orbTP1Line := line.new(orbEntryBar, orbTP1Price, bar_index, orbTP1Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP1Line)
+                    float tp1Pct = ((entry - orbTP1Price) / entry) * 100
+                    string tp1Text = labelFormat == "Simple" ? "TP1" : str.format("TP1: ${0} +{1}%", str.tostring(orbTP1Price, "#.##"), str.tostring(tp1Pct, "#.#"))
+                    orbTP1Label := label.new(orbEntryBar, orbTP1Price, tp1Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
 
-            if showTP1
-                orbTP1Line := line.new(orbEntryBar, orbTP1Price, bar_index, orbTP1Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP1Line)
-                float tp1Pct = ((entry - orbTP1Price) / entry) * 100
-                string tp1Text = labelFormat == "Simple" ? "TP1" : str.format("TP1: ${0} +{1}%", str.tostring(orbTP1Price, "#.##"), str.tostring(tp1Pct, "#.#"))
-                orbTP1Label := label.new(orbEntryBar, orbTP1Price, tp1Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+                if showTP1_5
+                    orbTP1_5Line := line.new(orbEntryBar, orbTP1_5Price, bar_index, orbTP1_5Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP1_5Line)
+                    float tp1_5Pct = ((entry - orbTP1_5Price) / entry) * 100
+                    string tp1_5Text = labelFormat == "Simple" ? "TP1.5" : str.format("TP1.5: ${0} +{1}%", str.tostring(orbTP1_5Price, "#.##"), str.tostring(tp1_5Pct, "#.#"))
+                    orbTP1_5Label := label.new(orbEntryBar, orbTP1_5Price, tp1_5Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
 
-            if showTP1_5
-                orbTP1_5Line := line.new(orbEntryBar, orbTP1_5Price, bar_index, orbTP1_5Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP1_5Line)
-                float tp1_5Pct = ((entry - orbTP1_5Price) / entry) * 100
-                string tp1_5Text = labelFormat == "Simple" ? "TP1.5" : str.format("TP1.5: ${0} +{1}%", str.tostring(orbTP1_5Price, "#.##"), str.tostring(tp1_5Pct, "#.#"))
-                orbTP1_5Label := label.new(orbEntryBar, orbTP1_5Price, tp1_5Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
- 
-            if showTP2
-                orbTP2Line := line.new(orbEntryBar, orbTP2Price, bar_index, orbTP2Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP2Line)
-                float tp2Pct = ((entry - orbTP2Price) / entry) * 100
-                string tp2Text = labelFormat == "Simple" ? "TP2" : str.format("TP2: ${0} +{1}%", str.tostring(orbTP2Price, "#.##"), str.tostring(tp2Pct, "#.#"))
-                orbTP2Label := label.new(orbEntryBar, orbTP2Price, tp2Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
-    
-            if showTP3
-                orbTP3Line := line.new(orbEntryBar, orbTP3Price, bar_index, orbTP3Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
-                cleanupLine(orbTP3Line)
-                float tp3Pct = ((entry - orbTP3Price) / entry) * 100
-                string tp3Text = labelFormat == "Simple" ? "TP3" : str.format("TP3: ${0} +{1}%", str.tostring(orbTP3Price, "#.##"), str.tostring(tp3Pct, "#.#"))
-                orbTP3Label := label.new(orbEntryBar, orbTP3Price, tp3Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+                if showTP2
+                    orbTP2Line := line.new(orbEntryBar, orbTP2Price, bar_index, orbTP2Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP2Line)
+                    float tp2Pct = ((entry - orbTP2Price) / entry) * 100
+                    string tp2Text = labelFormat == "Simple" ? "TP2" : str.format("TP2: ${0} +{1}%", str.tostring(orbTP2Price, "#.##"), str.tostring(tp2Pct, "#.#"))
+                    orbTP2Label := label.new(orbEntryBar, orbTP2Price, tp2Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+
+                if showTP3
+                    orbTP3Line := line.new(orbEntryBar, orbTP3Price, bar_index, orbTP3Price, xloc=xloc.bar_index, extend=extend.none, color=color.new(color.green, 0), width=1, style=line.style_solid)
+                    cleanupLine(orbTP3Line)
+                    float tp3Pct = ((entry - orbTP3Price) / entry) * 100
+                    string tp3Text = labelFormat == "Simple" ? "TP3" : str.format("TP3: ${0} +{1}%", str.tostring(orbTP3Price, "#.##"), str.tostring(tp3Pct, "#.#"))
+                    orbTP3Label := label.new(orbEntryBar, orbTP3Price, tp3Text, xloc=xloc.bar_index, style=label.style_label_left, textcolor=color.white, color=color.new(color.green, 0), size=getLabelSize(labelSize))
+
+    // Trigger entry alert for short position
+    alertEntryTriggered := true
 
     pendingShortEntry := false
     pendingShortBar := na
 
 [bullFVG, bullTop, bullBottom] = detectBullishFVG()
 [bearFVG, bearTop, bearBottom] = detectBearishFVG()
-
-if alertEntryLongTriggered and not pendingLongEntry and not na(alertEntryLongBar) and bar_index > alertEntryLongBar
-    alertEntryLongTriggered := false
-    alertEntryLongBar := na
-
-if alertEntryShortTriggered and not pendingShortEntry and not na(alertEntryShortBar) and bar_index > alertEntryShortBar
-    alertEntryShortTriggered := false
-    alertEntryShortBar := na
 
 if bullFVG and showFVG and not na(activeORB)
     fvgBox = box.new(left=bar_index-2, top=bullTop, right=bar_index, bottom=bullBottom,
@@ -1866,7 +1886,7 @@ if not na(activeORB) and activeORB.isComplete and inSession and enableBreakout a
         activeORB.cyclesUp := activeORB.cyclesUp + 1
 
         sessionBreakoutsUp := sessionBreakoutsUp + 1
-        dailyBreakoutsUp += 1
+        
 
         everHadBreakUp := true
         hadBreakUp := true
@@ -1893,8 +1913,9 @@ if not na(activeORB) and activeORB.isComplete and inSession and enableBreakout a
 
         if enableAlerts and alertBreakouts
             alertMsg = "🔼 BREAKOUT UP" + str.tostring(sessionBreakoutsUp) + " - " + syminfo.ticker + " @ " + str.tostring(close, "#.##") + " | " + activeORB.name
-            alert(alertMsg, alert.freq_once_per_bar)
-        
+            sendAlert(alertMsg)
+            alertBreakUpTriggered := true  // FIX: Set trigger for TradingView alerts
+
     // ========== MARK PENDING LONG ENTRY (TP/SL created on NEXT bar) ==========
         pendingLongEntry := true
         pendingLongBar := bar_index
@@ -1909,7 +1930,7 @@ if not na(activeORB) and activeORB.isComplete and inSession and enableBreakout a
         activeORB.cyclesDown := activeORB.cyclesDown + 1
 
         sessionBreakoutsDown := sessionBreakoutsDown + 1
-        dailyBreakoutsDown += 1
+        
 
         everHadBreakDown := true
         hadBreakDown := true
@@ -1936,8 +1957,9 @@ if not na(activeORB) and activeORB.isComplete and inSession and enableBreakout a
 
         if enableAlerts and alertBreakouts
             alertMsg = "🔽 BREAKOUT DOWN #" + str.tostring(sessionBreakoutsDown) + " - " + syminfo.ticker + " @ " + str.tostring(close, "#.##") + " | " + activeORB.name
-            alert(alertMsg, alert.freq_once_per_bar)
-        
+            sendAlert(alertMsg)
+            alertBreakDownTriggered := true  // FIX: Set trigger for TradingView alerts
+
         pendingShortEntry := true
         pendingShortBar := bar_index 
 
@@ -1990,7 +2012,7 @@ if not isHTF and enableRetest and haveRange and barstate.isconfirmed
                 sendAlert(alertMsgFailedUp)
                 alertFailedUpTriggered := true
             
-            dailyFailedBreaks += 1
+            
 
             if cyclesUp > 0
                 cyclesUp -= 1
@@ -2018,7 +2040,7 @@ if not isHTF and enableRetest and haveRange and barstate.isconfirmed
             if showRetestLabel
                 retestCyclesUp += 1
                 sessionRetestsUp += 1
-                dailyRetestsUp += 1
+                
                 retestText = str.format("🔁 RETEST UP #{0}", str.tostring(sessionRetestsUp))
                 float labelOffset = cachedATR * LABEL_OFFSET_ATR_MULTIPLIER
                 float labelY = high + labelOffset
@@ -2053,7 +2075,7 @@ if not isHTF and enableRetest and haveRange and barstate.isconfirmed
                 sendAlert(alertMsgFailedDown)
                 alertFailedDownTriggered := true
             
-            dailyFailedBreaks += 1
+            
 
             if cyclesDown > 0
                 cyclesDown -= 1
@@ -2081,7 +2103,7 @@ if not isHTF and enableRetest and haveRange and barstate.isconfirmed
             if showRetestLabel
                 retestCyclesDown += 1
                 sessionRetestsDown += 1
-                dailyRetestsDown += 1
+                
                 retestText = str.format("🔁 RETEST DOWN #{0}", str.tostring(sessionRetestsDown))
                 
                 float labelOffset = cachedATR * LABEL_OFFSET_ATR_MULTIPLIER
@@ -2185,6 +2207,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbTP1Hit and not na(orbTP1Price) and showTP1 and bar_index >= orbEntryBar and high >= orbTP1Price
             orbTP1Hit := true
+            alertTP1Triggered := true  // Trigger TP1 alert
             if not na(orbTP1Label)
                 string tp1Text = labelFormat == "Simple" ? "✅ TP1" : str.format("✅ TP1: ${0}", str.tostring(orbTP1Price, "#.##"))
                 label.set_text(orbTP1Label, tp1Text)
@@ -2194,6 +2217,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbTP1_5Hit and not na(orbTP1_5Price) and showTP1_5 and bar_index >= orbEntryBar and high >= orbTP1_5Price
             orbTP1_5Hit := true
+            alertTP1_5Triggered := true  // Trigger TP1.5 alert
             if not na(orbTP1_5Label)
                 string tp1_5Text = labelFormat == "Simple" ? "✅ TP1.5" : str.format("✅ TP1.5: ${0}", str.tostring(orbTP1_5Price, "#.##"))
                 label.set_text(orbTP1_5Label, tp1_5Text)
@@ -2203,6 +2227,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
   
         if not orbTP2Hit and not na(orbTP2Price) and showTP2 and bar_index >= orbEntryBar and high >= orbTP2Price
             orbTP2Hit := true
+            alertTP2Triggered := true  // Trigger TP2 alert
             if not na(orbTP2Label)
                 string tp2Text = labelFormat == "Simple" ? "✅ TP2" : str.format("✅ TP2: ${0}", str.tostring(orbTP2Price, "#.##"))
                 label.set_text(orbTP2Label, tp2Text)
@@ -2212,6 +2237,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbTP3Hit and not na(orbTP3Price) and showTP3 and bar_index >= orbEntryBar and high >= orbTP3Price
             orbTP3Hit := true
+            alertTP3Triggered := true  // Trigger TP3 alert
             if not na(orbTP3Label)
                 string tp3Text = labelFormat == "Simple" ? "✅ TP3" : str.format("✅ TP3: ${0}", str.tostring(orbTP3Price, "#.##"))
                 label.set_text(orbTP3Label, tp3Text)
@@ -2234,6 +2260,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbSLHit and not na(orbSLPrice) and bar_index >= orbEntryBar and low <= orbSLPrice
             orbSLHit := true
+            alertSLTriggered := true  // Trigger SL alert
             orbLinesFrozen := true
             // Reset breakout flag to allow new breakouts after SL hit
             if not na(activeORB)
@@ -2246,6 +2273,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
  
         if not orbTP1Hit and not na(orbTP1Price) and showTP1 and bar_index >= orbEntryBar and low <= orbTP1Price
             orbTP1Hit := true
+            alertTP1Triggered := true  // Trigger TP1 alert for short
             if not na(orbTP1Label)
                 string tp1Text = labelFormat == "Simple" ? "✅ TP1" : str.format("✅ TP1: ${0}", str.tostring(orbTP1Price, "#.##"))
                 label.set_text(orbTP1Label, tp1Text)
@@ -2255,6 +2283,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbTP1_5Hit and not na(orbTP1_5Price) and showTP1_5 and bar_index >= orbEntryBar and low <= orbTP1_5Price
             orbTP1_5Hit := true
+            alertTP1_5Triggered := true  // Trigger TP1.5 alert for short
             if not na(orbTP1_5Label)
                 string tp1_5Text = labelFormat == "Simple" ? "✅ TP1.5" : str.format("✅ TP1.5: ${0}", str.tostring(orbTP1_5Price, "#.##"))
                 label.set_text(orbTP1_5Label, tp1_5Text)
@@ -2264,6 +2293,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbTP2Hit and not na(orbTP2Price) and showTP2 and bar_index >= orbEntryBar and low <= orbTP2Price
             orbTP2Hit := true
+            alertTP2Triggered := true  // Trigger TP2 alert for short
             if not na(orbTP2Label)
                 string tp2Text = labelFormat == "Simple" ? "✅ TP2" : str.format("✅ TP2: ${0}", str.tostring(orbTP2Price, "#.##"))
                 label.set_text(orbTP2Label, tp2Text)
@@ -2273,6 +2303,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbTP3Hit and not na(orbTP3Price) and showTP3 and bar_index >= orbEntryBar and low <= orbTP3Price
             orbTP3Hit := true
+            alertTP3Triggered := true  // Trigger TP3 alert for short
             if not na(orbTP3Label)
                 string tp3Text = labelFormat == "Simple" ? "✅ TP3" : str.format("✅ TP3: ${0}", str.tostring(orbTP3Price, "#.##"))
                 label.set_text(orbTP3Label, tp3Text)
@@ -2295,6 +2326,7 @@ if not orbLinesFrozen and not na(orbEntryPrice) and (barstate.isconfirmed or bar
 
         if not orbSLHit and not na(orbSLPrice) and bar_index >= orbEntryBar and high >= orbSLPrice
             orbSLHit := true
+            alertSLTriggered := true  // Trigger SL alert for short
             orbLinesFrozen := true
             // Reset breakout flag to allow new breakouts after SL hit
             if not na(activeORB)
@@ -2565,10 +2597,10 @@ var bool lastDashTP2Hit = false
 var bool lastDashTP3Hit = false
 var bool lastDashSLHit = false
 
-if showDashboard
+if showDashboard and enableHTF
     [htfTimeChanged] = request.security(syminfo.tickerid, htfTF, [ta.change(time) != 0], barmerge.gaps_off, barmerge.lookahead_off)
 
-    if enableHTF and barstate.islast and (htfTimeChanged or na(cachedHTFBiasText))
+    if barstate.islast and (htfTimeChanged or na(cachedHTFBiasText))
         [htfBullishCalc, htfBearishCalc, htfBiasTextTemp, htfStrengthTemp] = checkHTFBias()
         cachedHTFBiasText := htfBiasTextTemp
         cachedHTFBullish := htfBullishCalc
@@ -2585,7 +2617,7 @@ if showDashboard
     bool orbLevelsChanged = not na(activeORB) and (activeORB.high != lastDashOrbHigh or activeORB.low != lastDashOrbLow)
     bool targetHitStateChanged = orbTP1Hit != lastDashTP1Hit or orbTP1_5Hit != lastDashTP1_5Hit or orbTP2Hit != lastDashTP2Hit or orbTP3Hit != lastDashTP3Hit or orbSLHit != lastDashSLHit
     bool forceUpdate = (bar_index - lastDashUpdateBar) >= 20
-    bool dashDataChanged = barstate.islast and ((bar_index % 10 == 0) or stageChanged or breakStateChanged or orbLevelsChanged or targetHitStateChanged or forceUpdate)
+    bool dashDataChanged = barstate.islast and (stageChanged or breakStateChanged or orbLevelsChanged or targetHitStateChanged or forceUpdate)
 
     bool isDarkTheme = dashTheme == "Dark"
     color bgColor = isDarkTheme ? color.new(color.black, 0) : color.new(color.white, 10)
@@ -2595,10 +2627,12 @@ if showDashboard
     txtSize = dashSize == "Small" ? size.small : dashSize == "Normal" ? size.normal : dashSize == "Large" ? size.large : size.auto
     
     if showDashboard and na(dashTable)
-        dashTable := table.new(tablePos, 2, 25, bgcolor=bgColor, border_width=0, frame_width=1)
+        dashTable := table.new(tablePos, 2, 26, bgcolor=bgColor, border_width=0, frame_width=1)
+        table.clear(dashTable, 0, 0, 1, 25)
+        table.set_position(dashTable, tablePos)
         lastDashUpdateBar := bar_index
 
-    else if showDashboard and not na(dashTable) and (dashDataChanged or forceUpdate)
+    if showDashboard and not na(dashTable)
         lastDashUpdateBar := bar_index
         lastDashStage := stage
         lastDashBreakUp := hadBreakUp
@@ -2612,7 +2646,7 @@ if showDashboard
         lastDashTP3Hit := orbTP3Hit
         lastDashSLHit := orbSLHit
         
-        table.clear(dashTable, 0, 0, 1, 24)
+        table.clear(dashTable, 0, 0, 1, 25)
         table.set_position(dashTable, tablePos)
 
     int row = 0
@@ -2661,7 +2695,8 @@ if showDashboard
 
     // BUILD DASHBOARD
     if not showFullDashboard and not na(dashTable) and (dashDataChanged or forceUpdate)
-        table.clear(dashTable, 0, 0, 1, 24)
+        // Clear the full table range (table has 26 rows: 0..25)
+        table.clear(dashTable, 0, 0, 1, 25)
         table.set_position(dashTable, tablePos)
 
         string statusTitle = sessionIcon + " " + sessionStatusText
@@ -2766,7 +2801,7 @@ if showDashboard
             else if sessionMode == "Frankfurt"
                 sessionDescription := "XETRA Hours (09:00-17:30 CET/CEST)"
             else if sessionMode == "Auto-Detect"
-                if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+                if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf" or syminfo.type == "futures"
                     sessionDescription := "Exchange Hours (Auto-detected for " + syminfo.ticker + ")"
                 else if syminfo.type == "crypto"
                     sessionDescription := "24/7 Trading"
@@ -2815,7 +2850,7 @@ if showDashboard
             else if sessionMode == "Frankfurt"
                 sessionDescription := "XETRA Hours (09:00-17:30 CET/CEST)"
             else if sessionMode == "Auto-Detect"
-                if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index"
+                if syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "index" or syminfo.type == "dr" or syminfo.type == "etf" or syminfo.type == "futures"
                     sessionDescription := "Exchange Hours (Auto-detected for " + syminfo.ticker + ")"
                 else if syminfo.type == "crypto"
                     sessionDescription := "24/7 Trading"
@@ -2825,7 +2860,7 @@ if showDashboard
                 sessionDescription := "Custom Session (" + str.replace(tradingSession, ":23456", "") + ")"
             
             // === BUILD TOOLTIP ===
-            bool is24_7 = syminfo.type == "crypto" or syminfo.type == "futures" or str.contains(tradingSession, "0000-2359")
+            bool is24_7 = syminfo.type == "crypto" or str.contains(tradingSession, "0000-2359")
 
             string sessionInfoSection = ""
             if not is24_7
@@ -2884,23 +2919,7 @@ if showDashboard
             table.cell(dashTable, 1, row, volFull, text_color=txtColor, text_size=txtSize, text_halign=text.align_right)
             row += 1
 
-        // Daily Statistics
-        if showDailyStats and not isHTF
-            int totalBreakouts = dailyBreakoutsUp + dailyBreakoutsDown
-            int totalRetests = dailyRetestsUp + dailyRetestsDown
-            int totalEvents = totalBreakouts + totalRetests + dailyFailedBreaks
-            
-            statsText = str.format("🔼{0} 🔽{1} | 🔁{2} | ❌{3}", 
-                                  dailyBreakoutsUp, 
-                                  dailyBreakoutsDown, 
-                                  totalRetests, 
-                                  dailyFailedBreaks)
-            
-            statsTooltip = "Daily Breakout Activity\n\nToday's trading statistics:\n\n🔼 Breakouts UP: " + str.tostring(dailyBreakoutsUp) + "\nNumber of times price broke above ORB High\n\n🔽 Breakouts DOWN: " + str.tostring(dailyBreakoutsDown) + "\nNumber of times price broke below ORB Low\n\n🔁 Total Retests: " + str.tostring(totalRetests) + "\n• UP Retests: " + str.tostring(dailyRetestsUp) + "\n• DOWN Retests: " + str.tostring(dailyRetestsDown) + "\nPrice returned to ORB after breaking out\n\n❌ Failed Breaks: " + str.tostring(dailyFailedBreaks) + "\nBreakouts that failed (returned inside ORB quickly)\n\n━━━━━━━━━━━━━━━━━━━━━\nTOTAL EVENTS: " + str.tostring(totalEvents) + "\n\nUSEFUL FOR:\n• Understanding market volatility\n• Pattern recognition\n• Trade journal data\n• Performance tracking\n\nRESETS: Each trading day at session open"
-            
-            table.cell(dashTable, 0, row, "📈 Today:", text_color=txtColor, text_size=txtSize, text_halign=text.align_left, tooltip=statsTooltip)
-            table.cell(dashTable, 1, row, statsText, text_color=txtColor, text_size=txtSize, text_halign=text.align_right)
-            row += 1    
+        
 
         // Volume
         if showVol and enableVolumeFilter and not isHTF
@@ -3134,6 +3153,9 @@ if showDashboard
             
             // Last trade result
             string lastTradeTooltip = "Last Trade Result\n\nShows the outcome of the most recent trade.\n\n✅ = Target hit (profit)\n❌ = Stop loss hit (loss)\n\nR = Risk/Reward ratio\n+2R means you made 2x your risk\n-1R means you lost your risk amount"
+            if not na(dashTable)
+                table.clear(dashTable, 0, row, 1, row)
+
             table.cell(dashTable, 0, row, "Last Trade:", text_color=txtColor, text_size=txtSize, text_halign=text.align_left, tooltip=lastTradeTooltip)
             table.cell(dashTable, 1, row, last_trade_result, text_color=txtColor, text_size=txtSize, text_halign=text.align_right)
             row += 1
@@ -3162,7 +3184,6 @@ if showDashboard
         row += 1
     
     // SESSION STATISTICS ROW (Always visible when there are trades)
-
     if session_trades > 0 and showFullDashboard and not na(dashTable)
         float winRate = (session_wins / session_trades) * 100
 
@@ -3250,12 +3271,29 @@ alertcondition(alertStageCompleteTriggered and enableAlerts and alertStageComple
                title="✅ ORB Stage Complete",
                message="{{ticker}} - ORB Stage completed")
 
-alertcondition(alertEntryLongTriggered and enableAlerts,
-               title="🟢 ORB Entry Long",
-               message="{{ticker}} - Long entry order executed @ ${{open}}")
+// ================================ TRADE MANAGEMENT ALERTS =================================
+alertcondition(alertEntryTriggered and enableAlerts and alertTradeManagement and enableTargets,
+               title="🎯 ENTRY Triggered",
+               message="{{ticker}} - ENTRY @ ${{close}} | Trade setup activated")
 
-alertcondition(alertEntryShortTriggered and enableAlerts,
-               title="🔻 ORB Entry Short",
-               message="{{ticker}} - Short entry order executed @ ${{open}}")
+alertcondition(alertSLTriggered and enableAlerts and alertTradeManagement and enableTargets,
+               title="❌ STOP LOSS Hit",
+               message="{{ticker}} - STOP LOSS HIT @ ${{close}} | Trade closed with loss")
 
-//End of Code
+alertcondition(alertTP1Triggered and enableAlerts and alertTradeManagement and enableTargets and showTP1,
+               title="✅ TP1 Hit (1R)",
+               message="{{ticker}} - TP1 HIT @ ${{close}} | 1R profit target reached")
+
+alertcondition(alertTP1_5Triggered and enableAlerts and alertTradeManagement and enableTargets and showTP1_5,
+               title="✅ TP1.5 Hit (1.5R)",
+               message="{{ticker}} - TP1.5 HIT @ ${{close}} | 1.5R profit target reached")
+
+alertcondition(alertTP2Triggered and enableAlerts and alertTradeManagement and enableTargets and showTP2,
+               title="✅ TP2 Hit (2R)",
+               message="{{ticker}} - TP2 HIT @ ${{close}} | 2R profit target reached")
+
+alertcondition(alertTP3Triggered and enableAlerts and alertTradeManagement and enableTargets and showTP3,
+               title="✅ TP3 Hit (3R)",
+               message="{{ticker}} - TP3 HIT @ ${{close}} | 3R profit target reached")
+
+//END 19:45 19/11/2025 - Fixed unmerged STATS row by removing dashDataChanged conditions

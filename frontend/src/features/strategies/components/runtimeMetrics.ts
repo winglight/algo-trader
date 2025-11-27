@@ -540,6 +540,13 @@ const KLINE_PHASE_VARIANTS: Record<string, string[]> = {
   order_execution: ['order_execution', 'execution', 'order', 'trade_execution', 'dispatch', 'dispatcher']
 };
 
+const PROCESSING_STAGE_VARIANTS: Record<string, string[]> = {
+  subscription: KLINE_PHASE_VARIANTS.subscription,
+  batch_aggregation: KLINE_PHASE_VARIANTS.batch_aggregation,
+  signal_generation: KLINE_PHASE_VARIANTS.signal_generation,
+  order_execution: KLINE_PHASE_VARIANTS.order_execution
+};
+
 const KLINE_PHASE_SEARCH_KEYS = [
   'phases',
   'kline_phases',
@@ -610,6 +617,146 @@ const formatPhaseMetricValue = (value: unknown): string => {
     }
   }
   return String(value);
+};
+
+const normalizeStageKey = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  return value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+};
+
+const extractProcessingLogSource = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
+): Record<string, unknown>[] => {
+  if (!snapshot) {
+    return [];
+  }
+  const candidates = [
+    snapshot['processing_log'],
+    snapshot['processingLog'],
+    snapshot['processing_logs'],
+    snapshot['processingLogs']
+  ];
+  for (const candidate of candidates) {
+    if (Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>[];
+    }
+  }
+  return [];
+};
+
+const describeProcessingOutcome = (
+  passed: unknown
+): { tone: RuntimeLogTone; level: string; label: string } => {
+  if (passed === true) {
+    return { tone: 'success', level: 'INFO', label: '通过' };
+  }
+  if (passed === false) {
+    return { tone: 'warning', level: 'WARN', label: '未通过' };
+  }
+  return { tone: 'neutral', level: 'INFO', label: '已评估' };
+};
+
+const collectProcessingLogsForPhase = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined,
+  phaseKey: keyof typeof KLINE_PHASE_VARIANTS
+): RuntimeLogEntry[] => {
+  const records = extractProcessingLogSource(snapshot);
+  if (!records.length) {
+    return [];
+  }
+  const allowedStages = new Set(
+    (PROCESSING_STAGE_VARIANTS[phaseKey] ?? []).map((stage) => normalizeStageKey(stage))
+  );
+  const entries: Array<{ entry: RuntimeLogEntry; timestampValue: number | null; order: number }> = [];
+  let order = 0;
+  for (const record of records) {
+    if (!record || typeof record !== 'object') {
+      continue;
+    }
+    const raw = record as Record<string, unknown>;
+    const stageValue = normalizeStageKey(raw['stage'] ?? raw['phase'] ?? raw['name']);
+    if (stageValue) {
+      if (allowedStages.size && !allowedStages.has(stageValue)) {
+        continue;
+      }
+    } else if (phaseKey !== 'signal_generation') {
+      continue;
+    }
+    const timestampRaw = raw['timestamp'] ?? raw['time'] ?? raw['logged_at'];
+    const timestamp = parseLogTimestamp(timestampRaw);
+    const timestampValue = parseLogTimestampValue(timestampRaw);
+    const step = toStringOrNull(raw['step'] ?? raw['stage'] ?? raw['message']) ?? '数据处理';
+    const comparison = toStringOrNull(raw['comparison'] ?? raw['operator']);
+    const thresholdValue = raw['threshold'] ?? raw['limit'];
+    const metricValue = raw['metric'] ?? raw['value'];
+    const outcome = describeProcessingOutcome(raw['passed']);
+    const predicateParts: string[] = [];
+    if (comparison && thresholdValue !== null && thresholdValue !== undefined) {
+      predicateParts.push(`${comparison} ${formatPhaseMetricValue(thresholdValue)}`);
+    } else if (thresholdValue !== null && thresholdValue !== undefined) {
+      predicateParts.push(formatPhaseMetricValue(thresholdValue));
+    }
+    const predicateText = predicateParts.length ? ` (${predicateParts.join(' ')})` : '';
+    const message = `${step}${predicateText} · ${outcome.label}`;
+    const details: RuntimeLogDetailEntry[] = [];
+    if (metricValue !== null && metricValue !== undefined) {
+      details.push({ key: '当前值', value: formatPhaseMetricValue(metricValue) });
+    }
+    if (thresholdValue !== null && thresholdValue !== undefined) {
+      details.push({ key: '阈值', value: formatPhaseMetricValue(thresholdValue) });
+    }
+    if (comparison) {
+      details.push({ key: '比较', value: comparison });
+    }
+    const extraDetails = parseLogDetails(raw['details']);
+    if (extraDetails.length) {
+      details.push(...extraDetails);
+    }
+    entries.push({
+      entry: {
+        id: toStringOrNull(raw['id']) ?? `processing-${phaseKey}-${order}`,
+        level: outcome.level,
+        tone: outcome.tone,
+        timestamp,
+        message,
+        details,
+        raw
+      },
+      timestampValue,
+      order
+    });
+    order += 1;
+  }
+  entries.sort((left, right) => {
+    if (
+      left.timestampValue !== null &&
+      right.timestampValue !== null &&
+      left.timestampValue !== right.timestampValue
+    ) {
+      return right.timestampValue - left.timestampValue;
+    }
+    if (left.timestampValue !== null) {
+      return -1;
+    }
+    if (right.timestampValue !== null) {
+      return 1;
+    }
+    return right.order - left.order;
+  });
+  return entries.slice(0, 20).map(({ entry }) => entry);
+};
+
+const mergePhaseLogs = (
+  phaseLogs: RuntimeLogEntry[],
+  processingLogs: RuntimeLogEntry[]
+): RuntimeLogEntry[] => {
+  if (!processingLogs.length) {
+    return phaseLogs;
+  }
+  const combined = [...processingLogs, ...phaseLogs];
+  return combined.slice(0, 20);
 };
 
 const determinePhaseTone = (status: string | null, descriptor: string | null): RuntimeLogTone => {
@@ -973,21 +1120,59 @@ const SIGNAL_SIDE_KEYWORDS = new Set([
   'position'
 ]);
 
+const SIGNAL_CONTEXT_KEYWORDS = [
+  'signal',
+  'order',
+  'trade',
+  'execution',
+  'entry',
+  'exit',
+  'fill',
+  'trigger',
+  'queued',
+  'queue',
+  '生成',
+  '触发',
+  '执行',
+  '下单'
+] as const;
+
 const normalizeSignalSideString = (value: string): 'BUY' | 'SELL' | null => {
   const normalized = value.trim().toLowerCase();
   if (!normalized) {
     return null;
   }
-  if (/\bbuy\b/.test(normalized) || /\blong\b/.test(normalized)) {
+
+  const hasStrongBuy = /\b(long|bullish)\b/.test(normalized);
+  const hasStrongSell = /\b(short|bearish)\b/.test(normalized);
+  const hasWeakBuy = /\bbuy\b/.test(normalized);
+  const hasWeakSell = /\bsell\b/.test(normalized);
+
+  if (!(hasStrongBuy || hasStrongSell || hasWeakBuy || hasWeakSell)) {
+    return null;
+  }
+
+  if (hasStrongBuy) {
     return 'BUY';
   }
-  if (/\bsell\b/.test(normalized) || /\bshort\b/.test(normalized)) {
+  if (hasStrongSell) {
     return 'SELL';
   }
-  if (normalized === 'bullish') {
+
+  const tokenCount = normalized.split(/\s+/).filter(Boolean).length;
+  const requiresContext = normalized.length > 12 || tokenCount > 2;
+  const hasContext = includesKeyword(normalized, SIGNAL_CONTEXT_KEYWORDS);
+
+  if (hasWeakBuy) {
+    if (requiresContext && !hasContext) {
+      return null;
+    }
     return 'BUY';
   }
-  if (normalized === 'bearish') {
+  if (hasWeakSell) {
+    if (requiresContext && !hasContext) {
+      return null;
+    }
     return 'SELL';
   }
   return null;
@@ -1351,7 +1536,8 @@ const collectPhaseLogs = (
 const buildKlinePhase = (
   key: string,
   record: Record<string, unknown> | null,
-  normalizedTemplate?: string | null
+  normalizedTemplate?: string | null,
+  snapshot?: StrategyRuntimeDetail['snapshot'] | null | undefined
 ): KlineRuntimePhaseViewModel => {
   const normalizedKey = key as keyof typeof DEFAULT_KLINE_PHASE_LABELS;
   const title = getPhaseTitle(normalizedKey);
@@ -1394,10 +1580,13 @@ const buildKlinePhase = (
   const toneContext = statusDescriptor ?? statusCause ?? null;
   const statusTone = determinePhaseTone(status, toneContext);
   const metrics = collectPhaseMetrics(phaseRecord);
-  const logs = collectPhaseLogs(record, {
-    normalizedTemplate,
-    phaseKey: normalizedKey
-  });
+  const logs = mergePhaseLogs(
+    collectPhaseLogs(record, {
+      normalizedTemplate,
+      phaseKey: normalizedKey
+    }),
+    collectProcessingLogsForPhase(snapshot ?? null, normalizedKey)
+  );
   const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
   const orderExecutions = key === 'order_execution' ? collectOrderExecutions(record) : [];
 
@@ -1472,7 +1661,8 @@ export const buildKlineRuntimeMetrics = (
       buildKlinePhase(
         phaseKey,
         findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS[phaseKey]),
-        normalizedTemplateKey
+        normalizedTemplateKey,
+        snapshot
       )
     )
   };
@@ -1805,4 +1995,3 @@ export const buildDomRuntimeMetrics = (
     dataFeedLogs
   };
 };
-
