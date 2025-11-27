@@ -757,6 +757,22 @@ class StrategyMarketDataCoordinator:
             return value.strip()
         return str(value).strip()
 
+    @staticmethod
+    def _resolve_strategy_source(
+        strategy_id: str | None, metadata: Mapping[str, Any] | None, fallback: str
+    ) -> str:
+        if metadata:
+            raw = (
+                metadata.get("strategy_name")
+                or metadata.get("strategyId")
+                or metadata.get("strategy_id")
+            )
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+        if strategy_id and str(strategy_id).strip():
+            return str(strategy_id).strip()
+        return fallback
+
     def _subscriber_matches_owner(self, entry: Any) -> bool:
         if isinstance(entry, Mapping):
             owner = entry.get("owner_id") or entry.get("ownerId")
@@ -1185,22 +1201,6 @@ class StrategyMarketDataCoordinator:
                 extra={"event": "strategy.market_data.subscription_list_failure"},
             )
             return
-
-    @staticmethod
-    def _resolve_strategy_source(
-        strategy_id: str | None, metadata: Mapping[str, Any] | None, fallback: str
-    ) -> str:
-        if metadata:
-            raw = (
-                metadata.get("strategy_name")
-                or metadata.get("strategyId")
-                or metadata.get("strategy_id")
-            )
-            if isinstance(raw, str) and raw.strip():
-                return raw.strip()
-        if strategy_id and str(strategy_id).strip():
-            return str(strategy_id).strip()
-        return fallback
 
         actual: dict[tuple[str, str | None], FrozenSet[str]] = {}
         owned_stream_subscribers: dict[
