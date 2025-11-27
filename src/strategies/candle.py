@@ -114,6 +114,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
     _PHASE_AGGREGATION: ClassVar[str] = "aggregation"
     _PHASE_DISPATCH: ClassVar[str] = "dispatch"
+    _PHASE_SIGNALS: ClassVar[str] = "signal_generation"
     symbol: str = ""
     interval: str = "1m"
     history_limit: int = 200
@@ -174,6 +175,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _last_runtime_status: str | None = field(default=None, init=False, repr=False)
+    _last_signal_wait_state: tuple[Any, ...] | None = field(default=None, init=False, repr=False)
     _tick_count: int = field(default=0, init=False, repr=False)
     _closed_candle_count: int = field(default=0, init=False, repr=False)
     _last_tick_timestamp: datetime | None = field(default=None, init=False, repr=False)
@@ -482,6 +484,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_event_ts = None
         self._reset_runtime_counters()
         self._history_backfill_failed = False
+        self._last_signal_wait_state = None
         self._reset_unified_bucket()
         self._subscription_retry_attempts = 0
         self._last_retry_started_at = None
@@ -515,6 +518,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
             last_candle_end=None,
             last_close=None,
             last_volume=0.0,
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="waiting",
+            status_code="awaiting_data",
+            status_reason="Awaiting signal prerequisites",
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SIGNALS,
+            signals_generated=0,
+            last_signal_side=None,
         )
         mode = get_data_layer_mode()
         self._use_unified_data = is_unified_mode(mode)
@@ -1363,6 +1377,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = now_wall
         self._cooldown_until = max(now_monotonic, self._cooldown_until) + cooldown
+
+        side_value = normalised.get("side") or normalised.get("action")
+        recorder = getattr(self, "_telemetry_record_signal", None)
+        if callable(recorder) and isinstance(side_value, str):
+            side_token = side_value.strip().upper()
+            if side_token in {"BUY", "SELL"}:
+                try:
+                    recorder(side_token)
+                except Exception:  # pragma: no cover - defensive telemetry
+                    self.logger.debug("Failed to record telemetry signal", exc_info=True)
         return True
 
     # ------------------------------------------------------------------
@@ -2291,6 +2315,57 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if isinstance(details, Mapping):
             self._telemetry_record_condition_evaluations(details, phase)
 
+    def _telemetry_log_signal_waiting(
+        self,
+        *,
+        step: str,
+        reason: str,
+        metric: float | str | None = None,
+        threshold: float | str | None = None,
+        comparison: str | None = None,
+        details: Mapping[str, Any] | None = None,
+        status_code: str = "awaiting_data",
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        stage = self._PHASE_SIGNALS
+        normalized_details = dict(details) if isinstance(details, Mapping) else None
+        self._telemetry_set_phase_status(
+            stage,
+            status="waiting",
+            status_code=status_code,
+            status_reason=reason,
+            status_details=normalized_details,
+        )
+        fingerprint = (
+            step,
+            reason,
+            metric,
+            threshold,
+            comparison,
+            tuple(sorted(normalized_details.items())) if normalized_details else None,
+        )
+        if self._last_signal_wait_state == fingerprint:
+            return
+        self._last_signal_wait_state = fingerprint
+        self._telemetry_log_processing_step(
+            step=step,
+            metric=metric,
+            threshold=threshold,
+            comparison=comparison or "status",
+            passed=False,
+            stage=stage,
+            details=normalized_details,
+        )
+        self._telemetry_log_phase_detail(
+            phase=stage,
+            message=reason,
+            level="INFO",
+            tone="neutral",
+            details=normalized_details,
+        )
+
     def _telemetry_log_processing_step(
         self,
         *,
@@ -2362,7 +2437,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         evaluations = details.get("evaluations")
         if not isinstance(evaluations, Sequence):
             return
-        stage_name = phase or "signals"
+        stage_name = phase or self._PHASE_SIGNALS
         symbol = getattr(self, "symbol", "") or ""
         interval = getattr(self, "interval", "") or ""
         for index, evaluation in enumerate(evaluations):

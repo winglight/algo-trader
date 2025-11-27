@@ -444,6 +444,19 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     ) -> Optional[Dict[str, float]]:
         required = self.level_lookback + 1
         if len(history) < required:
+            self._telemetry_log_signal_waiting(
+                step="BRR突破检测",
+                reason="等待足够的历史K线以检测突破",
+                metric=float(len(history)),
+                threshold=float(required),
+                comparison="bars",
+                details={
+                    "direction": direction,
+                    "have_bars": len(history),
+                    "need_bars": required,
+                    "symbol": self.symbol,
+                },
+            )
             return None
         previous = list(history)[-required:-1]
         if direction == "long":
@@ -533,12 +546,12 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     {"condition": f"high>=level*(1-{self.retest_tolerance_pct})", "current": {"high": high, "level": level}, "passed": cond_touch},
                     {"condition": f"close<=level+{tolerance:.6f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_below},
                 ])
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "BRR retest conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "direction": state.direction,
@@ -610,12 +623,12 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     {"condition": "close<level", "current": {"close": close_price, "level": level}, "passed": cond_close_below},
                     {"condition": f"upper_wick_ratio>={self.rejection_wick_ratio}", "current": cond_wick, "passed": cond_wick_ok},
                 ])
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "BRR rejection conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "direction": state.direction,

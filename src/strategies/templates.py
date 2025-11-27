@@ -3947,12 +3947,12 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 # Defensive: ensure counter does not break runtime
                 pass
             self._telemetry_set_phase_status(
-                "signals",
+                self._PHASE_SIGNALS,
                 status="ready",
                 status_code="signal_generated",
             )
             self._telemetry_update_phase_metrics(
-                "signals",
+                self._PHASE_SIGNALS,
                 signals_generated=getattr(self, "_signals_generated", 1),
                 last_signal_side=signal.side,
                 last_signal_quantity=signal.quantity,
@@ -3970,7 +3970,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 f"Mean reversion {event} signal",
                 level="INFO",
                 tone=tone,
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details=details,
                 deduplicate=False,
             )
@@ -4058,7 +4058,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     }
                 )
             self._telemetry_set_phase_status(
-                "signals",
+                self._PHASE_SIGNALS,
                 status="evaluated",
                 status_code="conditions_checked",
             )
@@ -4066,7 +4066,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "Mean reversion conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "zscore": zscore,
