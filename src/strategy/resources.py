@@ -3300,7 +3300,7 @@ class StrategyServiceResources:
                 settings.orders_service_base_url,
                 timeout=settings.orders_service_timeout,
             )
-        if self.order_executor is None and self.orders_client is not None:
+        if self.order_executor is None:
             metadata_provider = self._build_strategy_metadata
             position_provider = self.shared_dependencies.get("position_provider")
             if position_provider is not None and not callable(position_provider):
@@ -3310,7 +3310,9 @@ class StrategyServiceResources:
                 risk_evaluator if callable(risk_evaluator) else None
             )
             self.order_executor = StrategyOrderExecutor(
-                self.orders_client,
+                self.orders_client
+                if self.orders_client is not None
+                else AsyncOrdersClient(getattr(settings, "orders_service_base_url", "") or ""),
                 risk_manager=self.risk_manager,
                 risk_evaluator=evaluator_callable,
                 metadata_provider=metadata_provider,
@@ -3331,13 +3333,12 @@ class StrategyServiceResources:
         if self.risk_manager is not None and self.stop_handler is not None:
             self.risk_manager.set_stop_handler(self.stop_handler)
         if self.runner_factory is None:
-            handler = (
-                self.order_executor.handle_orders
-                if self.order_executor is not None
-                else self._default_order_handler
-            )
+            async def _composite_handler(strategy, orders):
+                if self.order_executor is not None:
+                    await self.order_executor.handle_orders(strategy, list(orders))
+                await self._default_order_handler(strategy, list(orders))
             self.runner_factory = lambda manager: StrategyRunner(
-                manager, order_handler=handler
+                manager, order_handler=_composite_handler
             )
         self.ensure_data_layer_manager(settings)
         self._ensure_account_observers()

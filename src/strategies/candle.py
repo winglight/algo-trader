@@ -1647,6 +1647,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._run_coro(self._check_bar_stream_health())
         if self._health_check_enabled:
             self._schedule_coroutine(self._schedule_periodic_health_check())
+        if self._history_backfill_failed:
+            self._schedule_coroutine(self._retry_history_backfill_after_delay())
         if not self._bar_stream_missing and not self._history_backfill_failed:
             self._on_subscription_connected(
                 reason="Unified candle subscription established",
@@ -1851,6 +1853,92 @@ class CandleSubscriptionStrategy(BaseStrategy):
             asyncio.run_coroutine_threadsafe(coro, loop)
             return
         asyncio.run(coro)
+
+    async def _retry_history_backfill_after_delay(self) -> None:
+        if not self._use_unified_data:
+            return
+        manager = self._data_layer_manager
+        if manager is None:
+            try:
+                manager = get_data_source_manager()
+            except RuntimeError:
+                return
+        if not self._history_backfill_failed:
+            return
+        config = self._history_replay_config()
+        try:
+            delay = max(0.0, float(self.history_retry_delay))
+        except Exception:
+            delay = 0.0
+        if delay > 0.0:
+            await asyncio.sleep(delay)
+        now = datetime.now(timezone.utc)
+        delta = self._interval_delta
+        try:
+            limit = max(1, int(self.history_limit))
+        except Exception:
+            limit = 1
+        start = _floor_timestamp(now - (delta * limit), delta)
+        request = DataSubscriptionRequest(
+            channel=self._resolve_bar_channel(),
+            symbol=self.symbol,
+            interval=self.interval,
+            options={
+                "interval": self.interval,
+                "start": start,
+                "end": now,
+            },
+        )
+        records: Sequence[Mapping[str, Any]] = []
+        try:
+            records = await load_history_with_backoff(
+                manager,
+                request,
+                start=start,
+                end=now,
+                interval=delta,
+                config=config,
+                logger=self.logger,
+            )
+        except Exception:
+            self.logger.warning(
+                "Unified candle backfill retry failed",
+                extra={
+                    "event": "strategy.history.retry_failed",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                },
+            )
+            return
+        aggregated: list[Mapping[str, Any]] = []
+        self._reset_unified_bucket()
+        for item in list(records or [])[-self.history_limit :]:
+            if not item:
+                continue
+            closed = self._ingest_bar_payload(item)
+            if closed is not None:
+                aggregated.append(closed)
+        leftovers = self._flush_unified_bucket(close_partial=True)
+        if leftovers:
+            aggregated.extend(leftovers)
+        dispatched: list[Mapping[str, Any]] = []
+        with self._candles_lock:
+            for candle in aggregated[-self.history_limit :]:
+                normalised = self._normalise_candle(candle, is_closed=True)
+                if normalised is not None:
+                    dispatched.append(normalised)
+        for snapshot in dispatched:
+            self._invoke_candle_handlers(snapshot)
+        self._history_backfill_failed = False
+        if dispatched:
+            self._telemetry_log(
+                f"Replayed {len(dispatched)} historical candle(s) after backfill retry",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+            )
 
     # ------------------------------------------------------------------
     def _is_connection_unavailable_error(self, exc: Exception) -> bool:
