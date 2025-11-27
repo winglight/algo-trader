@@ -120,10 +120,39 @@ function OrderSummaryCard({
     : 'modals.order_detail.summary.created_at';
   const timeLabel = t(timeLabelKey);
 
-  const lineMeta = buildLineItems([
-    originLabel ? { key: 'origin', text: `${t('dashboard.orders.card.origin_prefix')}${originLabel}` } : null,
-    { key: 'time', text: `${timeLabel} ${formatShortDateTime(displayTimestamp, i18n.language)}` }
-  ]);
+  const relativeLabel = (() => {
+    const ts = displayTimestamp ?? null;
+    if (!ts) return '—';
+    const normalized = normalizeTimestampToUtc(ts) ?? ts;
+    const dt = new Date(normalized);
+    if (Number.isNaN(dt.getTime())) return '—';
+    const now = new Date();
+    const sameDay = now.getFullYear() === dt.getFullYear() && now.getMonth() === dt.getMonth() && now.getDate() === dt.getDate();
+    if (!sameDay) return '1天前';
+    const diffSec = Math.max(0, Math.floor((now.getTime() - dt.getTime()) / 1000));
+    if (diffSec < 60) return `${diffSec}秒前`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}分钟前`;
+    const diffHour = Math.floor(diffMin / 60);
+    return `${diffHour}小时前`;
+  })();
+
+  const timeIntensityClass = (() => {
+    const ts = displayTimestamp ?? null;
+    if (!ts) return styles.timeVeryLight;
+    const normalized = normalizeTimestampToUtc(ts) ?? ts;
+    const dt = new Date(normalized);
+    if (Number.isNaN(dt.getTime())) return styles.timeVeryLight;
+    const now = new Date();
+    const sameDay = now.getFullYear() === dt.getFullYear() && now.getMonth() === dt.getMonth() && now.getDate() === dt.getDate();
+    if (!sameDay) return styles.timeVeryLight;
+    const diffSec = Math.max(0, Math.floor((now.getTime() - dt.getTime()) / 1000));
+    if (diffSec < 60) return styles.timeDeep;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 15) return styles.timeMedium;
+    if (diffMin < 60) return styles.timeLight;
+    return styles.timeVeryLight;
+  })();
 
   const getExecutedDayTag = (ts: string | null | undefined): string | null => {
     if (!ts) return null;
@@ -217,16 +246,20 @@ function OrderSummaryCard({
         </div>
       ) : null}
 
+      <div className={styles.line}>
+        <span className={clsx(styles.item, styles.metaItem)}>
+          {`${timeLabel} ${formatShortDateTime(displayTimestamp, i18n.language)}`}
+        </span>
+      </div>
 
-      {lineMeta.length ? (
-        <div className={styles.line}>
-          {lineMeta.map(({ key, text, className }) => (
-            <span key={key} className={clsx(styles.item, styles.metaItem, className)}>
-              {text}
-            </span>
-          ))}
-        </div>
-      ) : null}
+      <div className={styles.bottomRow}>
+        <span className={clsx(styles.bottomLeft, styles.originPurple)}>
+          {originLabel ? `${t('dashboard.orders.card.origin_prefix')}${originLabel}` : '—'}
+        </span>
+        <span className={clsx(styles.bottomRight, timeIntensityClass)}>
+          {relativeLabel}
+        </span>
+      </div>
     </div>
   );
 }

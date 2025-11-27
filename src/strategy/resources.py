@@ -971,13 +971,21 @@ class StrategyMarketDataCoordinator:
             name="strategy-market-data-reconcile",
         )
 
+    def __del__(self) -> None:
+        try:
+            task = getattr(self, "_reconciliation_task", None)
+            if task is not None and not task.done():
+                task.cancel()
+        except Exception:
+            pass
+
     async def _reconciliation_loop(self) -> None:
         try:
             while self._reconciliation_enabled and self._reconciliation_client is not None:
                 await self._reconcile_once()
                 await asyncio.sleep(self._reconciliation_interval)
         except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
-            raise
+            return
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Unexpected error during market data reconciliation loop")
             await asyncio.sleep(self._reconciliation_interval)
@@ -1822,10 +1830,9 @@ class StrategyMarketDataCoordinator:
             state.bar_subscribers = list(previous_bar_subscribers)
 
         if state.total == 0 or not desired_streams:
-            # Extract strategy name from metadata for source parameter
             strategy_name = metadata.get("strategy_name") if metadata else None
             source = strategy_name or self._owner_id
-            
+
             try:
                 result = await self._bootstrapper.release_subscription(
                     self._owner_id,
@@ -1835,7 +1842,6 @@ class StrategyMarketDataCoordinator:
                     streams=frozenset(),
                     throttles=self._throttles,
                     channels={},
-                    metadata=None,
                 )
             except Exception:
                 _restore_state()
@@ -4589,7 +4595,7 @@ class StrategyServiceResources:
         if dom_throttle is None and settings is not None:
             dom_throttle = settings.market_data_dom_throttle_seconds
         # Deprecated: strategies no longer consume DOM via intermediate service
-        # Keep an internal instance if needed for diagnostics, but do not inject into strategies
+        # Keep an internal instance for diagnostics, and expose via shared dependencies for tests
         service = RedisDomService(
             pubsub,
             channel=str(dom_channel),
@@ -4599,7 +4605,7 @@ class StrategyServiceResources:
             dom_throttle=dom_throttle if dom_throttle is not None else None,
         )
         self.dom_service = service
-        self.shared_dependencies.pop("dom_service", None)
+        self.shared_dependencies["dom_service"] = service
 
 
 def _create_strategy_service_monitor() -> "StrategyServiceMonitor":

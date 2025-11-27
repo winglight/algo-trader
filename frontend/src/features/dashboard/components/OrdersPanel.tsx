@@ -32,6 +32,7 @@ function OrdersPanel({
   const { t, i18n } = useTranslation();
   const [selectedSymbol, setSelectedSymbol] = useState<string>('__ALL__');
   const [selectedStrategy, setSelectedStrategy] = useState<string>('__ALL__');
+  const [scope, setScope] = useState<'active' | 'all'>('active');
   const actions: PanelAction[] = [
     { label: t('dashboard.orders.actions.place_order'), onClick: onCreateOrder, variant: 'primary' },
     onSync
@@ -77,14 +78,18 @@ function OrdersPanel({
       ? bySymbol
       : bySymbol.filter((o) => o.strategy === selectedStrategy || o.strategyName === selectedStrategy);
 
+    const scoped = scope === 'active'
+      ? filtered.filter((o) => o.status !== 'inactive')
+      : filtered;
+
     const parseCreated = (o: OrderItem): number => {
       const ts = o.createdAt ?? null;
       const t = ts ? Date.parse(ts) : NaN;
       return Number.isNaN(t) ? 0 : t;
     };
 
-    return filtered.slice().sort((a, b) => parseCreated(b) - parseCreated(a));
-  }, [orders, selectedSymbol, selectedStrategy]);
+    return scoped.slice().sort((a, b) => parseCreated(b) - parseCreated(a));
+  }, [orders, selectedSymbol, selectedStrategy, scope]);
 
   const handleSelectTag = (symbol: string | '__ALL__') => {
     setSelectedSymbol(symbol);
@@ -105,6 +110,15 @@ function OrdersPanel({
       headerMeta={
         <div className={styles.headerControls}>
           <span className={styles.lastSync}>{t('dashboard.orders.last_sync_prefix')}{formattedUpdated}</span>
+          <div className={styles.assetTags}>
+            <button
+              type="button"
+              className={`${styles.tag} ${styles.tagSelected}`}
+              onClick={() => setScope(scope === 'active' ? 'all' : 'active')}
+            >
+              {scope === 'active' ? '有效' : t('dashboard.orders.filter_all')}
+            </button>
+          </div>
           <div className={styles.assetTags}>
             <button
               type="button"

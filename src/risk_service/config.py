@@ -73,7 +73,7 @@ class RiskServiceSettings:
     market_data_rest_timeout: float = 5.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
     market_data_dom_throttle_seconds: float | None = None
-    market_data_ticker_throttle_seconds: float | None = 0.25
+    market_data_ticker_throttle_seconds: float | None = None
     market_data_bar_throttle_seconds: float | None = None
     market_data_retry_interval_seconds: float | None = 5.0
     orders_channel_prefix: str | None = ""
