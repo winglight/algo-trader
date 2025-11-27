@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from asyncio import Lock
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -89,7 +89,6 @@ class StrategyRecord:
     scanner_profile: dict[str, Any] | None
     scanner_schedule: dict[str, Any] | None
     scanner_filter_definitions: dict[str, Any] | None
-    scanner_tag_filters: dict[str, Any] | None
     child_strategy_type: str | None
     child_parameters: dict[str, Any]
     max_children: int | None
@@ -100,6 +99,7 @@ class StrategyRecord:
     last_triggered_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    scanner_tag_filters: dict[str, Any] | None = None
     db_id: int | None = None
 
     def __post_init__(self) -> None:

@@ -33,6 +33,8 @@ _MODULE_MAP = {
 
 
 def __getattr__(name: str) -> Any:  # pragma: no cover - exercised indirectly
+    if name == "base":
+        return import_module("src.strategy.base")
     if name not in _MODULE_MAP:
         raise AttributeError(f"module 'src.strategies' has no attribute {name!r}")
     module = import_module(_MODULE_MAP[name])

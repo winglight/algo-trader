@@ -1,59 +1,40 @@
 """Market Data service package exposing subscription utilities."""
 
-from .application import create_app
-from .config import (
-    MarketDataApiSettings,
-    MarketDataPersistenceSettings,
-    MarketDataServiceSettings,
-    MarketDataSubscription,
-    load_market_data_api_settings,
-    load_market_data_settings,
-)
-from .environment import (
-    ensure_market_data_env_loaded,
-    load_market_data_environment,
-)
-from .query import MarketDataQueryService
-from .resources import MarketDataApiResources
-from .service import (
-    ContractQualificationError,
-    MarketDataService,
-    MarketDataServiceError,
-    RealTimeDataUnavailableError,
-    SubscriptionNotFoundError,
-)
-from .persistence import ParquetPersistenceWorker
-from .storage import (
-    BackfillRequest,
-    BackfillScheduler,
-    HistoricalBar,
-    HistoricalDataProvider,
-    IndexedFile,
-    LocalDataIndexer,
-)
+_LAZY_EXPORTS = {
+    "create_app": (".application", "create_app"),
+    "MarketDataApiSettings": (".config", "MarketDataApiSettings"),
+    "MarketDataPersistenceSettings": (".config", "MarketDataPersistenceSettings"),
+    "MarketDataServiceSettings": (".config", "MarketDataServiceSettings"),
+    "MarketDataSubscription": (".config", "MarketDataSubscription"),
+    "load_market_data_api_settings": (".config", "load_market_data_api_settings"),
+    "load_market_data_settings": (".config", "load_market_data_settings"),
+    "ensure_market_data_env_loaded": (".environment", "ensure_market_data_env_loaded"),
+    "load_market_data_environment": (".environment", "load_market_data_environment"),
+    "MarketDataQueryService": (".query", "MarketDataQueryService"),
+    "MarketDataApiResources": (".resources", "MarketDataApiResources"),
+    "ContractQualificationError": (".service", "ContractQualificationError"),
+    "MarketDataService": (".service", "MarketDataService"),
+    "MarketDataServiceError": (".service", "MarketDataServiceError"),
+    "RealTimeDataUnavailableError": (".service", "RealTimeDataUnavailableError"),
+    "SubscriptionNotFoundError": (".service", "SubscriptionNotFoundError"),
+    "ParquetPersistenceWorker": (".persistence", "ParquetPersistenceWorker"),
+    "BackfillRequest": (".storage", "BackfillRequest"),
+    "BackfillScheduler": (".storage", "BackfillScheduler"),
+    "HistoricalBar": (".storage", "HistoricalBar"),
+    "HistoricalDataProvider": (".storage", "HistoricalDataProvider"),
+    "IndexedFile": (".storage", "IndexedFile"),
+    "LocalDataIndexer": (".storage", "LocalDataIndexer"),
+}
 
-__all__ = [
-    "create_app",
-    "MarketDataService",
-    "MarketDataServiceError",
-    "ContractQualificationError",
-    "RealTimeDataUnavailableError",
-    "SubscriptionNotFoundError",
-    "MarketDataApiSettings",
-    "MarketDataApiResources",
-    "MarketDataServiceSettings",
-    "MarketDataPersistenceSettings",
-    "MarketDataSubscription",
-    "MarketDataQueryService",
-    "load_market_data_api_settings",
-    "load_market_data_settings",
-    "load_market_data_environment",
-    "ensure_market_data_env_loaded",
-    "ParquetPersistenceWorker",
-    "HistoricalBar",
-    "HistoricalDataProvider",
-    "IndexedFile",
-    "LocalDataIndexer",
-    "BackfillRequest",
-    "BackfillScheduler",
-]
+__all__ = list(_LAZY_EXPORTS.keys())
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(name)
+    module_name, attr = target
+    from importlib import import_module
+    mod = import_module(module_name, package=__name__)
+    value = getattr(mod, attr)
+    globals()[name] = value
+    return value

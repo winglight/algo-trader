@@ -12,8 +12,6 @@ from types import ModuleType
 from typing import Any, Iterator
 
 from src.strategy.base import BaseStrategy
-from src.strategies.candle import CandleSubscriptionStrategy
-from src.strategies.dom import DOMSubscriptionStrategy
 
 from .strategy import StrategyFileEntry, StrategyFileList
 
@@ -66,9 +64,17 @@ def _instantiate_strategy(cls: type[BaseStrategy]) -> BaseStrategy | None:
 
 
 def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
-    if issubclass(cls, CandleSubscriptionStrategy):
+    if not issubclass(cls, BaseStrategy):
+        return None
+    module_name = cls.__module__
+    feed_mode = getattr(cls, "data_feed_mode", None)
+    if (
+        module_name.startswith("src.strategies.candle")
+        or getattr(cls, "is_kline_strategy", False)
+        or feed_mode == "kline"
+    ):
         return "CandleSubscriptionStrategy", _CANDLE_BASE_PATH
-    if issubclass(cls, DOMSubscriptionStrategy):
+    if module_name.startswith("src.strategies.dom") or feed_mode == "dom":
         return "DOMSubscriptionStrategy", _DOM_BASE_PATH
     return None
 

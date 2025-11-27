@@ -112,6 +112,7 @@ class BaseStrategy:
         self.logger.info("Strategy stopped")
         return True
 
+
     # ------------------------------------------------------------------
     def enable(self) -> None:
         """Enable the strategy."""
@@ -527,3 +528,5 @@ class StrategyManager:
         self._dependencies.update(resolved)
         for strategy in self._strategies.values():
             strategy.set_dependencies(**resolved)
+
+Strategy = BaseStrategy

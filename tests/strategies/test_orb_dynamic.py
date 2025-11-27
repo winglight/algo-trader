@@ -50,6 +50,16 @@ sys.modules["src.server.market_data"] = server_market_data
 
 from src.strategies.orb_dynamic import DynamicORBStrategy, ORBStageState
 
+# Clean up stubbed server modules to avoid leaking into other tests
+try:
+    del sys.modules["src.server.market_data"]
+except Exception:
+    pass
+try:
+    del sys.modules["src.server"]
+except Exception:
+    pass
+
 
 def test_dynamic_orb_on_candle_uses_position_provider() -> None:
     calls: list[str] = []

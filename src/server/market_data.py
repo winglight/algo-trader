@@ -1621,7 +1621,24 @@ class MarketDataSubscriptionResponse(BaseModel):
                 if isinstance(value, MarketDataSubscriptionSubscriber):
                     return [value.model_dump()]
                 if isinstance(value, Mapping):
-                    return [dict(value)]
+                    flattened: list[Any] = []
+                    for _, entries in value.items():
+                        if isinstance(entries, Sequence) and not isinstance(entries, (str, bytes, bytearray)):
+                            for item in entries:
+                                if isinstance(item, MarketDataSubscriptionSubscriber):
+                                    flattened.append(item.model_dump())
+                                elif isinstance(item, Mapping):
+                                    flattened.append(dict(item))
+                                else:
+                                    flattened.append(item)
+                        elif entries is not None:
+                            if isinstance(entries, MarketDataSubscriptionSubscriber):
+                                flattened.append(entries.model_dump())
+                            elif isinstance(entries, Mapping):
+                                flattened.append(dict(entries))
+                            else:
+                                flattened.append(entries)
+                    return flattened
                 if isinstance(value, Sequence) and not isinstance(
                     value, (str, bytes, bytearray)
                 ):
@@ -3090,9 +3107,29 @@ class MarketDataServiceClient:
                 item,
                 (MarketDataSubscriptionSubscriber, MarketDataSubscriptionStatusSubscriber),
             ):
-                cloned.append(
-                    item.model_dump(mode="python", exclude_none=True, exclude_unset=True)
+                payload = item.model_dump(
+                    mode="python",
+                    exclude_none=True,
+                    exclude_unset=True,
+                    include={
+                        "stream",
+                        "owner_id",
+                        "source",
+                        "name",
+                        "subscribed_at",
+                        "pushed_at",
+                        "features",
+                        "attachments",
+                        "metadata",
+                    },
                 )
+                try:
+                    ref = getattr(item, "reference_count", None)
+                except Exception:
+                    ref = None
+                if isinstance(ref, int):
+                    payload["reference_count"] = ref
+                cloned.append(payload)
             elif isinstance(item, Mapping):
                 cloned.append({k: v for k, v in item.items()})
             else:
@@ -3259,21 +3296,13 @@ class MarketDataServiceClient:
         text = base_url.strip()
         if not text:
             return None
-        # Add a default scheme if missing, aligning with discovery helpers.
         normalized = text
         if "://" not in normalized:
             stripped = normalized.lstrip("/")
             if not stripped:
                 return None
             normalized = f"http://{stripped}"
-        cleaned = normalized.rstrip("/")
-        # Some environments register a base URL ending with '/api'. Since this client
-        # uses absolute paths like '/market/...', httpx will ignore any base path
-        # segment. To avoid mismatches (e.g. 'https://host/api' + '/market/...'
-        # producing 'https://host/market/...'), strip a trailing '/api' so requests
-        # reliably target the expected root.
-        if cleaned.endswith("/api") or cleaned.lower().endswith("/api"):
-            cleaned = cleaned[:-4].rstrip("/")
+        cleaned = normalized.rstrip("/") + "/"
         return cleaned
 
     async def _maybe_refresh_base_url(self) -> None:
@@ -3503,7 +3532,13 @@ class MarketDataServiceClient:
             return [serialized], streams
 
         if isinstance(value, Mapping):
-            iterable: Sequence[Any] = [value]
+            flattened: list[Any] = []
+            for _, entries in value.items():
+                if isinstance(entries, Sequence) and not isinstance(entries, (str, bytes, bytearray)):
+                    flattened.extend(entries)
+                elif entries is not None:
+                    flattened.append(entries)
+            iterable = flattened
         elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
             iterable = value
         elif value is None:
@@ -3942,8 +3977,11 @@ class MarketDataServiceClient:
     ) -> Any:
         await self._maybe_refresh_base_url()
         client = await self._ensure_client()
+        target_path = path.strip()
+        if target_path.startswith("/"):
+            target_path = target_path.lstrip("/")
         try:
-            response = await client.request(method, path, params=params, json=json)
+            response = await client.request(method, target_path, params=params, json=json)
         except RuntimeError as exc:
             text = str(exc)
             try:
@@ -3955,7 +3993,7 @@ class MarketDataServiceClient:
                 await asyncio.sleep(0.05)
                 client = await self._ensure_client()
                 try:
-                    response = await client.request(method, path, params=params, json=json)
+                    response = await client.request(method, target_path, params=params, json=json)
                 except Exception:
                     try:
                         self.set_base_url(self._base_url or None)
@@ -3964,7 +4002,7 @@ class MarketDataServiceClient:
                     await asyncio.sleep(0.05)
                     client = await self._ensure_client()
                     try:
-                        response = await client.request(method, path, params=params, json=json)
+                        response = await client.request(method, target_path, params=params, json=json)
                     except Exception:
                         raise MarketDataServiceUnavailable("Event loop is closed", retryable=True)
             else:

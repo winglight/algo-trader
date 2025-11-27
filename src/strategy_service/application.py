@@ -859,9 +859,24 @@ def create_app(
         if account_client is None:
             candidate_url = account_url
             if not candidate_url and account_endpoint is not None:
-                candidate_url = account_endpoint.current()
+                current_fn = getattr(account_endpoint, "current", None)
+                if callable(current_fn):
+                    try:
+                        candidate_url = current_fn()
+                    except Exception:  # pragma: no cover - defensive resolution
+                        candidate_url = None
                 if not candidate_url:
-                    candidate_url = await account_endpoint.refresh(force=True)
+                    resolver = getattr(account_endpoint, "resolve", None)
+                    if callable(resolver):
+                        try:
+                            candidate_url = await resolver()
+                        except Exception:  # pragma: no cover - defensive resolution
+                            candidate_url = None
+                    else:
+                        try:
+                            candidate_url = await account_endpoint.refresh(force=True)
+                        except Exception:  # pragma: no cover - defensive resolution
+                            candidate_url = None
             if candidate_url:
                 account_client = AccountServiceClient(
                     candidate_url,
@@ -1321,6 +1336,13 @@ def create_app(
                             timeframe,
                             source=_MARKET_DATA_OWNER_ID,
                             streams=stream_keys,
+                            throttles=throttles,
+                            metadata={
+                                "owner_id": _MARKET_DATA_OWNER_ID,
+                                "origin": "strategy-settings",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                            },
                         )
                     except MarketDataServiceUnavailable as exc:
                         resources.subscription_metrics.record_failure()

@@ -21,7 +21,7 @@ from typing import (
     Sequence,
 )
 
-from src.common.market_data import (
+from src.common.market_data.aggregation import (
     MinuteBarAggregator,
     floor_timestamp as _floor_timestamp,
     normalize_interval_token as _normalize_interval_token,
@@ -131,6 +131,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     cooldown_seconds: float = 15.0
     signal_frequency_seconds: float = 120.0
     max_loss_streak: int = 3
+    health_check_interval: float = 30.0
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
     _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
@@ -254,10 +255,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             "type": "float",
             "default": 30.0,
             "min": 10.0,
-            "max": 300.0,
+            "max": 3600.0,
             "label": "Health Check Interval (s)",
             "step": 10.0,
-            "description": "Seconds between periodic health checks for bar stream.",
+            "description": "Health check interval in seconds between bar stream checks.",
         },
     }
 
@@ -321,7 +322,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
             health_check_interval_value = float(getattr(self, "health_check_interval", 30.0))
         except (TypeError, ValueError):
             health_check_interval_value = float(defaults.get("health_check_interval", 30.0))
-        self._health_check_interval = max(10.0, health_check_interval_value)
+        normalized_hc = min(3600.0, max(10.0, health_check_interval_value))
+        self._health_check_interval = normalized_hc
+        self.health_check_interval = normalized_hc
         self.loss_streak = 0
         self.breaker_tripped = False
         self._cooldown_until = 0.0
@@ -351,7 +354,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if name == "max_loss_streak":
             return max(1, int(value))
         if name == "health_check_interval":
-            return max(10.0, float(value))
+            return min(3600.0, max(10.0, float(value)))
         return super()._normalise_parameter_value(name, value)
 
     # ------------------------------------------------------------------
@@ -577,15 +580,24 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     status="connecting",
                     status_code="initialising",
                 )
+                if self._health_check_enabled:
+                    self._schedule_coroutine(self._schedule_periodic_health_check())
                 self._ensure_unified_subscription()
                 self._cancel_retry_thread()
                 if self._history_backfill_failed:
+                    warning_message = "Historical backfill unavailable; continuing with live subscription"
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="warning",
+                        status_code="historical_backfill_unavailable",
+                        status_reason=warning_message,
+                        status_cause=warning_message,
+                        status_cause_code="historical_backfill_unavailable",
+                    )
                     self._telemetry_log(
-                        "Unified candle subscription continuing without historical backfill",
+                        warning_message,
                         level="WARN",
                         tone="warning",
-                        phase=self._PHASE_SUBSCRIPTION,
-                        deduplicate=False,
                     )
                 else:
                     self._telemetry_log(
@@ -693,6 +705,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             level="INFO",
             tone="neutral",
         )
+        if self._health_check_enabled:
+            self._schedule_coroutine(self._schedule_periodic_health_check())
         return True
 
     # ------------------------------------------------------------------
@@ -753,6 +767,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     if normalised is not None:
                         with self._candles_lock:
                             self._candles.append(normalised)
+                        self._invoke_candle_handlers(normalised)
             except Exception:  # pragma: no cover - defensive load failure
                 self.logger.exception("Failed to load candle history for %s", self.symbol)
         channel = self._resolve_channel(self.ticker_channel)
@@ -859,17 +874,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _resolve_unified_event_channel(self) -> str:
         base_channel = (getattr(self, "bar_channel", None) or "").strip()
-        if base_channel:
-            channel = self._resolve_channel(base_channel).rstrip(".")
-        else:
+        if not base_channel:
             base_channel = (self.data_layer_channel or "").strip() or "market.bar"
-            channel = self._resolve_channel(base_channel).rstrip(".")
+        bare_base = base_channel.rstrip(".")
         symbol = (self.symbol or "").strip().upper()
         if symbol:
-            suffix = f"-{symbol}"
-            if not channel.upper().endswith(suffix):
-                channel = f"{channel}{suffix}"
-        return channel
+            return f"{bare_base}-{symbol}"
+        return f"{bare_base}-*"
 
     # ------------------------------------------------------------------
     def _accept_tick(self, tick: Mapping[str, Any]) -> bool:
@@ -1549,6 +1560,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             },
         )
         config = self._history_replay_config()
+        history_records: Sequence[Mapping[str, Any]] = []
         try:
             history_records = self._run_coro(
                 load_history_with_backoff(
@@ -1563,22 +1575,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
         except DataSourceError as exc:
             self._history_backfill_failed = True
-            failure_reason = "Historical backfill failed after retries; awaiting coordinator retry"
-            detail = f"{failure_reason}: {exc}"
-            self.logger.error(
-                "Unified candle historical backfill failed for symbol=%s interval=%s: %s",
+            self.logger.warning(
+                "Unified candle history unavailable for symbol=%s interval=%s: %s",
                 self.symbol,
                 self.interval,
                 exc,
             )
-            self._telemetry_log(
-                detail,
-                level="ERROR",
-                tone="negative",
-                phase=self._PHASE_SUBSCRIPTION,
-                deduplicate=False,
-            )
-            raise DataSourceError(failure_reason) from exc
 
         history_list = list(history_records or [])
         total_replayed = len(history_list)
@@ -1603,12 +1605,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 aggregated_history.extend(leftovers)
             self._reset_unified_bucket()
             if aggregated_history:
+                dispatched: list[Mapping[str, Any]] = []
                 with self._candles_lock:
                     self._candles.clear()
                     for candle in aggregated_history[-self.history_limit :]:
                         normalised = self._normalise_candle(candle, is_closed=True)
                         if normalised is not None:
                             self._candles.append(normalised)
+                            dispatched.append(normalised)
                 self.logger.info(
                     "Replayed %d unified historical candle(s) for symbol=%s interval=%s",
                     len(aggregated_history),
@@ -1622,7 +1626,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     phase=self._PHASE_SUBSCRIPTION,
                     deduplicate=False,
                 )
-        self._history_backfill_failed = False
+                for snapshot in dispatched:
+                    self._invoke_candle_handlers(snapshot)
+        # preserve failure flag when historical backfill was unavailable; it will be cleared on first live candle
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
         pattern = self._resolve_unified_event_channel()
         self._unified_event_channel = pattern
@@ -1640,16 +1646,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         self._run_coro(self._check_bar_stream_health())
         if self._health_check_enabled:
-            self._schedule_periodic_health_check()
-        self._on_subscription_connected(
-            reason="Unified candle subscription established",
-            cause="Unified candle subscription active",
-            cause_code="subscription_connected",
-            details={
-                "history_replay_count": total_replayed,
-                "subscription_channel": request.channel,
-            },
-        )
+            self._schedule_coroutine(self._schedule_periodic_health_check())
+        if not self._bar_stream_missing and not self._history_backfill_failed:
+            self._on_subscription_connected(
+                reason="Unified candle subscription established",
+                cause="Unified candle subscription active",
+                cause_code="subscription_connected",
+                details={
+                    "history_replay_count": total_replayed,
+                    "subscription_channel": request.channel,
+                },
+            )
 
     # ------------------------------------------------------------------
     def _teardown_unified_subscription(self) -> None:
@@ -1837,7 +1844,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        if running is not None and loop is not None and running is loop:
+        if running is not None:
             asyncio.create_task(coro)
             return
         if loop is not None and loop.is_running():
@@ -2552,7 +2559,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return None
 
     # ------------------------------------------------------------------
-    def _schedule_periodic_health_check(self) -> None:
+    async def _schedule_periodic_health_check(self) -> None:
         """Schedule periodic health checks for the bar stream."""
         if not self._health_check_enabled:
             return
@@ -2573,6 +2580,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
         
         async def periodic_health_check() -> None:
             """Run periodic health checks while strategy is active."""
+            try:
+                await self._check_bar_stream_health()
+            except Exception as exc:
+                self.logger.exception("Initial health check failed: %s", exc)
             while self.active and self.enabled and self._health_check_enabled:
                 try:
                     await asyncio.sleep(self._health_check_interval)
@@ -2591,10 +2602,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
         
         try:
-            self._health_check_task = loop.create_task(
-                periodic_health_check(),
-                name=f"{self.name}-periodic-health-check"
-            )
+            self._schedule_coroutine(periodic_health_check())
             self.logger.info(
                 "Scheduled periodic health checks every %.1f seconds for %s",
                 self._health_check_interval,
@@ -2608,6 +2616,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
         except Exception as exc:
             self.logger.exception("Failed to schedule periodic health check: %s", exc)
+        await asyncio.sleep(0)
 
     # ------------------------------------------------------------------
     def _cancel_periodic_health_check(self) -> None:
@@ -2839,3 +2848,5 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return result.get("value")
 
         return asyncio.run(coro)
+
+CandleStrategy = CandleSubscriptionStrategy

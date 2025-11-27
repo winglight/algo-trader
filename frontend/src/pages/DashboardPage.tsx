@@ -137,10 +137,7 @@ function DashboardPage() {
   const accountStatus = useAppSelector((state) => state.account.status);
   const accountWarning = useAppSelector((state) => state.account.serviceWarning);
   const ordersState = useAppSelector((state) => state.orders);
-  const orders = useMemo(
-    () => ordersState.items.filter((order) => order.status !== 'inactive'),
-    [ordersState.items]
-  );
+  const orders = useMemo(() => ordersState.items, [ordersState.items]);
   const riskState = useAppSelector((state) => state.risk);
   const riskRules = riskState.rules;
   const strategies = useAppSelector((state) => state.strategies.items);
@@ -296,6 +293,12 @@ function DashboardPage() {
       void dispatch(initializeDashboard());
     }
   }, [accountStatus, dispatch, token]);
+
+  useEffect(() => {
+    if (accountStatus === 'succeeded' && ordersState.status === 'idle' && token) {
+      void dispatch(fetchOrders({ page: ordersState.page, pageSize: ordersState.pageSize }));
+    }
+  }, [accountStatus, dispatch, ordersState.page, ordersState.pageSize, ordersState.status, token]);
 
   useEffect(() => {
     if (accountStatus !== 'succeeded' || marketStatus !== 'succeeded' || !token) {

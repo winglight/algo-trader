@@ -2,57 +2,45 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from .base import BaseStrategy, StrategyManager, StrategyRegistrationError, StrategyError
-from .schedule import TimeWindow, StrategySchedule, StrategyRuntimeConfig
-from .registry import StrategyRegistry, StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
-from .runner import StrategyRunner
-from .metrics import (
-    FillEvent,
-    InMemoryMetricsStore,
-    StrategyMetricsScheduler,
-    StrategyPerformanceService,
-)
-from .metrics_store import RedisMetricsStore
-from .performance_repository import StrategyPerformanceRepository
-from .runtime import DomRuntimeTelemetryService
-from .playback import PlaybackEvent, StrategyPlaybackEngine, StrategyPlaybackReport
+_LAZY_EXPORTS = {
+    "BaseStrategy": (".base", "BaseStrategy"),
+    "StrategyManager": (".base", "StrategyManager"),
+    "StrategyRegistrationError": (".base", "StrategyRegistrationError"),
+    "StrategyError": (".base", "StrategyError"),
+    "TimeWindow": (".schedule", "TimeWindow"),
+    "StrategySchedule": (".schedule", "StrategySchedule"),
+    "StrategyRuntimeConfig": (".schedule", "StrategyRuntimeConfig"),
+    "StrategyRegistry": (".registry", "StrategyRegistry"),
+    "StrategyConfigModel": (".registry", "StrategyConfigModel"),
+    "StrategyScheduleModel": (".registry", "StrategyScheduleModel"),
+    "TimeWindowModel": (".registry", "TimeWindowModel"),
+    "StrategyRunner": (".runner", "StrategyRunner"),
+    "PlaybackEvent": (".playback", "PlaybackEvent"),
+    "StrategyPlaybackEngine": (".playback", "StrategyPlaybackEngine"),
+    "StrategyPlaybackReport": (".playback", "StrategyPlaybackReport"),
+    "FillEvent": (".metrics", "FillEvent"),
+    "InMemoryMetricsStore": (".metrics", "InMemoryMetricsStore"),
+    "StrategyMetricsScheduler": (".metrics", "StrategyMetricsScheduler"),
+    "StrategyPerformanceService": (".metrics", "StrategyPerformanceService"),
+    "StrategyPerformanceRepository": (".performance_repository", "StrategyPerformanceRepository"),
+    "RedisMetricsStore": (".metrics_store", "RedisMetricsStore"),
+    "DomRuntimeTelemetryService": (".runtime", "DomRuntimeTelemetryService"),
+    "DomMomentumStrategy": (".templates", "DomMomentumStrategy"),
+    "MeanReversionStrategy": (".templates", "MeanReversionStrategy"),
+}
 
-if TYPE_CHECKING:  # pragma: no cover - import only for typing to avoid circular deps
-    from .templates import DomMomentumStrategy, MeanReversionStrategy  # noqa: F401
-
-__all__ = [
-    "TimeWindow",
-    "StrategySchedule",
-    "StrategyRuntimeConfig",
-    "BaseStrategy",
-    "StrategyManager",
-    "StrategyRegistrationError",
-    "StrategyError",
-    "StrategyRegistry",
-    "StrategyConfigModel",
-    "StrategyScheduleModel",
-    "TimeWindowModel",
-    "StrategyRunner",
-    "PlaybackEvent",
-    "StrategyPlaybackEngine",
-    "StrategyPlaybackReport",
-    "DomMomentumStrategy",
-    "MeanReversionStrategy",
-    "FillEvent",
-    "InMemoryMetricsStore",
-    "StrategyMetricsScheduler",
-    "StrategyPerformanceService",
-    "StrategyPerformanceRepository",
-    "RedisMetricsStore",
-    "DomRuntimeTelemetryService",
-]
+__all__ = list(_LAZY_EXPORTS.keys())
 
 
-def __getattr__(name: str) -> Any:  # pragma: no cover - thin import proxy
-    if name in {"DomMomentumStrategy", "MeanReversionStrategy"}:
-        module = import_module("src.strategy.templates")
-        return getattr(module, name)
-    raise AttributeError(f"module 'src.strategy' has no attribute {name!r}")
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(name)
+    module_name, attr = target
+    from importlib import import_module
+    mod = import_module(module_name, package=__name__)
+    value = getattr(mod, attr)
+    globals()[name] = value
+    return value

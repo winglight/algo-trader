@@ -14,12 +14,25 @@ from .aggregation import (
     SUPPORTED_INTERVAL_TOKENS,
     start_bucket,
 )
-from .bootstrap import (
-    MarketDataSubscriptionBootstrapper,
-    RetryPolicy,
-    SubscriptionEnsureResult,
-    SubscriptionReleaseResult,
-)
+_LAZY_EXPORTS = {
+    "MarketDataSubscriptionBootstrapper": (".bootstrap", "MarketDataSubscriptionBootstrapper"),
+    "RetryPolicy": (".bootstrap", "RetryPolicy"),
+    "SubscriptionEnsureResult": (".bootstrap", "SubscriptionEnsureResult"),
+    "SubscriptionReleaseResult": (".bootstrap", "SubscriptionReleaseResult"),
+    "aggregate_records": (".aggregation", "aggregate_records"),
+    "floor_timestamp": (".aggregation", "floor_timestamp"),
+}
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(name)
+    module_name, attr = target
+    from importlib import import_module
+    mod = import_module(module_name, package=__name__)
+    value = getattr(mod, attr)
+    globals()[name] = value
+    return value
 
 __all__ = [
     "accumulate_ohlcv",

@@ -4,10 +4,13 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator
+from src.market_data.history_chunks import load_history_with_backoff
+from src.data_layer import DataSubscriptionRequest, get_data_source_manager
+from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
 from .candle import CandleSubscriptionStrategy
@@ -77,6 +80,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _pattern_state: Dict[str, BRRPatternState] = field(default_factory=dict, init=False, repr=False)
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
+    _entry_backfill_requested: Dict[str, bool] = field(default_factory=lambda: {"1m": False, "5m": False}, init=False, repr=False)
     summary_points: List[str] = field(default_factory=list, init=False)
     file_path: str = field(default="src/strategies/brr_strategy.py", init=False)
 
@@ -399,7 +403,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if history is None:
             return
         if state.stage == "idle":
-            breakout = self._detect_breakout(state.direction, history, candle)
+            breakout = self._detect_breakout(state.direction, history, candle, timeframe)
             if breakout is None:
                 return
             state.stage = "await_retest"
@@ -441,9 +445,64 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         direction: str,
         history: Deque[Dict[str, Any]],
         candle: Mapping[str, Any],
+        timeframe: str,
     ) -> Optional[Dict[str, float]]:
         required = self.level_lookback + 1
         if len(history) < required:
+            if self._use_unified_data and not self._entry_backfill_requested.get(timeframe, False):
+                try:
+                    manager = self._data_layer_manager or get_data_source_manager()
+                except Exception:
+                    manager = None
+                if manager is not None:
+                    try:
+                        have = len(history)
+                        missing = max(required - have, 1)
+                        minutes_per_bar = 1 if timeframe == "1m" else 5
+                        delta = self._interval_delta
+                        now = datetime.now(timezone.utc)
+                        start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
+                        channel = self._resolve_bar_channel()
+                        request = DataSubscriptionRequest(
+                            channel=channel,
+                            symbol=self.symbol,
+                            interval=self.interval,
+                            options={
+                                "interval": self.interval,
+                                "start": start,
+                                "end": now,
+                            },
+                        )
+                        config = self._history_replay_config()
+                        records = self._run_coro(
+                            load_history_with_backoff(
+                                manager,
+                                request,
+                                start=start,
+                                end=now,
+                                interval=delta,
+                                config=config,
+                                logger=self.logger,
+                            )
+                        )
+                        aggregated: list[Mapping[str, Any]] = []
+                        self._reset_unified_bucket()
+                        for item in list(records or [])[-self.history_limit :]:
+                            if not item:
+                                continue
+                            closed = self._ingest_bar_payload(item)
+                            if closed is not None:
+                                aggregated.append(closed)
+                        leftovers = self._flush_unified_bucket(close_partial=True)
+                        if leftovers:
+                            aggregated.extend(leftovers)
+                        for snapshot in aggregated:
+                            normalised = self._normalise_candle(snapshot, is_closed=True)
+                            if normalised is not None:
+                                self._invoke_candle_handlers(normalised)
+                        self._entry_backfill_requested[timeframe] = True
+                    except Exception:
+                        self.logger.debug("Entry backfill attempt failed", exc_info=True)
             self._telemetry_log_signal_waiting(
                 step="BRR突破检测",
                 reason="等待足够的历史K线以检测突破",
