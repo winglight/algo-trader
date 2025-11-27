@@ -1466,14 +1466,41 @@ def create_app(
         app.state.risk_client = risk_client
 
         strategy_client = resources.strategy_client
-        if strategy_client is None and settings.strategy_service_url:
-            strategy_client = StrategyServiceClient(
-                settings.strategy_service_url,
-                timeout=settings.strategy_request_timeout,
-                long_request_timeout=settings.strategy_long_request_timeout,
+        configured_strategy_url = settings.strategy_service_url
+        normalized_strategy_url = configured_strategy_url.rstrip("/") if configured_strategy_url else ""
+        if not normalized_strategy_url:
+            if strategy_client is not None:
+                _close_async_client(strategy_client)
+            strategy_client = None
+            resources.strategy_client = None
+        else:
+            current_strategy_url = (
+                getattr(strategy_client, "_base_url", None)
+                if strategy_client is not None
+                else None
             )
-            resources.strategy_client = strategy_client
+            if strategy_client is None or current_strategy_url != normalized_strategy_url:
+                if strategy_client is not None:
+                    _close_async_client(strategy_client)
+                strategy_client = StrategyServiceClient(
+                    normalized_strategy_url,
+                    timeout=settings.strategy_request_timeout,
+                    long_request_timeout=settings.strategy_long_request_timeout,
+                )
+                resources.strategy_client = strategy_client
+            else:
+                resources.strategy_client = strategy_client
         app.state.strategy_client = strategy_client
+        if strategy_client is not None:
+            app.state.strategy_client_url = getattr(strategy_client, "_base_url", None)
+            app.state.strategy_client_timeout = getattr(
+                strategy_client,
+                "_timeout",
+                settings.strategy_request_timeout,
+            )
+        else:
+            app.state.strategy_client_url = None
+            app.state.strategy_client_timeout = None
 
         optimizer_client = resources.optimizer_client
         if optimizer_client is None and settings.optimizer_service_url:
