@@ -473,19 +473,17 @@ class RiskService:
             if throttles is None:
                 throttles = self._resolve_throttles(symbol, timeframe)
                 throttles_cache[(symbol, timeframe)] = throttles
-            if not throttles:
-                continue
             stream_keys = {
                 ("bar" if name in {"bar", "bars"} else name)
                 for name in (
                     str(key).strip().lower()
-                    for key in throttles.keys()
+                    for key in (throttles.keys() if throttles else ())
                     if isinstance(key, str)
                 )
                 if name
             }
             if not stream_keys:
-                stream_keys = {"bar"}
+                stream_keys = {"ticker"}
             rule_ids = desired[(symbol, timeframe)]
             key = (symbol, timeframe)
             try:

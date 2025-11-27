@@ -584,86 +584,81 @@ def create_app(
         if market_data_helper is not None and settings.market_data_rest_instruments:
             throttles = dict(rule_throttles)
 
-            if throttles:
-                stream_keys = {
-                    ("bar" if name in {"bar", "bars"} else name)
-                    for name in (
-                        str(key).strip().lower()
-                        for key in throttles.keys()
-                        if isinstance(key, str)
-                    )
-                    if name
-                }
-                if not stream_keys:
-                    stream_keys = {"bar"}
-                for symbol, timeframe in settings.market_data_rest_instruments:
-                    try:
-                        result = await market_data_helper.ensure_subscription(
-                            _MARKET_DATA_OWNER_ID,
-                            symbol,
-                            timeframe,
-                            source=_MARKET_DATA_OWNER_ID,
-                            streams=stream_keys,
-                            throttles=throttles,
-                            metadata={
-                                "owner_id": _MARKET_DATA_OWNER_ID,
-                                "origin": "risk-settings",
-                                "symbol": symbol,
-                                "timeframe": timeframe or "",
-                            },
-                        )
-                    except MarketDataServiceUnavailable as exc:
-                        risk_service.record_subscription_failure()
-                        LOGGER.warning(
-                            "Market data service unavailable when ensuring subscription for %s (%s): %s",
-                            symbol,
-                            timeframe,
-                            exc,
-                            extra={
-                                "event": "risk.market_data.subscription_failure",
-                                "stage": "bootstrap",
-                                "symbol": symbol,
-                                "timeframe": timeframe or "",
-                                "reason": "unavailable",
-                            },
-                        )
-                        continue
-                    except Exception:  # pragma: no cover - defensive logging
-                        risk_service.record_subscription_failure()
-                        LOGGER.exception(
-                            "Failed to ensure market data subscription for %s (%s)",
-                            symbol,
-                            timeframe,
-                            extra={
-                                "event": "risk.market_data.subscription_failure",
-                                "stage": "bootstrap",
-                                "symbol": symbol,
-                                "timeframe": timeframe or "",
-                                "reason": "unexpected_error",
-                            },
-                        )
-                        continue
-                    if result.success:
-                        ensured_subscriptions.append((symbol, timeframe))
-                    else:
-                        risk_service.record_subscription_failure()
-                        LOGGER.warning(
-                            "Failed to ensure market data subscription for %s (%s): %s",
-                            symbol,
-                            timeframe,
-                            result.error,
-                            extra={
-                                "event": "risk.market_data.subscription_failure",
-                                "stage": "bootstrap",
-                                "symbol": symbol,
-                                "timeframe": timeframe or "",
-                                "reason": "rejected",
-                            },
-                        )
-            else:  # pragma: no cover - configuration without enabled streams
-                LOGGER.warning(
-                    "Market data helper configured but no streams enabled; skipping subscription bootstrap",
+            stream_keys = {
+                ("bar" if name in {"bar", "bars"} else name)
+                for name in (
+                    str(key).strip().lower()
+                    for key in throttles.keys()
+                    if isinstance(key, str)
                 )
+                if name
+            }
+            if not stream_keys:
+                stream_keys = {"ticker"}
+            for symbol, timeframe in settings.market_data_rest_instruments:
+                try:
+                    result = await market_data_helper.ensure_subscription(
+                        _MARKET_DATA_OWNER_ID,
+                        symbol,
+                        timeframe,
+                        source=_MARKET_DATA_OWNER_ID,
+                        streams=stream_keys,
+                        throttles=(throttles or None),
+                        metadata={
+                            "owner_id": _MARKET_DATA_OWNER_ID,
+                            "origin": "risk-settings",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                        },
+                    )
+                except MarketDataServiceUnavailable as exc:
+                    risk_service.record_subscription_failure()
+                    LOGGER.warning(
+                        "Market data service unavailable when ensuring subscription for %s (%s): %s",
+                        symbol,
+                        timeframe,
+                        exc,
+                        extra={
+                            "event": "risk.market_data.subscription_failure",
+                            "stage": "bootstrap",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "reason": "unavailable",
+                        },
+                    )
+                    continue
+                except Exception:  # pragma: no cover - defensive logging
+                    risk_service.record_subscription_failure()
+                    LOGGER.exception(
+                        "Failed to ensure market data subscription for %s (%s)",
+                        symbol,
+                        timeframe,
+                        extra={
+                            "event": "risk.market_data.subscription_failure",
+                            "stage": "bootstrap",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "reason": "unexpected_error",
+                        },
+                    )
+                    continue
+                if result.success:
+                    ensured_subscriptions.append((symbol, timeframe))
+                else:
+                    risk_service.record_subscription_failure()
+                    LOGGER.warning(
+                        "Failed to ensure market data subscription for %s (%s): %s",
+                        symbol,
+                        timeframe,
+                        result.error,
+                        extra={
+                            "event": "risk.market_data.subscription_failure",
+                            "stage": "bootstrap",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "reason": "rejected",
+                        },
+                    )
 
         await risk_service.startup()
 
