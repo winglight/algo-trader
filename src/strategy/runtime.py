@@ -524,9 +524,9 @@ class DomRuntimeTelemetryService:
         else:
             phase_state = session.get_phase(phase)
             phase_state.append_log(entry, max_logs=self._max_logs)
-        level_upper = level.upper()
-        if phase is not None:
+            self._notify_update()
             return
+        level_upper = level.upper()
         if level_upper in {"WARN", "WARNING"}:
             self._set_status_cause(session, message, "warning", ts)
         elif level_upper in {"ERROR", "CRITICAL"}:
@@ -874,4 +874,3 @@ class DomRuntimeTelemetryService:
             for part in parts
         )
         return humanised or candidate
-

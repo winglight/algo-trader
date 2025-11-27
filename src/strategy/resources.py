@@ -1083,6 +1083,7 @@ class StrategyMarketDataCoordinator:
 
         # Compose a metadata payload that includes current subscribers snapshot
         metadata_payload: Mapping[str, Any] | None = None
+        subscriber_metadata: Mapping[str, Any] | None = None
         try:
             async with self._lock:
                 state = self._subscription_counts.get(key)
@@ -1094,6 +1095,8 @@ class StrategyMarketDataCoordinator:
                             entry["streams"] = list(info.streams)
                         if info.metadata:
                             entry["metadata"] = dict(info.metadata)
+                            if sid == strategy_id:
+                                subscriber_metadata = dict(info.metadata)
                         subscriber_entries.append(entry)
                 # Build full payload using common helper to align shape
                 metadata_payload = _compose_metadata_payload(
@@ -1106,25 +1109,12 @@ class StrategyMarketDataCoordinator:
             # Defensive: if composing payload fails, continue without metadata
             metadata_payload = None
 
-        # 选择策略名作为来源；从订阅者快照的 metadata 中提取 strategy_name
-        strategy_name: str | None = None
-        try:
-            async with self._lock:
-                if state is not None and state.subscribers:
-                    for info in state.subscribers.values():
-                        meta = getattr(info, "metadata", None)
-                        if isinstance(meta, dict):
-                            token = str(meta.get("strategy_name") or "").strip()
-                            if token:
-                                strategy_name = token
-                                break
-        except Exception:
-            strategy_name = None
+        source = self._resolve_strategy_source(strategy_id, subscriber_metadata, self._owner_id)
 
         request = MarketDataSubscriptionBootstrapper._build_start_request(
             subscription_id=subscription_id,
             owner_id=self._owner_id,
-            source=(strategy_name or self._owner_id),
+            source=source,
             symbol=symbol,
             streams=desired_streams,
             throttles=self._throttles,
@@ -1195,6 +1185,22 @@ class StrategyMarketDataCoordinator:
                 extra={"event": "strategy.market_data.subscription_list_failure"},
             )
             return
+
+    @staticmethod
+    def _resolve_strategy_source(
+        strategy_id: str | None, metadata: Mapping[str, Any] | None, fallback: str
+    ) -> str:
+        if metadata:
+            raw = (
+                metadata.get("strategy_name")
+                or metadata.get("strategyId")
+                or metadata.get("strategy_id")
+            )
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+        if strategy_id and str(strategy_id).strip():
+            return str(strategy_id).strip()
+        return fallback
 
         actual: dict[tuple[str, str | None], FrozenSet[str]] = {}
         owned_stream_subscribers: dict[
@@ -1524,6 +1530,17 @@ class StrategyMarketDataCoordinator:
         previous_ticker_subscribers = list(state.ticker_subscribers)
         previous_bar_subscribers = list(state.bar_subscribers)
 
+        def _derive_source(meta: Mapping[str, Any] | None) -> str:
+            if meta:
+                raw = meta.get("strategy_name") or meta.get("strategyId") or meta.get("strategy_id")
+                if isinstance(raw, str) and raw.strip():
+                    return raw.strip()
+            if strategy_id and str(strategy_id).strip():
+                return str(strategy_id).strip()
+            return self._owner_id
+
+        source = _derive_source(metadata)
+
         state.total += 1
         for stream in demand.streams:
             state.stream_counts[stream] += 1
@@ -1544,9 +1561,7 @@ class StrategyMarketDataCoordinator:
             streams=frozenset(demand.streams), metadata=dict(metadata or {})
         )
 
-        # Extract strategy name from metadata for source parameter
-        strategy_name = metadata.get("strategy_name") if metadata else None
-        source = strategy_name or self._owner_id
+        source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
 
         metadata_payload: Mapping[str, Any] | None = None
         try:
@@ -1714,7 +1729,8 @@ class StrategyMarketDataCoordinator:
                 message=str(result.error or "subscription rejected"),
             )
 
-        state.active_streams = frozenset(result.enabled_streams or desired_streams)
+        normalised_enabled = _normalise_streams(result.enabled_streams)
+        state.active_streams = normalised_enabled or desired_streams
         state.subscription_id = result.subscription_id
         state.subscribers = dict(subscribers_snapshot)
         state.symbol_state = result.symbol_state
@@ -1867,7 +1883,8 @@ class StrategyMarketDataCoordinator:
             raise
 
         if result.success:
-            state.active_streams = frozenset(result.enabled_streams or desired_streams)
+            normalised_enabled = _normalise_streams(result.enabled_streams)
+            state.active_streams = normalised_enabled or desired_streams
             if state.total == 0:
                 state.started_at = None
             self._strategy_targets.pop(strategy_id, None)

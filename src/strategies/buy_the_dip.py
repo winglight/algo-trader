@@ -307,6 +307,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "cvd_ok": bool(cvd_ok),
             "trend_ok": bool(trend_ok),
         }
+
         if not all(gates.values()):
             self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
@@ -418,6 +419,32 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
 
+        self._telemetry_record_signal("BUY")
+        signal_details = {
+            "side": "BUY",
+            "quantity": float(quantity),
+            "symbol": self.symbol,
+            "entry_price": float(price),
+        }
+        if stop_price is not None:
+            signal_details["stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            signal_details["take_profit"] = float(take_profit)
+        self._telemetry_set_phase_status(
+            "signals",
+            status="triggered",
+            status_code="entry_queued",
+            status_reason="Buy signal queued for execution",
+            status_details=signal_details,
+        )
+        self._telemetry_log(
+            "Buy-the-dip entry signal queued",
+            level="INFO",
+            tone="positive",
+            phase="signals",
+            deduplicate=False,
+            details=dict(signal_details),
+        )
         self._last_order_payload = order_payload
         log_extra = {
             "event": "strategy.order.signal",
