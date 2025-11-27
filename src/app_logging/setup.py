@@ -99,6 +99,10 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
 
     level = _coerce_level(config.level)
     log_path = config.resolve_log_path()
+    try:
+        log_path.touch(exist_ok=True)
+    except Exception:
+        pass
     handler = TimedRotatingFileHandler(
         filename=str(log_path),
         when=config.rotation,

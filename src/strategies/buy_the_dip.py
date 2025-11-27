@@ -231,6 +231,18 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ]
         minimum_history = max(self.ma_slow_period, self.cvd_window) + 5
         if len(candles) < minimum_history:
+            self._telemetry_log_signal_waiting(
+                step="等待K线历史",
+                reason="等待足够的历史K线以计算指标",
+                metric=float(len(candles)),
+                threshold=float(minimum_history),
+                comparison="bars",
+                details={
+                    "have_bars": len(candles),
+                    "need_bars": minimum_history,
+                    "symbol": self.symbol,
+                },
+            )
             self.logger.debug(
                 "Buy-the-dip shortfall: insufficient candle history",
                 extra={
@@ -252,6 +264,18 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 continue
             processed.append({"close": close, "open": open_, "volume": volume})
         if len(processed) < minimum_history:
+            self._telemetry_log_signal_waiting(
+                step="K线清洗",
+                reason="有效K线数量不足，继续等待",
+                metric=float(len(processed)),
+                threshold=float(minimum_history),
+                comparison="bars",
+                details={
+                    "valid_bars": len(processed),
+                    "need_bars": minimum_history,
+                    "symbol": self.symbol,
+                },
+            )
             self.logger.debug(
                 "Buy-the-dip filtered: missing valid candles after coercion",
                 extra={
@@ -285,6 +309,12 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         rsi_series = self._compute_rsi(closes, self.rsi_period)
         rsi_value = rsi_series[-1]
         if rsi_value is None or math.isnan(rsi_value):
+            self._telemetry_log_signal_waiting(
+                step="RSI计算",
+                reason="RSI尚未计算完成，等待更多数据",
+                details={"symbol": self.symbol},
+                comparison="status",
+            )
             self.logger.debug(
                 "Buy-the-dip filtered: RSI unavailable",
                 extra={
@@ -309,12 +339,12 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
 
         if not all(gates.values()):
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "Buy-the-dip conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "evaluations": [
@@ -431,7 +461,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if take_profit is not None:
             signal_details["take_profit"] = float(take_profit)
         self._telemetry_set_phase_status(
-            "signals",
+            self._PHASE_SIGNALS,
             status="triggered",
             status_code="entry_queued",
             status_reason="Buy signal queued for execution",
@@ -441,7 +471,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "Buy-the-dip entry signal queued",
             level="INFO",
             tone="positive",
-            phase="signals",
+            phase=self._PHASE_SIGNALS,
             deduplicate=False,
             details=dict(signal_details),
         )

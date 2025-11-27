@@ -63,6 +63,8 @@ export interface KlineRuntimePhaseViewModel {
   metrics: RuntimeMetricItem[];
   logs: RuntimeLogEntry[];
   signalEvents: SignalEventViewModel[];
+  stageSignals: RuntimeLogEntry[];
+  dataProcessingLogs: RuntimeLogEntry[];
   orderExecutions?: OrderExecutionViewModel[];
   raw?: Record<string, unknown> | null;
 }
@@ -72,6 +74,10 @@ export interface KlineRuntimeMetricsViewModel {
   intervalLabel: string | null;
   phases: KlineRuntimePhaseViewModel[];
 }
+
+const SIGNAL_STAGE_DISPLAY_LIMIT = 5;
+const SIGNAL_EVENT_DISPLAY_LIMIT = 5;
+const SIGNAL_PROCESSING_DISPLAY_LIMIT = 10;
 
 export interface OrderExecutionViewModel {
   id: string;
@@ -1273,7 +1279,7 @@ const collectSignalEvents = (record: Record<string, unknown> | null): SignalEven
       continue;
     }
     events.push({ side, timestamp: logRecord.timestamp });
-    if (events.length >= 10) {
+    if (events.length >= SIGNAL_EVENT_DISPLAY_LIMIT) {
       break;
     }
   }
@@ -1580,14 +1586,19 @@ const buildKlinePhase = (
   const toneContext = statusDescriptor ?? statusCause ?? null;
   const statusTone = determinePhaseTone(status, toneContext);
   const metrics = collectPhaseMetrics(phaseRecord);
-  const logs = mergePhaseLogs(
-    collectPhaseLogs(record, {
-      normalizedTemplate,
-      phaseKey: normalizedKey
-    }),
-    collectProcessingLogsForPhase(snapshot ?? null, normalizedKey)
-  );
+  const phaseLogs = collectPhaseLogs(record, {
+    normalizedTemplate,
+    phaseKey: normalizedKey
+  });
+  const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey);
+  const logs = mergePhaseLogs(phaseLogs, processingLogs);
   const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
+  const stageSignals =
+    key === 'signal_generation' ? phaseLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
+  const dataProcessingLogs =
+    key === 'signal_generation'
+      ? processingLogs.slice(0, SIGNAL_PROCESSING_DISPLAY_LIMIT)
+      : [];
   const orderExecutions = key === 'order_execution' ? collectOrderExecutions(record) : [];
 
   return {
@@ -1601,6 +1612,8 @@ const buildKlinePhase = (
     metrics,
     logs,
     signalEvents,
+    stageSignals,
+    dataProcessingLogs,
     orderExecutions,
     raw: record ?? null
   };

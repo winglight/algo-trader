@@ -401,6 +401,14 @@ const batchPhaseLogs = Array.from({ length: 22 }, (_, index) => ({
   message: `Batch ${index}`
 }));
 
+const signalPhaseStageLogs = Array.from({ length: 6 }, (_, index) => ({
+  id: `stage-log-${index + 1}`,
+  level: index % 2 === 0 ? 'info' : 'debug',
+  timestamp: `2024-05-01T00:00:${String(40 + index).padStart(2, '0')}Z`,
+  message: `Stage checkpoint ${index + 1}`,
+  details: { stage: `phase-${(index % 3) + 1}` }
+}));
+
 const signalPhaseEvents = [
   {
     id: 'signal-1',
@@ -482,6 +490,20 @@ const signalPhaseEvents = [
   }
 ];
 
+const PROCESSING_LOG_COUNT = 12;
+const processingLogRecords = Array.from({ length: PROCESSING_LOG_COUNT }, (_, index) => {
+  const stepNumber = PROCESSING_LOG_COUNT - index;
+  return {
+    timestamp: `2024-05-01T00:01:${String(48 + (PROCESSING_LOG_COUNT - 1 - index)).padStart(2, '0')}Z`,
+    stage: 'signals',
+    step: `Rule ${stepNumber}`,
+    metric: 0.1 * stepNumber,
+    threshold: 1,
+    comparison: '<=',
+    passed: stepNumber % 3 === 0
+  };
+});
+
 const klineRuntimeDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/kline',
   status: { active: true, enabled: true },
@@ -532,7 +554,8 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
           },
           last_started_at: '2024-05-01T00:01:00Z',
           last_completed_at: '2024-05-01T00:01:05Z',
-          events: signalPhaseEvents
+          events: signalPhaseEvents,
+          logs: signalPhaseStageLogs
         }
       }
     },
@@ -558,27 +581,7 @@ const klineRuntimeDetail: StrategyRuntimeDetail = {
         ]
       }
     },
-    processing_log: [
-      {
-        timestamp: '2024-05-01T00:01:45Z',
-        stage: 'signals',
-        step: 'MA Gap Check',
-        metric: -0.0025,
-        threshold: -0.001,
-        comparison: '<=',
-        passed: true,
-        details: { symbol: 'ES', interval: '5m' }
-      },
-      {
-        timestamp: '2024-05-01T00:01:30Z',
-        stage: 'signals',
-        step: 'RSI Oversold',
-        metric: 42.1,
-        threshold: 35,
-        comparison: '<=',
-        passed: false
-      }
-    ]
+    processing_log: processingLogRecords
   }
 };
 
@@ -643,7 +646,7 @@ if (signalPhase) {
   const generatedMetric = signalPhase.metrics.find((metric) => metric.key === 'signals_generated');
   assertEqual(generatedMetric?.value, '4', '信号阶段应合并统计指标');
   assertEqual(signalPhase.statusTone, 'success', '准备就绪状态应映射至成功语气');
-  assertEqual(signalPhase.signalEvents.length, 10, '信号事件应仅保留最新的 10 条记录');
+  assertEqual(signalPhase.signalEvents.length, 5, '交易信号仅保留最新的 5 条记录');
   const firstSignalEvent = signalPhase.signalEvents[0];
   assertEqual(firstSignalEvent?.side, 'SELL', '最新信号事件应位于列表首位');
   assert(
@@ -651,18 +654,39 @@ if (signalPhase) {
     '最新信号事件时间戳应来自最近的记录'
   );
   const lastSignalEvent = signalPhase.signalEvents[signalPhase.signalEvents.length - 1];
-  assertEqual(lastSignalEvent?.side, 'BUY', '第十条信号事件应保持时间顺序');
-  assert(signalPhase.logs.length >= 2, '信号阶段应包含处理日志');
-  const processingLog = signalPhase.logs[0];
-  assert(processingLog?.message.includes('MA Gap Check'), '处理日志应显示步骤名称');
+  assertEqual(lastSignalEvent?.side, 'BUY', '信号事件列表尾项应保持时间顺序');
+  assertEqual(signalPhase.stageSignals.length, 5, '阶段信号仅保留最近 5 条记录');
+  const newestStageSignal = signalPhase.stageSignals[0];
+  assert(
+    newestStageSignal?.message.includes('Stage checkpoint 6') ?? false,
+    '阶段信号列表应展示最新阶段摘要'
+  );
+  const oldestStageSignal = signalPhase.stageSignals[signalPhase.stageSignals.length - 1];
+  assert(
+    oldestStageSignal?.message.includes('Stage checkpoint 2') ?? false,
+    '阶段信号列表应自动裁剪更早的记录'
+  );
+  assertEqual(
+    signalPhase.dataProcessingLogs.length,
+    10,
+    '数据处理日志应仅保留最新 10 条记录'
+  );
+  const processingLog = signalPhase.dataProcessingLogs[0];
+  assert(processingLog?.message.includes('Rule 12'), '处理日志应显示最新步骤名称');
   const metricDetail = processingLog?.details.find((detail) => detail.key === '当前值');
   assert(metricDetail, '处理日志应包含当前值详情');
+  const oldestProcessing = signalPhase.dataProcessingLogs[signalPhase.dataProcessingLogs.length - 1];
+  assert(
+    oldestProcessing?.message.includes('Rule 3'),
+    '处理日志应移除更早的历史记录'
+  );
 }
 
 const evaluationDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/buy_dip',
   status: { active: true, enabled: true },
   snapshot: {
+    summary: {},
     phases: [
       {
         name: 'signals',
