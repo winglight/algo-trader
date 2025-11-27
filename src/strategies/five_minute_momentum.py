@@ -341,6 +341,21 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         self._hourly_backfill_requested = True
                     except Exception:
                         self.logger.debug("Hourly backfill attempt failed", exc_info=True)
+            elif not self._use_unified_data and not self._hourly_backfill_requested:
+                loader = getattr(self, "_history_loader", None)
+                if callable(loader):
+                    try:
+                        have = len(self._history.get("1h", []))
+                        missing = max(self.min_hourly_bars - have, 1)
+                        minutes_needed = missing * 60
+                        records = self._run_coro(loader(self.symbol, self.interval, minutes_needed))
+                        for item in list(records or [])[-minutes_needed:]:
+                            normalised = self._normalise_candle(item, is_closed=True)
+                            if normalised is not None:
+                                self._invoke_candle_handlers(normalised)
+                        self._hourly_backfill_requested = True
+                    except Exception:
+                        self.logger.debug("Legacy hourly backfill attempt failed", exc_info=True)
             self._telemetry_log_signal_waiting(
                 step="小时级别EMA",
                 reason="等待足够的1小时K线以确定趋势偏向",

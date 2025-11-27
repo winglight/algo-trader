@@ -704,6 +704,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         timeframe: str,
         candle: Mapping[str, Any],
     ) -> None:
+        last_bar = getattr(self, "_last_signal_bar", None)
+        try:
+            ts = candle.get("end")
+        except Exception:
+            ts = None
+        if last_bar is not None and ts is not None and last_bar == ts:
+            return
         if not self._check_cooldown():
             return
         entry_price = candle["close"]
@@ -841,6 +848,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
         self._last_signal_monotonic = time.monotonic()
+        try:
+            self._last_signal_bar = candle.get("end")
+        except Exception:
+            pass
         self._last_signal_bar = candle["end"]
         log_extra = {
             "event": "strategy.order.signal",
