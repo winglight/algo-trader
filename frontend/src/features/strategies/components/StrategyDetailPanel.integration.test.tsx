@@ -2711,7 +2711,27 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
           status: 'ready',
           reason: '策略加载完成',
           stats: { signals_generated: 5 },
-          events: signalRuntimeEvents
+          events: signalRuntimeEvents,
+          logs: [
+            {
+              id: 'stage-1',
+              level: 'info',
+              timestamp: '2024-05-02T00:00:40Z',
+              message: '预筛阶段完成'
+            },
+            {
+              id: 'stage-2',
+              level: 'info',
+              timestamp: '2024-05-02T00:00:45Z',
+              message: '突破条件满足'
+            },
+            {
+              id: 'stage-3',
+              level: 'info',
+              timestamp: '2024-05-02T00:00:50Z',
+              message: '风控检查通过'
+            }
+          ]
         },
         order_execution: {
           status: 'healthy',
@@ -2731,7 +2751,27 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
             }
           }))
         }
+      },
+      processing_log: [
+      {
+        timestamp: '2024-05-02T00:01:20Z',
+        stage: 'signals',
+        step: 'Range filter',
+        metric: 0.4,
+        threshold: 0.5,
+        comparison: '<=',
+        passed: true
+      },
+      {
+        timestamp: '2024-05-02T00:01:10Z',
+        stage: 'signals',
+        step: 'RSI guard',
+        metric: 72,
+        threshold: 65,
+        comparison: '<=',
+        passed: false
       }
+    ]
     },
     runnerStatus: { ready: true, reason: '执行引擎在线' }
   };
@@ -2805,8 +2845,8 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   assertKlineRuntimeMarkup(normalizedKlineMarkup, 'K线运行视图');
   const signalEventMatches = normalizedKlineMarkup.match(/data-testid="signal-event-item"/g) ?? [];
   assert(
-    signalEventMatches.length === 10,
-    '信号事件渲染数量应限制为最新的 10 条'
+    signalEventMatches.length === 5,
+    '交易信号渲染数量应限制为最新的 5 条'
   );
   assert(!normalizedKlineMarkup.includes('订单列表'), '执行阶段不再显示订单列表标题');
   assert(
@@ -2818,7 +2858,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   const expectedLatestTimestamp = new Date(
     signalRuntimeEvents[signalRuntimeEvents.length - 1]!.timestamp
   ).toLocaleString('zh-CN', { hour12: false });
-  const expectedOldestTimestamp = new Date(signalRuntimeEvents[2]!.timestamp).toLocaleString('zh-CN', {
+  const expectedOldestTimestamp = new Date(signalRuntimeEvents[7]!.timestamp).toLocaleString('zh-CN', {
     hour12: false
   });
   assert(
@@ -2830,8 +2870,23 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     '信号事件列表应展示被截断后最早的事件时间'
   );
   assert(
-    normalizedKlineMarkup.includes('信号事件'),
-    '信号阶段应显示专用的信号事件标题'
+    normalizedKlineMarkup.includes('交易信号'),
+    '信号阶段应显示交易信号标题'
+  );
+  assert(
+    normalizedKlineMarkup.includes('阶段信号') &&
+      normalizedKlineMarkup.includes('交易信号') &&
+      normalizedKlineMarkup.includes('数据处理日志'),
+    '信号生成阶段应展示阶段/交易/数据处理三个分组'
+  );
+  assert(
+    normalizedKlineMarkup.includes('预筛阶段完成') &&
+      normalizedKlineMarkup.includes('突破条件满足'),
+    '阶段信号应渲染最近的阶段日志'
+  );
+  assert(
+    normalizedKlineMarkup.includes('RSI guard'),
+    '数据处理日志应显示最新的评估记录'
   );
   assert(
     normalizedKlineMarkup.includes('BUY</span>') && normalizedKlineMarkup.includes('SELL</span>'),

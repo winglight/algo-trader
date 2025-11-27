@@ -749,9 +749,11 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if cause_code:
                 details["cause_code"] = cause_code
             details.setdefault("status", stage.pipeline_status())
+            details["stage_event"] = True
+            details["stage"] = stage.name
             self._telemetry_log(
                 f"{stage.name} stage updated",
-                phase=self._PHASE_AGGREGATION,
+                phase=self._PHASE_SIGNALS,
                 deduplicate=False,
                 details=details,
             )

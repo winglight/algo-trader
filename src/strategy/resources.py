@@ -1034,6 +1034,7 @@ class StrategyMarketDataCoordinator:
             subscription_id,
             desired_streams,
             channels,
+            strategy_id,
         )
         async with self._lock:
             timestamp = datetime.now(timezone.utc)
@@ -1089,6 +1090,7 @@ class StrategyMarketDataCoordinator:
         subscription_id: str,
         desired_streams: FrozenSet[str],
         channels: Mapping[str, str],
+        strategy_id: str | None = None,
     ) -> bool:
         client = self._reconciliation_client
         if client is None:
@@ -1111,7 +1113,7 @@ class StrategyMarketDataCoordinator:
                             entry["streams"] = list(info.streams)
                         if info.metadata:
                             entry["metadata"] = dict(info.metadata)
-                            if sid == strategy_id:
+                            if strategy_id is not None and sid == strategy_id:
                                 subscriber_metadata = dict(info.metadata)
                         subscriber_entries.append(entry)
                 # Build full payload using common helper to align shape
@@ -1347,11 +1349,13 @@ class StrategyMarketDataCoordinator:
             channels,
             strategies,
         ) in refresh_requests:
+            primary_sid = strategies[0] if strategies else None
             refreshed = await self._refresh_subscription(
                 key,
                 subscription_id,
                 expected_streams,
                 channels,
+                primary_sid,
             )
             if not refreshed:
                 continue

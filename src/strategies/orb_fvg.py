@@ -207,8 +207,23 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         local_ts = parsed.astimezone(self._session_tz)
         self._ensure_session_state(local_ts)
         if self._session_open_dt is None or self._range_end_local is None:
+            self._telemetry_log_signal_waiting(
+                step="ORB会话初始化",
+                reason="等待会话时间窗口初始化",
+                details={"symbol": self.symbol},
+                comparison="status",
+            )
             return
         if local_ts < self._session_open_dt:
+            self._telemetry_log_signal_waiting(
+                step="等待开盘",
+                reason="交易时段尚未开始",
+                details={
+                    "session_open": self._session_open_dt.isoformat(),
+                    "current_time": local_ts.isoformat(),
+                    "symbol": self.symbol,
+                },
+            )
             return
         close_price = self._safe_float(candle.get("close"))
         high_price = self._safe_float(candle.get("high"))
@@ -229,6 +244,15 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         if local_ts < self._range_end_local:
             self._range_high = max(self._range_high or high_price, high_price)
             self._range_low = min(self._range_low or low_price, low_price)
+            self._telemetry_log_signal_waiting(
+                step="构建开盘区间",
+                reason="正在记录开盘区间高低点",
+                details={
+                    "range_window_end": self._range_end_local.isoformat(),
+                    "current_time": local_ts.isoformat(),
+                    "symbol": self.symbol,
+                },
+            )
             return
         if not self._range_confirmed:
             if self._range_high is not None and self._range_low is not None:
@@ -237,6 +261,11 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                     "Opening range locked high=%.2f low=%.2f", self._range_high, self._range_low
                 )
             else:
+                self._telemetry_log_signal_waiting(
+                    step="确认开盘区间",
+                    reason="等待开盘区间界限",
+                    details={"symbol": self.symbol},
+                )
                 return
         trade_window_end = self._session_open_dt + timedelta(
             minutes=self.trade_window_minutes
@@ -253,12 +282,39 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                         "session": str(self._current_session),
                     },
                 )
+            self._telemetry_log_signal_waiting(
+                step="交易窗口结束",
+                reason="开盘交易窗口已结束",
+                details={
+                    "session": str(self._current_session),
+                    "symbol": self.symbol,
+                },
+                status_code="window_closed",
+            )
             return
         if len(self._recent_candles) < 3:
+            self._telemetry_log_signal_waiting(
+                step="FVG检测",
+                reason="等待形成3根K线以检测FVG",
+                metric=float(len(self._recent_candles)),
+                threshold=3.0,
+                comparison="bars",
+                details={"symbol": self.symbol},
+            )
             return
         last_three = list(self._recent_candles)[-3:]
         now = time.time()
         if self.cooldown_seconds > 0 and (now - self._last_signal_time) < self.cooldown_seconds:
+            remaining = max(self.cooldown_seconds - (now - self._last_signal_time), 0.0)
+            self._telemetry_log_signal_waiting(
+                step="冷却中",
+                reason="信号冷却中",
+                metric=remaining,
+                threshold=float(self.cooldown_seconds),
+                comparison="seconds",
+                details={"remaining_seconds": round(remaining, 2), "symbol": self.symbol},
+                status_code="cooldown",
+            )
             return
         breakout_high = high_price
         breakout_low = low_price
@@ -294,12 +350,12 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 {"condition": f"c2_low-c1_high>=-{tolerance}", "current": (None if (c2_low is None or c1_high is None) else (c2_low - c1_high)), "threshold": -tolerance, "passed": bool(c2_low is not None and c1_high is not None and (c2_low - c1_high) >= -tolerance)},
                 {"condition": f"c3_low-c1_high>=-{tolerance}", "current": (None if (c3_low is None or c1_high is None) else (c3_low - c1_high)), "threshold": -tolerance, "passed": bool(c3_low is not None and c1_high is not None and (c3_low - c1_high) >= -tolerance)},
             ]
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "ORB bullish FVG conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "range_high": float(self._range_high or 0.0),
@@ -341,12 +397,12 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 {"condition": f"c1_low-c2_high>=-{tolerance}", "current": (None if (c1_low is None or c2_high is None) else (c1_low - c2_high)), "threshold": -tolerance, "passed": bool(c1_low is not None and c2_high is not None and (c1_low - c2_high) >= -tolerance)},
                 {"condition": f"c1_low-c3_high>=-{tolerance}", "current": (None if (c1_low is None or c3_high is None) else (c1_low - c3_high)), "threshold": -tolerance, "passed": bool(c1_low is not None and c3_high is not None and (c1_low - c3_high) >= -tolerance)},
             ]
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "ORB bearish FVG conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "range_low": float(self._range_low or 0.0),

@@ -5448,40 +5448,144 @@ function StrategyDetailPanel({
                             <div className={styles.runtimePhaseEmpty}>暂无阶段指标</div>
                           )}
                           {phase.key === 'signal_generation' ? (
-                            phase.signalEvents.length ? (
+                            <div className={styles.signalTelemetryGroup}>
                               <div className={styles.runtimePhaseLogs}>
-                                <div className={styles.runtimePhaseLogsTitle}>信号事件</div>
-                                <ul className={styles.signalEventList}>
-                                  {phase.signalEvents.map((event, index) => (
-                                    <li
-                                      key={`${phase.key}-signal-${index}`}
-                                      className={styles.signalEventItem}
-                                      data-testid="signal-event-item"
-                                    >
-                                      <span
-                                        className={clsx(
-                                          styles.signalEventSide,
-                                          event.side === 'BUY'
-                                            ? styles.signalEventBuy
-                                            : styles.signalEventSell
-                                        )}
-                                      >
-                                        {event.side}
-                                      </span>
-                                      {event.timestamp ? (
-                                        <span className={styles.signalEventTimestamp}>
-                                          {event.timestamp}
-                                        </span>
-                                      ) : (
-                                        <span className={styles.signalEventTimestamp}>—</span>
-                                      )}
-                                    </li>
-                                  ))}
-                                </ul>
+                                <div className={styles.runtimePhaseLogsTitle}>阶段信号</div>
+                                {phase.stageSignals.length ? (
+                                  <ul className={styles.runtimeLogList}>
+                                    {phase.stageSignals.map((log, index) => {
+                                      const logKey = `${phase.key}-stage-${log.id}-${index}`;
+                                      return (
+                                        <li key={logKey} className={styles.runtimeLogItem}>
+                                          <div className={styles.runtimeLogHeader}>
+                                            <span
+                                              className={clsx(
+                                                styles.runtimeLogLevel,
+                                                RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                              )}
+                                            >
+                                              {log.level}
+                                            </span>
+                                            {log.timestamp ? (
+                                              <span className={styles.runtimeLogTimestamp}>
+                                                {log.timestamp}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          <div className={styles.runtimeLogMessage}>
+                                            {log.message || '—'}
+                                          </div>
+                                          {log.details.length ? (
+                                            <dl className={styles.runtimeLogDetails}>
+                                              {log.details.map((detail, detailIndex) => (
+                                                <div
+                                                  key={`${logKey}-detail-${detailIndex}`}
+                                                  className={styles.runtimeLogDetail}
+                                                >
+                                                  <dt className={styles.runtimeLogDetailKey}>
+                                                    {detail.key}
+                                                  </dt>
+                                                  <dd className={styles.runtimeLogDetailValue}>
+                                                    {detail.value}
+                                                  </dd>
+                                                </div>
+                                              ))}
+                                            </dl>
+                                          ) : null}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                ) : (
+                                  <div className={styles.runtimePhaseEmpty}>暂无阶段信号</div>
+                                )}
                               </div>
-                            ) : (
-                              <div className={styles.runtimePhaseEmpty}>暂无信号事件</div>
-                            )
+                              <div className={styles.runtimePhaseLogs}>
+                                <div className={styles.runtimePhaseLogsTitle}>交易信号</div>
+                                {phase.signalEvents.length ? (
+                                  <ul className={styles.signalEventList}>
+                                    {phase.signalEvents.map((event, index) => (
+                                      <li
+                                        key={`${phase.key}-signal-${index}`}
+                                        className={styles.signalEventItem}
+                                        data-testid="signal-event-item"
+                                      >
+                                        <span
+                                          className={clsx(
+                                            styles.signalEventSide,
+                                            event.side === 'BUY'
+                                              ? styles.signalEventBuy
+                                              : styles.signalEventSell
+                                          )}
+                                        >
+                                          {event.side}
+                                        </span>
+                                        {event.timestamp ? (
+                                          <span className={styles.signalEventTimestamp}>
+                                            {event.timestamp}
+                                          </span>
+                                        ) : (
+                                          <span className={styles.signalEventTimestamp}>—</span>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <div className={styles.runtimePhaseEmpty}>暂无交易信号</div>
+                                )}
+                              </div>
+                              <div className={styles.runtimePhaseLogs}>
+                                <div className={styles.runtimePhaseLogsTitle}>数据处理日志</div>
+                                {phase.dataProcessingLogs.length ? (
+                                  <ul className={styles.runtimeLogList}>
+                                    {phase.dataProcessingLogs.map((log, index) => {
+                                      const logKey = `${phase.key}-processing-${log.id}-${index}`;
+                                      return (
+                                        <li key={logKey} className={styles.runtimeLogItem}>
+                                          <div className={styles.runtimeLogHeader}>
+                                            <span
+                                              className={clsx(
+                                                styles.runtimeLogLevel,
+                                                RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                              )}
+                                            >
+                                              {log.level}
+                                            </span>
+                                            {log.timestamp ? (
+                                              <span className={styles.runtimeLogTimestamp}>
+                                                {log.timestamp}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          <div className={styles.runtimeLogMessage}>
+                                            {log.message || '—'}
+                                          </div>
+                                          {log.details.length ? (
+                                            <dl className={styles.runtimeLogDetails}>
+                                              {log.details.map((detail, detailIndex) => (
+                                                <div
+                                                  key={`${logKey}-detail-${detailIndex}`}
+                                                  className={styles.runtimeLogDetail}
+                                                >
+                                                  <dt className={styles.runtimeLogDetailKey}>
+                                                    {detail.key}
+                                                  </dt>
+                                                  <dd className={styles.runtimeLogDetailValue}>
+                                                    {detail.value}
+                                                  </dd>
+                                                </div>
+                                              ))}
+                                            </dl>
+                                          ) : null}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                ) : (
+                                  <div className={styles.runtimePhaseEmpty}>暂无数据处理日志</div>
+                                )}
+                              </div>
+                            </div>
                           ) : phase.key === 'order_execution' ? (
                             phase.logs.length ? (
                               <div className={styles.runtimePhaseLogs}>

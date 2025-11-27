@@ -284,6 +284,19 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
         if len(self._history.get("1h", [])) < self.min_hourly_bars:
+            self._telemetry_log_signal_waiting(
+                step="小时级别EMA",
+                reason="等待足够的1小时K线以确定趋势偏向",
+                metric=float(len(self._history.get("1h", []))),
+                threshold=float(self.min_hourly_bars),
+                comparison="bars",
+                details={
+                    "timeframe": "1h",
+                    "have_bars": len(self._history.get("1h", [])),
+                    "need_bars": self.min_hourly_bars,
+                    "symbol": self.symbol,
+                },
+            )
             self._hourly_bias_value = None
             return
         self._hourly_bias_value = self._derive_hourly_bias(close_price)
@@ -317,6 +330,27 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         self._update_touch_counters(candle, ema21, ema50, ema200)
         if len(self._history.get("5m", [])) < self.min_five_bars:
+            self._telemetry_log_signal_waiting(
+                step="五分钟历史",
+                reason="等待足够的5分钟K线以计算RSI/EMA",
+                metric=float(len(self._history.get("5m", []))),
+                threshold=float(self.min_five_bars),
+                comparison="bars",
+                details={
+                    "timeframe": "5m",
+                    "have_bars": len(self._history.get("5m", [])),
+                    "need_bars": self.min_five_bars,
+                    "symbol": self.symbol,
+                },
+            )
+            return
+        if self._hourly_bias_value is None:
+            self._telemetry_log_signal_waiting(
+                step="趋势确认",
+                reason="等待1小时趋势确认信号",
+                details={"symbol": self.symbol},
+                comparison="status",
+            )
             return
         if self._hourly_bias_value == "long":
             self._evaluate_long(candle, ema21, ema50, ema200, rsi_value)
@@ -401,12 +435,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 {"condition": "cooldown_pass", "current": None, "passed": cond_cooldown},
                 {"condition": "risk>0", "current": (entry_price - (stop_price or 0.0)) if stop_price is not None else None, "passed": cond_stop_ok},
             ]
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "5m momentum long conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "rsi": rsi_value,
@@ -491,12 +525,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 {"condition": "cooldown_pass", "current": None, "passed": cond_cooldown},
                 {"condition": "risk>0", "current": ((stop_price or 0.0) - entry_price) if stop_price is not None else None, "passed": cond_stop_ok},
             ]
-            self._telemetry_set_phase_status("signals", status="evaluated", status_code="conditions_checked")
+            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "5m momentum short conditions evaluated",
                 level="INFO",
                 tone="neutral",
-                phase="signals",
+                phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "rsi": rsi_value,

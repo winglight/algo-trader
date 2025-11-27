@@ -895,6 +895,12 @@
   gap: 8px;
 }
 
+.signalTelemetryGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .runtimePhaseLogsTitle {
   font-size: 0.75rem;
   color: var(--color-text-tertiary);
