@@ -93,16 +93,7 @@ const buildCandidates = (value: string): string[] => {
   if (!base) {
     return [];
   }
-  const candidates = new Set<string>();
-  const hasTimezone = ISO_TIMEZONE_SUFFIX.test(base);
-  if (hasTimezone) {
-    candidates.add(base);
-  } else {
-    candidates.add(`${base}Z`);
-    candidates.add(`${base}+00:00`);
-  }
-  candidates.add(base);
-  return Array.from(candidates);
+  return [base];
 };
 
 export const normalizeTimestampToUtc = (value: string | null | undefined): string | null => {
@@ -115,9 +106,9 @@ export const normalizeTimestampToUtc = (value: string | null | undefined): strin
   }
   const candidates = buildCandidates(trimmed);
   for (const candidate of candidates) {
-    const parsed = Date.parse(sanitizeFractionalSeconds(candidate));
-    if (!Number.isNaN(parsed)) {
-      return new Date(parsed).toISOString();
+    const parsed = new Date(sanitizeFractionalSeconds(candidate));
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
     }
   }
   return null;
