@@ -44,6 +44,14 @@ const formatSignedNumber = (value: number | null | undefined, fractionDigits = 2
 const formatShortDateTime = (value: string | null | undefined, locale?: string): string =>
   formatLocalDateTime(value, locale, true);
 
+const normalizeToIsoString = (value: string | null | undefined): string | null => {
+  if (!value) return null;
+  const normalized = normalizeTimestampToUtc(value);
+  if (normalized) return normalized;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+};
+
 const buildLineItems = (
   items: Array<{ key: string; text: string; className?: string } | null | undefined>
 ) =>
@@ -123,9 +131,9 @@ function OrderSummaryCard({
   const relativeLabel = (() => {
     const ts = displayTimestamp ?? null;
     if (!ts) return '—';
-    const normalized = normalizeTimestampToUtc(ts) ?? ts;
-    const dt = new Date(normalized);
-    if (Number.isNaN(dt.getTime())) return '—';
+    const normalizedIso = normalizeToIsoString(ts);
+    if (!normalizedIso) return '—';
+    const dt = new Date(normalizedIso);
     const now = new Date();
     const sameDay = now.getFullYear() === dt.getFullYear() && now.getMonth() === dt.getMonth() && now.getDate() === dt.getDate();
     if (!sameDay) return '1天前';
@@ -140,9 +148,9 @@ function OrderSummaryCard({
   const timeIntensityClass = (() => {
     const ts = displayTimestamp ?? null;
     if (!ts) return styles.timeVeryLight;
-    const normalized = normalizeTimestampToUtc(ts) ?? ts;
-    const dt = new Date(normalized);
-    if (Number.isNaN(dt.getTime())) return styles.timeVeryLight;
+    const normalizedIso = normalizeToIsoString(ts);
+    if (!normalizedIso) return styles.timeVeryLight;
+    const dt = new Date(normalizedIso);
     const now = new Date();
     const sameDay = now.getFullYear() === dt.getFullYear() && now.getMonth() === dt.getMonth() && now.getDate() === dt.getDate();
     if (!sameDay) return styles.timeVeryLight;
@@ -156,9 +164,9 @@ function OrderSummaryCard({
 
   const getExecutedDayTag = (ts: string | null | undefined): string | null => {
     if (!ts) return null;
-    const normalized = normalizeTimestampToUtc(ts) ?? ts;
-    const executed = new Date(normalized);
-    if (Number.isNaN(executed.getTime())) return null;
+    const normalizedIso = normalizeToIsoString(ts);
+    if (!normalizedIso) return null;
+    const executed = new Date(normalizedIso);
     const now = new Date();
     const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
     const diffDays = Math.floor((startOf(now).getTime() - startOf(executed).getTime()) / 86400000);

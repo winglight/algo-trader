@@ -59,10 +59,18 @@ assert(
   'normalizeTimestampToUtc should trim fractional seconds beyond milliseconds'
 );
 
+const localInput = '2025-09-20T06:32:06';
+const expectedLocalIso = new Date(localInput).toISOString();
+const normalizedFromLocalString = normalizeTimestampToUtc(localInput);
+assert(
+  normalizedFromLocalString === expectedLocalIso,
+  'normalizeTimestampToUtc should preserve local interpretation when timezone is omitted'
+);
+
 const normalizedFromSlashedDate = normalizeTimestampToUtc('2025/09/20 06:32:06');
 assert(
-  normalizedFromSlashedDate === '2025-09-20T06:32:06.000Z',
-  'normalizeTimestampToUtc should sanitize common slash-delimited inputs'
+  normalizedFromSlashedDate === new Date('2025-09-20T06:32:06').toISOString(),
+  'normalizeTimestampToUtc should sanitize common slash-delimited inputs without forcing UTC timezone suffix'
 );
 
 if (!normalizedFromSlashedDate) {
