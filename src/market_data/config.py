@@ -109,6 +109,11 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "ib_connection_retry_attempts": 3,
     "ib_connection_retry_delay": 2.0,
     "allow_degraded_mode": False,
+    "ib_healthcheck_interval_seconds": 60.0,
+    "ib_healthcheck_failure_threshold": 3,
+    "ib_healthcheck_alert_cooldown_seconds": 3600.0,
+    "ib_restart_url": None,
+    "ib_restart_timeout_seconds": 10.0,
 }
 
 
@@ -182,6 +187,11 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_IB_CONNECTION_RETRY_ATTEMPTS": "3",
         "MARKET_DATA_IB_CONNECTION_RETRY_DELAY": "2.0",
         "MARKET_DATA_ALLOW_DEGRADED_MODE": "false",
+        "MARKET_DATA_IB_HEALTHCHECK_INTERVAL_SECONDS": "60.0",
+        "MARKET_DATA_IB_HEALTHCHECK_FAILURE_THRESHOLD": "3",
+        "MARKET_DATA_IB_HEALTHCHECK_ALERT_COOLDOWN_SECONDS": "3600.0",
+        "MARKET_DATA_IB_RESTART_URL": "",
+        "MARKET_DATA_IB_RESTART_TIMEOUT_SECONDS": "10.0",
     }
 
 
@@ -321,6 +331,28 @@ def _resolve_market_data_api_settings(
         or None
     )
 
+    ib_healthcheck_interval_seconds = _coerce_float(
+        env.get("MARKET_DATA_IB_HEALTHCHECK_INTERVAL_SECONDS"),
+        default=float(defaults.get("ib_healthcheck_interval_seconds", 60.0)),
+    )
+    ib_healthcheck_failure_threshold = _coerce_int(
+        env.get("MARKET_DATA_IB_HEALTHCHECK_FAILURE_THRESHOLD"),
+        default=int(defaults.get("ib_healthcheck_failure_threshold", 3)),
+    )
+    ib_healthcheck_alert_cooldown_seconds = _coerce_float(
+        env.get("MARKET_DATA_IB_HEALTHCHECK_ALERT_COOLDOWN_SECONDS"),
+        default=float(defaults.get("ib_healthcheck_alert_cooldown_seconds", 3600.0)),
+    )
+    ib_restart_url = env.get("MARKET_DATA_IB_RESTART_URL", defaults.get("ib_restart_url"))
+    if ib_restart_url:
+        ib_restart_url = ib_restart_url.strip()
+    else:
+        ib_restart_url = None
+    ib_restart_timeout_seconds = _coerce_float(
+        env.get("MARKET_DATA_IB_RESTART_TIMEOUT_SECONDS"),
+        default=float(defaults.get("ib_restart_timeout_seconds", 10.0)),
+    )
+
     # IB connection settings
     ib_connection_required = _coerce_bool(
         env.get("MARKET_DATA_IB_CONNECTION_REQUIRED"),
@@ -373,6 +405,11 @@ def _resolve_market_data_api_settings(
         "ib_connection_retry_attempts": ib_connection_retry_attempts,
         "ib_connection_retry_delay": ib_connection_retry_delay,
         "allow_degraded_mode": allow_degraded_mode,
+        "ib_healthcheck_interval_seconds": ib_healthcheck_interval_seconds,
+        "ib_healthcheck_failure_threshold": ib_healthcheck_failure_threshold,
+        "ib_healthcheck_alert_cooldown_seconds": ib_healthcheck_alert_cooldown_seconds,
+        "ib_restart_url": ib_restart_url,
+        "ib_restart_timeout_seconds": ib_restart_timeout_seconds,
     }
 
 
@@ -988,6 +1025,29 @@ class MarketDataServiceSettings:
     )
     allow_degraded_mode: bool = field(
         default_factory=lambda: bool(_market_data_service_defaults()["allow_degraded_mode"])
+    )
+    ib_healthcheck_interval_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()["ib_healthcheck_interval_seconds"]
+        )
+    )
+    ib_healthcheck_failure_threshold: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults()["ib_healthcheck_failure_threshold"]
+        )
+    )
+    ib_healthcheck_alert_cooldown_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()["ib_healthcheck_alert_cooldown_seconds"]
+        )
+    )
+    ib_restart_url: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get("ib_restart_url")
+    )
+    ib_restart_timeout_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()["ib_restart_timeout_seconds"]
+        )
     )
 
     def channel_name(self, base: str) -> str:

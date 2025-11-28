@@ -17,6 +17,7 @@ from time import monotonic
 import re
 from typing import Any, Iterable, Mapping
 
+import httpx
 from ib_async import Contract
 
 from ..ib.client import IBAsyncClient
@@ -1560,6 +1561,9 @@ class MarketDataService:
             rules=self.settings.price_normalization_rules
         )
         self._stream_watchdog_task: asyncio.Task[None] | None = None
+        self._ib_health_task: asyncio.Task[None] | None = None
+        self._ib_health_failures: int = 0
+        self._last_ib_alert_at: datetime | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         # Initialize DOM concurrency gate if configured (> 0). Older code paths
@@ -1584,6 +1588,7 @@ class MarketDataService:
         elif self._ib_client_factory is not None:
             await self._ensure_ib_client()
         self._ensure_stream_watchdog()
+        self._ensure_ib_health_monitor()
 
     async def shutdown(self) -> None:
         """Terminate streams and release resources."""
@@ -1622,6 +1627,12 @@ class MarketDataService:
             with suppress(asyncio.CancelledError):
                 await task
             self._stream_watchdog_task = None
+        health_task = self._ib_health_task
+        if health_task is not None:
+            health_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await health_task
+            self._ib_health_task = None
 
     async def upsert_subscription(
         self,
@@ -3665,6 +3676,13 @@ class MarketDataService:
                 self._stream_activity_watchdog(), name="md-stream-watchdog"
             )
 
+    def _ensure_ib_health_monitor(self) -> None:
+        task = self._ib_health_task
+        if task is None or task.done():
+            self._ib_health_task = asyncio.create_task(
+                self._ib_health_monitor_loop(), name="ib-health-monitor"
+            )
+
     async def _stream_activity_watchdog(self) -> None:
         interval = float(getattr(self.settings, "stream_watchdog_interval", 5.0) or 5.0)
         timeout = float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
@@ -3678,6 +3696,17 @@ class MarketDataService:
             raise
         except Exception:  # pragma: no cover - defensive monitoring
             LOGGER.exception("Stream activity watchdog encountered an error")
+
+    async def _ib_health_monitor_loop(self) -> None:
+        interval = max(1.0, float(self.settings.ib_healthcheck_interval_seconds))
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                await self._probe_ib_health()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - defensive monitoring
+            LOGGER.exception("IB health monitor encountered an unexpected error")
 
     async def _check_stream_activity(self, *, timeout_seconds: float) -> None:
         cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
@@ -3717,6 +3746,79 @@ class MarketDataService:
                     stale = last_push < cutoff
                 if stale:
                     await self._restart_stream(handle, stream)
+
+    async def _probe_ib_health(self) -> None:
+        try:
+            client = await self._ensure_ib_client()
+        except Exception as exc:  # pragma: no cover - defensive
+            await self._record_ib_health_failure(exc)
+            return
+
+        if client is None:
+            await self._record_ib_health_failure(
+                MarketDataServiceError("IB client unavailable")
+            )
+            return
+
+        try:
+            snapshot = client.connection_state_snapshot()
+            connected = bool(snapshot.get("connected"))
+            if not connected:
+                raise MarketDataServiceError("IB client reports disconnected state")
+        except Exception as exc:
+            await self._record_ib_health_failure(exc)
+            return
+
+        self._ib_health_failures = 0
+
+    async def _record_ib_health_failure(self, exc: Exception) -> None:
+        self._ib_health_failures += 1
+        LOGGER.warning(
+            "ib.healthcheck.failure", extra={"event": "ib.healthcheck", "error": str(exc)}
+        )
+        threshold = max(1, int(self.settings.ib_healthcheck_failure_threshold))
+        if self._ib_health_failures <= threshold:
+            return
+        await self._handle_ib_health_alert(exc)
+
+    async def _handle_ib_health_alert(self, exc: Exception) -> None:
+        now = datetime.now(UTC)
+        cooldown = timedelta(
+            seconds=max(1.0, float(self.settings.ib_healthcheck_alert_cooldown_seconds))
+        )
+        if self._last_ib_alert_at is not None and now - self._last_ib_alert_at < cooldown:
+            return
+
+        self._last_ib_alert_at = now
+        LOGGER.error(
+            "ib.healthcheck.alert",
+            extra={
+                "event": "ib.healthcheck.alert",
+                "failure_count": self._ib_health_failures,
+                "error": str(exc),
+            },
+        )
+
+        restart_url = (self.settings.ib_restart_url or "").strip()
+        if restart_url:
+            await self._invoke_ib_restart(restart_url)
+
+    async def _invoke_ib_restart(self, restart_url: str) -> None:
+        timeout = float(self.settings.ib_restart_timeout_seconds)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(restart_url)
+                response.raise_for_status()
+        except Exception as exc:  # pragma: no cover - network errors
+            LOGGER.error(
+                "ib.healthcheck.restart_failed",
+                extra={"event": "ib.healthcheck.restart_failed", "error": str(exc)},
+            )
+        else:
+            LOGGER.info(
+                "ib.healthcheck.restart_triggered",
+                extra={"event": "ib.healthcheck.restart_triggered", "url": restart_url},
+            )
 
     async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
         subscription_id = handle.config.subscription_id
