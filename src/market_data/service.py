@@ -1559,6 +1559,9 @@ class MarketDataService:
         self._price_normalizer = PriceNormalizer(
             rules=self.settings.price_normalization_rules
         )
+        self._stream_watchdog_task: asyncio.Task[None] | None = None
+        self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
+        self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         # Initialize DOM concurrency gate if configured (> 0). Older code paths
         # expect attribute absence to mean "no gating", so keep None when disabled.
         try:
@@ -1578,10 +1581,9 @@ class MarketDataService:
                 self._resubscription_registered = True
             await supervisor.start()
             await self._ensure_ib_client()
-            return
-        if self._ib_client_factory is None:
-            return
-        await self._ensure_ib_client()
+        elif self._ib_client_factory is not None:
+            await self._ensure_ib_client()
+        self._ensure_stream_watchdog()
 
     async def shutdown(self) -> None:
         """Terminate streams and release resources."""
@@ -1614,6 +1616,12 @@ class MarketDataService:
                 LOGGER.exception("Failed to shut down market data persistence worker")
             finally:
                 self._persistence_started = False
+        task = self._stream_watchdog_task
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            self._stream_watchdog_task = None
 
     async def upsert_subscription(
         self,
@@ -3618,6 +3626,13 @@ class MarketDataService:
             if not owners:
                 return
             timestamp = datetime.now(UTC)
+            stream_marks = self._stream_push_marks.setdefault(subscription_id, {})
+            stream_marks[stream] = timestamp
+            attempts = self._stream_resubscribe_attempts.get(subscription_id)
+            if attempts and stream in attempts:
+                attempts.pop(stream, None)
+                if not attempts:
+                    self._stream_resubscribe_attempts.pop(subscription_id, None)
             for state in owners.values():
                 state.record_activity(stream, timestamp=timestamp)
 
@@ -3642,6 +3657,96 @@ class MarketDataService:
             handle.last_ticker_monotonic = now
             return True
         return False
+
+    def _ensure_stream_watchdog(self) -> None:
+        task = self._stream_watchdog_task
+        if task is None or task.done():
+            self._stream_watchdog_task = asyncio.create_task(
+                self._stream_activity_watchdog(), name="md-stream-watchdog"
+            )
+
+    async def _stream_activity_watchdog(self) -> None:
+        interval = float(getattr(self.settings, "stream_watchdog_interval", 5.0) or 5.0)
+        timeout = float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
+        interval = max(interval, 1.0)
+        timeout = max(timeout, 1.0)
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                await self._check_stream_activity(timeout_seconds=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - defensive monitoring
+            LOGGER.exception("Stream activity watchdog encountered an error")
+
+    async def _check_stream_activity(self, *, timeout_seconds: float) -> None:
+        cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
+        async with self._subscriptions_lock:
+            handles = list(self._subscriptions.values())
+            owner_snapshot = {
+                subscription_id: dict(owners)
+                for subscription_id, owners in self._subscription_owners.items()
+            }
+            push_snapshot = {
+                subscription_id: dict(streams)
+                for subscription_id, streams in self._stream_push_marks.items()
+            }
+
+        for handle in handles:
+            subscription_id = handle.config.subscription_id
+            owners = owner_snapshot.get(subscription_id)
+            if not owners:
+                continue
+            active_streams = {
+                "bars": handle.config.enable_bars
+                and any(state.bars > 0 for state in owners.values()),
+                "dom": handle.config.enable_dom
+                and any(state.dom > 0 for state in owners.values()),
+                "ticker": handle.config.enable_ticker
+                and any(state.ticker > 0 for state in owners.values()),
+            }
+            for stream, enabled in active_streams.items():
+                if not enabled:
+                    continue
+                last_push = push_snapshot.get(subscription_id, {}).get(stream)
+                stale = False
+                if last_push is None:
+                    if handle.started_at is not None:
+                        stale = (monotonic() - handle.started_at) > timeout_seconds
+                else:
+                    stale = last_push < cutoff
+                if stale:
+                    await self._restart_stream(handle, stream)
+
+    async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
+        subscription_id = handle.config.subscription_id
+        attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
+        attempt_number = attempts.get(stream, 0) + 1
+        attempts[stream] = attempt_number
+        LOGGER.info(
+            "market.subscription.stream_resubscribe",
+            extra={
+                "event": "market.subscription.stream_resubscribe",
+                "subscription_id": subscription_id,
+                "stream": stream,
+                "attempt": attempt_number,
+            },
+        )
+        try:
+            if stream == "bars":
+                await handle.stop_bar_stream()
+                handle.ensure_bar_stream_started()
+            elif stream == "dom":
+                await handle.stop_dom_stream()
+                handle.ensure_dom_stream_started()
+            elif stream == "ticker":
+                await handle.stop_ticker_stream()
+                handle.ensure_ticker_stream_started()
+            await self._mark_stream_push(subscription_id, stream)
+        except Exception:  # pragma: no cover - defensive restart logging
+            LOGGER.exception(
+                "Failed to restart %s stream for %s", stream, subscription_id
+            )
 
     def _serialize_dom_snapshot(
         self, handle: _SubscriptionHandle, snapshot: DOMSnapshot
