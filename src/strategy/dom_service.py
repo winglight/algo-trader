@@ -175,12 +175,19 @@ class RedisDomService:
         if self._bootstrapper is not None and state.subscription_id is None:
             throttles: dict[str, float | None] = {}
             throttles["dom"] = self._dom_throttle
+            source_hint = (
+                str(normalized_config.metadata.get("strategy") or "").strip()
+                or str(normalized_config.metadata.get("strategy_name") or "").strip()
+                or str(normalized_config.metadata.get("strategyId") or "").strip()
+                or str(normalized_config.metadata.get("strategy_id") or "").strip()
+                or self._owner_id
+            )
             result = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
                 symbol,
                 None,
                 throttles,
-                source=self._owner_id,
+                source=source_hint,
                 streams={"dom"},
                 metadata=normalized_config.metadata,
             )

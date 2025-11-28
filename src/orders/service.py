@@ -1711,6 +1711,12 @@ class OrderExecutionService:
                 merged_notes = self._merge_notes(current_notes, text)
                 if merged_notes is not None and merged_notes != current_notes:
                     updates["notes"] = merged_notes
+                if updates.get("status") is None and order.status not in {
+                    OrderStatus.FILLED,
+                    OrderStatus.CANCELLED,
+                    OrderStatus.API_CANCELLED,
+                }:
+                    updates["status"] = OrderStatus.REJECTED
 
         if update.filled is not None:
             updates["filled_quantity"] = update.filled
