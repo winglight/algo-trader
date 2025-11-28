@@ -764,6 +764,7 @@ class StrategyMarketDataCoordinator:
         if metadata:
             raw = (
                 metadata.get("strategy_name")
+                or metadata.get("strategy")
                 or metadata.get("strategyId")
                 or metadata.get("strategy_id")
             )
@@ -1830,8 +1831,7 @@ class StrategyMarketDataCoordinator:
             state.bar_subscribers = list(previous_bar_subscribers)
 
         if state.total == 0 or not desired_streams:
-            strategy_name = metadata.get("strategy_name") if metadata else None
-            source = strategy_name or self._owner_id
+            source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
 
             try:
                 result = await self._bootstrapper.release_subscription(
@@ -1874,9 +1874,7 @@ class StrategyMarketDataCoordinator:
             )
             return
 
-        # Extract strategy name from metadata for source parameter
-        strategy_name = metadata.get("strategy_name") if metadata else None
-        source = strategy_name or self._owner_id
+        source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
         
         try:
             result = await self._bootstrapper.release_subscription(

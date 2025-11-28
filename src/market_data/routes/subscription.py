@@ -20,6 +20,7 @@ from ..service import (
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
 )
+from ...ib.contract_builder import ContractParams
 
 __all__ = ["router"]
 
@@ -420,14 +421,15 @@ def _normalise_subscription_coordinates(
     symbol: str,
     sec_type: str | None,
     exchange: str | None,
+    *,
+    payload_metadata: Mapping[str, Any] | None,
+    service: MarketDataService,
 ) -> tuple[str, str, str | None]:
     symbol_key = symbol.strip().upper()
-    sec_type_value = (sec_type or "STK").strip().upper()
-    exchange_value = (exchange or "").strip().upper() or None
-    if symbol_key == "MET":
-        sec_type_value = "FUT"
-        exchange_value = "CME"
-    return symbol_key, sec_type_value, exchange_value
+    metadata = dict(payload_metadata) if isinstance(payload_metadata, Mapping) else {}
+    params = ContractParams(symbol=symbol_key, sec_type=sec_type, exchange=exchange, metadata=metadata)
+    result = service._contract_factory.build(params)
+    return symbol_key, result.sec_type, result.exchange
 
 
 def _build_stream_config(
@@ -517,10 +519,14 @@ async def start_subscription(
             detail="At least one enable_* flag must be true to start a subscription",
         )
 
-    symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
-        payload.symbol, payload.sec_type, payload.exchange
-    )
     owner_id, source, metadata = payload.resolve_owner_context()
+    symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
+        payload.symbol,
+        payload.sec_type,
+        payload.exchange,
+        payload_metadata=metadata,
+        service=service,
+    )
     subscription_id_hint = payload.subscription_id
     last_result: SubscriptionUpsertResult | None = None
 
@@ -607,6 +613,8 @@ async def stop_subscription(
             payload.symbol,
             payload.sec_type,
             payload.exchange,
+            payload_metadata=None,
+            service=service,
         )
         symbol_value = symbol_key
 

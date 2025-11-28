@@ -215,6 +215,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _subscription_heartbeat_interval: float = field(
         default=15.0, init=False, repr=False
     )
+    _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -759,6 +760,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         if self._history_loader is not None:
             try:
+                self._history_replay_in_progress = True
                 history = await self._history_loader(
                     self.symbol, self.interval, self.history_limit
                 )
@@ -770,6 +772,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         self._invoke_candle_handlers(normalised)
             except Exception:  # pragma: no cover - defensive load failure
                 self.logger.exception("Failed to load candle history for %s", self.symbol)
+            finally:
+                self._history_replay_in_progress = False
         channel = self._resolve_channel(self.ticker_channel)
         try:
             stream = await self._pubsub.listen(channel)
@@ -1314,7 +1318,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def queue_order(self, order: Mapping[str, Any]) -> bool:
         now_monotonic = self._monotonic_now()
-        if self.breaker_tripped:
+        side_raw = order.get("side") or order.get("action")
+        try:
+            side_token = str(side_raw).strip().upper() if side_raw is not None else ""
+        except Exception:
+            side_token = ""
+        try:
+            current_position = float(getattr(self, "_position", 0.0))
+        except Exception:
+            current_position = 0.0
+        is_exit_like = False
+        if current_position > 0 and side_token == "SELL":
+            is_exit_like = True
+        elif current_position < 0 and side_token == "BUY":
+            is_exit_like = True
+
+        if self.breaker_tripped and not is_exit_like:
             self.logger.warning(
                 "Breaker tripped for strategy %s; blocking order queue", self.name
             )
@@ -1326,7 +1345,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return False
 
         cooldown = max(0.0, float(self.cooldown_seconds))
-        if cooldown > 0.0 and now_monotonic < self._cooldown_until:
+        if cooldown > 0.0 and now_monotonic < self._cooldown_until and not is_exit_like:
             remaining = max(0.0, self._cooldown_until - now_monotonic)
             self.logger.debug(
                 "Order suppressed by cooldown guard for strategy %s (remaining=%.2fs)",
@@ -1343,7 +1362,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         frequency = max(0.0, float(self.signal_frequency_seconds))
         now_wall: float | None = None
         last_wall = self._last_signal_wall
-        if frequency > 0.0 and last_wall is not None:
+        if frequency > 0.0 and last_wall is not None and not is_exit_like:
             now_wall = self._wall_clock_now()
             elapsed = now_wall - last_wall
             if elapsed < frequency:
@@ -1590,44 +1609,48 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         if total_replayed:
             aggregated_history: list[Mapping[str, Any]] = []
-            self._reset_unified_bucket()
-            for candle in history_list[-self.history_limit :]:
-                if not candle:
-                    continue
-                symbol = str(candle.get("symbol") or "").upper()
-                if symbol and symbol != self.symbol:
-                    continue
-                closed = self._ingest_bar_payload(candle)
-                if closed is not None:
-                    aggregated_history.append(closed)
-            leftovers = self._flush_unified_bucket(close_partial=True)
-            if leftovers:
-                aggregated_history.extend(leftovers)
-            self._reset_unified_bucket()
-            if aggregated_history:
-                dispatched: list[Mapping[str, Any]] = []
-                with self._candles_lock:
-                    self._candles.clear()
-                    for candle in aggregated_history[-self.history_limit :]:
-                        normalised = self._normalise_candle(candle, is_closed=True)
-                        if normalised is not None:
-                            self._candles.append(normalised)
-                            dispatched.append(normalised)
-                self.logger.info(
-                    "Replayed %d unified historical candle(s) for symbol=%s interval=%s",
-                    len(aggregated_history),
-                    self.symbol,
-                    self.interval,
-                )
-                self._telemetry_log(
-                    f"Replayed {len(aggregated_history)} historical candle(s) from unified feed",
-                    level="INFO",
-                    tone="positive",
-                    phase=self._PHASE_SUBSCRIPTION,
-                    deduplicate=False,
-                )
-                for snapshot in dispatched:
-                    self._invoke_candle_handlers(snapshot)
+            self._history_replay_in_progress = True
+            try:
+                self._reset_unified_bucket()
+                for candle in history_list[-self.history_limit :]:
+                    if not candle:
+                        continue
+                    symbol = str(candle.get("symbol") or "").upper()
+                    if symbol and symbol != self.symbol:
+                        continue
+                    closed = self._ingest_bar_payload(candle)
+                    if closed is not None:
+                        aggregated_history.append(closed)
+                leftovers = self._flush_unified_bucket(close_partial=True)
+                if leftovers:
+                    aggregated_history.extend(leftovers)
+                self._reset_unified_bucket()
+                if aggregated_history:
+                    dispatched: list[Mapping[str, Any]] = []
+                    with self._candles_lock:
+                        self._candles.clear()
+                        for candle in aggregated_history[-self.history_limit :]:
+                            normalised = self._normalise_candle(candle, is_closed=True)
+                            if normalised is not None:
+                                self._candles.append(normalised)
+                                dispatched.append(normalised)
+                    self.logger.info(
+                        "Replayed %d unified historical candle(s) for symbol=%s interval=%s",
+                        len(aggregated_history),
+                        self.symbol,
+                        self.interval,
+                    )
+                    self._telemetry_log(
+                        f"Replayed {len(aggregated_history)} historical candle(s) from unified feed",
+                        level="INFO",
+                        tone="positive",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                    )
+                    for snapshot in dispatched:
+                        self._invoke_candle_handlers(snapshot)
+            finally:
+                self._history_replay_in_progress = False
         # preserve failure flag when historical backfill was unavailable; it will be cleared on first live candle
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
         pattern = self._resolve_unified_event_channel()

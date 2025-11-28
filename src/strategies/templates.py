@@ -3852,6 +3852,16 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
 
+        if getattr(self, "_history_replay_in_progress", False):
+            self._log_skip(
+                "Ignoring historical candle during replay for mean reversion",
+                details={
+                    "interval": candle.get("interval") or getattr(self, "interval", ""),
+                    "symbol": candle.get("symbol") or getattr(self, "symbol", ""),
+                },
+            )
+            return
+
         expected_interval = getattr(self, "interval", "")
         interval = candle.get("interval")
         if interval and expected_interval and interval != expected_interval:
@@ -3930,6 +3940,36 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             tone: str,
             new_position: int,
         ) -> None:
+            if event == "entry":
+                now_monotonic = self._monotonic_now()
+                if self.breaker_tripped:
+                    self._log_skip(
+                        "Mean reversion entry suppressed by breaker",
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                        },
+                    )
+                    return
+                cooldown = max(0.0, float(self.cooldown_seconds))
+                if cooldown > 0.0 and now_monotonic < self._cooldown_until:
+                    remaining = max(0.0, self._cooldown_until - now_monotonic)
+                    self._log_skip(
+                        "Mean reversion entry suppressed by cooldown",
+                        details={"remaining_seconds": round(remaining, 3)},
+                    )
+                    return
+                frequency = max(0.0, float(self.signal_frequency_seconds))
+                last_wall = self._last_signal_wall
+                if frequency > 0.0 and last_wall is not None:
+                    now_wall = self._wall_clock_now()
+                    elapsed = now_wall - last_wall
+                    if elapsed < frequency:
+                        remaining = max(0.0, frequency - elapsed)
+                        self._log_skip(
+                            "Mean reversion entry suppressed by frequency",
+                            details={"remaining_seconds": round(remaining, 3)},
+                        )
+                        return
             if not self.queue_order(signal.as_dict()):
                 self.logger.warning(
                     "Failed to queue mean reversion %s signal for execution", event

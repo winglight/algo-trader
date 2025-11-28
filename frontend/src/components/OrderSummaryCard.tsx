@@ -19,7 +19,7 @@ const statusClassMap: Record<OrderItem['status'], keyof typeof styles> = {
   pending: 'statusPending',
   filled: 'statusFilled',
   cancelled: 'statusCancelled',
-  rejected: 'statusRejected',
+  rejected: 'statusInactive',
   inactive: 'statusInactive'
 };
 
@@ -67,7 +67,7 @@ function OrderSummaryCard({
     {
       [styles.cardFilled]: order.status === 'filled',
       [styles.cardCancelled]: order.status === 'cancelled',
-      [styles.cardRejected]: order.status === 'rejected',
+      [styles.cardInactive]: order.status === 'rejected',
       [styles.cardPending]: order.status === 'pending',
       [styles.cardWorking]: order.status === 'working',
       [styles.cardInactive]: order.status === 'inactive'
