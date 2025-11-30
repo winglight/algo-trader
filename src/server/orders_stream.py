@@ -13,8 +13,10 @@ from .websocket import WebSocketHub
 
 try:  # pragma: no cover - optional dependency injection
     from redis_client.manager import RedisClientManager
+    from redis_client.pubsub import PubSubChannel
 except Exception:  # pragma: no cover - fallback when executed as part of the src package
     from src.redis_client.manager import RedisClientManager  # type: ignore
+    from src.redis_client.pubsub import PubSubChannel  # type: ignore
 
 LOGGER = logging.getLogger(__name__)
 
@@ -83,46 +85,68 @@ class OrdersSnapshotBroadcaster:
         if not self._channels:
             LOGGER.debug("Orders snapshot broadcaster has no Redis channels configured")
             return
+
+        # Use high-level PubSubChannel which implements auto-reconnect and resubscribe
         try:
-            redis = await self._redis_manager.get_client()
+            pub = PubSubChannel(self._redis_manager)
         except Exception as exc:  # pragma: no cover - redis optional dependency
-            LOGGER.error("Unable to obtain Redis client for order snapshots: %s", exc)
+            LOGGER.error("Unable to initialise Redis pubsub for order snapshots: %s", exc)
             return
-        pubsub_factory = self._pubsub_factory or (lambda client: client.pubsub())
-        pubsub = pubsub_factory(redis)
-        await pubsub.psubscribe(*self._channels)
+
         LOGGER.info(
             "Listening for order updates on channels: %s", ", ".join(self._channels)
         )
+
+        listeners: list[Any] = []
+        tasks: list[asyncio.Task] = []
+
+        async def _pump(listener: Any, channel_name: str) -> None:
+            try:
+                async for _ in listener:
+                    if self._stop_event.is_set():
+                        break
+                    self._refresh_trigger.set()
+            except asyncio.CancelledError:  # cooperative shutdown
+                raise
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.warning(
+                    "Error while reading Redis order events on %s: %s", channel_name, exc
+                )
+            finally:
+                with contextlib.suppress(Exception):
+                    await listener.aclose()
+
         try:
-            while not self._stop_event.is_set():
+            # Create a listener per channel to ensure independent reconnect/resubscribe
+            for channel in self._channels:
                 try:
-                    message = await pubsub.get_message(  # type: ignore[call-arg]
-                        ignore_subscribe_messages=True,
-                        timeout=self._listen_timeout,
-                    )
-                except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                    listener = await pub.listen(channel)
+                except asyncio.CancelledError:
                     raise
-                except Exception as exc:  # pragma: no cover - redis runtime errors
+                except Exception as exc:
                     LOGGER.warning(
-                        "Error while reading Redis order events: %s", exc,
+                        "Failed to subscribe to Redis channel %s: %s", channel, exc
                     )
                     await asyncio.sleep(0.5)
                     continue
-
-                if not message:
-                    continue
-
-                channel = message.get("channel") if isinstance(message, Mapping) else None
-                LOGGER.debug(
-                    "Received Redis order event on %s", channel,
+                listeners.append(listener)
+                task = asyncio.create_task(
+                    _pump(listener, str(channel)), name=f"orders-events.{channel}"
                 )
-                self._refresh_trigger.set()
+                tasks.append(task)
+
+            # Wait until stop signal
+            await self._stop_event.wait()
         finally:
-            with contextlib.suppress(Exception):
-                await pubsub.punsubscribe(*self._channels)
-            with contextlib.suppress(Exception):
-                await pubsub.close()
+            # Cancel and cleanup listener tasks
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            for listener in listeners:
+                with contextlib.suppress(Exception):
+                    await listener.aclose()
             LOGGER.info(
                 "Stopped listening for order updates on channels: %s",
                 ", ".join(self._channels),
