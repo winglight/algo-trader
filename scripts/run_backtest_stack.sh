@@ -230,6 +230,9 @@ stop_stack() {
     stop_by_pattern "uvicorn.*src.backtest_service.application:create_app" "backtest_service"
     stop_by_pattern "uvicorn.*src.strategy_service.application:create_app" "strategy_service"
   fi
+
+  stop_by_pattern "multiprocessing.spawn" "Python multiprocessing spawn helper"
+  stop_by_pattern "multiprocessing.resource_tracker" "Python multiprocessing resource tracker"
 }
 
 status_stack() {

@@ -82,13 +82,19 @@ function OrdersPanel({
       ? filtered.filter((o) => o.status !== 'inactive')
       : filtered;
 
-    const parseCreated = (o: OrderItem): number => {
-      const ts = o.createdAt ?? null;
-      const t = ts ? Date.parse(ts) : NaN;
-      return Number.isNaN(t) ? 0 : t;
+    const parseOrderTime = (o: OrderItem): number => {
+      const candidates = [o.executedAt ?? null, o.createdAt ?? null];
+      for (const ts of candidates) {
+        if (!ts) continue;
+        const t = Date.parse(ts);
+        if (!Number.isNaN(t)) {
+          return t;
+        }
+      }
+      return 0;
     };
 
-    return scoped.slice().sort((a, b) => parseCreated(b) - parseCreated(a));
+    return scoped.slice().sort((a, b) => parseOrderTime(b) - parseOrderTime(a));
   }, [orders, selectedSymbol, selectedStrategy, scope]);
 
   const handleSelectTag = (symbol: string | '__ALL__') => {

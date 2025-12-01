@@ -476,6 +476,13 @@ stop_services_by_port() {
   return 1
 }
 
+stop_multiprocessing_orphans() {
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -f "multiprocessing.spawn" >/dev/null 2>&1 || true
+    pkill -f "multiprocessing.resource_tracker" >/dev/null 2>&1 || true
+  fi
+}
+
 service_status() {
   local key="$1"
   local display
@@ -838,6 +845,7 @@ esac
 if [ "$command" = "stop" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
+  stop_multiprocessing_orphans || true
   exit 0
 fi
 
@@ -845,12 +853,14 @@ if [ "$command" = "reload" ]; then
   info "Reloading all backend services"
   stop_services_from_file || true
   stop_services_by_port || true
+  stop_multiprocessing_orphans || true
   command="start"
 fi
 
 if [ "$command" = "restart" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
+  stop_multiprocessing_orphans || true
   command="start"
 fi
 

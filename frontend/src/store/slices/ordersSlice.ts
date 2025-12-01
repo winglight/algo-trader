@@ -58,7 +58,7 @@ const initialState: OrdersState = {
   status: 'idle',
   total: 0,
   page: 1,
-  pageSize: 25,
+  pageSize: 100,
   hasNext: false,
   filters: createInitialFilters(),
   cancellingIds: [],
