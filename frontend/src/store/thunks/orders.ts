@@ -54,7 +54,7 @@ export const fetchOrders = createAsyncThunk<FetchOrdersResult, FetchOrdersArgs |
     const ordersState = state.orders;
 
     const page = args?.page ?? ordersState.page ?? 1;
-    const pageSize = args?.pageSize ?? ordersState.pageSize ?? 25;
+    const pageSize = args?.pageSize ?? ordersState.pageSize ?? 100;
 
     try {
       const response = await listOrders(token, {

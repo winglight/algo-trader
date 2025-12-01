@@ -236,7 +236,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
 
     let orders: DashboardData['orders'] = [];
     try {
-      const ordersResult = await listOrders(token, { page: 1, pageSize: 25 });
+      const ordersResult = await listOrders(token, { page: 1, pageSize: 100 });
       orders = ordersResult.items;
     } catch (error) {
       console.warn('加载订单数据失败，将展示空列表：', error);
