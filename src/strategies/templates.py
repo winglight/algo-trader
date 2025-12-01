@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 import time
-from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Iterable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Mapping, Sequence
 
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
@@ -24,7 +24,10 @@ from src.strategies.adaptive_threshold import AdaptiveThresholdState, ThresholdM
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
 from .candle import CandleSubscriptionStrategy
-from .dom import DOMSubscriptionStrategy, DomServiceSubscriptionMixin, DomStreamHealthMixin
+from src.data_layer import DataSubscriptionRequest, get_data_source_manager
+from src.market_data.history_chunks import load_history_with_backoff
+from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
+from .dom import DOMSubscriptionStrategy
 
 try:  # pragma: no cover - optional dependency wiring
     from src.dom.service import DomSnapshot
@@ -3826,6 +3829,37 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._history: Deque[float] = deque(maxlen=int(getattr(self, "lookback", 20)))
         self._position: int = 0
         self._last_closed_candle_id: Any | None = None
+        self._initial_backfill_requested: bool = False
+
+    def _log_skip_reason(
+        self,
+        message: str,
+        *,
+        tone: str = "neutral",
+        level: str = "INFO",
+        details: Mapping[str, Any] | None = None,
+        dedupe_interval: float = 5.0,
+    ) -> None:
+        now = time.monotonic()
+        key = message
+        last_msg = getattr(self, "_last_skip_message", None)
+        last_at = getattr(self, "_last_skip_logged_at", 0.0)
+        if key == last_msg and now - last_at < dedupe_interval:
+            return
+        self._last_skip_message = key
+        self._last_skip_logged_at = now
+        payload = dict(details or {})
+        if payload:
+            self.logger.info(message, extra={"details": payload})
+        else:
+            self.logger.info(message)
+        self._telemetry_log(
+            message,
+            level=level,
+            tone=tone,
+            deduplicate=False,
+            details=payload,
+        )
 
     def _telemetry_record_signal(self, side: str) -> None:
         telemetry = getattr(self, "runtime_telemetry", None)
@@ -3843,7 +3877,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
 
         if not bool(candle.get("is_closed", False)):
-            self._log_skip(
+            self._log_skip_reason(
                 "Ignoring intrabar candle update for mean reversion",
                 details={
                     "interval": candle.get("interval") or getattr(self, "interval", ""),
@@ -3855,7 +3889,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         expected_interval = getattr(self, "interval", "")
         interval = candle.get("interval")
         if interval and expected_interval and interval != expected_interval:
-            self._log_skip(
+            self._log_skip_reason(
                 "Skipping candle with unexpected interval for mean reversion",
                 details={
                     "interval": interval,
@@ -3871,10 +3905,37 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if price is None:
             return
 
-        candle_id = candle.get("end")
-        if candle_id is None:
-            candle_id = candle.get("sequence")
+        def _canonical_candle_id(payload: Mapping[str, Any]) -> str | None:
+            end_value = payload.get("end")
+            seq_value = payload.get("sequence")
+            dt: datetime | None = None
+            if isinstance(end_value, datetime):
+                dt = end_value if end_value.tzinfo else end_value.replace(tzinfo=timezone.utc)
+            elif isinstance(end_value, str):
+                text = end_value.strip()
+                if text:
+                    if text.endswith("Z"):
+                        text = text[:-1] + "+00:00"
+                    try:
+                        parsed = datetime.fromisoformat(text)
+                    except ValueError:
+                        parsed = None
+                    dt = parsed if parsed is None or parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            elif isinstance(end_value, (int, float)):
+                try:
+                    dt = datetime.fromtimestamp(float(end_value), tz=timezone.utc)
+                except (TypeError, ValueError, OSError):
+                    dt = None
+            if dt is not None:
+                return dt.astimezone(timezone.utc).isoformat()
+            if seq_value is not None:
+                try:
+                    return str(seq_value)
+                except Exception:
+                    return None
+            return None
 
+        candle_id = _canonical_candle_id(candle)
         if candle_id is not None:
             if self._last_closed_candle_id == candle_id:
                 return
@@ -3891,6 +3952,82 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if is_history_replay:
             return
         if len(self._history) < self._history.maxlen:
+            if self._use_unified_data and not self._initial_backfill_requested:
+                manager = None
+                try:
+                    manager = self._data_layer_manager or get_data_source_manager()
+                except Exception:
+                    manager = None
+                if manager is not None:
+                    try:
+                        have = len(self._history)
+                        missing = max(self._history.maxlen - have, 1)
+                        delta = self._interval_delta
+                        now = datetime.now(timezone.utc)
+                        start = _floor_timestamp(now - (delta * missing), delta)
+                        request = DataSubscriptionRequest(
+                            channel=self._resolve_bar_channel(),
+                            symbol=self.symbol,
+                            interval=self.interval,
+                            options={
+                                "interval": self.interval,
+                                "start": start,
+                                "end": now,
+                            },
+                        )
+                        config = self._history_replay_config()
+                        records = self._run_coro(
+                            load_history_with_backoff(
+                                manager,
+                                request,
+                                start=start,
+                                end=now,
+                                interval=delta,
+                                config=config,
+                                logger=self.logger,
+                            )
+                        )
+                        aggregated: list[Mapping[str, Any]] = []
+                        self._history_replay_in_progress = True
+                        try:
+                            self._reset_unified_bucket()
+                            for item in list(records or [])[-self.history_limit :]:
+                                if not item:
+                                    continue
+                                closed = self._ingest_bar_payload(item)
+                                if closed is not None:
+                                    aggregated.append(closed)
+                            leftovers = self._flush_unified_bucket(close_partial=True)
+                            if leftovers:
+                                aggregated.extend(leftovers)
+                            for snapshot in aggregated:
+                                normalised = self._normalise_candle(snapshot, is_closed=True)
+                                if normalised is not None:
+                                    self._invoke_candle_handlers(normalised)
+                        finally:
+                            self._history_replay_in_progress = False
+                        self._initial_backfill_requested = True
+                    except Exception:
+                        self.logger.debug("Mean reversion unified backfill attempt failed", exc_info=True)
+            elif not self._use_unified_data and not self._initial_backfill_requested:
+                loader = getattr(self, "_history_loader", None)
+                if callable(loader):
+                    try:
+                        have = len(self._history)
+                        missing = max(self._history.maxlen - have, 1)
+                        minutes_needed = int(max(1, (self._interval_delta.total_seconds() / 60))) * missing
+                        records = self._run_coro(loader(self.symbol, self.interval, minutes_needed))
+                        self._history_replay_in_progress = True
+                        try:
+                            for item in list(records or [])[-minutes_needed:]:
+                                normalised = self._normalise_candle(item, is_closed=True)
+                                if normalised is not None:
+                                    self._invoke_candle_handlers(normalised)
+                        finally:
+                            self._history_replay_in_progress = False
+                        self._initial_backfill_requested = True
+                    except Exception:
+                        self.logger.debug("Mean reversion legacy backfill attempt failed", exc_info=True)
             self._telemetry_log_signal_waiting(
                 step="mean_reversion_history",
                 reason="等待足够的历史K线以计算z-score",
@@ -3948,7 +4085,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if event == "entry":
                 now_monotonic = self._monotonic_now()
                 if self.breaker_tripped:
-                    self._log_skip(
+                    self._log_skip_reason(
                         "Mean reversion entry suppressed by breaker",
                         details={
                             "symbol": getattr(self, "symbol", "") or "",
@@ -3958,7 +4095,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 cooldown = max(0.0, float(self.cooldown_seconds))
                 if cooldown > 0.0 and now_monotonic < self._cooldown_until:
                     remaining = max(0.0, self._cooldown_until - now_monotonic)
-                    self._log_skip(
+                    self._log_skip_reason(
                         "Mean reversion entry suppressed by cooldown",
                         details={"remaining_seconds": round(remaining, 3)},
                     )
@@ -3970,7 +4107,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     elapsed = now_wall - last_wall
                     if elapsed < frequency:
                         remaining = max(0.0, frequency - elapsed)
-                        self._log_skip(
+                        self._log_skip_reason(
                             "Mean reversion entry suppressed by frequency",
                             details={"remaining_seconds": round(remaining, 3)},
                         )
