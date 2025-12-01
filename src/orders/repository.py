@@ -47,6 +47,14 @@ class OrderRepository(BaseRepository):
         if not filtered_columns:
             raise ValueError("no persistable fields for orders table")
 
+        now_utc = self._format_datetime(datetime.now(timezone.utc))
+        if "created_at" in available and "created_at" not in filtered_columns:
+            filtered_columns.append("created_at")
+            filtered_values.append(now_utc)
+        if "updated_at" in available and "updated_at" not in filtered_columns:
+            filtered_columns.append("updated_at")
+            filtered_values.append(now_utc)
+
         placeholders = ", ".join(["?"] * len(filtered_columns))
         sql = f"INSERT INTO orders ({', '.join(filtered_columns)}) VALUES ({placeholders})"
         async with self.session_factory() as session:

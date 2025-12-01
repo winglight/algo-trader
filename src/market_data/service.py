@@ -375,10 +375,10 @@ def _contract_debug_snapshot(contract: Any) -> dict[str, Any]:
         "lastTradeDateOrContractMonth",
     )
     snapshot: dict[str, Any] = {}
-    for field in fields:
-        value = getattr(contract, field, None)
+    for fname in fields:
+        value = getattr(contract, fname, None)
         if value not in (None, ""):
-            snapshot[field] = value
+            snapshot[fname] = value
     return snapshot
 
 
@@ -1040,17 +1040,7 @@ class SubscriptionFeatureState:
             return None
         return self._references[-1]
 
-    def __eq__(self, other: object) -> bool:  # pragma: no cover - convenience for tests
-        if isinstance(other, SubscriptionFeatureState):
-            return (
-                self.dom == other.dom
-                and self.ticker == other.ticker
-                and self.bars == other.bars
-                and self._references == other._references
-            )
-        if isinstance(other, int):
-            return self.reference_count == other
-        return NotImplemented
+    
 
 
 @dataclass(slots=True)
@@ -1698,7 +1688,6 @@ class MarketDataService:
                 existing_sec_type = (existing_config.sec_type or "STK").upper()
                 current_sec_type = (config.sec_type or "STK").upper()
                 if current_sec_type == "STK":
-                    metadata_sources: list[Mapping[str, Any]] = []
                     merged_metadata: dict[str, Any] = {}
                     if isinstance(existing_config.metadata, Mapping):
                         merged_metadata.update(
@@ -1736,6 +1725,7 @@ class MarketDataService:
                     self._subscription_owners[subscription_id] = baseline_owners
                     if not upgrade_features and not metadata_changed:
                         self._ensure_handle_streams(existing_handle)
+                        self._ensure_stream_watchdog()
                         return SubscriptionUpsertResult(
                             subscription_id=subscription_id,
                             created_new_stream=False,
@@ -1757,6 +1747,7 @@ class MarketDataService:
             if "bars" in upgrade_features:
                 await self._bootstrap_subscription(upgrade_handle)
             self._ensure_handle_streams(upgrade_handle)
+            self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
                 subscription_id=subscription_id,
                 created_new_stream=False,
@@ -1820,6 +1811,7 @@ class MarketDataService:
         if handle_to_start is not None:
             await self._bootstrap_subscription(handle_to_start)
             await handle_to_start.start()
+            self._ensure_stream_watchdog()
             created_new_stream = True
 
         for previous_handle, stop_reason in handles_to_stop:
@@ -3473,13 +3465,13 @@ class MarketDataService:
         context: PriceNormalizationContext | None = None,
     ) -> tuple[dict[str, Any], PriceNormalizationContext]:
         ctx = context or self._normalization_context(config)
-        for field in ("open", "high", "low", "close", "wap"):
-            value = record.get(field)
+        for fname in ("open", "high", "low", "close", "wap"):
+            value = record.get(fname)
             if value is None:
                 continue
             normalised = ctx.apply(value)
             if normalised is not None:
-                record[field] = normalised
+                record[fname] = normalised
         return record, ctx
 
     @staticmethod

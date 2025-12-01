@@ -225,9 +225,9 @@ def _build_registration_metadata(
 
 
 def create_app(
-    settings: MarketDataApiSettings | None = None,
-    resources: MarketDataApiResources | None = None,
-) -> FastAPI:
+        settings: MarketDataApiSettings | None = None,
+        resources: MarketDataApiResources | None = None,
+    ) -> FastAPI:
     """Create and configure the Market Data API FastAPI application."""
 
     ensure_market_data_env_loaded()

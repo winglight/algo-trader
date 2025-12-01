@@ -3852,16 +3852,6 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
 
-        if getattr(self, "_history_replay_in_progress", False):
-            self._log_skip(
-                "Ignoring historical candle during replay for mean reversion",
-                details={
-                    "interval": candle.get("interval") or getattr(self, "interval", ""),
-                    "symbol": candle.get("symbol") or getattr(self, "symbol", ""),
-                },
-            )
-            return
-
         expected_interval = getattr(self, "interval", "")
         interval = candle.get("interval")
         if interval and expected_interval and interval != expected_interval:
@@ -3896,8 +3886,23 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if self._history.maxlen != lookback:
             self._history = deque(self._history, maxlen=lookback)
 
+        is_history_replay = bool(getattr(self, "_history_replay_in_progress", False))
         self._history.append(price_value)
+        if is_history_replay:
+            return
         if len(self._history) < self._history.maxlen:
+            self._telemetry_log_signal_waiting(
+                step="mean_reversion_history",
+                reason="等待足够的历史K线以计算z-score",
+                metric=float(len(self._history)),
+                threshold=float(self._history.maxlen),
+                comparison="bars",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "have_bars": len(self._history),
+                    "need_bars": self._history.maxlen,
+                },
+            )
             return
 
         avg_price = mean(self._history)
