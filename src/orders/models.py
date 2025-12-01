@@ -78,9 +78,11 @@ def _dump_json(value: Mapping[str, Any] | Sequence[Any] | None) -> str | None:
 def _format_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
-    if value.tzinfo is not None:
-        value = value.astimezone(timezone.utc).replace(tzinfo=None)
-    return value.strftime("%Y-%m-%d %H:%M:%S")
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _load_json(value: Any) -> Any:
@@ -240,6 +242,8 @@ class OrderRecord(BaseModel):
             else:
                 payload[column] = value
         payload["is_deleted"] = bool(payload["is_deleted"])
+        payload["created_at"] = _format_datetime(self.created_at)
+        payload["updated_at"] = _format_datetime(self.updated_at)
         return payload
 
     def identifier_candidates(self) -> tuple[str, ...]:

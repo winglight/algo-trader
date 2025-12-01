@@ -1,0 +1,75 @@
+# Agent 运行说明
+
+- 后台运行环境：`conda activate py311`
+- 默认运行方式：本地运行
+- 后台启动方法：`/scripts/backend.sh restart`
+- 前端启动方法：`/scripts/frontend.sh dev`
+- Redis 连接：请从 `.env` 的 `REDIS_URL` 提取 `host`、`port`、`password`，再执行：`redis-cli -h <host> -p <port> -a <password>`
+- 日志目录：`logs`
+- 环境变量文件：`.env`
+
+## 后端服务与端口
+
+- `api`：`8000`
+- `account`：`8100`
+- `orders`：`8101`
+- `market_data`：`8102`
+- `risk`：`8103`
+- `strategy`：`8104`
+- `optimizer`：`8105`
+- `ai_model_ops`：`8106`
+- `news`：`8107`
+- `backtest`：`8108`
+
+来源：端口默认值见 `scripts/backend.sh` 中的映射（例如 `scripts/backend.sh:138-151`）。
+
+## 后台脚本用法
+
+- 启动核心服务：`/scripts/backend.sh main --reload`
+- 启动常用服务：`/scripts/backend.sh start --reload`
+- 重启：`/scripts/backend.sh restart`
+- 停止：`/scripts/backend.sh stop`
+- 单服务前台运行：`/scripts/backend.sh orders`、`/scripts/backend.sh api`
+- 单服务状态检查：`/scripts/backend.sh orders status`
+- 自动重载：默认启用；关闭用 `--no-reload`（见 `scripts/backend.sh:27-29`）。
+- 服务对应模块：例如 `orders → src.orders.application:create_app`（见 `scripts/backend.sh:122-136`）。
+
+环境文件加载策略：
+
+- 基础环境文件优先级：`BACKEND_BASE_ENV` → `.env` → `.env.example`（见 `scripts/backend.sh:231-253`）。
+- 各服务专属环境文件位置：`config/<service>.env`（如 `config/orders_service.env`；见 `scripts/backend.sh:170-183`）。
+- 若缺失，会自动生成示例：`scripts/generate_<service>_env.py`（见 `scripts/backend.sh:559-585`）。
+
+## 前端脚本用法
+
+- 开发启动：`/scripts/frontend.sh dev`（默认端口 `5173`，可用 `PORT` 变量覆盖；见 `scripts/frontend.sh:65-68`）。
+- 预览生产包：`/scripts/frontend.sh preview`（默认端口 `4173`，用 `PREVIEW_PORT` 覆盖；见 `scripts/frontend.sh:73-75`）。
+- 构建与检查：`/scripts/frontend.sh build`、`/scripts/frontend.sh lint`、`/scripts/frontend.sh check`。
+
+## 环境变量与安全
+
+- 建议将 Redis/MariaDB 等敏感信息写入 `.env` 或 `config/*.env`，避免在文档中明文展示。
+- 统一 Redis 连接示例：
+  - `.env` 中设置：`REDIS_URL=redis://:<password>@<host>:<port>/0`（见 `.env.example:33-35`）。
+  - CLI 使用：先解析 `REDIS_URL`，再执行：`redis-cli -h <host> -p <port> -a <password>`。
+  - 若 `.env` 未配置，请参考 `.env.example` 复制为 `.env` 并按需修改。
+- 其他关键变量参考根目录 `.env.example`（日志、认证、数据库、特性开关等）。
+
+## 日志与运行信息
+
+- 日志目录：`logs`（见 `.env.example:16-19`）。
+- 后台进程 PID 文件：`logs/backend.pids`（见 `scripts/backend.sh:81`）。
+
+## 健康检查与接口文档
+
+- 所有服务启动后通常提供 `docs/redoc/openapi`（例如 `http://localhost:8000/docs`）。
+- 示例健康检查：`GET http://localhost:8102/healthz`（见 `src/market_data/routes/system.py:12-31`）。
+
+## 测试与校验
+
+- 后端测试：在根目录执行 `pytest`（依赖 `pytest.ini` 与 `pyproject.toml`）。
+- 前端检查：`/scripts/frontend.sh check`（包含 `lint` 与构建）。
+
+## 容器化运行（可选）
+
+- 组合启动：`/scripts/run_local_compose.sh` 或使用 `docker/docker-compose.yml`。

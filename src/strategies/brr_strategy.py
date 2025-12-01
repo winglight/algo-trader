@@ -712,6 +712,15 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if last_bar is not None and ts is not None and last_bar == ts:
             return
         if not self._check_cooldown():
+            self._telemetry_log_signal_waiting(
+                step="BRR冷却",
+                reason="等待冷却计时结束以触发新的BRR入场信号",
+                details={
+                    "timeframe": timeframe,
+                    "direction": state.direction,
+                    "cooldown_seconds": float(self.cooldown_seconds),
+                },
+            )
             return
         entry_price = candle["close"]
         if entry_price <= 0:
