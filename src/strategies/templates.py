@@ -4170,6 +4170,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     tone="positive",
                     new_position=-1,
                 )
+                return
             elif zscore <= -entry_threshold:
                 enqueue_signal(
                     StrategySignal(
@@ -4182,6 +4183,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     tone="positive",
                     new_position=1,
                 )
+                return
         elif self._position > 0 and zscore >= exit_threshold:
             enqueue_signal(
                 StrategySignal(
@@ -4194,6 +4196,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 tone="neutral",
                 new_position=0,
             )
+            return
         elif self._position < 0 and zscore <= -exit_threshold:
             enqueue_signal(
                 StrategySignal(
@@ -4206,6 +4209,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 tone="neutral",
                 new_position=0,
             )
+            return
         else:
             evaluations: list[dict[str, Any]] = []
             if self._position == 0:
