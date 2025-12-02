@@ -58,6 +58,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
     _hourly_backfill_requested: bool = field(default=False, init=False, repr=False)
+    _five_minute_backfill_requested: bool = field(default=False, init=False, repr=False)
     summary_points: List[str] = field(default_factory=list, init=False)
     file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
 
@@ -288,94 +289,28 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
         if len(self._history.get("1h", [])) < self.min_hourly_bars:
-            if self._use_unified_data and not self._hourly_backfill_requested:
-                try:
-                    manager = self._data_layer_manager or get_data_source_manager()
-                except Exception:
-                    manager = None
-                if manager is not None:
-                    try:
-                        have = len(self._history.get("1h", []))
-                        missing = max(self.min_hourly_bars - have, 1)
-                        delta = self._interval_delta
-                        now = datetime.now(timezone.utc)
-                        start = _floor_timestamp(now - (delta * missing * 60), delta)
-                        channel = self._resolve_bar_channel()
-                        request = DataSubscriptionRequest(
-                            channel=channel,
-                            symbol=self.symbol,
-                            interval=self.interval,
-                            options={
-                                "interval": self.interval,
-                                "start": start,
-                                "end": now,
-                            },
-                        )
-                        config = self._history_replay_config()
-                        async def _collect_history() -> list[Mapping[str, Any]]:
-                            buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
-                            async for record in load_history_with_backoff(
-                                manager,
-                                request,
-                                start=start,
-                                end=now,
-                                interval=delta,
-                                config=config,
-                                logger=self.logger,
-                            ):
-                                if record:
-                                    buffer.append(record)
-                            return list(buffer)
-
-                        records = self._run_coro(_collect_history())
-                        aggregated: list[Mapping[str, Any]] = []
-                        self._reset_unified_bucket()
-                        for item in list(records or [])[-self.history_limit :]:
-                            if not item:
-                                continue
-                            closed = self._ingest_bar_payload(item)
-                            if closed is not None:
-                                aggregated.append(closed)
-                        leftovers = self._flush_unified_bucket(close_partial=True)
-                        if leftovers:
-                            aggregated.extend(leftovers)
-                        for snapshot in aggregated:
-                            normalised = self._normalise_candle(snapshot, is_closed=True)
-                            if normalised is not None:
-                                self._invoke_candle_handlers(normalised)
-                        self._hourly_backfill_requested = True
-                    except Exception:
-                        self.logger.debug("Hourly backfill attempt failed", exc_info=True)
-            elif not self._use_unified_data and not self._hourly_backfill_requested:
-                loader = getattr(self, "_history_loader", None)
-                if callable(loader):
-                    try:
-                        have = len(self._history.get("1h", []))
-                        missing = max(self.min_hourly_bars - have, 1)
-                        minutes_needed = missing * 60
-                        records = self._run_coro(loader(self.symbol, self.interval, minutes_needed))
-                        for item in list(records or [])[-minutes_needed:]:
-                            normalised = self._normalise_candle(item, is_closed=True)
-                            if normalised is not None:
-                                self._invoke_candle_handlers(normalised)
-                        self._hourly_backfill_requested = True
-                    except Exception:
-                        self.logger.debug("Legacy hourly backfill attempt failed", exc_info=True)
-            self._telemetry_log_signal_waiting(
-                step="小时级别EMA",
-                reason="等待足够的1小时K线以确定趋势偏向",
-                metric=float(len(self._history.get("1h", []))),
-                threshold=float(self.min_hourly_bars),
-                comparison="bars",
-                details={
-                    "timeframe": "1h",
-                    "have_bars": len(self._history.get("1h", [])),
-                    "need_bars": self.min_hourly_bars,
-                    "symbol": self.symbol,
-                },
+            self._backfill_timeframe_history(
+                timeframe="1h",
+                min_bars=self.min_hourly_bars,
+                minutes_per_bar=60,
+                flag_attr="_hourly_backfill_requested",
             )
-            self._hourly_bias_value = None
-            return
+            if len(self._history.get("1h", [])) < self.min_hourly_bars:
+                self._telemetry_log_signal_waiting(
+                    step="小时级别EMA",
+                    reason="等待足够的1小时K线以确定趋势偏向",
+                    metric=float(len(self._history.get("1h", []))),
+                    threshold=float(self.min_hourly_bars),
+                    comparison="bars",
+                    details={
+                        "timeframe": "1h",
+                        "have_bars": len(self._history.get("1h", [])),
+                        "need_bars": self.min_hourly_bars,
+                        "symbol": self.symbol,
+                    },
+                )
+                self._hourly_bias_value = None
+                return
         self._hourly_bias_value = self._derive_hourly_bias(close_price)
 
     def _derive_hourly_bias(self, close_price: float) -> Optional[str]:
@@ -407,20 +342,27 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         self._update_touch_counters(candle, ema21, ema50, ema200)
         if len(self._history.get("5m", [])) < self.min_five_bars:
-            self._telemetry_log_signal_waiting(
-                step="五分钟历史",
-                reason="等待足够的5分钟K线以计算RSI/EMA",
-                metric=float(len(self._history.get("5m", []))),
-                threshold=float(self.min_five_bars),
-                comparison="bars",
-                details={
-                    "timeframe": "5m",
-                    "have_bars": len(self._history.get("5m", [])),
-                    "need_bars": self.min_five_bars,
-                    "symbol": self.symbol,
-                },
+            self._backfill_timeframe_history(
+                timeframe="5m",
+                min_bars=self.min_five_bars,
+                minutes_per_bar=5,
+                flag_attr="_five_minute_backfill_requested",
             )
-            return
+            if len(self._history.get("5m", [])) < self.min_five_bars:
+                self._telemetry_log_signal_waiting(
+                    step="五分钟历史",
+                    reason="等待足够的5分钟K线以计算RSI/EMA",
+                    metric=float(len(self._history.get("5m", []))),
+                    threshold=float(self.min_five_bars),
+                    comparison="bars",
+                    details={
+                        "timeframe": "5m",
+                        "have_bars": len(self._history.get("5m", [])),
+                        "need_bars": self.min_five_bars,
+                        "symbol": self.symbol,
+                    },
+                )
+                return
         if self._hourly_bias_value is None:
             self._telemetry_log_signal_waiting(
                 step="趋势确认",
@@ -433,6 +375,115 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._evaluate_long(candle, ema21, ema50, ema200, rsi_value)
         elif self._hourly_bias_value == "short":
             self._evaluate_short(candle, ema21, ema50, ema200, rsi_value)
+
+    def _backfill_timeframe_history(
+        self,
+        *,
+        timeframe: str,
+        min_bars: int,
+        minutes_per_bar: int,
+        flag_attr: str,
+    ) -> bool:
+        if getattr(self, flag_attr, False) or not self._use_unified_data:
+            return False
+        try:
+            manager = self._data_layer_manager or get_data_source_manager()
+        except Exception:
+            manager = None
+        if manager is None:
+            return False
+
+        setattr(self, flag_attr, True)
+        try:
+            have = len(self._history.get(timeframe, []))
+            missing = max(min_bars - have, 1)
+            delta = self._interval_delta
+            now = datetime.now(timezone.utc)
+            start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
+            channel = self._resolve_bar_channel()
+            request = DataSubscriptionRequest(
+                channel=channel,
+                symbol=self.symbol,
+                interval=self.interval,
+                options={
+                    "interval": self.interval,
+                    "start": start,
+                    "end": now,
+                },
+            )
+            config = self._history_replay_config()
+
+            async def _collect_history() -> list[Mapping[str, Any]]:
+                buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
+                async for record in load_history_with_backoff(
+                    manager,
+                    request,
+                    start=start,
+                    end=now,
+                    interval=delta,
+                    config=config,
+                    logger=self.logger,
+                ):
+                    if record:
+                        buffer.append(record)
+                return list(buffer)
+
+            records = self._run_coro(_collect_history())
+            dispatched = self._replay_backfill_records(records)
+            if dispatched:
+                self.logger.info(
+                    "Backfilled %d candle(s) for %s timeframe=%s",
+                    len(dispatched),
+                    self.symbol,
+                    timeframe,
+                )
+                return True
+            self.logger.debug(
+                "Backfill completed with no new %s candles",
+                timeframe,
+                extra={"symbol": self.symbol},
+            )
+            return False
+        except Exception:
+            self.logger.debug(
+                "Unified backfill attempt failed for timeframe %s", timeframe, exc_info=True
+            )
+            return False
+
+    def _replay_backfill_records(
+        self, records: List[Mapping[str, Any]] | None
+    ) -> List[Mapping[str, Any]]:
+        aggregated: list[Mapping[str, Any]] = []
+        dispatched: list[Mapping[str, Any]] = []
+        self._history_replay_in_progress = True
+        try:
+            self._reset_unified_bucket()
+            for item in list(records or [])[-self.history_limit :]:
+                if not item:
+                    continue
+                closed = self._ingest_bar_payload(item)
+                if closed is not None:
+                    aggregated.append(closed)
+            leftovers = self._flush_unified_bucket(close_partial=True)
+            if leftovers:
+                aggregated.extend(leftovers)
+            existing_ends = {candle.get("end") for candle in self.get_candles()}
+            with self._candles_lock:
+                for snapshot in aggregated[-self.history_limit :]:
+                    normalised = self._normalise_candle(snapshot, is_closed=True)
+                    if normalised is None:
+                        continue
+                    end = normalised.get("end")
+                    if end in existing_ends:
+                        continue
+                    self._candles.append(normalised)
+                    dispatched.append(normalised)
+                    existing_ends.add(end)
+            for snapshot in dispatched:
+                self._invoke_candle_handlers(snapshot)
+        finally:
+            self._history_replay_in_progress = False
+        return dispatched
 
     def _update_touch_counters(
         self,
