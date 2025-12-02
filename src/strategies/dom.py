@@ -359,6 +359,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     redis_channel_prefix: str | None = None
     depth_levels: int = 10
     dom_metadata_tag: str | None = None
+    dom_stream_health_check_interval: float = 30.0
 
     strategy_type: ClassVar[str] = "DOMSubscriptionStrategy"
     data_feed_mode: ClassVar[str] = "dom"
@@ -400,6 +401,13 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             "default": None,
             "description": "Optional identifier inserted into DOM service subscription metadata.",
         },
+        "dom_stream_health_check_interval": {
+            "type": "float",
+            "default": 30.0,
+            "min": 1.0,
+            "max": 3600.0,
+            "description": "Interval in seconds between DOM stream health checks.",
+        },
     }
     default_parameters: ClassVar[Mapping[str, Any]] = {
         "symbol": "",
@@ -408,6 +416,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         "redis_channel_prefix": "",
         "depth_levels": 10,
         "dom_metadata_tag": None,
+        "dom_stream_health_check_interval": 30.0,
     }
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
@@ -445,6 +454,12 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     )
     _dom_stream_refresh_inflight: bool = field(default=False, init=False, repr=False)
     _dom_stream_missing_logged: bool = field(default=False, init=False, repr=False)
+    _dom_stream_health_check_task: asyncio.Task[None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _dom_stream_health_check_interval: float = field(
+        default=30.0, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -469,6 +484,13 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         if not self.subscription_id and self.symbol:
             self.subscription_id = self.symbol
             self._subscription_id_auto_derived = True
+        try:
+            interval = float(self.dom_stream_health_check_interval)
+        except (TypeError, ValueError):
+            interval = float(self.default_parameters["dom_stream_health_check_interval"])
+        interval = min(3600.0, max(1.0, interval))
+        self.dom_stream_health_check_interval = interval
+        self._dom_stream_health_check_interval = interval
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -487,6 +509,12 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             if value is None:
                 return None
             return str(value).strip() or None
+        if name == "dom_stream_health_check_interval":
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):  # pragma: no cover - defensive
+                return self.default_parameters["dom_stream_health_check_interval"]
+            return min(3600.0, max(1.0, parsed))
         if name == "depth_levels":
             try:
                 parsed = int(value)
@@ -611,13 +639,19 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             self._listener_task = loop.create_task(
                 self._run_listener(), name=f"{self.name}-dom-listener"
             )
+        self._start_dom_stream_health_check()
         return True
+
+    # ------------------------------------------------------------------
+    async def on_start(self) -> None:
+        self._start_dom_stream_health_check()
 
     # ------------------------------------------------------------------
     def stop(self) -> bool:
         stopped = super().stop()
         if stopped:
             self._cancel_listener()
+            self._cancel_dom_stream_health_check()
             if self._dom_service is not None and self.symbol:
                 self.stop_dom_subscription(symbol=self.symbol)
             remover = getattr(self, "_listener_remove", None)
@@ -637,6 +671,10 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             )
             self._telemetry_stop_session("DOM subscription stopped")
         return stopped
+
+    # ------------------------------------------------------------------
+    async def on_stop(self) -> None:
+        self._cancel_dom_stream_health_check()
 
     # ------------------------------------------------------------------
     def _cancel_listener(self) -> None:
@@ -709,6 +747,45 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 level="INFO",
                 tone="neutral",
             )
+
+    # ------------------------------------------------------------------
+    def _start_dom_stream_health_check(self) -> None:
+        task = self._dom_stream_health_check_task
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - defensive when loop missing
+            return
+        self._dom_stream_health_check_task = loop.create_task(
+            self._run_dom_stream_health_checks(),
+            name=f"{self.name}-dom-health-check",
+        )
+
+    # ------------------------------------------------------------------
+    def _cancel_dom_stream_health_check(self) -> None:
+        task = self._dom_stream_health_check_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._dom_stream_health_check_task = None
+
+    # ------------------------------------------------------------------
+    async def _run_dom_stream_health_checks(self) -> None:
+        try:
+            while self.active and self.enabled:
+                try:
+                    await self._verify_dom_stream_health()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self.logger.exception("DOM stream health check failed")
+                finally:
+                    self._dom_stream_refresh_inflight = False
+                await asyncio.sleep(self._dom_stream_health_check_interval)
+        except asyncio.CancelledError:
+            return
+        finally:
+            self._dom_stream_health_check_task = None
 
     # ------------------------------------------------------------------
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
