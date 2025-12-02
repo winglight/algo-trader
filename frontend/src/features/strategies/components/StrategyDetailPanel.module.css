@@ -17,6 +17,10 @@
   gap: 24px;
 }
 
+.panelHeaderExpanded {
+  min-height: 200px;
+}
+
 .panelTitle {
   font-size: 1.4rem;
   font-weight: 600;
@@ -45,6 +49,25 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   margin-left: auto;
+}
+
+.headerToggleButton {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #ffffff;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.headerToggleButton:hover {
+  background: #f1f5f9;
+  border-color: rgba(148, 163, 184, 0.5);
+}
+
+.headerToggleButton:active {
+  transform: translateY(1px);
 }
 
 .badgeGroup {
@@ -120,6 +143,61 @@
   white-space: nowrap;
 }
 
+.headerLogsContainer {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.headerLogsTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.headerLogsTitle {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.headerLogsMeta {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
+.headerLogsGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.headerLogColumn {
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 140px;
+}
+
+.headerLogColumnTitle {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.headerLogEmpty {
+  font-size: 0.85rem;
+  color: var(--color-text-tertiary);
+}
+
 .rangeSelect {
   min-width: 140px;
   padding: 8px 12px;
@@ -157,6 +235,10 @@
 }
 
 @media (max-width: 1280px) {
+  .headerLogsGrid {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
+
   .kpiGrid {
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   }
