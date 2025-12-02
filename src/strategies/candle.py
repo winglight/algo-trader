@@ -1739,78 +1739,111 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _handle_candle_event(self, envelope: EventEnvelope) -> None:
         payload = envelope.payload or {}
-        symbol = (payload.get("symbol") or envelope.symbol or "").upper()
-        if symbol != self.symbol:
+        ts_ns = envelope.ts_ns
+        self._handle_runner_bar_payload(
+            payload, ts_ns=ts_ns, symbol_hint=envelope.symbol
+        )
+
+    # ------------------------------------------------------------------
+    def _handle_runner_bar_payload(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        ts_ns: int | None = None,
+        symbol_hint: str | None = None,
+    ) -> None:
+        symbol = (payload.get("symbol") or symbol_hint or "").upper()
+        if symbol and symbol != self.symbol:
             return
 
-        candidate: Mapping[str, Any]
+        candidates: list[Mapping[str, Any]] = []
         bar_payload = payload.get("bar")
         if isinstance(bar_payload, Mapping):
-            enriched_bar: dict[str, Any] = dict(bar_payload)
-            if "volume" not in enriched_bar and "volume" in payload:
-                enriched_bar["volume"] = payload.get("volume")
-            if "timestamp" not in enriched_bar and "timestamp" in payload:
-                enriched_bar["timestamp"] = payload.get("timestamp")
-            if "interval" not in enriched_bar and "interval" in payload:
-                enriched_bar["interval"] = payload.get("interval")
-            if "timeframe" not in enriched_bar and "timeframe" in payload:
-                enriched_bar["timeframe"] = payload.get("timeframe")
+            enriched_bar = dict(bar_payload)
+            for key in ("symbol", "volume", "timestamp", "interval", "timeframe"):
+                if key not in enriched_bar and key in payload:
+                    enriched_bar[key] = payload.get(key)
             if "is_snapshot" not in enriched_bar and "is_snapshot" in payload:
                 enriched_bar["is_snapshot"] = payload.get("is_snapshot")
             if "is_closed" not in enriched_bar:
-                enriched_bar["is_closed"] = not bool(payload.get("is_snapshot"))
-            closed_bar = self._ingest_bar_payload(
-                enriched_bar, ts_ns=envelope.ts_ns
-            )
-            if closed_bar is None:
-                return
-            candidate = closed_bar
+                enriched_bar["is_closed"] = not bool(
+                    enriched_bar.get("is_snapshot")
+                )
+            closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
+            if closed_bar is not None:
+                candidates.append(closed_bar)
+        elif isinstance(payload.get("bars"), Sequence):
+            for bar in payload["bars"]:  # type: ignore[index]
+                if not isinstance(bar, Mapping):
+                    continue
+                enriched_bar = dict(bar)
+                if "symbol" not in enriched_bar and symbol:
+                    enriched_bar["symbol"] = symbol
+                closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
+                if closed_bar is not None:
+                    candidates.append(closed_bar)
         else:
             enriched_payload = dict(payload)
-            enriched_payload.setdefault("symbol", symbol)
-            candidate = enriched_payload
+            if symbol:
+                enriched_payload.setdefault("symbol", symbol)
+            candidates.append(enriched_payload)
 
-        is_closed = bool(candidate.get("is_closed"))
-        if not is_closed:
+        target_token = _normalize_interval_token(self.interval)
+        for candidate in candidates:
+            interval_hint = _normalize_interval_token(
+                candidate.get("interval") or candidate.get("timeframe")
+            )
+            if interval_hint is not None and target_token is not None:
+                if interval_hint != target_token:
+                    continue
+
+            is_closed = bool(candidate.get("is_closed"))
+            if not is_closed:
+                continue
+
+            if self._history_backfill_failed:
+                self._history_backfill_failed = False
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connected",
+                    status_code="subscribed",
+                )
+                self._telemetry_log(
+                    "Unified candle subscription established from live stream",
+                    level="INFO",
+                    tone="positive",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=False,
+                )
+
+            normalised = self._normalise_candle(candidate, is_closed=True)
+            if normalised is None:
+                continue
+            self._telemetry_record_unified_candle(normalised)
+            log_entry = self._format_unified_candle_log(normalised)
+            if log_entry is not None:
+                message, details = log_entry
+                log_details: Mapping[str, Any] | None = None
+                if isinstance(details, Mapping):
+                    log_details = dict(details)
+                self._telemetry_log(
+                    message,
+                    level="INFO",
+                    tone="positive",
+                    phase=self._PHASE_AGGREGATION,
+                    deduplicate=False,
+                    details=log_details,
+                )
+            with self._candles_lock:
+                self._candles.append(normalised)
+            self._last_event_ts = ts_ns
+            self._invoke_candle_handlers(normalised)
+
+    # ------------------------------------------------------------------
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        if not isinstance(event, Mapping):
             return
-
-        if self._history_backfill_failed:
-            self._history_backfill_failed = False
-            self._telemetry_set_phase_status(
-                self._PHASE_SUBSCRIPTION,
-                status="connected",
-                status_code="subscribed",
-            )
-            self._telemetry_log(
-                "Unified candle subscription established from live stream",
-                level="INFO",
-                tone="positive",
-                phase=self._PHASE_SUBSCRIPTION,
-                deduplicate=False,
-            )
-
-        normalised = self._normalise_candle(candidate, is_closed=is_closed)
-        if normalised is None:
-            return
-        self._telemetry_record_unified_candle(normalised)
-        log_entry = self._format_unified_candle_log(normalised)
-        if log_entry is not None:
-            message, details = log_entry
-            log_details: Mapping[str, Any] | None = None
-            if isinstance(details, Mapping):
-                log_details = dict(details)
-            self._telemetry_log(
-                message,
-                level="INFO",
-                tone="positive",
-                phase=self._PHASE_AGGREGATION,
-                deduplicate=False,
-                details=log_details,
-            )
-        with self._candles_lock:
-            self._candles.append(normalised)
-        self._last_event_ts = envelope.ts_ns
-        self._invoke_candle_handlers(normalised)
+        self._handle_runner_bar_payload(event or {})
 
     # ------------------------------------------------------------------
     def _format_unified_candle_log(
