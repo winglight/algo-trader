@@ -4,6 +4,12 @@ import { useTranslation } from '@i18n';
 import type { KlineRuntimePhaseViewModel, RuntimeLogEntry } from './runtimeMetrics';
 import styles from './StrategyDetailPanel.module.css';
 
+type OutcomeBreakdown = {
+  wins: number | null;
+  losses: number | null;
+  total: number | null;
+};
+
 type StageAccumulator = {
   key: string;
   minutes: number | null;
@@ -16,14 +22,22 @@ type StageAccumulator = {
   breakoutsDown: number | null;
   retests: number | null;
   failures: number | null;
-  breakoutThreshold: number | null;
-  retestThreshold: number | null;
-  lastSignalAt: string | null;
   order: number;
 };
 
 interface DynamicOrbRuntimeData {
   stages: StageAccumulator[];
+  today: {
+    breakoutUp: OutcomeBreakdown;
+    breakoutDown: OutcomeBreakdown;
+    retests: OutcomeBreakdown;
+    totals: OutcomeBreakdown;
+  } | null;
+  winRates: {
+    breakout: number | null;
+    retest: number | null;
+    overall: number | null;
+  };
 }
 
 const KNOWN_STAGE_ORDER: Array<{ key: string; minutes: number; order: number }> = [
@@ -151,9 +165,6 @@ const ensureStage = (
     breakoutsDown: null,
     retests: null,
     failures: null,
-    breakoutThreshold: null,
-    retestThreshold: null,
-    lastSignalAt: null,
     order: resolvedOrder
   };
   map.set(name, created);
@@ -251,26 +262,6 @@ const assignStageMetric = (stage: StageAccumulator, metricKey: string, rawValue:
       const value = parseNumber(rawValue);
       if (value !== null) {
         stage.failures = value;
-      }
-      break;
-    }
-    case 'breakout_threshold':
-    case 'breakout_trigger':
-    case 'breakout_level':
-    case 'breakout_price': {
-      const value = parseNumber(rawValue);
-      if (value !== null) {
-        stage.breakoutThreshold = value;
-      }
-      break;
-    }
-    case 'retest_threshold':
-    case 'retest_trigger':
-    case 'retest_level':
-    case 'retest_price': {
-      const value = parseNumber(rawValue);
-      if (value !== null) {
-        stage.retestThreshold = value;
       }
       break;
     }
@@ -382,10 +373,51 @@ const collectStageDataFromLogs = (map: Map<string, StageAccumulator>, logs: Runt
       continue;
     }
     mergeStageRecord(map, stageName, detailsRaw);
-    if (log.timestamp) {
-      const stage = ensureStage(map, stageName);
-      stage.lastSignalAt = stage.lastSignalAt ?? log.timestamp;
+  }
+};
+
+const emptyOutcome: OutcomeBreakdown = { wins: null, losses: null, total: null };
+
+const parseOutcome = (value: unknown): OutcomeBreakdown | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === 'number' || typeof value === 'string') {
+    const total = parseNumber(value);
+    if (total === null) {
+      return null;
     }
+    return { wins: null, losses: null, total };
+  }
+  if (!isObject(value)) {
+    return null;
+  }
+  const wins =
+    parseNumber(value.wins ?? value.win ?? value.success ?? value.profit ?? value.positive ?? value.good) ?? null;
+  const losses =
+    parseNumber(value.losses ?? value.loss ?? value.failed ?? value.bad ?? value.negative ?? value.red) ?? null;
+  let total = parseNumber(value.total ?? value.count ?? value.trades ?? value.samples ?? value.all) ?? null;
+  if (total === null && (wins !== null || losses !== null)) {
+    total = (wins ?? 0) + (losses ?? 0);
+  }
+  if (wins === null && losses === null && total === null) {
+    return null;
+  }
+  return { wins, losses, total };
+};
+
+const mergeOutcome = (target: OutcomeBreakdown, source: OutcomeBreakdown | null) => {
+  if (!source) {
+    return;
+  }
+  if (source.wins !== null) {
+    target.wins = source.wins;
+  }
+  if (source.losses !== null) {
+    target.losses = source.losses;
+  }
+  if (source.total !== null) {
+    target.total = source.total;
   }
 };
 
@@ -414,12 +446,9 @@ const deriveDynamicOrbRuntimeData = (phase: KlineRuntimePhaseViewModel): Dynamic
         stage.breakoutsUp,
         stage.breakoutsDown,
         stage.retests,
-        stage.failures,
-        stage.breakoutThreshold,
-        stage.retestThreshold
+        stage.failures
       ].some((v) => v !== null && v !== undefined);
-      const hasSignals = Boolean(stage.lastSignalAt);
-      return enabledTrue || completeTrue || progress || hasMetrics || hasSignals;
+      return enabledTrue || completeTrue || progress || hasMetrics;
     })
     .sort((left, right) => {
       if (left.order !== right.order) {
@@ -431,8 +460,99 @@ const deriveDynamicOrbRuntimeData = (phase: KlineRuntimePhaseViewModel): Dynamic
       return left.key.localeCompare(right.key);
     });
 
+  const tradeOutcomes = summary && isObject(summary.trade_outcomes)
+    ? (summary.trade_outcomes as Record<string, unknown>)
+    : summary && isObject(summary.tradeOutcomes)
+      ? (summary.tradeOutcomes as Record<string, unknown>)
+      : null;
+  const todayRecord = tradeOutcomes && isObject(tradeOutcomes.today)
+    ? (tradeOutcomes.today as Record<string, unknown>)
+    : tradeOutcomes && isObject(tradeOutcomes.session)
+      ? (tradeOutcomes.session as Record<string, unknown>)
+      : null;
+
+  const today: DynamicOrbRuntimeData['today'] = todayRecord
+    ? {
+        breakoutUp: { ...emptyOutcome },
+        breakoutDown: { ...emptyOutcome },
+        retests: { ...emptyOutcome },
+        totals: { ...emptyOutcome }
+      }
+    : null;
+
+  if (today && todayRecord) {
+    mergeOutcome(
+      today.breakoutUp,
+      parseOutcome(
+        todayRecord.breakouts_up ??
+          todayRecord.breakout_up ??
+          todayRecord.long ??
+          todayRecord.up ??
+          todayRecord.breakoutsUp
+      )
+    );
+    mergeOutcome(
+      today.breakoutDown,
+      parseOutcome(
+        todayRecord.breakouts_down ??
+          todayRecord.breakout_down ??
+          todayRecord.short ??
+          todayRecord.down ??
+          todayRecord.breakoutsDown
+      )
+    );
+    mergeOutcome(
+      today.retests,
+      parseOutcome(todayRecord.retests ?? todayRecord.retest ?? todayRecord.retest_opportunities)
+    );
+    mergeOutcome(
+      today.totals,
+      parseOutcome(
+        todayRecord.totals ??
+          todayRecord.total ??
+          todayRecord.summary ??
+          tradeOutcomes?.totals ??
+          tradeOutcomes?.total ??
+          tradeOutcomes?.overall
+      )
+    );
+  }
+
+  const winRateSource = summary && isObject(summary.win_rate)
+    ? (summary.win_rate as Record<string, unknown>)
+    : summary && isObject(summary.winRate)
+      ? (summary.winRate as Record<string, unknown>)
+      : tradeOutcomes && isObject(tradeOutcomes.win_rate)
+        ? (tradeOutcomes.win_rate as Record<string, unknown>)
+        : null;
+
+  const winRates: DynamicOrbRuntimeData['winRates'] = {
+    breakout: parseNumber(
+      winRateSource?.breakout ??
+        winRateSource?.breakouts ??
+        winRateSource?.breakout_rate ??
+        winRateSource?.breakoutWinRate
+    ),
+    retest: parseNumber(
+      winRateSource?.retest ??
+        winRateSource?.retests ??
+        winRateSource?.retest_rate ??
+        winRateSource?.retestWinRate
+    ),
+    overall: parseNumber(
+      winRateSource?.overall ??
+        winRateSource?.total ??
+        winRateSource?.combined ??
+        winRateSource?.aggregate ??
+        winRateSource?.win_rate ??
+        winRateSource?.winRate
+    )
+  };
+
   return {
-    stages
+    stages,
+    today,
+    winRates
   };
 };
 
@@ -459,10 +579,16 @@ const formatRatio = (value: number | null): string => {
   return value.toFixed(Math.abs(value) >= 10 ? 1 : 2);
 };
 
-const formatEntryBreakout = (up: number | null, down: number | null): string => {
-  const upText = formatCount(up);
-  const downText = formatCount(down);
-  return `↑${upText} / ↓${downText}`;
+const formatPercent = (value: number | null): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (!Number.isFinite(value)) {
+    return value.toString();
+  }
+  const normalized = Math.abs(value) <= 1 ? value * 100 : value;
+  const rounded = Math.round(normalized * 10) / 10;
+  return `${rounded.toFixed(1)}%`;
 };
 
 interface DynamicOrbRuntimePanelProps {
@@ -473,78 +599,192 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
   const { t } = useTranslation();
   const derived = useMemo(() => deriveDynamicOrbRuntimeData(phase), [phase]);
 
-  if (!derived.stages.length) {
+  const hasStageRows = derived.stages.length > 0;
+  const hasTodayStats = Boolean(
+    derived.today &&
+      [derived.today.breakoutUp, derived.today.breakoutDown, derived.today.retests, derived.today.totals].some(
+        (entry) =>
+          entry.wins !== null || entry.losses !== null || entry.total !== null
+      )
+  );
+  const hasWinRates = Object.values(derived.winRates).some((value) => value !== null);
+
+  if (!hasStageRows && !hasTodayStats && !hasWinRates) {
     return <div className={styles.runtimePhaseEmpty}>{t('strategies.runtime.dynamic_orb.empty')}</div>;
   }
 
   return (
-    <div className={clsx(styles.dynamicOrbPanel, styles.runtimePhaseLogs)}>
-      <div className={styles.runtimePhaseLogsTitle}>{t('strategies.runtime.dynamic_orb.stage_signals_title')}</div>
-      <ul className={styles.runtimeLogList}>
-        {derived.stages.map((stage, index) => {
-          let statusKey: 'complete' | 'pending' | 'disabled' | 'unknown' = 'unknown';
-          if (stage.enabled === false) {
-            statusKey = 'disabled';
-          } else if (stage.complete === true) {
-            statusKey = 'complete';
-          } else if (stage.complete === false || stage.enabled === true || stage.candlesProcessed !== null) {
-            statusKey = 'pending';
-          }
-
-          const stageMinutes =
-            stage.minutes !== null && Number.isFinite(stage.minutes)
+    <div className={styles.dynamicOrbPanel}>
+      {hasStageRows ? (
+        <div className={styles.dynamicOrbStageScroll}>
+          <div className={styles.dynamicOrbStageTable}>
+            <div className={styles.dynamicOrbStageHeaderRow}>
+              <span>{t('strategies.runtime.dynamic_orb.stage_cache_title')}</span>
+              <span className={styles.dynamicOrbStageHeaderMetrics}>
+                <span>{t('strategies.runtime.dynamic_orb.metrics.atr_ratio')}</span>
+                <span>{t('strategies.runtime.dynamic_orb.metrics.volume_ratio')}</span>
+              <span>{t('strategies.runtime.dynamic_orb.metrics.breakout_up')}</span>
+              <span>{t('strategies.runtime.dynamic_orb.metrics.breakout_down')}</span>
+              <span>{t('strategies.runtime.dynamic_orb.metrics.retest')}</span>
+              <span>{t('strategies.runtime.dynamic_orb.metrics.failures')}</span>
+            </span>
+          </div>
+            {derived.stages.map((stage) => {
+              let statusKey: 'complete' | 'pending' | 'disabled' | 'unknown' = 'unknown';
+              if (stage.enabled === false) {
+                statusKey = 'disabled';
+              } else if (stage.complete === true) {
+              statusKey = 'complete';
+            } else if (stage.complete === false || stage.enabled === true || stage.candlesProcessed !== null) {
+              statusKey = 'pending';
+            }
+            const statusClass =
+              statusKey === 'complete'
+                ? styles.dynamicOrbStageBadgeComplete
+                : statusKey === 'pending'
+                  ? styles.dynamicOrbStageBadgePending
+                  : statusKey === 'disabled'
+                    ? styles.dynamicOrbStageBadgeDisabled
+                    : styles.dynamicOrbStageBadgeUnknown;
+            const stageMinutes = stage.minutes !== null && Number.isFinite(stage.minutes)
               ? t('strategies.runtime.dynamic_orb.stage_minutes_suffix', { minutes: stage.minutes })
               : null;
-          const statusLabel = t(`strategies.runtime.dynamic_orb.stage_status.${statusKey}`);
-          const messageParts = [stageMinutes, statusLabel].filter(Boolean);
+            return (
+              <div key={stage.key} className={styles.dynamicOrbStageRow} data-stage={stage.key}>
+                <div className={styles.dynamicOrbStageInfo}>
+                  <div className={styles.dynamicOrbStageLabelGroup}>
+                    <span className={styles.dynamicOrbStageName}>{stage.key}</span>
+                    {stageMinutes ? (
+                      <span className={styles.dynamicOrbStageMinutes}>{stageMinutes}</span>
+                    ) : null}
+                  </div>
+                  <span className={clsx(styles.dynamicOrbStageBadge, statusClass)}>
+                    {t(`strategies.runtime.dynamic_orb.stage_status.${statusKey}`)}
+                  </span>
+                </div>
+                <div className={styles.dynamicOrbStageMetrics}>
+                  <span>{formatRatio(stage.atrRatio)}</span>
+                  <span>{formatRatio(stage.volumeRatio)}</span>
+                  <span>{formatCount(stage.breakoutsUp)}</span>
+                  <span>{formatCount(stage.breakoutsDown)}</span>
+                  <span>{formatCount(stage.retests)}</span>
+                  <span>{formatCount(stage.failures)}</span>
+                </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
-          return (
-            <li key={`${stage.key}-${index}`} className={styles.runtimeLogItem}>
-              <div className={styles.runtimeLogHeader}>
-                <span className={styles.runtimeLogLevel}>{stage.key}</span>
-                {stage.lastSignalAt ? (
-                  <span className={styles.runtimeLogTimestamp}>{stage.lastSignalAt}</span>
-                ) : null}
+      {(hasTodayStats || hasWinRates) ? (
+        <div className={styles.dynamicOrbSummaryGrid}>
+          {hasTodayStats && derived.today ? (
+            <div className={styles.dynamicOrbSummaryCard}>
+              <div className={styles.dynamicOrbSummaryTitle}>
+                {t('strategies.runtime.dynamic_orb.todays_trades_title')}
               </div>
-              <div className={styles.runtimeLogMessage}>{messageParts.join(' · ') || stage.key}</div>
-              <dl className={styles.runtimeLogDetails}>
-                <div className={styles.runtimeLogDetail}>
-                  <dt className={styles.runtimeLogDetailKey}>
-                    {t('strategies.runtime.dynamic_orb.thresholds.breakout')}
-                  </dt>
-                  <dd className={styles.runtimeLogDetailValue}>{formatRatio(stage.breakoutThreshold)}</dd>
-                </div>
-                <div className={styles.runtimeLogDetail}>
-                  <dt className={styles.runtimeLogDetailKey}>
-                    {t('strategies.runtime.dynamic_orb.thresholds.retest')}
-                  </dt>
-                  <dd className={styles.runtimeLogDetailValue}>{formatRatio(stage.retestThreshold)}</dd>
-                </div>
-                <div className={styles.runtimeLogDetail}>
-                  <dt className={styles.runtimeLogDetailKey}>
-                    {t('strategies.runtime.dynamic_orb.entries.breakout')}
-                  </dt>
-                  <dd className={styles.runtimeLogDetailValue}>
-                    {formatEntryBreakout(stage.breakoutsUp, stage.breakoutsDown)}
-                  </dd>
-                </div>
-                <div className={styles.runtimeLogDetail}>
-                  <dt className={styles.runtimeLogDetailKey}>
-                    {t('strategies.runtime.dynamic_orb.entries.retest')}
-                  </dt>
-                  <dd className={styles.runtimeLogDetailValue}>{formatCount(stage.retests)}</dd>
-                </div>
-                <div className={styles.runtimeLogDetail}>
-                  <dt className={styles.runtimeLogDetailKey}>
-                    {t('strategies.runtime.dynamic_orb.entries.failures')}
-                  </dt>
-                  <dd className={styles.runtimeLogDetailValue}>{formatCount(stage.failures)}</dd>
-                </div>
-              </dl>
-            </li>
-          );
-        })}
-      </ul>
+              <ul className={styles.dynamicOrbSummaryList}>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.todays_trades.breakout_up')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValueGroup}>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
+                        count: derived.today.breakoutUp.wins ?? 0
+                      })}
+                    </span>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
+                        count: derived.today.breakoutUp.losses ?? 0
+                      })}
+                    </span>
+                  </span>
+                </li>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.todays_trades.breakout_down')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValueGroup}>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
+                        count: derived.today.breakoutDown.wins ?? 0
+                      })}
+                    </span>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
+                        count: derived.today.breakoutDown.losses ?? 0
+                      })}
+                    </span>
+                  </span>
+                </li>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.todays_trades.retest')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValueGroup}>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
+                        count: derived.today.retests.wins ?? 0
+                      })}
+                    </span>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
+                        count: derived.today.retests.losses ?? 0
+                      })}
+                    </span>
+                  </span>
+                </li>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.todays_trades.total')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValueGroup}>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
+                        count: derived.today.totals.wins ?? 0
+                      })}
+                    </span>
+                    <span>
+                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
+                        count: derived.today.totals.losses ?? 0
+                      })}
+                    </span>
+                  </span>
+                </li>
+              </ul>
+            </div>
+          ) : null}
+          {hasWinRates ? (
+            <div className={styles.dynamicOrbSummaryCard}>
+              <div className={styles.dynamicOrbSummaryTitle}>
+                {t('strategies.runtime.dynamic_orb.win_rate_title')}
+              </div>
+              <ul className={styles.dynamicOrbSummaryList}>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.win_rate.breakout')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValue}>{formatPercent(derived.winRates.breakout)}</span>
+                </li>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.win_rate.retest')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValue}>{formatPercent(derived.winRates.retest)}</span>
+                </li>
+                <li className={styles.dynamicOrbSummaryItem}>
+                  <span className={styles.dynamicOrbSummaryLabel}>
+                    {t('strategies.runtime.dynamic_orb.win_rate.overall')}
+                  </span>
+                  <span className={styles.dynamicOrbSummaryValue}>{formatPercent(derived.winRates.overall)}</span>
+                </li>
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 };

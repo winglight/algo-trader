@@ -64,7 +64,6 @@ export interface KlineRuntimePhaseViewModel {
   logs: RuntimeLogEntry[];
   signalEvents: SignalEventViewModel[];
   stageSignals: RuntimeLogEntry[];
-  dataSubscriptionLogs: RuntimeLogEntry[];
   dataProcessingLogs: RuntimeLogEntry[];
   orderExecutions?: OrderExecutionViewModel[];
   raw?: Record<string, unknown> | null;
@@ -76,10 +75,9 @@ export interface KlineRuntimeMetricsViewModel {
   phases: KlineRuntimePhaseViewModel[];
 }
 
-const SIGNAL_STAGE_DISPLAY_LIMIT = 10;
+const SIGNAL_STAGE_DISPLAY_LIMIT = 5;
 const SIGNAL_EVENT_DISPLAY_LIMIT = 5;
 const SIGNAL_PROCESSING_DISPLAY_LIMIT = 10;
-const SIGNAL_DATA_SUBSCRIPTION_LIMIT = 3;
 
 export interface OrderExecutionViewModel {
   id: string;
@@ -1480,158 +1478,6 @@ const deriveDynamicOrbStageSummary = (rawDetails: unknown): string | null => {
   return segments.join(' · ');
 };
 
-const extractThresholdValues = (
-  record: NormalizedLogRecord,
-  keys: readonly string[]
-): string[] => {
-  const collected = new Set<string>();
-
-  const addValue = (value: unknown) => {
-    const formatted = formatPhaseMetricValue(value);
-    if (formatted && formatted !== '—') {
-      collected.add(formatted);
-    }
-  };
-
-  keys.forEach((key) => {
-    const rawValue = (record.raw as Record<string, unknown>)[key];
-    if (rawValue !== undefined) {
-      addValue(rawValue);
-    }
-  });
-
-  record.details.forEach((detail) => {
-    if (keys.includes(normalizeSignalFieldKey(detail.key))) {
-      addValue(detail.value);
-    }
-  });
-
-  return Array.from(collected);
-};
-
-const formatSignalStageLog = (record: NormalizedLogRecord): RuntimeLogEntry => {
-  const stageLabel =
-    toStringOrNull((record.raw as Record<string, unknown>)['stage']) ??
-    toStringOrNull((record.raw as Record<string, unknown>)['name']);
-  const side = deriveSignalSide(record);
-
-  const thresholdKeys = [
-    'threshold',
-    'limit',
-    'upper',
-    'lower',
-    'entry',
-    'exit',
-    'takeprofit',
-    'stoploss',
-    'tp',
-    'sl'
-  ];
-
-  const thresholds = extractThresholdValues(record, thresholdKeys);
-
-  const dynamicStageSummary = deriveDynamicOrbStageSummary(
-    (record.raw as Record<string, unknown>)['details']
-  );
-
-  const summaryParts = [stageLabel, side].filter(Boolean);
-  const baseLabel =
-    dynamicStageSummary ?? (summaryParts.length ? summaryParts.join(' · ') : side ?? stageLabel ?? '信号');
-
-  const thresholdText = thresholds.length ? thresholds.join(' / ') : null;
-  const message = thresholdText ? `${baseLabel} @ ${thresholdText}` : baseLabel;
-
-  const detailEntries: RuntimeLogDetailEntry[] = [];
-  if (thresholdText) {
-    detailEntries.push({ key: '阈值', value: thresholdText });
-  }
-  if (stageLabel) {
-    detailEntries.push({ key: '阶段', value: stageLabel });
-  }
-  if (side) {
-    detailEntries.push({ key: '方向', value: side });
-  }
-
-  return {
-    id: record.id,
-    level: record.level,
-    tone: record.tone,
-    timestamp: record.timestamp,
-    message,
-    details: detailEntries.length ? detailEntries : record.details,
-    raw: record.raw
-  };
-};
-
-const collectSignalStageLogs = (record: Record<string, unknown> | null): RuntimeLogEntry[] => {
-  if (!record) {
-    return [];
-  }
-
-  const logRecords = sortLogRecords(
-    gatherLogRecords(
-      record.logs,
-      record.log_entries,
-      record.logHistory,
-      record.history,
-      record.events,
-      record.entries
-    )
-  );
-
-  return logRecords.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT).map((entry) => formatSignalStageLog(entry));
-};
-
-const collectDataSubscriptionLogs = (
-  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
-): RuntimeLogEntry[] => {
-  const subscriptionRecord = findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS.subscription);
-  const dataPushRecord = (snapshot?.data_push ?? null) as Record<string, unknown> | null;
-  const sources: unknown[] = [];
-
-  if (subscriptionRecord) {
-    sources.push(
-      subscriptionRecord.logs,
-      subscriptionRecord.log_entries,
-      subscriptionRecord.history,
-      subscriptionRecord.entries
-    );
-  }
-
-  if (dataPushRecord) {
-    sources.push(
-      dataPushRecord['logs'],
-      dataPushRecord['events'],
-      dataPushRecord['entries'],
-      dataPushRecord['history']
-    );
-  }
-
-  const records = sortLogRecords(gatherLogRecords(...sources)).slice(0, SIGNAL_DATA_SUBSCRIPTION_LIMIT);
-
-  return records.map((record) => {
-    const symbol =
-      toStringOrNull((record.raw as Record<string, unknown>)['symbol']) ??
-      toStringOrNull((record.raw as Record<string, unknown>)['instrument']);
-    const subscription =
-      toStringOrNull((record.raw as Record<string, unknown>)['subscription']) ??
-      toStringOrNull((record.raw as Record<string, unknown>)['channel']);
-
-    const parts = [subscription, symbol].filter(Boolean);
-    const summary = parts.length ? parts.join(' · ') : record.message;
-
-    return {
-      id: record.id,
-      level: record.level,
-      tone: record.tone,
-      timestamp: record.timestamp,
-      message: summary || '数据订阅更新',
-      details: record.details,
-      raw: record.raw
-    };
-  });
-};
-
 const collectPhaseLogs = (
   record: Record<string, unknown> | null,
   options: CollectPhaseLogsOptions = {}
@@ -1747,9 +1593,8 @@ const buildKlinePhase = (
   const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey);
   const logs = mergePhaseLogs(phaseLogs, processingLogs);
   const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
-  const stageSignals = key === 'signal_generation' ? collectSignalStageLogs(record) : [];
-  const dataSubscriptionLogs =
-    key === 'signal_generation' ? collectDataSubscriptionLogs(snapshot ?? null) : [];
+  const stageSignals =
+    key === 'signal_generation' ? phaseLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
   const dataProcessingLogs =
     key === 'signal_generation'
       ? processingLogs.slice(0, SIGNAL_PROCESSING_DISPLAY_LIMIT)
@@ -1768,7 +1613,6 @@ const buildKlinePhase = (
     logs,
     signalEvents,
     stageSignals,
-    dataSubscriptionLogs,
     dataProcessingLogs,
     orderExecutions,
     raw: record ?? null

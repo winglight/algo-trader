@@ -1564,36 +1564,6 @@ class MarketDataService:
             max_dom = 0
         self._dom_stream_semaphore = asyncio.Semaphore(max_dom) if max_dom > 0 else None
 
-    def _apply_bar_retention(
-        self, bars: Iterable[Mapping[str, Any]]
-    ) -> list[dict[str, Any]]:
-        max_bars = getattr(self.settings, "bar_history_max_bars", 0) or 0
-        max_age_seconds = (
-            getattr(self.settings, "bar_history_max_age_seconds", 0.0) or 0.0
-        )
-
-        cutoff: datetime | None = None
-        if max_age_seconds > 0:
-            cutoff = datetime.now(UTC) - timedelta(seconds=max_age_seconds)
-
-        trimmed: list[dict[str, Any]] = []
-        for record in bars:
-            if cutoff is not None:
-                timestamp = _parse_iso_timestamp(record.get("timestamp"))
-                if timestamp is not None:
-                    if timestamp.tzinfo is None:
-                        timestamp = timestamp.replace(tzinfo=UTC)
-                    else:
-                        timestamp = timestamp.astimezone(UTC)
-                    if timestamp < cutoff:
-                        continue
-            trimmed.append(dict(record))
-
-        if max_bars > 0 and len(trimmed) > max_bars:
-            trimmed = trimmed[-max_bars:]
-
-        return trimmed
-
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
 
@@ -2471,7 +2441,6 @@ class MarketDataService:
                         new_bars.append(record)
 
         combined_bars = _merge_bar_history(local_bars, new_bars)
-        combined_bars = self._apply_bar_retention(combined_bars)
         normalization_context = self._normalization_context(handle.config)
         normalised_combined: list[dict[str, Any]] = []
         for record in combined_bars:
@@ -2495,8 +2464,8 @@ class MarketDataService:
         if new_bars:
             await self._persist_bars(handle, new_bars)
 
-        if normalised_combined:
-            payload = self._serialize_bar_snapshot(handle, normalised_combined)
+        if combined_bars:
+            payload = self._serialize_bar_snapshot(handle, combined_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
             await self._mark_stream_push(handle.config.subscription_id, "bars")
 
@@ -2813,22 +2782,13 @@ class MarketDataService:
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
         payload = self._serialize_bar_update(handle, bar_dict, context=context)
         async with self._state_lock:
+            self._latest_bar[handle.config.subscription_id] = dict(bar_dict)
             history = self._historical_bars.setdefault(handle.config.subscription_id, [])
             if history and history[-1].get("timestamp") == timestamp:
                 history[-1] = dict(bar_dict)
             else:
                 history.append(dict(bar_dict))
-            trimmed_history = self._apply_bar_retention(history)
-            history[:] = trimmed_history
-            if history:
-                latest_record = history[-1]
-                self._latest_bar[handle.config.subscription_id] = dict(latest_record)
-                self._bar_watermarks[handle.config.subscription_id] = latest_record.get(
-                    "timestamp"
-                )
-            else:
-                self._latest_bar.pop(handle.config.subscription_id, None)
-                self._bar_watermarks.pop(handle.config.subscription_id, None)
+            self._bar_watermarks[handle.config.subscription_id] = timestamp
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
@@ -3029,16 +2989,12 @@ class MarketDataService:
                 context=normalization_context,
             )
             bar_dicts.append(normalised)
-        bounded_bars = self._apply_bar_retention(bar_dicts)
-        latest = bounded_bars[-1] if bounded_bars else None
+        latest = bar_dicts[-1]
         async with self._state_lock:
             self._historical_bars[snapshot_config.subscription_id] = [
-                dict(record) for record in bounded_bars
+                dict(record) for record in bar_dicts
             ]
-            if latest is not None:
-                self._latest_bar[snapshot_config.subscription_id] = dict(latest)
-            else:
-                self._latest_bar.pop(snapshot_config.subscription_id, None)
+            self._latest_bar[snapshot_config.subscription_id] = dict(latest)
         if not is_active:
             await self._store_passive_config(snapshot_config)
         return latest

@@ -1581,9 +1581,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         config = self._history_replay_config()
         history_records: Sequence[Mapping[str, Any]] = []
         try:
-            async def _collect_history() -> list[Mapping[str, Any]]:
-                buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
-                async for record in load_history_with_backoff(
+            history_records = self._run_coro(
+                load_history_with_backoff(
                     manager,
                     request,
                     start=start,
@@ -1591,12 +1590,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     interval=delta,
                     config=config,
                     logger=self.logger,
-                ):
-                    if record:
-                        buffer.append(record)
-                return list(buffer)
-
-            history_records = self._run_coro(_collect_history())
+                )
+            )
         except DataSourceError as exc:
             self._history_backfill_failed = True
             self.logger.warning(
@@ -1605,7 +1600,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.interval,
                 exc,
             )
-            raise DataSourceError("Historical backfill failed") from exc
 
         history_list = list(history_records or [])
         total_replayed = len(history_list)
@@ -1819,79 +1813,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._invoke_candle_handlers(normalised)
 
     # ------------------------------------------------------------------
-    async def on_market_event(self, event: Mapping[str, Any]) -> None:
-        if not self.active:
-            return
-
-        if not isinstance(event, Mapping):
-            return
-
-        event_type = event.get("type")
-        if event_type not in {None, "candle", "bar"}:
-            return
-
-        symbol = (event.get("symbol") or "").strip().upper()
-        if symbol and self.symbol and symbol != (self.symbol or "").upper():
-            return
-
-        raw_bar = event.get("bar") if isinstance(event.get("bar"), Mapping) else None
-        payload: Mapping[str, Any] = raw_bar or event
-
-        interval_hint = _normalize_interval_token(
-            payload.get("interval") or payload.get("timeframe")
-        )
-        target_interval = _normalize_interval_token(self.interval)
-        if interval_hint is not None and target_interval is not None:
-            if interval_hint != target_interval:
-                return
-
-        if not any(key in payload for key in ("timestamp", "start", "open_time", "time")):
-            enriched = dict(payload)
-            enriched["timestamp"] = datetime.now(timezone.utc)
-            payload = enriched
-
-        closed_bar = self._ingest_bar_payload(payload)
-        if closed_bar is None:
-            if not bool(payload.get("is_closed", False)):
-                return
-            closed_bar = dict(payload)
-
-        is_closed = bool(closed_bar.get("is_closed", False))
-        if not is_closed:
-            return
-
-        normalised = self._normalise_candle(closed_bar, is_closed=True)
-
-        handler_payload: Mapping[str, Any] | None = normalised
-        coerce = getattr(self, "_coerce_source_candle", None)
-        if callable(coerce):
-            try:
-                coerced = coerce(closed_bar)
-            except Exception:  # pragma: no cover - defensive
-                self.logger.exception("Failed to coerce candle payload from market event")
-            else:
-                if coerced is not None:
-                    enriched = dict(coerced)
-                    enriched.setdefault("interval", self.interval)
-                    enriched.setdefault("symbol", self.symbol)
-                    enriched.setdefault("is_closed", True)
-                    enriched.setdefault("type", "candle")
-                    handler_payload = enriched
-
-        if handler_payload is None:
-            return
-
-        snapshot = dict(handler_payload)
-        if normalised is not None:
-            with self._candles_lock:
-                self._candles.append(normalised)
-        else:
-            with self._candles_lock:
-                self._candles.append(snapshot)
-
-        self._invoke_candle_handlers(snapshot)
-
-    # ------------------------------------------------------------------
     def _format_unified_candle_log(
         self, candle: Mapping[str, Any]
     ) -> tuple[str, Mapping[str, Any] | None] | None:
@@ -1991,9 +1912,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 "end": now,
             },
         )
-        buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
+        records: Sequence[Mapping[str, Any]] = []
         try:
-            async for record in load_history_with_backoff(
+            records = await load_history_with_backoff(
                 manager,
                 request,
                 start=start,
@@ -2001,9 +1922,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 interval=delta,
                 config=config,
                 logger=self.logger,
-            ):
-                if record:
-                    buffer.append(record)
+            )
         except Exception:
             self.logger.warning(
                 "Unified candle backfill retry failed",
@@ -2016,7 +1935,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             return
         aggregated: list[Mapping[str, Any]] = []
-        records: Sequence[Mapping[str, Any]] = list(buffer)
         self._reset_unified_bucket()
         for item in list(records or [])[-self.history_limit :]:
             if not item:

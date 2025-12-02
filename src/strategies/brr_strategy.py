@@ -474,9 +474,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             },
                         )
                         config = self._history_replay_config()
-                        async def _collect_history() -> list[Mapping[str, Any]]:
-                            buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
-                            async for record in load_history_with_backoff(
+                        records = self._run_coro(
+                            load_history_with_backoff(
                                 manager,
                                 request,
                                 start=start,
@@ -484,12 +483,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 interval=delta,
                                 config=config,
                                 logger=self.logger,
-                            ):
-                                if record:
-                                    buffer.append(record)
-                            return list(buffer)
-
-                        records = self._run_coro(_collect_history())
+                            )
+                        )
                         aggregated: list[Mapping[str, Any]] = []
                         self._reset_unified_bucket()
                         for item in list(records or [])[-self.history_limit :]:

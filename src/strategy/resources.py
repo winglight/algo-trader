@@ -1578,6 +1578,24 @@ class StrategyMarketDataCoordinator:
 
         metadata_payload: Mapping[str, Any] | None = None
         try:
+            subscriber_entries: list[dict[str, Any]] = []
+            for sid, info in subscribers_snapshot.items():
+                entry: dict[str, Any] = {"strategy_id": str(sid)}
+                if info.streams:
+                    entry["streams"] = list(info.streams)
+                if info.metadata:
+                    entry["metadata"] = dict(info.metadata)
+                subscriber_entries.append(entry)
+            metadata_payload = _compose_metadata_payload(
+                self._owner_id,
+                timeframe,
+                desired_streams,
+                {"subscribers": subscriber_entries} if subscriber_entries else None,
+            )
+        except Exception:
+            metadata_payload = None
+
+        try:
             result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
                 symbol,
@@ -2645,7 +2663,10 @@ class StrategyServiceResources:
         """Ensure position subscriber and snapshot listener are initialised."""
 
         if self.pubsub_channel is None and self.redis_manager is not None:
-            self.pubsub_channel = PubSubChannel(self.redis_manager)
+            self.pubsub_channel = PubSubChannel(
+                self.redis_manager,
+                restart_on_reconnect_failure=True,
+            )
 
         if self.redis_manager is not None and self.position_subscriber is None:
             subscriber = self._create_position_subscriber()
@@ -3857,7 +3878,10 @@ class StrategyServiceResources:
 
         pubsub = self.pubsub_channel
         if pubsub is None:
-            pubsub = PubSubChannel(redis_manager)
+            pubsub = PubSubChannel(
+                redis_manager,
+                restart_on_reconnect_failure=True,
+            )
             self.pubsub_channel = pubsub
 
         base_url: str | None = None

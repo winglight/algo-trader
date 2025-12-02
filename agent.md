@@ -2,8 +2,8 @@
 
 - 后台运行环境：`conda activate py311`
 - 默认运行方式：本地运行
-- 后台启动方法：`/scripts/backend.sh restart`
-- 前端启动方法：`/scripts/frontend.sh dev`
+- 后台启动方法：`./scripts/backend.sh restart`
+- 前端启动方法：`./scripts/frontend.sh dev`
 - Redis 连接：请从 `.env` 的 `REDIS_URL` 提取 `host`、`port`、`password`，再执行：`redis-cli -h <host> -p <port> -a <password>`
 - 日志目录：`logs`
 - 环境变量文件：`.env`
@@ -25,12 +25,12 @@
 
 ## 后台脚本用法
 
-- 启动核心服务：`/scripts/backend.sh main --reload`
-- 启动常用服务：`/scripts/backend.sh start --reload`
-- 重启：`/scripts/backend.sh restart`
-- 停止：`/scripts/backend.sh stop`
-- 单服务前台运行：`/scripts/backend.sh orders`、`/scripts/backend.sh api`
-- 单服务状态检查：`/scripts/backend.sh orders status`
+- 启动核心服务：`./scripts/backend.sh main --reload`
+- 启动常用服务：`./scripts/backend.sh start --reload`
+- 重启：`./scripts/backend.sh restart`
+- 停止：`./scripts/backend.sh stop`
+- 单服务前台运行：`./scripts/backend.sh orders`、`./scripts/backend.sh api`
+- 单服务状态检查：`./scripts/backend.sh orders status`
 - 自动重载：默认启用；关闭用 `--no-reload`（见 `scripts/backend.sh:27-29`）。
 - 服务对应模块：例如 `orders → src.orders.application:create_app`（见 `scripts/backend.sh:122-136`）。
 
@@ -42,9 +42,9 @@
 
 ## 前端脚本用法
 
-- 开发启动：`/scripts/frontend.sh dev`（默认端口 `5173`，可用 `PORT` 变量覆盖；见 `scripts/frontend.sh:65-68`）。
-- 预览生产包：`/scripts/frontend.sh preview`（默认端口 `4173`，用 `PREVIEW_PORT` 覆盖；见 `scripts/frontend.sh:73-75`）。
-- 构建与检查：`/scripts/frontend.sh build`、`/scripts/frontend.sh lint`、`/scripts/frontend.sh check`。
+- 开发启动：`./scripts/frontend.sh dev`（默认端口 `5173`，可用 `PORT` 变量覆盖；见 `scripts/frontend.sh:65-68`）。
+- 预览生产包：`./scripts/frontend.sh preview`（默认端口 `4173`，用 `PREVIEW_PORT` 覆盖；见 `scripts/frontend.sh:73-75`）。
+- 构建与检查：`./scripts/frontend.sh build`、`./scripts/frontend.sh lint`、`./scripts/frontend.sh check`。
 
 ## 环境变量与安全
 
@@ -72,4 +72,4 @@
 
 ## 容器化运行（可选）
 
-- 组合启动：`/scripts/run_local_compose.sh` 或使用 `docker/docker-compose.yml`。
+- 组合启动：`./scripts/run_local_compose.sh` 或使用 `docker/docker-compose.yml`。

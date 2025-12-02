@@ -77,10 +77,18 @@ class PubSubChannel:
         *,
         encoder: Callable[[Mapping[str, Any]], str] = serialize_message,
         decoder: Callable[[Any], Any] = deserialize_message,
+        restart_on_reconnect_failure: bool = False,
+        reconnect_attempts: int = 6,
+        reconnect_initial_delay: float = 0.5,
+        reconnect_max_delay: float = 5.0,
     ) -> None:
         self._manager = manager
         self._encoder = encoder
         self._decoder = decoder
+        self._restart_on_reconnect_failure = restart_on_reconnect_failure
+        self._reconnect_attempts = reconnect_attempts
+        self._reconnect_initial_delay = reconnect_initial_delay
+        self._reconnect_max_delay = reconnect_max_delay
 
     async def publish(self, channel: str, message: Mapping[str, Any]) -> int:
         """Publish a message to the given channel."""
@@ -116,12 +124,21 @@ class PubSubChannel:
                 channel,
                 exc,
             )
-            await self._manager.close()
-            client = await self._manager.get_client()
-            try:
-                return await client.publish(channel, payload)
-            except timeout_errors:
+            ok = await self._manager.ensure_connected(
+                attempts=self._reconnect_attempts,
+                initial_delay=self._reconnect_initial_delay,
+                max_delay=self._reconnect_max_delay,
+            )
+            if not ok:
+                LOGGER.critical(
+                    "Redis connectivity unrecoverable during publish to %s",
+                    channel,
+                )
+                if self._restart_on_reconnect_failure:
+                    raise SystemExit(1)
                 raise
+            client = await self._manager.get_client()
+            return await client.publish(channel, payload)
         except Exception as exc:
             should_reconnect = False
             if reconnect_errors and isinstance(exc, reconnect_errors):
@@ -137,17 +154,21 @@ class PubSubChannel:
                     channel,
                     exc,
                 )
-                await self._manager.close()
-                client = await self._manager.get_client()
-                try:
-                    return await client.publish(channel, payload)
-                except Exception as retry_exc:
-                    if (
-                        reconnect_errors
-                        and isinstance(retry_exc, reconnect_errors)
-                    ) or _is_transport_closed_error(retry_exc):
-                        raise
+                ok = await self._manager.ensure_connected(
+                    attempts=self._reconnect_attempts,
+                    initial_delay=self._reconnect_initial_delay,
+                    max_delay=self._reconnect_max_delay,
+                )
+                if not ok:
+                    LOGGER.critical(
+                        "Redis connectivity unrecoverable during publish to %s",
+                        channel,
+                    )
+                    if self._restart_on_reconnect_failure:
+                        raise SystemExit(1)
                     raise
+                client = await self._manager.get_client()
+                return await client.publish(channel, payload)
 
             raise
 
@@ -214,11 +235,7 @@ class PubSubChannel:
                     try:
                         async for message in listener:
                             message_type = message.get("type")
-                            if message_type == "message":
-                                source_channel = message.get("channel", channel)
-                            elif message_type == "pmessage":
-                                source_channel = message.get("channel", channel)
-                            else:
+                            if message_type not in {"message", "pmessage"}:
                                 continue
                             raw_data = message.get("data")
                             if raw_data is None:
@@ -263,14 +280,19 @@ class PubSubChannel:
                                     loop=loop,
                                 )
                             except Exception:
-                                # Best-effort cleanup
                                 pass
-                            # Ensure manager client reconnects
-                            try:
-                                await self._manager.ensure_connected()
-                            except Exception:
-                                LOGGER.debug("ensure_connected failed; proceeding to resubscribe")
-                            # Resubscribe
+                            ok = await self._manager.ensure_connected(
+                                attempts=self._reconnect_attempts,
+                                initial_delay=self._reconnect_initial_delay,
+                                max_delay=self._reconnect_max_delay,
+                            )
+                            if not ok:
+                                LOGGER.critical(
+                                    "Redis connectivity unrecoverable during listen on %s",
+                                    channel,
+                                )
+                                if self._restart_on_reconnect_failure:
+                                    raise SystemExit(1)
                             pubsub = await self.subscribe(channel)
                             listener = pubsub.listen()
                             await asyncio.sleep(retry_pause)

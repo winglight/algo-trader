@@ -235,6 +235,7 @@ front-backtest/.tests-dist
 *.pids
 logs/*
 data/optimizer/
+data/market-data/
 data/cache/
 docker/tmp/
 *.tmp
