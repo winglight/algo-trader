@@ -45,6 +45,7 @@ class StrategyRunner:
         self._tasks: Dict[str, asyncio.Task[None]] = {}
         self._event_queues: Dict[str, Dict[_StreamSubscription, asyncio.Queue[StrategyEvent]]]
         self._event_queues = {}
+        self._last_bar_end: Dict[str, Dict[str, Any]] = {}
         self._subscriptions: Dict[str, tuple[_StreamSubscription, ...]] = {}
         self._configs: Dict[str, Mapping[str, Any]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
@@ -141,6 +142,7 @@ class StrategyRunner:
                 await task
         self._event_queues.pop(strategy_id, None)
         self._stop_signals.pop(strategy_id, None)
+        self._last_bar_end.pop(strategy_id, None)
         self._subscriptions.pop(strategy_id, None)
 
     # ------------------------------------------------------------------
@@ -173,6 +175,35 @@ class StrategyRunner:
                 event,
             )
             return
+        if getattr(strategy, "is_kline_strategy", False):
+            event_stream = self._infer_event_stream(event)
+            if event_stream == "bar":
+                is_closed = event.get("is_closed", event.get("closed"))
+                if not is_closed:
+                    LOGGER.debug(
+                        "Skipping in-progress bar event for kline strategy %s: %s",
+                        strategy_id,
+                        event,
+                    )
+                    return
+                interval = self._normalise_interval(
+                    event.get("interval")
+                    or event.get("timeframe")
+                    or event.get("bar_timeframe")
+                )
+                if interval:
+                    end_timestamp = event.get("end")
+                    last_seen = self._last_bar_end.setdefault(strategy_id, {})
+                    if end_timestamp is not None and last_seen.get(interval) == end_timestamp:
+                        LOGGER.debug(
+                            "Skipping duplicate bar event for strategy %s interval %s ending at %s",
+                            strategy_id,
+                            interval,
+                            end_timestamp,
+                        )
+                        return
+                    if end_timestamp is not None:
+                        last_seen[interval] = end_timestamp
         LOGGER.debug(
             "Queueing market event for strategy %s: %s", strategy_id, event
         )
@@ -398,6 +429,7 @@ class StrategyRunner:
             self._tasks.pop(strategy.name, None)
             self._event_queues.pop(strategy.name, None)
             self._stop_signals.pop(strategy.name, None)
+            self._last_bar_end.pop(strategy.name, None)
             self._subscriptions.pop(strategy.name, None)
             await self._dispatch_stopped(strategy)
 
