@@ -3905,14 +3905,11 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if price is None:
             return
 
-        def _canonical_candle_id(payload: Mapping[str, Any]) -> str | None:
-            end_value = payload.get("end")
-            seq_value = payload.get("sequence")
-            dt: datetime | None = None
-            if isinstance(end_value, datetime):
-                dt = end_value if end_value.tzinfo else end_value.replace(tzinfo=timezone.utc)
-            elif isinstance(end_value, str):
-                text = end_value.strip()
+        def _coerce_datetime(value: Any) -> datetime | None:
+            if isinstance(value, datetime):
+                return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            if isinstance(value, str):
+                text = value.strip()
                 if text:
                     if text.endswith("Z"):
                         text = text[:-1] + "+00:00"
@@ -3920,12 +3917,18 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         parsed = datetime.fromisoformat(text)
                     except ValueError:
                         parsed = None
-                    dt = parsed if parsed is None or parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-            elif isinstance(end_value, (int, float)):
+                    return parsed if parsed is None or parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            if isinstance(value, (int, float)):
                 try:
-                    dt = datetime.fromtimestamp(float(end_value), tz=timezone.utc)
+                    return datetime.fromtimestamp(float(value), tz=timezone.utc)
                 except (TypeError, ValueError, OSError):
-                    dt = None
+                    return None
+            return None
+
+        def _canonical_candle_id(payload: Mapping[str, Any]) -> str | None:
+            end_value = payload.get("end")
+            seq_value = payload.get("sequence")
+            dt = _coerce_datetime(end_value)
             if dt is not None:
                 return dt.astimezone(timezone.utc).isoformat()
             if seq_value is not None:
@@ -3933,7 +3936,19 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     return str(seq_value)
                 except Exception:
                     return None
-            return None
+            timestamp = (
+                payload.get("timestamp")
+                or payload.get("time")
+                or payload.get("start")
+                or payload.get("open_time")
+            )
+            ts_dt = _coerce_datetime(timestamp)
+            if ts_dt is None:
+                return None
+            delta = getattr(self, "_interval_delta", timedelta(minutes=1))
+            window_start = _floor_timestamp(ts_dt, delta)
+            window_end = window_start + delta
+            return f"{window_start.astimezone(timezone.utc).isoformat()}|{window_end.astimezone(timezone.utc).isoformat()}"
 
         candle_id = _canonical_candle_id(candle)
         if candle_id is not None:
