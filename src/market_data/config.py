@@ -85,6 +85,8 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "dom_throttle_seconds": 0.0,
     "price_throttle_seconds": 0.0,
     "bar_throttle_seconds": 0.0,
+    "bar_history_max_bars": 1000,
+    "bar_history_max_age_seconds": 0.0,
     "auto_restart": True,
     "restart_delay_seconds": 3.0,
     "default_bar_size": "1 min",
@@ -144,6 +146,8 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_DOM_THROTTLE_SECONDS": "0.0",
         "MARKET_DATA_PRICE_THROTTLE_SECONDS": "0.0",
         "MARKET_DATA_BAR_THROTTLE_SECONDS": "0.0",
+        "MARKET_DATA_BAR_HISTORY_MAX_BARS": "1000",
+        "MARKET_DATA_BAR_HISTORY_MAX_AGE_SECONDS": "0.0",
         "MARKET_DATA_AUTO_RESTART": "true",
         "MARKET_DATA_RESTART_DELAY_SECONDS": "3.0",
         "MARKET_DATA_DEFAULT_BAR_SIZE": "1 min",
@@ -515,6 +519,14 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=float(defaults["bar_throttle_seconds"]),
     )
+    bar_history_max_bars = _coerce_int(
+        env.get("MARKET_DATA_BAR_HISTORY_MAX_BARS"),
+        default=int(defaults.get("bar_history_max_bars", 0)),
+    )
+    bar_history_max_age_seconds = _coerce_float(
+        env.get("MARKET_DATA_BAR_HISTORY_MAX_AGE_SECONDS"),
+        default=float(defaults.get("bar_history_max_age_seconds", 0.0)),
+    )
     auto_restart = _coerce_bool(
         env.get("MARKET_DATA_AUTO_RESTART"), default=bool(defaults["auto_restart"])
     )
@@ -649,6 +661,8 @@ def _resolve_market_data_service_settings(
         "dom_throttle_seconds": dom_throttle_seconds,
         "price_throttle_seconds": price_throttle_seconds,
         "bar_throttle_seconds": bar_throttle_seconds,
+        "bar_history_max_bars": bar_history_max_bars,
+        "bar_history_max_age_seconds": bar_history_max_age_seconds,
         "auto_restart": auto_restart,
         "restart_delay_seconds": restart_delay_seconds,
         "default_bar_size": default_bar_size,
@@ -973,6 +987,16 @@ class MarketDataServiceSettings:
     )
     bar_throttle_seconds: float = field(
         default_factory=lambda: float(_market_data_service_defaults()["bar_throttle_seconds"])
+    )
+    bar_history_max_bars: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults()["bar_history_max_bars"]
+        )
+    )
+    bar_history_max_age_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()["bar_history_max_age_seconds"]
+        )
     )
     auto_restart: bool = field(
         default_factory=lambda: bool(_market_data_service_defaults()["auto_restart"])
