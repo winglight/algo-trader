@@ -118,6 +118,31 @@ class RecordingChannel:
         self.messages.append((channel, payload))
 
 
+class FlakyHealthFacade:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def ensure_stream_active(self, strategy_id: str, stream: str) -> bool:
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("health check failed")
+        return True
+
+
+class DummyDomService:
+    def is_running(self) -> bool:
+        return True
+
+    async def start(self) -> None:
+        return None
+
+    async def start_symbol(self, config) -> None:  # pragma: no cover - helper
+        return None
+
+    def stop_symbol(self, symbol: str) -> None:  # pragma: no cover - helper
+        return None
+
+
 class _StaticMarketDataClient(MarketDataServiceClient):
     def __init__(self, configs: list[SimpleNamespace]) -> None:
         super().__init__("http://example.com")
@@ -591,6 +616,32 @@ async def test_dom_strategy_requests_dom_stream(
     assert timeframe == "bar_1m"
     assert streams == frozenset({"dom"})
     assert channels.get("dom") == "market.dom-ES"
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_dom_health_check_task_runs_periodically() -> None:
+    facade = FlakyHealthFacade()
+    strategy = DOMSubscriptionStrategy(
+        name="dom-health", symbol="ES", dom_stream_health_check_interval=0.01
+    )
+    strategy.set_dependencies(
+        market_data_subscription_health=facade, dom_service=DummyDomService()
+    )
+
+    started = strategy.start()
+    assert started is True
+    strategy._dom_stream_refresh_inflight = True
+
+    await strategy.on_start()
+    await asyncio.sleep(0.05)
+
+    assert facade.calls >= 2
+    assert strategy._dom_stream_refresh_inflight is False
+
+    strategy.stop()
+    await strategy.on_stop()
+    task = getattr(strategy, "_dom_stream_health_check_task", None)
+    assert task is None or task.done()
 
 
 @pytest.mark.anyio(backend="asyncio")
