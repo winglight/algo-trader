@@ -449,7 +449,12 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
 
-        self._telemetry_record_signal("BUY")
+        recorder = getattr(self, "_telemetry_record_signal", None)
+        if callable(recorder):
+            try:
+                recorder("BUY")
+            except Exception:  # pragma: no cover - defensive telemetry
+                self.logger.debug("Failed to record telemetry signal", exc_info=True)
         signal_details = {
             "side": "BUY",
             "quantity": float(quantity),
