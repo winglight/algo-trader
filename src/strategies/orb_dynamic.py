@@ -14,6 +14,7 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
     from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
 
 from .candle import CandleSubscriptionStrategy
+from src.common.market_data.aggregation import normalize_interval_token as _normalize_interval_token
 from .templates import StrategyTemplate
 
 SESSION_PRESETS: Mapping[str, tuple[str, str]] = {
@@ -705,9 +706,31 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         self.breakout_buffer,
                         self.retest_buffer,
                         enable_retest=self.enable_retest,
-                    )
+                )
             if stage_changed:
                 self._publish_stage_update(stage, close_time, position_open)
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        if not isinstance(event, Mapping):
+            return
+
+        bar_payload = event.get("bar") if isinstance(event.get("bar"), Mapping) else None
+        interval_hint = (
+            (bar_payload or event).get("interval")
+            or (bar_payload or event).get("timeframe")
+        )
+        target_interval = _normalize_interval_token(self.interval)
+        if interval_hint is not None and target_interval is not None:
+            hint_token = _normalize_interval_token(str(interval_hint))
+            if hint_token is not None and hint_token != target_interval:
+                return
+
+        if event.get("is_closed") is False:
+            return
+        if bar_payload is not None and bar_payload.get("is_closed") is False:
+            return
+
+        self._handle_runner_bar_payload(event)
 
     # ------------------------------------------------------------------
     def _publish_stage_update(
