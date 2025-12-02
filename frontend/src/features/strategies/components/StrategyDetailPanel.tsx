@@ -3158,13 +3158,20 @@ function StrategyDetailPanel({
         : null,
     [klineRuntimeMetrics.phases, runtimeMode, runtimeRefreshedAt]
   );
-  const headerLogPreview = useMemo(
+  const subscriptionPhase = useMemo(
+    () =>
+      runtimeMode === 'kline'
+        ? klineRuntimeMetrics.phases.find((phase) => phase.key === 'subscription') ?? null
+        : null,
+    [klineRuntimeMetrics.phases, runtimeMode, runtimeRefreshedAt]
+  );
+  const headerLogPreview = useMemo<{ subscription: RuntimeLogEntry[]; stage: RuntimeLogEntry[]; processing: RuntimeLogEntry[] }>(
     () => ({
-      subscription: signalGenerationPhase?.dataSubscriptionLogs ?? [],
+      subscription: subscriptionPhase?.logs ?? [],
       stage: signalGenerationPhase?.stageSignals ?? [],
       processing: signalGenerationPhase?.dataProcessingLogs ?? []
     }),
-    [signalGenerationPhase, runtimeRefreshedAt]
+    [signalGenerationPhase, subscriptionPhase, runtimeRefreshedAt]
   );
   const headerLogColumns = useMemo(
     () => [
@@ -4670,7 +4677,7 @@ function StrategyDetailPanel({
                   <div className={styles.headerLogColumnTitle}>{column.title}</div>
                   {column.logs.length ? (
                     <ul className={styles.runtimeLogList}>
-                      {column.logs.map((log, index) => {
+                      {column.logs.map((log: RuntimeLogEntry, index: number) => {
                         const logKey = `${column.key}-${log.id}-${index}`;
                         const toneClassName =
                           RUNTIME_LOG_LEVEL_CLASS[log.tone] ?? styles.runtimeLogLevelInfo;
