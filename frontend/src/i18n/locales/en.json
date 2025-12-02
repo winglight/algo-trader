@@ -541,37 +541,23 @@
         }
       },
       "dynamic_orb": {
-        "stage_cache_title": "Stage Progress",
+        "stage_signals_title": "Stage Signals",
         "stage_status": {
           "complete": "Complete",
           "pending": "Building",
           "disabled": "Disabled",
           "unknown": "Pending"
         },
-        "metrics": {
-          "atr_ratio": "ATR Ratio",
-          "volume_ratio": "Volume Ratio",
-          "breakout_up": "Breakout ↑",
-          "breakout_down": "Breakout ↓",
-          "retest": "Retests",
-          "failures": "Failures"
+        "thresholds": {
+          "breakout": "Breakout threshold",
+          "retest": "Retest threshold"
+        },
+        "entries": {
+          "breakout": "Breakout entries",
+          "retest": "Retest entries",
+          "failures": "Failed entries"
         },
         "stage_minutes_suffix": "{{minutes}}m",
-        "todays_trades_title": "Today's Trades",
-        "todays_trades": {
-          "wins_label": "Wins {{count}}",
-          "losses_label": "Losses {{count}}",
-          "breakout_up": "Breakout Up",
-          "breakout_down": "Breakout Down",
-          "retest": "Retest Plays",
-          "total": "Total"
-        },
-        "win_rate_title": "Win Rate",
-        "win_rate": {
-          "breakout": "Breakout Win Rate",
-          "retest": "Retest Win Rate",
-          "overall": "Overall Win Rate"
-        },
         "empty": "No ORB stage telemetry yet."
       }
     }

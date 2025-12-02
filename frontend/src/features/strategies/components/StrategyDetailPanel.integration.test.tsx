@@ -3030,41 +3030,27 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
 
   const normalizedDynamicOrbMarkup = dynamicOrbMarkup.replace(/\s+/g, ' ');
   assert(
-    normalizedDynamicOrbMarkup.includes('ORB60 ✅ 完成 · ↑1 ↓0 · Retest 1'),
-    '动态 ORB 阶段日志应渲染汇总描述'
+    normalizedDynamicOrbMarkup.includes('阶段信号') &&
+      normalizedDynamicOrbMarkup.includes('2024-05-02T00:00:45Z'),
+    '动态 ORB 阶段信号应展示最新时间戳'
   );
   assert(
-    !normalizedDynamicOrbMarkup.includes('stage updated'),
-    '动态 ORB 阶段日志不应展示原始通用消息'
+    normalizedDynamicOrbMarkup.includes('60 分 · 完成') &&
+      normalizedDynamicOrbMarkup.includes('15 分 · 构建中') &&
+      normalizedDynamicOrbMarkup.includes('30 分 · 已禁用'),
+    '动态 ORB 阶段应包含周期与状态描述'
   );
   assert(
-    normalizedDynamicOrbMarkup.includes('原始消息'),
-    '动态 ORB 日志详情应保留原始消息'
+    normalizedDynamicOrbMarkup.includes('突破入场') &&
+      normalizedDynamicOrbMarkup.includes('↑1 / ↓0') &&
+      normalizedDynamicOrbMarkup.includes('回测入场') &&
+      normalizedDynamicOrbMarkup.includes('1'),
+    '动态 ORB 信号列表应展示突破与回测入场次数'
   );
   assert(
-    normalizedDynamicOrbMarkup.includes('阶段进度') &&
-      normalizedDynamicOrbMarkup.includes('突破向上') &&
-      normalizedDynamicOrbMarkup.includes('回测次数'),
-    '动态 ORB 渲染应包含阶段进度表头'
-  );
-  assert(
-    normalizedDynamicOrbMarkup.includes('ORB15') &&
-      normalizedDynamicOrbMarkup.includes('构建中') &&
-      normalizedDynamicOrbMarkup.includes('ORB30') &&
-      normalizedDynamicOrbMarkup.includes('已禁用'),
-    '动态 ORB 阶段徽章应展示构建与禁用状态'
-  );
-  assert(
-    normalizedDynamicOrbMarkup.includes('今日交易') &&
-      normalizedDynamicOrbMarkup.includes('胜 1') &&
-      normalizedDynamicOrbMarkup.includes('负 1'),
-    '动态 ORB 今日交易摘要应展示胜负统计'
-  );
-  assert(
-    normalizedDynamicOrbMarkup.includes('胜率概览') &&
-      normalizedDynamicOrbMarkup.includes('60.0%') &&
-      normalizedDynamicOrbMarkup.includes('55.0%'),
-    '动态 ORB 胜率卡片应展示突破与综合胜率'
+    !normalizedDynamicOrbMarkup.includes('今日交易') &&
+      !normalizedDynamicOrbMarkup.includes('胜率概览'),
+    '动态 ORB 视图不再展示汇总卡片'
   );
 
   const meanReversionStore = configureStore({
