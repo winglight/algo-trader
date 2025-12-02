@@ -11,8 +11,10 @@ history_chunks = types.ModuleType("src.market_data.history_chunks")
 history_chunks.HistoryReplayConfig = object
 
 
-def _noop_history_loader(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
-    return []
+async def _noop_history_loader(*_args: object, **_kwargs: object):
+    if False:  # pragma: no cover - sentinel to maintain async generator shape
+        yield {}
+    return
 
 
 history_chunks.load_history_with_backoff = _noop_history_loader

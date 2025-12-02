@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Awaitable, Callable, Iterator, Mapping, MutableMapping
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
 
 from src.data_layer import DataSourceError, DataSourceManagerProtocol, DataSubscriptionRequest
 
@@ -83,8 +83,17 @@ async def load_history_with_backoff(
     config: HistoryReplayConfig | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     logger: Any | None = None,
-) -> list[Mapping[str, Any]]:
-    """Replay history for ``base_request`` using chunked requests with retries."""
+    batch_handler: Callable[[Sequence[Mapping[str, Any]]], Awaitable[None]] | None = None,
+) -> AsyncIterator[Mapping[str, Any]]:
+    """Replay history for ``base_request`` yielding records chunk by chunk.
+
+    Parameters
+    ----------
+    batch_handler:
+        Optional async callable invoked for each chunk before yielding its records. This
+        allows callers to consume results incrementally without storing the entire
+        history window in memory.
+    """
 
     if config is None:
         config = HistoryReplayConfig()
@@ -99,20 +108,6 @@ async def load_history_with_backoff(
     if max_span <= timedelta(0):
         raise ValueError("config.max_span must be positive")
 
-    aggregated: list[Mapping[str, Any]] = []
-    chunk_ranges = list(
-        iter_chunk_ranges(
-            start,
-            end,
-            interval,
-            max_bars=max_bars,
-            max_span=max_span,
-        )
-    )
-
-    if not chunk_ranges:
-        return aggregated
-
     options_template: MutableMapping[str, Any]
     base_options = base_request.options or {}
     if isinstance(base_options, Mapping):
@@ -120,7 +115,16 @@ async def load_history_with_backoff(
     else:
         options_template = dict(base_options)
 
-    for index, (chunk_start, chunk_end) in enumerate(chunk_ranges, start=1):
+    for index, (chunk_start, chunk_end) in enumerate(
+        iter_chunk_ranges(
+            start,
+            end,
+            interval,
+            max_bars=max_bars,
+            max_span=max_span,
+        ),
+        start=1,
+    ):
         attempt = 1
         delay = retry_delay
         while True:
@@ -138,21 +142,23 @@ async def load_history_with_backoff(
                 if attempt >= retry_attempts:
                     if logger is not None:
                         logger.error(
-                            "Historical backfill chunk %s/%s failed for %s: %s",
+                            "Historical backfill chunk %s failed for %s (%s → %s): %s",
                             index,
-                            len(chunk_ranges),
                             base_request.symbol,
+                            chunk_start,
+                            chunk_end,
                             exc,
                         )
                     raise
                 if logger is not None:
                     logger.warning(
-                        "Historical backfill chunk %s/%s failed for %s (attempt %s/%s): %s. Retrying in %.2fs",
+                        "Historical backfill chunk %s failed for %s (attempt %s/%s, %s → %s): %s. Retrying in %.2fs",
                         index,
-                        len(chunk_ranges),
                         base_request.symbol,
                         attempt,
                         retry_attempts,
+                        chunk_start,
+                        chunk_end,
                         exc,
                         delay,
                     )
@@ -161,7 +167,8 @@ async def load_history_with_backoff(
                 delay *= backoff_multiplier
                 continue
             if result:
-                aggregated.extend(result)
+                if batch_handler is not None:
+                    await batch_handler(result)
+                for item in result:
+                    yield item
             break
-
-    return aggregated

@@ -3976,8 +3976,9 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             },
                         )
                         config = self._history_replay_config()
-                        records = self._run_coro(
-                            load_history_with_backoff(
+                        async def _collect_history() -> list[Mapping[str, Any]]:
+                            buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
+                            async for record in load_history_with_backoff(
                                 manager,
                                 request,
                                 start=start,
@@ -3985,8 +3986,12 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 interval=delta,
                                 config=config,
                                 logger=self.logger,
-                            )
-                        )
+                            ):
+                                if record:
+                                    buffer.append(record)
+                            return list(buffer)
+
+                        records = self._run_coro(_collect_history())
                         aggregated: list[Mapping[str, Any]] = []
                         self._history_replay_in_progress = True
                         try:
