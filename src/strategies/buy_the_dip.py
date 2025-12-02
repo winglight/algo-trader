@@ -3,14 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
-from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
-from src.data_layer import DataSubscriptionRequest, get_data_source_manager
-from src.market_data.history_chunks import load_history_with_backoff
-
 from .candle import CandleSubscriptionStrategy
 from .templates import StrategyTemplate
 
@@ -64,7 +58,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     stop_loss_ticks: float = 10.0
     take_profit_ticks: float = 16.0
     trend_tolerance: float = 0.001
-    _history_backfill_requested: bool = field(default=False, init=False, repr=False)
     _last_order_payload: Optional[Dict[str, Any]] = field(
         default=None, init=False, repr=False
     )
@@ -237,13 +230,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if bool(item.get("is_closed", True))
         ]
         minimum_history = max(self.ma_slow_period, self.cvd_window) + 5
-        if len(candles) < minimum_history:
-            self._attempt_history_backfill(minimum_history)
-            candles = [
-                item
-                for item in self.get_candles()
-                if bool(item.get("is_closed", True))
-            ]
         if len(candles) < minimum_history:
             self._telemetry_log_signal_waiting(
                 step="等待K线历史",
@@ -503,104 +489,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if take_profit is not None:
             log_extra["take_profit"] = float(take_profit)
         self.logger.info("Buy-the-dip order queued for execution", extra=log_extra)
-
-    # ------------------------------------------------------------------
-    def _attempt_history_backfill(self, minimum_history: int) -> bool:
-        if not self._use_unified_data or self._history_backfill_requested:
-            return False
-        try:
-            manager = self._data_layer_manager or get_data_source_manager()
-        except Exception:
-            manager = None
-        if manager is None:
-            return False
-
-        self._history_backfill_requested = True
-        try:
-            existing = len(self.get_candles())
-            missing = max(minimum_history - existing, 1)
-            delta = self._interval_delta
-            now = datetime.now(timezone.utc)
-            start = _floor_timestamp(now - (delta * missing), delta)
-            channel = self._resolve_bar_channel()
-            request = DataSubscriptionRequest(
-                channel=channel,
-                symbol=self.symbol,
-                interval=self.interval,
-                options={
-                    "interval": self.interval,
-                    "start": start,
-                    "end": now,
-                },
-            )
-            config = self._history_replay_config()
-
-            async def _collect_history() -> list[Mapping[str, Any]]:
-                buffer: deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
-                async for record in load_history_with_backoff(
-                    manager,
-                    request,
-                    start=start,
-                    end=now,
-                    interval=delta,
-                    config=config,
-                    logger=self.logger,
-                ):
-                    if record:
-                        buffer.append(record)
-                return list(buffer)
-
-            history_records = self._run_coro(_collect_history())
-            aggregated: list[Mapping[str, Any]] = []
-            dispatched: list[Mapping[str, Any]] = []
-            self._history_replay_in_progress = True
-            try:
-                self._reset_unified_bucket()
-                for item in list(history_records or [])[-self.history_limit :]:
-                    if not item:
-                        continue
-                    closed = self._ingest_bar_payload(item)
-                    if closed is not None:
-                        aggregated.append(closed)
-                leftovers = self._flush_unified_bucket(close_partial=True)
-                if leftovers:
-                    aggregated.extend(leftovers)
-                existing_ends = {candle.get("end") for candle in self.get_candles()}
-                with self._candles_lock:
-                    for snapshot in aggregated[-self.history_limit :]:
-                        normalised = self._normalise_candle(snapshot, is_closed=True)
-                        if normalised is None:
-                            continue
-                        end = normalised.get("end")
-                        if end in existing_ends:
-                            continue
-                        self._candles.append(normalised)
-                        dispatched.append(normalised)
-                        existing_ends.add(end)
-                for snapshot in dispatched:
-                    self._invoke_candle_handlers(snapshot)
-            finally:
-                self._history_replay_in_progress = False
-
-            if dispatched:
-                self.logger.info(
-                    "Backfilled %d historical candle(s) for %s %s",
-                    len(dispatched),
-                    self.symbol,
-                    self.interval,
-                )
-                return True
-
-            self.logger.debug(
-                "Buy-the-dip backfill completed with no new candles",
-                extra={"symbol": self.symbol, "interval": self.interval},
-            )
-            return False
-        except Exception:
-            self.logger.exception(
-                "Buy-the-dip historical backfill failed", extra={"symbol": self.symbol}
-            )
-            return False
 
     # ------------------------------------------------------------------
     def _determine_quantity(self, price: float) -> int:  # noqa: D401 - simple helper

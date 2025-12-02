@@ -413,7 +413,10 @@ def create_app(
 
     pubsub_channel = resources.pubsub_channel
     if pubsub_channel is None and resources.redis_manager is not None:
-        pubsub_channel = PubSubChannel(resources.redis_manager)
+        pubsub_channel = PubSubChannel(
+            resources.redis_manager,
+            restart_on_reconnect_failure=True,
+        )
         resources.pubsub_channel = pubsub_channel
 
     resources.initialise(settings)
@@ -537,7 +540,10 @@ def create_app(
             app.state.redis_client = redis_client
             app.state.redis_manager = resources.redis_manager
             if resources.pubsub_channel is None:
-                resources.pubsub_channel = PubSubChannel(resources.redis_manager)
+                resources.pubsub_channel = PubSubChannel(
+                    resources.redis_manager,
+                    restart_on_reconnect_failure=True,
+                )
             if "pubsub" not in resources.shared_dependencies:
                 resources.set_market_data_dependencies(
                     pubsub=resources.pubsub_channel,
@@ -1276,7 +1282,10 @@ def create_app(
         ):
             pubsub = resources.pubsub_channel
             if pubsub is None:
-                pubsub = PubSubChannel(resources.redis_manager)
+                pubsub = PubSubChannel(
+                    resources.redis_manager,
+                    restart_on_reconnect_failure=True,
+                )
                 resources.pubsub_channel = pubsub
             orders_event_bridge = OrdersEventBridge(
                 pubsub,

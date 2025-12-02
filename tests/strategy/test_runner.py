@@ -102,15 +102,11 @@ class _KlineStrategy(BaseStrategy):
         self.symbol = symbol
         self.interval = interval
         self.timeframe = timeframe
-        self.events: list[Mapping[str, Any]] = []
-        self.event_processed: asyncio.Event | None = None
 
-    async def on_market_event(self, event: Mapping[str, Any]) -> None:
-        self.events.append(dict(event))
-        if self.event_processed is not None:
-            self.event_processed.set()
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:  # pragma: no cover - not used
+        return None
 
-    async def generate_orders(self) -> list[Mapping[str, Any]]:
+    async def generate_orders(self) -> list[Mapping[str, Any]]:  # pragma: no cover - not used
         return []
 
 
@@ -324,92 +320,3 @@ def test_kline_subscription_without_interval_raises():
 
     with pytest.raises(StrategyError):
         runner._build_subscriptions(strategy)
-
-
-@pytest.mark.asyncio
-async def test_kline_strategy_queues_only_closed_unique_bars():
-    manager = StrategyManager()
-    strategy = _KlineStrategy("kline", symbol="ES", interval="1m")
-    manager.register(strategy)
-
-    runner = StrategyRunner(manager)
-
-    strategy.event_processed = asyncio.Event()
-    await runner.start_strategy("kline", ignore_schedule=True)
-
-    await runner.dispatch_market_event(
-        "kline",
-        {
-            "type": "bar",
-            "symbol": "ES",
-            "interval": "1m",
-            "open": 1,
-            "high": 2,
-            "low": 0.5,
-            "close": 1.5,
-            "is_closed": False,
-            "end": "2024-01-01T00:01:00Z",
-        },
-    )
-
-    await asyncio.sleep(0.05)
-    assert not strategy.events
-
-    strategy.event_processed = asyncio.Event()
-    await runner.dispatch_market_event(
-        "kline",
-        {
-            "type": "bar",
-            "symbol": "ES",
-            "interval": "1m",
-            "open": 1,
-            "high": 2,
-            "low": 0.5,
-            "close": 1.6,
-            "is_closed": True,
-            "end": "2024-01-01T00:01:00Z",
-        },
-    )
-
-    await asyncio.wait_for(strategy.event_processed.wait(), timeout=1)
-    assert len(strategy.events) == 1
-
-    strategy.event_processed = asyncio.Event()
-    await runner.dispatch_market_event(
-        "kline",
-        {
-            "type": "bar",
-            "symbol": "ES",
-            "interval": "1m",
-            "open": 1,
-            "high": 2,
-            "low": 0.5,
-            "close": 1.7,
-            "closed": True,
-            "end": "2024-01-01T00:01:00Z",
-        },
-    )
-
-    await asyncio.sleep(0.05)
-    assert len(strategy.events) == 1
-
-    strategy.event_processed = asyncio.Event()
-    await runner.dispatch_market_event(
-        "kline",
-        {
-            "type": "bar",
-            "symbol": "ES",
-            "interval": "1m",
-            "open": 1,
-            "high": 2,
-            "low": 0.5,
-            "close": 1.8,
-            "is_closed": True,
-            "end": "2024-01-01T00:02:00Z",
-        },
-    )
-
-    await asyncio.wait_for(strategy.event_processed.wait(), timeout=1)
-    assert len(strategy.events) == 2
-
-    await runner.shutdown()

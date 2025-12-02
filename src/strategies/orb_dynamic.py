@@ -262,9 +262,6 @@ class ORBStageState:
     retests: int = 0
     failures: int = 0
     active_breakout: str | None = None
-    signal_at: datetime | None = None
-    last_signal_code: str | None = None
-    entry_dispatched_at: datetime | None = None
     range_pct: float | None = None
     atr_ratio: float | None = None
     volume_ratio: float | None = None
@@ -287,9 +284,6 @@ class ORBStageState:
         self.retests = 0
         self.failures = 0
         self.active_breakout = None
-        self.signal_at = None
-        self.last_signal_code = None
-        self.entry_dispatched_at = None
         self.range_pct = None
         self.atr_ratio = None
         self.volume_ratio = None
@@ -466,11 +460,6 @@ class ORBStageState:
                 "complete": self.complete,
                 "completed_at": _format_telemetry_timestamp(self.completed_at),
                 "breakout_state": self.active_breakout,
-                "signal_at": _format_telemetry_timestamp(self.signal_at),
-                "last_signal_code": self.last_signal_code,
-                "entry_dispatched_at": _format_telemetry_timestamp(
-                    self.entry_dispatched_at
-                ),
                 "last_error": self.last_error,
                 "pipeline_status": self.pipeline_status(),
             }
@@ -494,11 +483,6 @@ class ORBStageState:
                 "breakouts_down": self.breakout_down,
                 "retests": self.retests,
                 "failures": self.failures,
-                "signal_at": _format_telemetry_timestamp(self.signal_at),
-                "last_signal_code": self.last_signal_code,
-                "entry_dispatched_at": _format_telemetry_timestamp(
-                    self.entry_dispatched_at
-                ),
             }
         )
         payload["completed_at"] = _format_telemetry_timestamp(self.completed_at)
@@ -550,11 +534,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         default_factory=dict, init=False, repr=False
     )
     _base_interval_minutes: int = field(default=5, init=False, repr=False)
-    _stage_sequence: list[str] = field(default_factory=list, init=False, repr=False)
-    _stage_progress_index: int = field(default=0, init=False, repr=False)
-    _progression_completed_at: datetime | None = field(
-        default=None, init=False, repr=False
-    )
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -595,7 +574,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 enabled=enabled,
             )
         self._current_session = None
-        self._refresh_stage_progression()
 
     # ------------------------------------------------------------------
     def _reset_stage_state(self, session_date: date) -> None:
@@ -612,7 +590,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 ),
             )
             stage.reset(enabled, candles_required)
-        self._refresh_stage_progression()
         self._telemetry_log(
             "Reset ORB stage cache",
             phase=self._PHASE_AGGREGATION,
@@ -656,7 +633,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     1, math.ceil(minutes / self._base_interval_minutes)
                 )
                 stage.reset(enabled, candles_required)
-            self._refresh_stage_progression()
         if any(
             key in applied
             for key in {
@@ -671,54 +647,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._current_session = None
         self._register_parameters()
         return applied
-
-    # ------------------------------------------------------------------
-    def _refresh_stage_progression(self) -> None:
-        self._stage_sequence = [
-            name for name, _, _ in STAGE_CONFIG if self._stage_cache[name].enabled
-        ]
-        self._stage_progress_index = 0
-        self._progression_completed_at = None
-
-    # ------------------------------------------------------------------
-    def _next_expected_stage(self) -> str | None:
-        if 0 <= self._stage_progress_index < len(self._stage_sequence):
-            return self._stage_sequence[self._stage_progress_index]
-        return None
-
-    # ------------------------------------------------------------------
-    def _previous_stages_have_signals(self, stage_name: str) -> bool:
-        if stage_name not in self._stage_sequence:
-            return False
-        target_index = self._stage_sequence.index(stage_name)
-        for prior_stage_name in self._stage_sequence[:target_index]:
-            prior_stage = self._stage_cache.get(prior_stage_name)
-            if prior_stage is None or prior_stage.signal_at is None:
-                return False
-        return True
-
-    # ------------------------------------------------------------------
-    def _mark_stage_signal(
-        self, stage: ORBStageState, timestamp: datetime, status_code: str | None
-    ) -> bool:
-        if status_code not in {"breakout_up", "breakout_down", "breakout_retest"}:
-            return False
-        stage.signal_at = timestamp
-        stage.last_signal_code = status_code
-        return True
-
-    # ------------------------------------------------------------------
-    def _advance_stage_progression(self, stage_name: str, timestamp: datetime) -> bool:
-        expected = self._next_expected_stage()
-        if expected != stage_name:
-            return False
-        if not self._previous_stages_have_signals(stage_name):
-            return False
-        self._stage_progress_index += 1
-        if self._stage_progress_index >= len(self._stage_sequence):
-            self._progression_completed_at = timestamp
-            return True
-        return False
 
     # ------------------------------------------------------------------
     def _ensure_session(self, close_time: datetime) -> None:
@@ -823,15 +751,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             details.setdefault("status", stage.pipeline_status())
             details["stage_event"] = True
             details["stage"] = stage.name
-            expected_stage = self._next_expected_stage()
-            signal_recorded = self._mark_stage_signal(
-                stage, close_time, status_code
-            )
-            if signal_recorded:
-                details["stage_signal_recorded"] = True
-                details["expected_stage"] = expected_stage
-            else:
-                details["stage_signal_recorded"] = False
             self._telemetry_log(
                 f"{stage.name} stage updated",
                 phase=self._PHASE_SIGNALS,
@@ -840,25 +759,13 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             stage.last_log_snapshot = snapshot_for_log
             stage.last_position_open = position_open
-            progression_complete = False
-            if signal_recorded:
-                progression_complete = self._advance_stage_progression(
-                    stage.name, close_time
-                )
-            ready_for_entry = (
+            if (
                 self._dispatch_event is not None
                 and not position_open
-                and progression_complete
                 and status_code in {"breakout_up", "breakout_down"}
-            )
-            details["stage_progress_pointer"] = self._stage_progress_index
-            details["progression_complete"] = progression_complete
-            details["entry_trigger"] = ready_for_entry
-            details["stage_signal_only"] = signal_recorded and not ready_for_entry
-            if ready_for_entry:
+            ):
                 side = "BUY" if status_code == "breakout_up" else "SELL"
                 quantity = max(1, int(self.default_quantity))
-                stage.entry_dispatched_at = close_time
                 order_payload: Dict[str, Any] = {
                     "side": side,
                     "quantity": float(quantity),
@@ -869,28 +776,18 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "stage": stage.name,
                         "range_high": float(stage.range_high or 0.0),
                         "range_low": float(stage.range_low or 0.0),
-                        "atr_ratio": float(stage.atr_ratio or 0.0)
-                        if stage.atr_ratio is not None
-                        else None,
-                        "volume_ratio": float(stage.volume_ratio or 0.0)
-                        if stage.volume_ratio is not None
-                        else None,
+                        "atr_ratio": float(stage.atr_ratio or 0.0) if stage.atr_ratio is not None else None,
+                        "volume_ratio": float(stage.volume_ratio or 0.0) if stage.volume_ratio is not None else None,
                         "breakout_state": stage.active_breakout,
                         "status_code": status_code,
                         "cause_code": cause_code,
                         "timestamp": close_time.isoformat(),
                         "quantity": float(quantity),
-                        "stage_progress_index": self._stage_progress_index,
-                        "progression_completed_at": _format_telemetry_timestamp(
-                            self._progression_completed_at
-                        ),
                     },
                 }
                 risk_manager = getattr(self, "risk_manager", None)
                 if risk_manager is not None:
-                    checker = getattr(
-                        risk_manager, "check_circuit_breaker_before_new_order", None
-                    )
+                    checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
                     if callable(checker):
                         try:
                             allowed, reason = checker()
@@ -916,7 +813,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "stage": stage.name,
                             "side": side,
                             "quantity": float(quantity),
-                            "entry_trigger": True,
                         },
                         deduplicate=False,
                     )
@@ -930,7 +826,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "stage": stage.name,
                             "side": side,
                             "quantity": float(quantity),
-                            "entry_trigger": True,
                         },
                         deduplicate=False,
                     )

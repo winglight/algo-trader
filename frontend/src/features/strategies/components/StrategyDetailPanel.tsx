@@ -5450,57 +5450,6 @@ function StrategyDetailPanel({
                           {phase.key === 'signal_generation' ? (
                             <div className={styles.signalTelemetryGroup}>
                               <div className={styles.runtimePhaseLogs}>
-                                <div className={styles.runtimePhaseLogsTitle}>数据订阅</div>
-                                {phase.dataSubscriptionLogs.length ? (
-                                  <ul className={styles.runtimeLogList}>
-                                    {phase.dataSubscriptionLogs.map((log, index) => {
-                                      const logKey = `${phase.key}-subscription-${log.id}-${index}`;
-                                      return (
-                                        <li key={logKey} className={styles.runtimeLogItem}>
-                                          <div className={styles.runtimeLogHeader}>
-                                            <span
-                                              className={clsx(
-                                                styles.runtimeLogLevel,
-                                                RUNTIME_LOG_LEVEL_CLASS[log.tone]
-                                              )}
-                                            >
-                                              {log.level}
-                                            </span>
-                                            {log.timestamp ? (
-                                              <span className={styles.runtimeLogTimestamp}>
-                                                {log.timestamp}
-                                              </span>
-                                            ) : null}
-                                          </div>
-                                          <div className={styles.runtimeLogMessage}>
-                                            {log.message || '—'}
-                                          </div>
-                                          {log.details.length ? (
-                                            <dl className={styles.runtimeLogDetails}>
-                                              {log.details.map((detail, detailIndex) => (
-                                                <div
-                                                  key={`${logKey}-detail-${detailIndex}`}
-                                                  className={styles.runtimeLogDetail}
-                                                >
-                                                  <dt className={styles.runtimeLogDetailKey}>
-                                                    {detail.key}
-                                                  </dt>
-                                                  <dd className={styles.runtimeLogDetailValue}>
-                                                    {detail.value}
-                                                  </dd>
-                                                </div>
-                                              ))}
-                                            </dl>
-                                          ) : null}
-                                        </li>
-                                      );
-                                    })}
-                                  </ul>
-                                ) : (
-                                  <div className={styles.runtimePhaseEmpty}>暂无订阅日志</div>
-                                )}
-                              </div>
-                              <div className={styles.runtimePhaseLogs}>
                                 <div className={styles.runtimePhaseLogsTitle}>阶段信号</div>
                                 {phase.stageSignals.length ? (
                                   <ul className={styles.runtimeLogList}>
