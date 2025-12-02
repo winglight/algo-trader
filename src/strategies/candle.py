@@ -1581,8 +1581,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         config = self._history_replay_config()
         history_records: Sequence[Mapping[str, Any]] = []
         try:
-            history_records = self._run_coro(
-                load_history_with_backoff(
+            async def _collect_history() -> list[Mapping[str, Any]]:
+                buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
+                async for record in load_history_with_backoff(
                     manager,
                     request,
                     start=start,
@@ -1590,8 +1591,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     interval=delta,
                     config=config,
                     logger=self.logger,
-                )
-            )
+                ):
+                    if record:
+                        buffer.append(record)
+                return list(buffer)
+
+            history_records = self._run_coro(_collect_history())
         except DataSourceError as exc:
             self._history_backfill_failed = True
             self.logger.warning(
@@ -1600,6 +1605,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.interval,
                 exc,
             )
+            raise DataSourceError("Historical backfill failed") from exc
 
         history_list = list(history_records or [])
         total_replayed = len(history_list)
@@ -1912,9 +1918,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 "end": now,
             },
         )
-        records: Sequence[Mapping[str, Any]] = []
+        buffer: Deque[Mapping[str, Any]] = deque(maxlen=self.history_limit)
         try:
-            records = await load_history_with_backoff(
+            async for record in load_history_with_backoff(
                 manager,
                 request,
                 start=start,
@@ -1922,7 +1928,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 interval=delta,
                 config=config,
                 logger=self.logger,
-            )
+            ):
+                if record:
+                    buffer.append(record)
         except Exception:
             self.logger.warning(
                 "Unified candle backfill retry failed",
@@ -1935,6 +1943,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             return
         aggregated: list[Mapping[str, Any]] = []
+        records: Sequence[Mapping[str, Any]] = list(buffer)
         self._reset_unified_bucket()
         for item in list(records or [])[-self.history_limit :]:
             if not item:
