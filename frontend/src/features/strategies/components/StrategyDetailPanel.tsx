@@ -1705,6 +1705,7 @@ function StrategyDetailPanel({
   const strategyKey = strategy?.id !== undefined && strategy?.id !== null ? String(strategy.id) : null;
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
+  const [headerExpanded, setHeaderExpanded] = useState<boolean>(false);
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
   const [resubscribeConId, setResubscribeConId] = useState<string>('');
@@ -3150,6 +3151,44 @@ function StrategyDetailPanel({
   const riskSaveSucceeded = riskSaveStatus === 'succeeded';
   const riskSaveFailed = riskSaveStatus === 'failed';
   const runtimeRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
+  const signalGenerationPhase = useMemo(
+    () =>
+      runtimeMode === 'kline'
+        ? klineRuntimeMetrics.phases.find((phase) => phase.key === 'signal_generation') ?? null
+        : null,
+    [klineRuntimeMetrics.phases, runtimeMode, runtimeRefreshedAt]
+  );
+  const headerLogPreview = useMemo(
+    () => ({
+      subscription: signalGenerationPhase?.dataSubscriptionLogs ?? [],
+      stage: signalGenerationPhase?.stageSignals ?? [],
+      processing: signalGenerationPhase?.dataProcessingLogs ?? []
+    }),
+    [signalGenerationPhase, runtimeRefreshedAt]
+  );
+  const headerLogColumns = useMemo(
+    () => [
+      {
+        key: 'subscription',
+        title: '数据订阅',
+        logs: headerLogPreview.subscription,
+        empty: '暂无订阅日志'
+      },
+      {
+        key: 'stage',
+        title: '阶段 / 入场',
+        logs: headerLogPreview.stage,
+        empty: '暂无阶段信号'
+      },
+      {
+        key: 'processing',
+        title: '数据处理',
+        logs: headerLogPreview.processing,
+        empty: '暂无处理日志'
+      }
+    ],
+    [headerLogPreview.processing, headerLogPreview.stage, headerLogPreview.subscription]
+  );
   const runtimeStatusText = runtimeDetail
     ? runtimeDetail.status.active
       ? '运行中'
@@ -4553,7 +4592,9 @@ function StrategyDetailPanel({
 
   return (
     <div className={styles.panel}>
-      <header className={styles.panelHeader}>
+      <header
+        className={clsx(styles.panelHeader, headerExpanded && styles.panelHeaderExpanded)}
+      >
         <div className={styles.headerMeta}>
           <div className={styles.titleRow}>
             <h2 className={styles.panelTitle}>
@@ -4577,6 +4618,13 @@ function StrategyDetailPanel({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                className={styles.headerToggleButton}
+                onClick={() => setHeaderExpanded((current) => !current)}
+              >
+                {headerExpanded ? '收起日志' : '展开日志'}
+              </button>
             </div>
           </div>
           <div className={styles.metaGrid}>
@@ -4604,6 +4652,55 @@ function StrategyDetailPanel({
             </div>
           </div>
         </div>
+        {headerExpanded ? (
+          <div className={styles.headerLogsContainer}>
+            <div className={styles.headerLogsTitleRow}>
+              <div className={styles.headerLogsTitle}>运行日志预览</div>
+              <div className={styles.headerLogsMeta}>
+                {runtimeLoading
+                  ? '刷新中…'
+                  : runtimeRefreshedAt
+                    ? `最近更新：${formatTimestamp(runtimeRefreshedAt)}`
+                    : '等待刷新'}
+              </div>
+            </div>
+            <div className={styles.headerLogsGrid}>
+              {headerLogColumns.map((column) => (
+                <div key={column.key} className={styles.headerLogColumn}>
+                  <div className={styles.headerLogColumnTitle}>{column.title}</div>
+                  {column.logs.length ? (
+                    <ul className={styles.runtimeLogList}>
+                      {column.logs.map((log, index) => {
+                        const logKey = `${column.key}-${log.id}-${index}`;
+                        const toneClassName =
+                          RUNTIME_LOG_LEVEL_CLASS[log.tone] ?? styles.runtimeLogLevelInfo;
+                        return (
+                          <li key={logKey} className={styles.runtimeLogItem}>
+                            <div className={styles.runtimeLogHeader}>
+                              <span
+                                className={clsx(styles.runtimeLogLevel, toneClassName)}
+                              >
+                                {log.level}
+                              </span>
+                              {log.timestamp ? (
+                                <span className={styles.runtimeLogTimestamp}>
+                                  {log.timestamp}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className={styles.headerLogEmpty}>{column.empty}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </header>
 
       <div className={styles.kpiGrid}>
