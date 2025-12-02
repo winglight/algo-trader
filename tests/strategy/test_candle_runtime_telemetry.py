@@ -425,19 +425,17 @@ def test_unified_history_replay_success_transitions_subscription_to_connected(
             manager_arg: Any,
             request: DataSubscriptionRequest,
             **kwargs: Any,
-        ) -> list[Mapping[str, Any]]:
+        ) -> Any:
             loader_calls.append((request, kwargs))
-            return [
-                {
-                    "symbol": "ES",
-                    "timestamp": datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),
-                    "open": 100.0,
-                    "high": 101.0,
-                    "low": 99.5,
-                    "close": 100.5,
-                    "volume": 10.0,
-                }
-            ]
+            yield {
+                "symbol": "ES",
+                "timestamp": datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.5,
+                "close": 100.5,
+                "volume": 10.0,
+            }
 
         monkeypatch.setattr(candle_module, "load_history_with_backoff", fake_loader)
 
@@ -491,9 +489,11 @@ def test_unified_history_replay_failure_marks_subscription_off(
             manager_arg: Any,
             request: DataSubscriptionRequest,
             **kwargs: Any,
-        ) -> list[Mapping[str, Any]]:
+        ) -> Any:
             loader_calls.append((request, kwargs))
             raise DataSourceError("service unavailable")
+            if False:  # pragma: no cover - maintain async generator shape
+                yield {}
 
         monkeypatch.setattr(candle_module, "load_history_with_backoff", failing_loader)
 
