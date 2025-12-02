@@ -6,8 +6,13 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from statistics import mean
 from typing import Any, Callable, Deque, Dict, Mapping, Sequence
 
+from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
+from src.data_layer import DataSubscriptionRequest, get_data_source_manager
+from src.market_data.history_chunks import load_history_with_backoff
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.templates import StrategySignal, StrategyTemplate, _extract_contract_metadata
 
@@ -141,34 +146,58 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
 
         def _canonical_candle_id(payload: Mapping[str, Any]) -> str | None:
+            def _coerce_datetime(value: Any) -> datetime | None:
+                if isinstance(value, datetime):
+                    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+                if isinstance(value, str):
+                    text = value.strip()
+                    if text:
+                        if text.endswith("Z"):
+                            text = text[:-1] + "+00:00"
+                        try:
+                            parsed = datetime.fromisoformat(text)
+                        except ValueError:
+                            parsed = None
+                        return (
+                            parsed if parsed is None or parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                        )
+                    return None
+                if isinstance(value, (int, float)):
+                    try:
+                        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+                    except (TypeError, ValueError, OSError):
+                        return None
+                return None
+
             end_value = payload.get("end")
             seq_value = payload.get("sequence")
-            dt: datetime | None = None
-            if isinstance(end_value, datetime):
-                dt = end_value if end_value.tzinfo else end_value.replace(tzinfo=timezone.utc)
-            elif isinstance(end_value, str):
-                text = end_value.strip()
-                if text:
-                    if text.endswith("Z"):
-                        text = text[:-1] + "+00:00"
-                    try:
-                        parsed = datetime.fromisoformat(text)
-                    except ValueError:
-                        parsed = None
-                    dt = parsed if parsed is None or parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-            elif isinstance(end_value, (int, float)):
-                try:
-                    dt = datetime.fromtimestamp(float(end_value), tz=timezone.utc)
-                except (TypeError, ValueError, OSError):
-                    dt = None
-            if dt is not None:
-                return dt.astimezone(timezone.utc).isoformat()
+            end_dt = _coerce_datetime(end_value)
+            if end_dt is not None:
+                return end_dt.astimezone(timezone.utc).isoformat()
             if seq_value is not None:
                 try:
                     return str(seq_value)
                 except Exception:
                     return None
-            return None
+
+            interval_delta = getattr(self, "_interval_delta", None)
+            if interval_delta is None:
+                return None
+
+            start_value = (
+                payload.get("start")
+                or payload.get("open_time")
+                or payload.get("timestamp")
+                or payload.get("time")
+                or payload.get("ts")
+            )
+            start_dt = _coerce_datetime(start_value)
+            if start_dt is None:
+                return None
+
+            bucket_start = _floor_timestamp(start_dt, interval_delta)
+            bucket_end = bucket_start + interval_delta
+            return f"{bucket_start.isoformat()}_{bucket_end.isoformat()}"
 
         candle_id = _canonical_candle_id(candle)
         if candle_id is not None:
