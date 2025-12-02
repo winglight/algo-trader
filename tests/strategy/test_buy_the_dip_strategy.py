@@ -91,6 +91,7 @@ def test_buy_the_dip_triggers_order_when_conditions_met() -> None:
 def test_buy_the_dip_respects_cooldown_and_risk(monkeypatch: pytest.MonkeyPatch) -> None:
     strategy = BuyTheDipStrategy()
     strategy.cooldown_seconds = 30.0
+    strategy.signal_frequency_seconds = 0.0
     strategy.dip_threshold = 0.0
     strategy.rsi_oversold = 100.0
     strategy.cvd_z_entry = -5.0
@@ -156,3 +157,45 @@ def test_apply_parameter_updates_resubscribes(monkeypatch: pytest.MonkeyPatch) -
     assert applied["symbol"] == "mnq"
     assert strategy.symbol == "MNQ"
     assert called == {"teardown": 1, "ensure": 1}
+
+
+def test_on_market_event_ingests_closed_bar_and_queues_order() -> None:
+    strategy = BuyTheDipStrategy()
+    strategy.cooldown_seconds = 0.0
+    strategy.signal_frequency_seconds = 0.0
+    strategy.dip_threshold = 0.0
+    strategy.rsi_oversold = 100.0
+    strategy.cvd_z_entry = -10.0
+    strategy.ma_fast_period = 2
+    strategy.ma_slow_period = 3
+    strategy.cvd_window = 5
+    strategy.trend_tolerance = 1.0
+
+    candles = make_candles(80.0, length=12)
+    with strategy._candles_lock:  # type: ignore[attr-defined]
+        strategy._candles.clear()  # type: ignore[attr-defined]
+        for candle in candles[:-1]:
+            strategy._candles.append(candle)  # type: ignore[attr-defined]
+
+    event = {
+        "symbol": strategy.symbol,
+        "bar": {
+            **candles[-1],
+            "interval": strategy.interval,
+            "is_closed": True,
+            "timestamp": 1_700_000_000,
+        },
+        "interval": strategy.interval,
+        "is_closed": True,
+        "timestamp": 1_700_000_000,
+    }
+
+    asyncio.run(strategy.on_market_event(event))
+
+    with strategy._pending_orders_lock:  # type: ignore[attr-defined]
+        assert len(strategy._pending_orders) == 1  # type: ignore[attr-defined]
+
+    orders = asyncio.run(strategy.generate_orders())
+
+    assert len(orders) == 1
+    assert orders[0]["side"] == "BUY"
