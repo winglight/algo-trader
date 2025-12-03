@@ -544,67 +544,127 @@ async def forward_redis_events(
         backoff_delay = 0.5
 
         try:
-            while stop_event is None or not stop_event.is_set():
-                try:
-                    message = await pubsub.get_message(  # type: ignore[call-arg]
-                        ignore_subscribe_messages=True,
-                        timeout=listen_timeout,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    status and status.mark_failure(exc)
-                    LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
-                    break
+            listen_fn = getattr(pubsub, "listen", None)
+            if callable(listen_fn):
+                async for message in listen_fn():
+                    if stop_event is not None and stop_event.is_set():
+                        break
 
-                if not message:
-                    continue
+                    message_type = message.get("type")
+                    if message_type not in {"message", "pmessage"}:
+                        continue
 
-                channel_raw = message.get("channel")
-                pattern_raw = message.get("pattern")
-                data_raw = message.get("data")
-                raw_event_type = _decode_channel(channel_raw)
-                event_type = raw_event_type
-                if channel_prefix and event_type.startswith(channel_prefix):
-                    event_type = event_type[len(channel_prefix) :]
+                    channel_raw = message.get("channel")
+                    pattern_raw = message.get("pattern")
+                    data_raw = message.get("data")
+                    raw_event_type = _decode_channel(channel_raw)
+                    event_type = raw_event_type
+                    if channel_prefix and event_type.startswith(channel_prefix):
+                        event_type = event_type[len(channel_prefix) :]
 
-                targets = _resolve_event_targets(
-                    event_type,
-                    raw_event_type,
-                    channel_mappings,
-                )
-
-                payload = _decode_payload(data_raw)
-                if event_store is not None:
-                    try:
-                        event_store.append_event(raw_event_type, payload)
-                    except Exception:  # pragma: no cover - defensive persistence guard
-                        LOGGER.debug(
-                            "Failed to persist job event for channel %s", raw_event_type
-                        )
-                for target in targets:
-                    LOGGER.info(
-                        "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
+                    targets = _resolve_event_targets(
+                        event_type,
                         raw_event_type,
-                        _decode_channel(pattern_raw),
-                        target,
+                        channel_mappings,
                     )
-                    normalized_payload = _ensure_market_payload_normalized(target, payload)
-                    LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
-                    if event_hook is not None:
+
+                    payload = _decode_payload(data_raw)
+                    if event_store is not None:
                         try:
-                            hook_result = event_hook(target, normalized_payload)
-                            if inspect.isawaitable(hook_result):
-                                await hook_result
-                        except Exception:
-                            LOGGER.exception(
-                                "Event hook failed while processing topic %s", target
+                            event_store.append_event(raw_event_type, payload)
+                        except Exception:  # pragma: no cover - defensive persistence guard
+                            LOGGER.debug(
+                                "Failed to persist job event for channel %s", raw_event_type
                             )
-                    await hub.broadcast(target, normalized_payload)
-            if stop_event is not None and stop_event.is_set():
-                break
+                    for target in targets:
+                        LOGGER.info(
+                            "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
+                            raw_event_type,
+                            _decode_channel(pattern_raw),
+                            target,
+                        )
+                        normalized_payload = _ensure_market_payload_normalized(target, payload)
+                        LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                        if event_hook is not None:
+                            try:
+                                hook_result = event_hook(target, normalized_payload)
+                                if inspect.isawaitable(hook_result):
+                                    await hook_result
+                            except Exception:
+                                LOGGER.exception(
+                                    "Event hook failed while processing topic %s", target
+                                )
+                        await hub.broadcast(target, normalized_payload)
+            else:
+                while stop_event is None or not stop_event.is_set():
+                    try:
+                        message = await pubsub.get_message(  # type: ignore[call-arg]
+                            ignore_subscribe_messages=True,
+                            timeout=listen_timeout,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        status and status.mark_failure(exc)
+                        if _is_transport_closed_error(exc):
+                            LOGGER.debug("Redis Pub/Sub transport closed: %s", exc)
+                        else:
+                            LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
+                        break
+
+                    if not message:
+                        continue
+
+                    channel_raw = message.get("channel")
+                    pattern_raw = message.get("pattern")
+                    data_raw = message.get("data")
+                    raw_event_type = _decode_channel(channel_raw)
+                    event_type = raw_event_type
+                    if channel_prefix and event_type.startswith(channel_prefix):
+                        event_type = event_type[len(channel_prefix) :]
+
+                    targets = _resolve_event_targets(
+                        event_type,
+                        raw_event_type,
+                        channel_mappings,
+                    )
+
+                    payload = _decode_payload(data_raw)
+                    if event_store is not None:
+                        try:
+                            event_store.append_event(raw_event_type, payload)
+                        except Exception:  # pragma: no cover - defensive persistence guard
+                            LOGGER.debug(
+                                "Failed to persist job event for channel %s", raw_event_type
+                            )
+                    for target in targets:
+                        LOGGER.info(
+                            "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
+                            raw_event_type,
+                            _decode_channel(pattern_raw),
+                            target,
+                        )
+                        normalized_payload = _ensure_market_payload_normalized(target, payload)
+                        LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                        if event_hook is not None:
+                            try:
+                                hook_result = event_hook(target, normalized_payload)
+                                if inspect.isawaitable(hook_result):
+                                    await hook_result
+                            except Exception:
+                                LOGGER.exception(
+                                    "Event hook failed while processing topic %s", target
+                                )
+                        await hub.broadcast(target, normalized_payload)
         except asyncio.CancelledError:
             raise
+        except Exception as exc:
+            status and status.mark_failure(exc)
+            if _is_transport_closed_error(exc):
+                LOGGER.debug("Redis Pub/Sub transport closed: %s", exc)
+            else:
+                LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
+            # fall through to cleanup and reconnect
         finally:
             await _cleanup_pubsub()
 
@@ -642,6 +702,17 @@ def _decode_payload(data: Any) -> Any:
         except json.JSONDecodeError:
             return text
     return data
+
+
+def _is_transport_closed_error(exc: BaseException) -> bool:
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc)
+    return (
+        "handler is closed" in msg
+        or "unable to perform operation" in msg
+        or "Connection closed by server" in msg
+    )
 
 
 def _ensure_market_payload_normalized(event_type: str, payload: Any) -> Any:
