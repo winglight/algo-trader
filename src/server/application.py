@@ -224,6 +224,14 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
             except ValueError:
                 LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
             continue
+        if normalized == "socket_connect_timeout":
+            try:
+                settings.socket_connect_timeout = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid socket_connect_timeout value in REDIS_URL: %s", value
+                )
+            continue
         if normalized == "health_check_interval":
             try:
                 settings.health_check_interval = float(value)
@@ -237,6 +245,12 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
                 settings.db = int(value)
             except ValueError:
                 LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
+        if normalized == "socket_keepalive" and bool_value is not None:
+            settings.extra_options["socket_keepalive"] = bool_value
+            continue
+        if normalized == "retry_on_timeout" and bool_value is not None:
+            settings.extra_options["retry_on_timeout"] = bool_value
             continue
         settings.extra_options[key] = value
 
