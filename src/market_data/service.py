@@ -2452,9 +2452,11 @@ class MarketDataService:
             normalised_combined.append(normalised)
 
         async with self._state_lock:
-            self._historical_bars[handle.config.subscription_id] = list(normalised_combined)
-            if normalised_combined:
-                latest = normalised_combined[-1]
+            history = list(normalised_combined)
+            self._historical_bars[handle.config.subscription_id] = history
+            self._enforce_bar_history_limit(handle.config, history)
+            if history:
+                latest = history[-1]
                 self._latest_bar[handle.config.subscription_id] = latest
                 self._bar_watermarks[handle.config.subscription_id] = latest["timestamp"]
             else:
@@ -2788,6 +2790,7 @@ class MarketDataService:
                 history[-1] = dict(bar_dict)
             else:
                 history.append(dict(bar_dict))
+            self._enforce_bar_history_limit(handle.config, history)
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
@@ -2817,6 +2820,42 @@ class MarketDataService:
             self._latest_price[handle.config.subscription_id] = payload
         await self._publish(handle.config.ticker_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "ticker")
+
+    def _resolve_bar_history_limit(self, config: MarketDataSubscription) -> int | None:
+        limit = int(getattr(self.settings, "max_in_memory_bars", 0) or 0)
+        if limit <= 0:
+            return None
+        try:
+            duration = _parse_duration(config.resolved_bar_duration(self.settings))
+        except Exception:
+            duration = timedelta(0)
+        try:
+            timeframe = config.resolved_bar_timeframe(self.settings)
+            interval = _timeframe_interval(timeframe)
+        except Exception:
+            interval = timedelta(0)
+        if interval <= timedelta(0):
+            return limit
+        interval_seconds = max(interval.total_seconds(), 1.0)
+        duration_seconds = max(duration.total_seconds(), 0.0)
+        window = math.ceil(duration_seconds / interval_seconds)
+        window = max(1, window + 5)
+        return max(1, min(limit, window))
+
+    def _enforce_bar_history_limit(
+        self,
+        config: MarketDataSubscription,
+        history: list[Mapping[str, Any]] | None = None,
+    ) -> None:
+        limit = self._resolve_bar_history_limit(config)
+        if limit is None:
+            return
+        records = history if history is not None else self._historical_bars.get(config.subscription_id)
+        if not records:
+            return
+        excess = len(records) - limit
+        if excess > 0:
+            del records[:excess]
 
     async def _resolve_subscription(
         self,
@@ -2933,7 +2972,9 @@ class MarketDataService:
                     reason="ib_unavailable",
                 )
                 async with self._state_lock:
-                    self._historical_bars[snapshot_config.subscription_id] = []
+                    history: list[Mapping[str, Any]] = []
+                    self._historical_bars[snapshot_config.subscription_id] = history
+                    self._enforce_bar_history_limit(snapshot_config, history)
                     self._latest_bar[snapshot_config.subscription_id] = dict(placeholder)
                 if not is_active:
                     await self._store_passive_config(snapshot_config)
@@ -2973,7 +3014,9 @@ class MarketDataService:
                 reason="ib_no_data",
             )
             async with self._state_lock:
-                self._historical_bars[snapshot_config.subscription_id] = []
+                history: list[Mapping[str, Any]] = []
+                self._historical_bars[snapshot_config.subscription_id] = history
+                self._enforce_bar_history_limit(snapshot_config, history)
                 self._latest_bar[snapshot_config.subscription_id] = dict(placeholder)
             if not is_active:
                 await self._store_passive_config(snapshot_config)
@@ -2991,9 +3034,9 @@ class MarketDataService:
             bar_dicts.append(normalised)
         latest = bar_dicts[-1]
         async with self._state_lock:
-            self._historical_bars[snapshot_config.subscription_id] = [
-                dict(record) for record in bar_dicts
-            ]
+            history = [dict(record) for record in bar_dicts]
+            self._historical_bars[snapshot_config.subscription_id] = history
+            self._enforce_bar_history_limit(snapshot_config, history)
             self._latest_bar[snapshot_config.subscription_id] = dict(latest)
         if not is_active:
             await self._store_passive_config(snapshot_config)

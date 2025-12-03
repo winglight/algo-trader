@@ -4,21 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import inspect
 import json
 import logging
 import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from statistics import mean
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Mapping, Sequence
 
-from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
-from src.data_layer import DataSubscriptionRequest, get_data_source_manager
 from src.market_data.dom_metrics import DOMAnalyticsProcessor
-from src.market_data.history_chunks import load_history_with_backoff
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
 from src.strategy.runtime import DomRuntimeTelemetryService
@@ -1300,10 +1295,9 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "timestamp": event_timestamp,
             "metadata": event_metadata,
         }
-        for key in _CONTRACT_METADATA_KEYS:
-            value = event_metadata.get(key)
-            if value is not None:
-                event[key] = value
+        contract_fields = _extract_contract_metadata(event_metadata)
+        if contract_fields:
+            event.update(contract_fields)
         try:
             result = dispatcher(self.name, event)
             self.logger.info("dispatcher result %s", result)
@@ -2528,4 +2522,3 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if probability > 1.0:
             probability = 1.0
         return probability
-

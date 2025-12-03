@@ -12,6 +12,11 @@ from typing import Any, Mapping
 
 from .manager import RedisClientManager
 
+try:  # pragma: no cover - optional dependency
+    from redis import exceptions as redis_exceptions
+except Exception:  # pragma: no cover - executed when redis isn't installed
+    redis_exceptions = None  # type: ignore[assignment]
+
 LOGGER = logging.getLogger(__name__)
 
 __all__ = [
@@ -291,6 +296,7 @@ class ServiceRegistrar:
                 json.dumps(payload, separators=(",", ":")),
             )
         except Exception as exc:  # pragma: no cover - redis runtime errors
+            await self._handle_redis_exception(exc)
             raise ServiceRegistrationError("Failed to register service in Redis") from exc
 
     async def _remove_registration(self) -> None:
@@ -299,3 +305,25 @@ class ServiceRegistrar:
             await client.hdel(self._config.registry_key, self._config.name)
         except Exception as exc:  # pragma: no cover - redis runtime errors
             raise ServiceRegistrationError("Failed to unregister service from Redis") from exc
+
+    async def _handle_redis_exception(self, exc: Exception) -> None:
+        should_retry = False
+        if redis_exceptions is not None and isinstance(
+            exc, (redis_exceptions.ConnectionError, redis_exceptions.TimeoutError)
+        ):
+            should_retry = True
+        elif isinstance(exc, (ConnectionError, BrokenPipeError, ConnectionResetError)):
+            should_retry = True
+        elif isinstance(exc, RuntimeError):
+            message = str(exc)
+            if "Connection closed by server" in message or "handler is closed" in message:
+                should_retry = True
+        if not should_retry:
+            return
+        try:
+            await self._manager.ensure_connected()
+        except Exception:  # pragma: no cover - defensive reconnection guard
+            LOGGER.debug(
+                "Failed to re-establish Redis connection after registration error",
+                exc_info=True,
+            )

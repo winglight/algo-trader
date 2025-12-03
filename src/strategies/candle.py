@@ -190,6 +190,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _minute_bar_aggregator: MinuteBarAggregator | None = field(
         default=None, init=False, repr=False
     )
+    _last_order_block: dict[str, Any] | None = field(default=None, init=False, repr=False)
     breaker_tripped: bool = field(default=False, init=False)
     loss_streak: int = field(default=0, init=False)
     _cooldown_until: float = field(default=0.0, init=False, repr=False)
@@ -1117,6 +1118,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return event
 
     # ------------------------------------------------------------------
+    def _record_order_block(
+        self,
+        code: str,
+        *,
+        message: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"code": code}
+        if message:
+            payload["message"] = message
+        if details:
+            payload["details"] = dict(details)
+        self._last_order_block = payload
+
+    # ------------------------------------------------------------------
+    def pop_last_order_block(self) -> Mapping[str, Any] | None:
+        block = self._last_order_block
+        self._last_order_block = None
+        return block
+
+    # ------------------------------------------------------------------
     def _normalise_candle(
         self, candle: Mapping[str, Any], *, is_closed: bool
     ) -> Mapping[str, Any] | None:
@@ -1158,6 +1180,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.logger.warning(
                 "Ignoring non-mapping order payload for strategy %s", self.name
             )
+            self._record_order_block(
+                "invalid_payload",
+                message="Order payload must be a mapping",
+            )
             return None
 
         payload: dict[str, Any] = dict(order)
@@ -1180,6 +1206,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.logger.warning(
                 "Skipping order without side for strategy %s", self.name
             )
+            self._record_order_block(
+                "missing_side",
+                message="Order payload missing side/action",
+            )
             return None
         try:
             side = str(side_value).strip().upper()
@@ -1189,10 +1219,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.name,
                 side_value,
             )
+            self._record_order_block(
+                "invalid_side",
+                message="Failed to normalise order side",
+                details={"side": side_value},
+            )
             return None
         if not side:
             self.logger.warning(
                 "Skipping order without side for strategy %s", self.name
+            )
+            self._record_order_block(
+                "missing_side",
+                message="Order payload missing side/action",
             )
             return None
         payload["side"] = side
@@ -1210,6 +1249,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.name,
                 quantity_value,
             )
+            self._record_order_block(
+                "invalid_quantity",
+                message="Order quantity is not numeric",
+                details={"quantity": quantity_value},
+            )
             return None
         if not math.isfinite(quantity):
             self.logger.warning(
@@ -1217,12 +1261,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.name,
                 quantity_value,
             )
+            self._record_order_block(
+                "invalid_quantity",
+                message="Order quantity is not finite",
+                details={"quantity": quantity_value},
+            )
             return None
         if quantity <= 0:
             self.logger.warning(
                 "Skipping non-positive quantity order for strategy %s: %r",
                 self.name,
                 quantity_value,
+            )
+            self._record_order_block(
+                "invalid_quantity",
+                message="Order quantity must be positive",
+                details={"quantity": quantity_value},
             )
             return None
         quantity_int = int(quantity)
@@ -1317,6 +1371,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def queue_order(self, order: Mapping[str, Any]) -> bool:
+        self._last_order_block = None
         now_monotonic = self._monotonic_now()
         side_raw = order.get("side") or order.get("action")
         try:
@@ -1342,6 +1397,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 level="WARN",
                 tone="warning",
             )
+            self._record_order_block(
+                "breaker_tripped",
+                message="Loss breaker active for strategy",
+            )
             return False
 
         cooldown = max(0.0, float(self.cooldown_seconds))
@@ -1355,6 +1414,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._telemetry_log(
                 "Order suppressed by cooldown guard",
                 tone="warning",
+                details={"remaining_seconds": round(remaining, 3)},
+            )
+            self._record_order_block(
+                "cooldown_active",
+                message="Cooldown guard suppressing new signal",
                 details={"remaining_seconds": round(remaining, 3)},
             )
             return False
@@ -1375,6 +1439,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self._telemetry_log(
                     "Order suppressed by frequency guard",
                     tone="warning",
+                    details={"remaining_seconds": round(remaining, 3)},
+                )
+                self._record_order_block(
+                    "frequency_guard",
+                    message="Signal frequency guard suppressing new order",
                     details={"remaining_seconds": round(remaining, 3)},
                 )
                 return False
@@ -1407,6 +1476,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = now_wall
         self._cooldown_until = max(now_monotonic, self._cooldown_until) + cooldown
+        self._last_order_block = None
 
         side_value = normalised.get("side") or normalised.get("action")
         recorder = getattr(self, "_telemetry_record_signal", None)

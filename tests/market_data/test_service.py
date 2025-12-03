@@ -2050,6 +2050,68 @@ async def test_market_data_service_streams_bars(
 
 
 @pytest.mark.anyio
+async def test_bar_history_is_trimmed_to_configured_limit(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_MAX_IN_MEMORY_BARS": 3,
+        }
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+    )
+
+    contract = make_future_contract("CL", "NYMEX")
+    subscription = MarketDataSubscription(
+        symbol="CL",
+        sec_type="FUT",
+        exchange="NYMEX",
+        contract=contract,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_size="1 min",
+        bar_duration="1 D",
+    )
+
+    sub_result = await service.upsert_subscription(subscription)
+    sub_id = sub_result.subscription_id
+    await fake_ib.wait_for_bars(contract)
+
+    base_time = datetime(2024, 5, 21, tzinfo=timezone.utc)
+    for index in range(5):
+        bar = HistoricalBar(
+            time=base_time + timedelta(minutes=index),
+            open=70.0 + index,
+            high=70.5 + index,
+            low=69.5 + index,
+            close=70.25 + index,
+            volume=1000 + (index * 10),
+            wap=70.1 + index,
+            count=10 + index,
+        )
+        await fake_ib.push_bar(contract, bar)
+        await asyncio.sleep(0.01)
+
+    await asyncio.sleep(0.05)
+
+    history = await service.get_historical_bars(sub_id)
+    assert history is not None
+    assert len(history) == 3
+    assert history[0]["timestamp"].startswith("2024-05-21T00:02:00")
+    assert history[-1]["timestamp"].startswith("2024-05-21T00:04:00")
+
+    await fake_ib.stop_bars(contract)
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_upsert_subscription_raises_when_resolver_returns_none(
     market_data_service_settings_factory,
 ) -> None:

@@ -536,6 +536,8 @@ def create_app(
                 orders_base_url,
                 timeout=settings.orders_rest_timeout,
                 base_url_resolver=orders_endpoint.resolve if orders_endpoint else None,
+                max_retries=3,
+                retry_backoff=0.2,
             )
             resources.orders_client = orders_client
             orders_client_created = True

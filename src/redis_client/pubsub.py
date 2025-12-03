@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 
@@ -81,6 +83,7 @@ class PubSubChannel:
         reconnect_attempts: int = 6,
         reconnect_initial_delay: float = 0.5,
         reconnect_max_delay: float = 5.0,
+        heartbeat_interval: float = 15.0,
     ) -> None:
         self._manager = manager
         self._encoder = encoder
@@ -89,6 +92,7 @@ class PubSubChannel:
         self._reconnect_attempts = reconnect_attempts
         self._reconnect_initial_delay = reconnect_initial_delay
         self._reconnect_max_delay = reconnect_max_delay
+        self._heartbeat_interval = heartbeat_interval if heartbeat_interval > 0 else 0.0
 
     async def publish(self, channel: str, message: Mapping[str, Any]) -> int:
         """Publish a message to the given channel."""
@@ -208,6 +212,38 @@ class PubSubChannel:
                 loop=loop,
             )
 
+        async def _start_heartbeat(current_pubsub: Any) -> asyncio.Task[None] | None:
+            interval = self._heartbeat_interval
+            if interval <= 0:
+                return None
+
+            async def _heartbeat_loop() -> None:
+                try:
+                    while True:
+                        await asyncio.sleep(interval)
+                        try:
+                            await current_pubsub.ping()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # pragma: no cover - heartbeat is best-effort
+                            LOGGER.debug(
+                                "Redis pubsub heartbeat failed on %s: %s",
+                                channel,
+                                exc,
+                            )
+                            return
+                except asyncio.CancelledError:
+                    raise
+
+            return asyncio.create_task(_heartbeat_loop())
+
+        async def _cancel_heartbeat(task: asyncio.Task[None] | None) -> None:
+            if task is None:
+                return
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
         async def _generator() -> AsyncIterator[Any]:
             # Ensure assignments update the outer-scoped variable rather than
             # creating a new local, preventing UnboundLocalError when we
@@ -229,6 +265,8 @@ class PubSubChannel:
 
             # Small pause used to avoid tight retry loops in adverse conditions.
             retry_pause = 0.25
+
+            heartbeat_task = await _start_heartbeat(pubsub)
 
             try:
                 while True:
@@ -273,6 +311,7 @@ class PubSubChannel:
                                 exc,
                             )
                             try:
+                                await _cancel_heartbeat(heartbeat_task)
                                 await self._safe_unsubscribe(
                                     pubsub,
                                     channel,
@@ -295,9 +334,11 @@ class PubSubChannel:
                                     raise SystemExit(1)
                             pubsub = await self.subscribe(channel)
                             listener = pubsub.listen()
+                            heartbeat_task = await _start_heartbeat(pubsub)
                             await asyncio.sleep(retry_pause)
                             continue
             finally:
+                await _cancel_heartbeat(heartbeat_task)
                 await _cleanup()
 
         return PubSubListener(
