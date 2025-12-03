@@ -85,6 +85,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "dom_throttle_seconds": 0.0,
     "price_throttle_seconds": 0.0,
     "bar_throttle_seconds": 0.0,
+    "max_in_memory_bars": 120000,
     "auto_restart": True,
     "restart_delay_seconds": 3.0,
     "default_bar_size": "1 min",
@@ -144,6 +145,8 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_DOM_THROTTLE_SECONDS": "0.0",
         "MARKET_DATA_PRICE_THROTTLE_SECONDS": "0.0",
         "MARKET_DATA_BAR_THROTTLE_SECONDS": "0.0",
+        "MARKET_DATA_MAX_IN_MEMORY_BARS": "120000",
+        "MARKET_DATA_MAX_IN_MEMORY_BAR_RECORDS": "120000",
         "MARKET_DATA_AUTO_RESTART": "true",
         "MARKET_DATA_RESTART_DELAY_SECONDS": "3.0",
         "MARKET_DATA_DEFAULT_BAR_SIZE": "1 min",
@@ -515,6 +518,13 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=float(defaults["bar_throttle_seconds"]),
     )
+    raw_bar_limit = env.get("MARKET_DATA_MAX_IN_MEMORY_BARS") or env.get(
+        "MARKET_DATA_MAX_IN_MEMORY_BAR_RECORDS"
+    )
+    max_in_memory_bars = _coerce_int(
+        raw_bar_limit,
+        default=int(defaults.get("max_in_memory_bars", 0)),
+    )
     auto_restart = _coerce_bool(
         env.get("MARKET_DATA_AUTO_RESTART"), default=bool(defaults["auto_restart"])
     )
@@ -649,6 +659,7 @@ def _resolve_market_data_service_settings(
         "dom_throttle_seconds": dom_throttle_seconds,
         "price_throttle_seconds": price_throttle_seconds,
         "bar_throttle_seconds": bar_throttle_seconds,
+        "max_in_memory_bars": max_in_memory_bars,
         "auto_restart": auto_restart,
         "restart_delay_seconds": restart_delay_seconds,
         "default_bar_size": default_bar_size,
@@ -1046,6 +1057,11 @@ class MarketDataServiceSettings:
     persistence: MarketDataPersistenceSettings = field(
         default_factory=lambda: MarketDataPersistenceSettings(
             **_market_data_service_defaults()["persistence"]
+        )
+    )
+    max_in_memory_bars: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults().get("max_in_memory_bars", 0)
         )
     )
     service_registry_restart_mode: str | None = field(

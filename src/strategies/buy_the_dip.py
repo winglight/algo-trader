@@ -437,16 +437,42 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
 
         if not self.queue_order(order_payload):
-            self.logger.warning(
-                "Failed to queue buy-the-dip order for runner",
-                extra={
-                    "event": "strategy.order.queue_failed",
-                    "strategy": self.name,
-                    "symbol": self.symbol,
-                    "side": "BUY",
-                    "quantity": quantity,
-                },
+            block_details = None
+            extractor = getattr(self, "pop_last_order_block", None)
+            if callable(extractor):
+                block_details = extractor()
+            log_extra = {
+                "event": "strategy.order.queue_failed",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "side": "BUY",
+                "quantity": quantity,
+            }
+            if isinstance(block_details, Mapping):
+                code = block_details.get("code")
+                message = block_details.get("message")
+                details = block_details.get("details")
+                if code:
+                    log_extra["block_code"] = code
+                if message:
+                    log_extra["block_message"] = message
+                if isinstance(details, Mapping):
+                    log_extra["block_details"] = dict(details)
+            block_code = (
+                block_details.get("code") if isinstance(block_details, Mapping) else None
             )
+            if block_code in {"cooldown_active", "frequency_guard"}:
+                reason_text = "cooldown guard" if block_code == "cooldown_active" else "frequency guard"
+                self.logger.info(
+                    "Buy-the-dip order suppressed by %s",
+                    reason_text,
+                    extra=log_extra,
+                )
+            else:
+                self.logger.warning(
+                    "Failed to queue buy-the-dip order for runner",
+                    extra=log_extra,
+                )
             return
 
         recorder = getattr(self, "_telemetry_record_signal", None)

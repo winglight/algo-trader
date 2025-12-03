@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import math
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping
@@ -192,7 +194,16 @@ class StrategyTemplate(BaseStrategy):
         if provider is None:
             return 0.0
         try:
-            return float(provider(self.symbol))
+            result = provider(self.symbol)
+            if inspect.isawaitable(result):
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    return float(asyncio.run(result))
+                else:
+                    asyncio.create_task(result)
+                    return 0.0
+            return float(result)
         except Exception:
             return 0.0
 
@@ -240,4 +251,3 @@ class StrategyTemplate(BaseStrategy):
 from .dom_structure_strategy import DomStructureStrategy
 from .dom_momentum_strategy import DomMomentumStrategy
 from .mean_reversion_strategy import MeanReversionStrategy
-
