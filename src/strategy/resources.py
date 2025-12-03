@@ -2228,6 +2228,15 @@ class StrategyServiceResources:
     _runtime_snapshot_intervals: dict[str, asyncio.Handle] = field(
         default_factory=dict, init=False, repr=False
     )
+    _market_data_publish_pending: bool = field(
+        default=False, init=False, repr=False
+    )
+    _market_data_publish_last: float = field(
+        default=0.0, init=False, repr=False
+    )
+    _market_data_publish_min_interval: float = field(
+        default=5.0, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         self._market_data_snapshot_lock = asyncio.Lock()
@@ -2287,18 +2296,17 @@ class StrategyServiceResources:
     def _attach_market_data_snapshot_handlers(self) -> None:
         callback = self._publish_market_data_snapshot
         has_source = False
+        self._ensure_market_data_event_loop()
         coordinator = self.subscription_coordinator
         if coordinator is not None:
             coordinator.set_state_change_callback(callback)
             if self._market_data_event_loop is not None:
                 coordinator.set_event_loop(self._market_data_event_loop)
             has_source = True
-            self._capture_market_data_event_loop()
         telemetry = self.runtime_telemetry
         if telemetry is not None:
             telemetry.set_update_callback(callback)
             has_source = True
-            self._capture_market_data_event_loop()
         if has_source and not self._market_data_snapshot_seeded:
             self._schedule_market_data_snapshot_publish()
             self._market_data_snapshot_seeded = True
@@ -2313,14 +2321,6 @@ class StrategyServiceResources:
     ) -> None:
         if isinstance(strategy, ScannerStrategy):
             return
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop is not None and loop.is_running():
-            self._capture_market_data_event_loop(loop)
 
         self._ensure_market_data_event_loop()
 
@@ -2347,45 +2347,39 @@ class StrategyServiceResources:
         )
 
     def _schedule_market_data_snapshot_publish(self) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        else:
-            target_loop = self._market_data_event_loop
-            if target_loop is None or target_loop.is_closed():
-                self._capture_market_data_event_loop(loop)
-                target_loop = self._market_data_event_loop
-            if target_loop is loop or target_loop is None or not target_loop.is_running():
-                loop.create_task(self._publish_market_data_snapshot())
-                return
+        if self._market_data_publish_pending:
+            return
+        now = time.monotonic()
+        if now - self._market_data_publish_last < self._market_data_publish_min_interval:
+            return
+        self._market_data_publish_last = now
+        self._ensure_market_data_event_loop()
+        target_loop = self._market_data_event_loop
+        if target_loop is not None and not target_loop.is_closed() and target_loop.is_running():
             future = asyncio.run_coroutine_threadsafe(
                 self._publish_market_data_snapshot(), target_loop
             )
+            self._market_data_publish_pending = True
             future.add_done_callback(
                 lambda fut: _handle_threadsafe_result(
                     fut, context="Failed to publish strategy market data snapshot"
                 )
             )
             return
-
-        target_loop = self._market_data_event_loop
-        if target_loop is None or target_loop.is_closed() or not target_loop.is_running():
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
             LOGGER.warning(
                 "Unable to schedule market data snapshot publish; event loop not available"
             )
             return
-        future = asyncio.run_coroutine_threadsafe(
-            self._publish_market_data_snapshot(), target_loop
-        )
-        future.add_done_callback(
-            lambda fut: _handle_threadsafe_result(
-                fut, context="Failed to publish strategy market data snapshot"
-            )
-        )
+        self._market_data_publish_pending = True
+        loop.create_task(self._publish_market_data_snapshot())
 
     async def _publish_market_data_snapshot(self) -> None:
-        self._capture_market_data_event_loop()
+        self._ensure_market_data_event_loop()
         coordinator_snapshot: Mapping[str, Any] | None = None
         coordinator = self.subscription_coordinator
         if coordinator is not None:
@@ -2446,7 +2440,10 @@ class StrategyServiceResources:
 
             strategies_snapshot = coordinator_snapshot.get("strategies")
             if strategies_snapshot:
-                payload["strategies"] = copy.deepcopy(strategies_snapshot)
+                try:
+                    payload["strategies"] = dict(strategies_snapshot)
+                except Exception:
+                    payload["strategies"] = copy.deepcopy(strategies_snapshot)
 
             health_snapshot = coordinator_snapshot.get("health")
             if health_snapshot:
@@ -2474,11 +2471,14 @@ class StrategyServiceResources:
 
         channel = self.pubsub_channel
         if channel is None:
+            self._market_data_publish_pending = False
             return
         try:
             await channel.publish("strategy.market_data", payload)
         except Exception:
             LOGGER.exception("Failed to publish strategy market data snapshot")
+        finally:
+            self._market_data_publish_pending = False
 
     def get_latest_market_data_snapshot(self) -> Mapping[str, Any] | None:
         snapshot = self._latest_market_data_snapshot
