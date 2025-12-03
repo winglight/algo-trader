@@ -23,6 +23,12 @@ async def health(request: Request) -> dict[str, object]:
     """Return overall health information for the application."""
 
     redis_ready = hasattr(request.app.state, "redis_client")
+    forwarder_status = getattr(request.app.state, "redis_forwarder_status", None)
+    redis_forwarder_ready = (
+        forwarder_status.connected
+        if forwarder_status is not None
+        else redis_ready
+    )
     database_ready = hasattr(request.app.state, "database_engine")
     queues_ready = bool(getattr(request.app.state, "queues", {}))
     metrics_obj: ObservabilityMetrics | None = getattr(
@@ -31,9 +37,13 @@ async def health(request: Request) -> dict[str, object]:
 
     dependencies: dict[str, object] = {
         "redis": redis_ready,
+        "redis_pubsub_forwarder": redis_forwarder_ready,
         "database": database_ready,
         "queues": queues_ready,
     }
+
+    if forwarder_status is not None:
+        dependencies["redis_pubsub_forwarder_status"] = forwarder_status.snapshot()
 
     status = "ok" if all(
         value for value in dependencies.values() if isinstance(value, bool)
