@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+from contextlib import suppress
 import time
 import uuid
 from collections import defaultdict
@@ -30,6 +31,7 @@ _DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
 __all__ = [
     "WebSocketHub",
     "forward_redis_events",
+    "RedisForwarderStatus",
     "MARKET_DATA_BACKFILL_TOPIC_PREFIX",
 ]
 
@@ -390,6 +392,41 @@ def _normalize_topics(topics: Any) -> list[str]:
     return normalized
 
 
+class RedisForwarderStatus:
+    """Track Redis Pub/Sub forwarding health for readiness reporting."""
+
+    def __init__(self, *, max_failures: int = 5) -> None:
+        self.max_failures = max(max_failures, 1)
+        self.failures: int = 0
+        self.connected: bool = False
+        self.last_error: str | None = None
+
+    def mark_connected(self) -> None:
+        self.connected = True
+        self.failures = 0
+        self.last_error = None
+
+    def mark_failure(self, exc: Exception | None = None) -> None:
+        self.connected = False
+        self.failures += 1
+        if exc is not None:
+            self.last_error = str(exc)
+
+    def mark_stopped(self) -> None:
+        self.connected = False
+
+    def should_halt(self) -> bool:
+        return self.failures >= self.max_failures
+
+    def snapshot(self) -> dict[str, object]:
+        return {
+            "connected": self.connected,
+            "failures": self.failures,
+            "last_error": self.last_error,
+            "max_failures": self.max_failures,
+        }
+
+
 async def forward_redis_events(
     redis_manager: "RedisClientManager",
     hub: WebSocketHub,
@@ -401,6 +438,9 @@ async def forward_redis_events(
     channel_mappings: Mapping[str, Any] | None = None,
     event_store: JobEventStore | None = None,
     event_hook: Callable[[str, Any], Awaitable[None] | None] | None = None,
+    heartbeat_interval: float = 30.0,
+    max_reconnect_backoff: float = 30.0,
+    status: RedisForwarderStatus | None = None,
 ) -> None:
     """Listen to Redis Pub/Sub channels and forward events to WebSocket clients."""
 
@@ -409,130 +449,183 @@ async def forward_redis_events(
         LOGGER.debug("No Redis channels configured for WebSocket forwarding")
         return
 
-    try:
-        get_pubsub_client = getattr(redis_manager, "get_pubsub_client", None)
-        if callable(get_pubsub_client):
-            redis = await get_pubsub_client()
-        else:
-            redis = await redis_manager.get_client()
-    except Exception as exc:
-        LOGGER.error("Unable to obtain Redis client for WebSocket forwarding: %s", exc)
-        return
+    pubsub = None
+    heartbeat_task: asyncio.Task | None = None
+    backoff_delay = 0.5
 
-    pubsub = redis.pubsub()
-    await pubsub.psubscribe(*channels)
-    LOGGER.info("Forwarding Redis events for channel patterns: %s", ", ".join(channels))
-
-    try:
-        while stop_event is None or not stop_event.is_set():
-            try:
-                message = await pubsub.get_message(  # type: ignore[call-arg]
-                    ignore_subscribe_messages=True,
-                    timeout=listen_timeout,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
+    async def _cleanup_pubsub() -> None:
+        nonlocal pubsub, heartbeat_task
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
                 try:
-                    await pubsub.punsubscribe(*channels)
-                except Exception:
-                    pass
-                try:
-                    close_fn = getattr(pubsub, "close", None)
-                    if close_fn is not None:
-                        result = close_fn()
-                        if asyncio.iscoroutine(result):
-                            await result
-                except Exception:
-                    pass
-                try:
-                    ensure_connected = getattr(redis_manager, "ensure_connected", None)
-                    if callable(ensure_connected):
-                        await ensure_connected()
-                except Exception:
-                    LOGGER.debug("ensure_connected failed; proceeding to resubscribe")
-                try:
-                    get_pubsub_client = getattr(redis_manager, "get_pubsub_client", None)
-                    if callable(get_pubsub_client):
-                        try:
-                            release_fn = getattr(redis_manager, "close_pubsub_client", None)
-                            if callable(release_fn):
-                                await release_fn()
-                        except Exception:
-                            pass
-                        redis = await get_pubsub_client()
-                    else:
-                        redis = await redis_manager.get_client()
-                    pubsub = redis.pubsub()
-                    await pubsub.psubscribe(*channels)
-                except Exception as sub_exc:
-                    LOGGER.warning("Failed to resubscribe Redis Pub/Sub: %s", sub_exc)
-                    await asyncio.sleep(0.5)
-                    continue
-                await asyncio.sleep(0.5)
-                continue
-
-            if not message:
-                continue
-
-            channel_raw = message.get("channel")
-            pattern_raw = message.get("pattern")
-            data_raw = message.get("data")
-            raw_event_type = _decode_channel(channel_raw)
-            event_type = raw_event_type
-            if channel_prefix and event_type.startswith(channel_prefix):
-                event_type = event_type[len(channel_prefix) :]
-
-            targets = _resolve_event_targets(
-                event_type,
-                raw_event_type,
-                channel_mappings,
-            )
-
-            payload = _decode_payload(data_raw)
-            if event_store is not None:
-                try:
-                    event_store.append_event(raw_event_type, payload)
-                except Exception:  # pragma: no cover - defensive persistence guard
-                    LOGGER.debug("Failed to persist job event for channel %s", raw_event_type)
-            for target in targets:
-                LOGGER.info(
-                    "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
-                    raw_event_type,
-                    _decode_channel(pattern_raw),
-                    target,
-                )
-                normalized_payload = _ensure_market_payload_normalized(target, payload)
-                LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
-                if event_hook is not None:
-                    try:
-                        hook_result = event_hook(target, normalized_payload)
-                        if inspect.isawaitable(hook_result):
-                            await hook_result
-                    except Exception:
-                        LOGGER.exception(
-                            "Event hook failed while processing topic %s", target
-                        )
-                await hub.broadcast(target, normalized_payload)
-    finally:
+                    await heartbeat_task
+                except Exception as exc:
+                    LOGGER.debug(
+                        "Redis Pub/Sub heartbeat cleanup encountered an error: %s", exc
+                    )
+            heartbeat_task = None
+        if pubsub is None:
+            return
         try:
             await pubsub.punsubscribe(*channels)
+        except Exception:
+            pass
+        try:
+            close_fn = getattr(pubsub, "close", None)
+            if close_fn is not None:
+                result = close_fn()
+                if asyncio.iscoroutine(result):
+                    await result
+        except Exception:
+            pass
         finally:
+            pubsub = None
             try:
-                close_fn = getattr(pubsub, "close", None)
-                if close_fn is not None:
-                    result = close_fn()
-                    if asyncio.iscoroutine(result):
-                        await result
-            finally:
+                release_fn = getattr(redis_manager, "close_pubsub_client", None)
+                if callable(release_fn):
+                    await release_fn()
+            except Exception:
+                pass
+
+    async def _sleep_backoff(delay: float) -> None:
+        try:
+            if stop_event is not None:
+                await asyncio.wait_for(stop_event.wait(), timeout=delay)
+            else:
+                await asyncio.shield(asyncio.sleep(delay))
+        except asyncio.TimeoutError:
+            return
+
+    async def _start_heartbeat(current_pubsub: Any) -> asyncio.Task | None:
+        ping = getattr(current_pubsub, "ping", None)
+        if not callable(ping):
+            return None
+
+        async def _beat() -> None:
+            while stop_event is None or not stop_event.is_set():
                 try:
-                    release_fn = getattr(redis_manager, "close_pubsub_client", None)
-                    if callable(release_fn):
-                        await release_fn()
-                except Exception:
-                    pass
-        LOGGER.info("Stopped forwarding Redis events for channel patterns: %s", ", ".join(channels))
+                    result = ping()
+                    if inspect.isawaitable(result):
+                        await result
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # pragma: no cover - network dependent
+                    LOGGER.debug("Redis Pub/Sub heartbeat failed: %s", exc)
+                    raise
+                await _sleep_backoff(heartbeat_interval)
+
+        return asyncio.create_task(_beat())
+
+    while stop_event is None or not stop_event.is_set():
+        try:
+            get_pubsub_client = getattr(redis_manager, "get_pubsub_client", None)
+            if callable(get_pubsub_client):
+                redis = await get_pubsub_client()
+            else:
+                redis = await redis_manager.get_client()
+        except Exception as exc:
+            LOGGER.error("Unable to obtain Redis client for WebSocket forwarding: %s", exc)
+            status and status.mark_failure(exc)
+            if status and status.should_halt():
+                break
+            backoff_delay = min(backoff_delay * 2, max_reconnect_backoff)
+            await _sleep_backoff(backoff_delay)
+            continue
+
+        pubsub = redis.pubsub()
+        await pubsub.psubscribe(*channels)
+        status and status.mark_connected()
+        LOGGER.info(
+            "Forwarding Redis events for channel patterns: %s", ", ".join(channels)
+        )
+
+        heartbeat_task = await _start_heartbeat(pubsub)
+        backoff_delay = 0.5
+
+        try:
+            while stop_event is None or not stop_event.is_set():
+                try:
+                    message = await pubsub.get_message(  # type: ignore[call-arg]
+                        ignore_subscribe_messages=True,
+                        timeout=listen_timeout,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    status and status.mark_failure(exc)
+                    LOGGER.warning("Error while reading from Redis Pub/Sub: %s", exc)
+                    break
+
+                if not message:
+                    continue
+
+                channel_raw = message.get("channel")
+                pattern_raw = message.get("pattern")
+                data_raw = message.get("data")
+                raw_event_type = _decode_channel(channel_raw)
+                event_type = raw_event_type
+                if channel_prefix and event_type.startswith(channel_prefix):
+                    event_type = event_type[len(channel_prefix) :]
+
+                targets = _resolve_event_targets(
+                    event_type,
+                    raw_event_type,
+                    channel_mappings,
+                )
+
+                payload = _decode_payload(data_raw)
+                if event_store is not None:
+                    try:
+                        event_store.append_event(raw_event_type, payload)
+                    except Exception:  # pragma: no cover - defensive persistence guard
+                        LOGGER.debug(
+                            "Failed to persist job event for channel %s", raw_event_type
+                        )
+                for target in targets:
+                    LOGGER.info(
+                        "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
+                        raw_event_type,
+                        _decode_channel(pattern_raw),
+                        target,
+                    )
+                    normalized_payload = _ensure_market_payload_normalized(target, payload)
+                    LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                    if event_hook is not None:
+                        try:
+                            hook_result = event_hook(target, normalized_payload)
+                            if inspect.isawaitable(hook_result):
+                                await hook_result
+                        except Exception:
+                            LOGGER.exception(
+                                "Event hook failed while processing topic %s", target
+                            )
+                    await hub.broadcast(target, normalized_payload)
+            if stop_event is not None and stop_event.is_set():
+                break
+        except asyncio.CancelledError:
+            raise
+        finally:
+            await _cleanup_pubsub()
+
+        ensure_connected = getattr(redis_manager, "ensure_connected", None)
+        if callable(ensure_connected):
+            with suppress(Exception):
+                await ensure_connected()
+
+        if status and status.should_halt():
+            LOGGER.error(
+                "Stopping Redis Pub/Sub forwarding after %s consecutive failures",
+                status.failures,
+            )
+            break
+
+        backoff_delay = min(backoff_delay * 2, max_reconnect_backoff)
+        await _sleep_backoff(backoff_delay)
+
+    if status is not None:
+        status.mark_stopped()
+    LOGGER.info("Stopped forwarding Redis events for channel patterns: %s", ", ".join(channels))
 
 
 def _decode_channel(channel: Any) -> str:

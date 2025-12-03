@@ -109,6 +109,7 @@ from .discovery import (
 from .websocket import (
     WebSocketHub,
     forward_redis_events,
+    RedisForwarderStatus,
     MARKET_DATA_BACKFILL_TOPIC_PREFIX,
 )
 from .routes import include_routes
@@ -718,6 +719,7 @@ def create_app(
         notification_settings_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
+        redis_forward_status: RedisForwarderStatus | None = None
         strategy_push_task: asyncio.Task | None = None
         strategy_push_stop: asyncio.Event | None = None
         orders_snapshot_broadcaster: OrdersSnapshotBroadcaster | None = None
@@ -752,6 +754,7 @@ def create_app(
 
         if resources.redis_manager is not None and settings.websocket_channels:
             redis_forward_stop = asyncio.Event()
+            redis_forward_status = RedisForwarderStatus()
             channel_mappings = {
                 mapping.source: mapping.target
                 for mapping in settings.websocket_channel_mappings
@@ -783,6 +786,7 @@ def create_app(
                     channel_patterns.add(channel)
             patterns = tuple(sorted(channel_patterns))
             app.state.strategy_market_data_snapshot = None
+            app.state.redis_forwarder_status = redis_forward_status
 
             def _cache_strategy_market_data(topic: str, payload: Any) -> None:
                 if isinstance(topic, str) and topic.endswith("strategy.market_data"):
@@ -798,6 +802,7 @@ def create_app(
                     channel_mappings=channel_mappings or None,
                     event_store=resources.ai_model_ops_event_store,
                     event_hook=_cache_strategy_market_data,
+                    status=redis_forward_status,
                 )
             )
 
