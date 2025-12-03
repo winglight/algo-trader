@@ -705,14 +705,16 @@ def _decode_payload(data: Any) -> Any:
 
 
 def _is_transport_closed_error(exc: BaseException) -> bool:
-    if not isinstance(exc, RuntimeError):
-        return False
     msg = str(exc)
-    return (
+    if (
         "handler is closed" in msg
         or "unable to perform operation" in msg
         or "Connection closed by server" in msg
-    )
+    ):
+        return True
+    if isinstance(exc, (ConnectionError, BrokenPipeError, ConnectionResetError)):
+        return True
+    return False
 
 
 def _ensure_market_payload_normalized(event_type: str, payload: Any) -> Any:
