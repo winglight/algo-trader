@@ -30,7 +30,9 @@ from ..ib.contract_builder import (
     ContractParams,
     IBContractFactory,
 )
+from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
+from ..redis_client.serialization import deserialize_message, serialize_message
 from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
 from .pricing import PriceNormalizationContext, PriceNormalizer
@@ -1515,11 +1517,13 @@ class MarketDataService:
         contract_resolver: Callable[[MarketDataSubscription], Awaitable[Any] | Any] | None = None,
         contract_factory: IBContractFactory | None = None,
         ib_client_supervisor: IBClientSupervisor | None = None,
+        redis_manager: RedisClientManager | None = None,
     ) -> None:
         self.settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
         self._persistence = persistence
+        self._redis_manager = redis_manager
         self._contract_resolver = contract_resolver or self._default_contract_factory
         defaults = ContractDefaults(
             stock_exchange=settings.default_stock_exchange,
@@ -2429,7 +2433,9 @@ class MarketDataService:
         duration = _parse_duration(handle.config.resolved_bar_duration(self.settings))
         start_time = end_time - duration
 
-        local_bars = await self._load_cached_bars(handle, timeframe, start_time, end_time)
+        local_bars = await self._load_redis_bars(
+            handle, timeframe, start_time, end_time
+        )
         existing_timestamps = {record["timestamp"] for record in local_bars}
         needs_backfill = _bars_require_backfill(
             [
@@ -2441,6 +2447,26 @@ class MarketDataService:
             end_time,
             timeframe,
         )
+
+        if needs_backfill:
+            cached_bars = await self._load_cached_bars(
+                handle, timeframe, start_time, end_time
+            )
+            for cached in cached_bars:
+                timestamp = cached.get("timestamp")
+                if timestamp and timestamp not in existing_timestamps:
+                    existing_timestamps.add(timestamp)
+                    local_bars.append(cached)
+            needs_backfill = _bars_require_backfill(
+                [
+                    _parse_iso_timestamp(record["timestamp"])
+                    for record in local_bars
+                    if record.get("timestamp")
+                ],
+                start_time,
+                end_time,
+                timeframe,
+            )
 
         new_bars: list[dict[str, Any]] = []
         if needs_backfill:
@@ -2480,6 +2506,8 @@ class MarketDataService:
                 context=normalization_context,
             )
             normalised_combined.append(normalised)
+
+        await self._write_bars_to_redis(handle, normalised_combined, timeframe)
 
         async with self._state_lock:
             history = self._enforce_bar_history_limit(
@@ -2808,6 +2836,7 @@ class MarketDataService:
         if not self._should_publish(handle, "bar", throttle):
             return
         bar_dict = _bar_to_dict(bar)
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
         timestamp = bar_dict["timestamp"]
         watermark = self._bar_watermarks.get(handle.config.subscription_id)
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
@@ -2823,6 +2852,7 @@ class MarketDataService:
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
+        await self._append_bars_to_redis(handle, [bar_dict], timeframe=timeframe)
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "bars")
 
@@ -2837,6 +2867,7 @@ class MarketDataService:
         metrics = self._compute_dom_metrics(handle, payload)
         if metrics:
             await self._persist_dom_metrics(handle, metrics)
+        await self._append_dom_snapshot_to_redis(handle, payload)
         await self._publish(handle.config.dom_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "dom")
 
@@ -3580,6 +3611,235 @@ class MarketDataService:
             )
             return
         self._mark_persistence_recovered()
+
+    def _redis_cache_ttl(self) -> int | None:
+        ttl = getattr(self.settings, "redis_cache_ttl_seconds", None)
+        try:
+            ttl_value = int(ttl) if ttl is not None else 0
+        except Exception:
+            return None
+        return ttl_value if ttl_value > 0 else None
+
+    def _redis_bar_key(self, config: MarketDataSubscription, timeframe: str) -> str:
+        prefix = (self.settings.redis_channel_prefix or "").strip(": ")
+        timeframe_token = (timeframe or "").replace(" ", "").lower()
+        symbol_token = (config.symbol or config.subscription_id or "").strip()
+        base = ":".join(
+            token for token in ("market", "bars", symbol_token, timeframe_token) if token
+        )
+        return f"{prefix}:{base}" if prefix else base
+
+    def _redis_dom_key(self, config: MarketDataSubscription) -> str:
+        prefix = (self.settings.redis_channel_prefix or "").strip(": ")
+        symbol_token = (config.symbol or config.subscription_id or "").strip()
+        base = ":".join(token for token in ("market", "dom", symbol_token) if token)
+        return f"{prefix}:{base}" if prefix else base
+
+    def _resolve_redis_bar_limit(self, config: MarketDataSubscription) -> int | None:
+        base_limit = self._resolve_bar_history_limit(config)
+        multiplier = float(getattr(self.settings, "redis_bar_cache_multiplier", 1.0) or 1.0)
+        redis_limit: int | None = None
+        if base_limit:
+            redis_limit = max(1, int(math.ceil(base_limit * max(multiplier, 1.0))))
+        explicit_limit = getattr(self.settings, "redis_bar_cache_max_records", None)
+        if explicit_limit:
+            try:
+                explicit_value = int(explicit_limit)
+            except Exception:
+                explicit_value = None
+            if explicit_value is not None and explicit_value > 0:
+                redis_limit = explicit_value if redis_limit is None else min(redis_limit, explicit_value)
+        return redis_limit
+
+    async def _maybe_apply_redis_ttl(self, client: Any, key: str, ttl: int | None) -> None:
+        if ttl is None:
+            return
+        try:
+            await client.expire(key, ttl)
+        except Exception:
+            LOGGER.debug(
+                "Failed to apply TTL to Redis key %s", key,
+                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+            )
+
+    async def _get_redis_client(self) -> Any | None:
+        if self._redis_manager is None:
+            return None
+        try:
+            return await self._redis_manager.get_client()
+        except Exception:
+            LOGGER.exception("Failed to acquire Redis client for market data caching")
+            return None
+
+    async def _load_redis_bars(
+        self,
+        handle: _SubscriptionHandle,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        client = await self._get_redis_client()
+        if client is None:
+            return []
+        key = self._redis_bar_key(handle.config, timeframe)
+        try:
+            payloads = await client.lrange(key, 0, -1)
+        except Exception:
+            LOGGER.exception("Failed to read cached bars from Redis for %s", key)
+            return []
+
+        cached: list[dict[str, Any]] = []
+        for payload in payloads:
+            try:
+                decoded = deserialize_message(payload)
+            except Exception:
+                LOGGER.debug(
+                    "Failed to decode Redis bar payload for %s", key,
+                    exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                )
+                continue
+            if not isinstance(decoded, Mapping):
+                continue
+            timestamp = decoded.get("timestamp")
+            if not timestamp:
+                continue
+            try:
+                parsed_ts = _parse_iso_timestamp(timestamp)
+            except Exception:
+                continue
+            if parsed_ts < start or parsed_ts > end:
+                continue
+            cached.append({**decoded})
+
+        cached.sort(key=lambda item: item.get("timestamp", ""))
+        return cached
+
+    async def _write_bars_to_redis(
+        self,
+        handle: _SubscriptionHandle,
+        bars: list[Mapping[str, Any]],
+        timeframe: str,
+    ) -> None:
+        if not bars:
+            return
+        client = await self._get_redis_client()
+        if client is None:
+            return
+
+        key = self._redis_bar_key(handle.config, timeframe)
+        limit = self._resolve_redis_bar_limit(handle.config)
+        ttl = self._redis_cache_ttl()
+        payloads = [serialize_message(bar) for bar in bars]
+        pipe = client.pipeline()
+        pipe.delete(key)
+        pipe.rpush(key, *payloads)
+        if limit is not None:
+            pipe.ltrim(key, -limit, -1)
+        if ttl is not None:
+            pipe.expire(key, ttl)
+        try:
+            await pipe.execute()
+        except Exception:
+            LOGGER.debug(
+                "Failed to write cached bars to Redis for %s", key,
+                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+            )
+
+    async def _append_bars_to_redis(
+        self,
+        handle: _SubscriptionHandle,
+        bars: Iterable[Mapping[str, Any]],
+        *,
+        timeframe: str,
+    ) -> None:
+        client = await self._get_redis_client()
+        bars_list = list(bars)
+        if client is None or not bars_list:
+            return
+
+        key = self._redis_bar_key(handle.config, timeframe)
+        limit = self._resolve_redis_bar_limit(handle.config)
+        ttl = self._redis_cache_ttl()
+
+        last_payload: Any | None = None
+        try:
+            last_payload = await client.lindex(key, -1)
+        except Exception:
+            LOGGER.debug(
+                "Failed to read last Redis bar for %s", key,
+                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+            )
+
+        payloads_to_append: list[str] = []
+        last_timestamp: str | None = None
+        if last_payload is not None:
+            try:
+                decoded_last = deserialize_message(last_payload)
+                if isinstance(decoded_last, Mapping):
+                    last_timestamp = decoded_last.get("timestamp")
+            except Exception:
+                last_timestamp = None
+
+        for record in bars_list:
+            payload = serialize_message(record)
+            timestamp = record.get("timestamp")
+            if timestamp is not None and timestamp == last_timestamp:
+                try:
+                    await client.lset(key, -1, payload)
+                    last_payload = payload
+                    continue
+                except Exception:
+                    LOGGER.debug(
+                        "Failed to update latest Redis bar for %s", key,
+                        exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                    )
+            payloads_to_append.append(payload)
+            last_timestamp = timestamp if timestamp is not None else last_timestamp
+
+        if payloads_to_append:
+            try:
+                await client.rpush(key, *payloads_to_append)
+            except Exception:
+                LOGGER.debug(
+                    "Failed to append bars to Redis for %s", key,
+                    exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                )
+
+        if limit is not None:
+            try:
+                await client.ltrim(key, -limit, -1)
+            except Exception:
+                LOGGER.debug(
+                    "Failed to trim Redis bars list for %s", key,
+                    exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                )
+
+        await self._maybe_apply_redis_ttl(client, key, ttl)
+
+    async def _append_dom_snapshot_to_redis(
+        self, handle: _SubscriptionHandle, snapshot: Mapping[str, Any]
+    ) -> None:
+        window = int(getattr(self.settings, "redis_dom_snapshot_window", 0) or 0)
+        if window <= 0:
+            return
+        client = await self._get_redis_client()
+        if client is None:
+            return
+        key = self._redis_dom_key(handle.config)
+        ttl = self._redis_cache_ttl()
+        payload = serialize_message(snapshot)
+        pipe = client.pipeline()
+        pipe.rpush(key, payload)
+        pipe.ltrim(key, -window, -1)
+        if ttl is not None:
+            pipe.expire(key, ttl)
+        try:
+            await pipe.execute()
+        except Exception:
+            LOGGER.debug(
+                "Failed to append DOM snapshot to Redis for %s", key,
+                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+            )
 
     async def _load_cached_bars(
         self,
