@@ -371,7 +371,9 @@ class StrategyManager:
         self._strategies: Dict[str, BaseStrategy] = {}
         self._dependencies = dict(dependencies or {})
         if clock is None:
-            clock = lambda: datetime.now(timezone.utc)
+            def _now_utc() -> datetime:
+                return datetime.now(timezone.utc)
+            clock = _now_utc
         self._clock = clock
         self._logger = logging.getLogger("strategy.manager")
 

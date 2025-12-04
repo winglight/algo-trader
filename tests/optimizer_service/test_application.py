@@ -14,6 +14,7 @@ from src.optimizer_service import (
     OptimizerServiceSettings,
     create_app,
 )
+from src.optimizer_service.service import ProgressReporter
 from src.optimizer_service.execution import BacktestExecutionBackend
 from src.optimizer_service.models import (
     OptimizerJobResult,

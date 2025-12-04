@@ -27,7 +27,6 @@ from src.optimizer_service.routes.optimize import (
     run_plan,
 )
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA, OptimizerJobRepository
-from src.optimizer_service.routes.optimize import run_plan
 from src.optimizer_service.service import OptimizerEngine
 from starlette.requests import Request
 

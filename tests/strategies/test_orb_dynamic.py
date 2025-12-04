@@ -48,7 +48,6 @@ server_market_data.MarketDataSubscriptionStopRequest = object
 server_module.market_data = server_market_data
 sys.modules["src.server.market_data"] = server_market_data
 
-from src.strategies.orb_dynamic import DynamicORBStrategy, ORBStageState
 
 # Clean up stubbed server modules to avoid leaking into other tests
 try:
@@ -62,6 +61,7 @@ except Exception:
 
 
 def test_dynamic_orb_on_candle_uses_position_provider() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy
     calls: list[str] = []
 
     def fake_position_provider(symbol: str) -> float:
@@ -98,6 +98,7 @@ def test_dynamic_orb_on_candle_uses_position_provider() -> None:
 
 
 def test_stage_volume_ratio_zero_volume() -> None:
+    from src.strategies.orb_dynamic import ORBStageState
     stage = ORBStageState(name="ORB5", minutes=5, candles_required=1)
     stage.total_volume = 0.0
     stage.candles_processed = 2
@@ -109,6 +110,7 @@ def test_stage_volume_ratio_zero_volume() -> None:
 
 
 def test_publish_stage_update_reports_zero_volume_ratio() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy
     strategy = DynamicORBStrategy()
 
     telemetry_calls: list[tuple[str, dict[str, object]]] = []
@@ -154,6 +156,7 @@ def test_publish_stage_update_reports_zero_volume_ratio() -> None:
 
 
 def test_publish_stage_update_skips_indicator_only_logs() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy
     strategy = DynamicORBStrategy()
 
     log_calls: list[dict[str, object]] = []
@@ -226,6 +229,7 @@ def test_publish_stage_update_skips_indicator_only_logs() -> None:
 
 
 def test_publish_stage_update_includes_stage_cache_snapshot() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy
     strategy = DynamicORBStrategy()
 
     telemetry_calls: list[tuple[str, dict[str, object]]] = []
@@ -261,6 +265,7 @@ def test_publish_stage_update_includes_stage_cache_snapshot() -> None:
 
 
 def test_publish_stage_update_logs_on_position_change() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy
     strategy = DynamicORBStrategy()
 
     log_calls: list[dict[str, object]] = []

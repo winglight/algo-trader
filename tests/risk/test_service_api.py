@@ -11,7 +11,7 @@ from src.orders.models import OrderSide
 from src.risk.models import LossLimit, PositionLimit, RiskRule
 from src.risk.repository import RiskRuleRepository
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
-from src.risk_service import create_app
+from src.risk_service import create_app, RiskServiceSettings
 from src.risk_service.resources import RiskServiceResources
 from src.risk_service.schemas import RiskRulePayload
 from src.risk_service.service import RiskService

@@ -127,7 +127,6 @@ class StrategyRunner:
 
     # ------------------------------------------------------------------
     async def stop_strategy(self, strategy_id: str) -> None:
-        strategy = self._manager.get(strategy_id)
         if strategy_id in self._stop_signals:
             self._stop_signals[strategy_id].set()
         self._manager.stop(strategy_id)

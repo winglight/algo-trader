@@ -71,8 +71,26 @@ class RedisClientManager:
                     id(loop),
                     self._settings,
                 )
-                await client.ping()
-                state.client = client
+                attempts = max(1, int(getattr(self._settings, "retry_retries", 3)))
+                delay = 0.5
+                max_delay = float(getattr(self._settings, "retry_backoff_cap", 5.0))
+                last_error: Exception | None = None
+                for _ in range(attempts):
+                    try:
+                        await client.ping()
+                        state.client = client
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, max_delay)
+                if state.client is None:
+                    LOGGER.warning(
+                        "Redis client ping failed after %d attempts; last_error=%s",
+                        attempts,
+                        last_error,
+                    )
+                    raise last_error or RuntimeError("Failed to initialise Redis client")
             client = state.client
 
         if client is None:  # pragma: no cover - defensive guard

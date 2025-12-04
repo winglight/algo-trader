@@ -181,6 +181,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _closed_candle_count: int = field(default=0, init=False, repr=False)
     _last_tick_timestamp: datetime | None = field(default=None, init=False, repr=False)
     _current_candle_volume: float = field(default=0.0, init=False, repr=False)
+    _coro_event_loop: asyncio.AbstractEventLoop | None = field(default=None, init=False, repr=False)
+    _coro_event_loop_thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _last_closed_timestamp: datetime | None = field(
         default=None, init=False, repr=False
     )
@@ -630,12 +632,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     self._start_retry_thread()
                     return True
                 self.logger.error("Failed to initialise candle subscription: %s", exc)
-                failure_message = f"Unified candle subscription failed: {exc}"
+                failure_message = (
+                    "Historical backfill failed"
+                    if self._history_backfill_failed
+                    else f"Unified candle subscription failed: {exc}"
+                )
                 self._telemetry_set_phase_status(
                     self._PHASE_SUBSCRIPTION,
                     status="failed",
                     status_code="error",
-                    status_reason="Unified candle subscription failed",
+                    status_reason=(
+                        "Historical backfill failed"
+                        if self._history_backfill_failed
+                        else "Unified candle subscription failed"
+                    ),
                     status_cause=failure_message,
                     status_cause_code="subscription_failed",
                 )
@@ -1670,6 +1680,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.interval,
                 exc,
             )
+            try:
+                retry_delay = float(getattr(config, "retry_delay", 0.0))
+                retry_attempts = int(getattr(config, "retry_attempts", 1))
+            except Exception:
+                retry_delay = 0.0
+                retry_attempts = 1
+            if retry_delay <= 0.0 or retry_attempts <= 1:
+                raise
 
         history_list = list(history_records or [])
         total_replayed = len(history_list)
@@ -3055,26 +3073,28 @@ class CandleSubscriptionStrategy(BaseStrategy):
             loop = self._loop
 
         if loop and loop.is_running():
-            result: dict[str, Any] = {}
-            error: dict[str, BaseException] = {}
-            done = threading.Event()
-
-            def _runner() -> None:
-                try:
-                    result["value"] = asyncio.run(coro)
-                except BaseException as exc:  # pragma: no cover - propagate error
-                    error["error"] = exc
-                finally:
-                    done.set()
-
-            thread = threading.Thread(
-                target=_runner, name=f"{self.name}-candle-coro", daemon=True
-            )
-            thread.start()
-            done.wait()
-            if "error" in error:
-                raise error["error"]
-            return result.get("value")
+            shared_loop = getattr(self, "background_event_loop", None)
+            target_loop: asyncio.AbstractEventLoop | None = None
+            if shared_loop is not None and hasattr(shared_loop, "is_running") and shared_loop.is_running():
+                target_loop = shared_loop
+            elif self._coro_event_loop is not None and not self._coro_event_loop.is_closed():
+                target_loop = self._coro_event_loop
+            if target_loop is None:
+                target_loop = asyncio.new_event_loop()
+                self._coro_event_loop = target_loop
+                def _run_loop(target: asyncio.AbstractEventLoop) -> None:
+                    asyncio.set_event_loop(target)
+                    target.run_forever()
+                thread = threading.Thread(
+                    target=_run_loop,
+                    name=f"{self.name}-candle-coro-loop",
+                    args=(target_loop,),
+                    daemon=True,
+                )
+                thread.start()
+                self._coro_event_loop_thread = thread
+            future = asyncio.run_coroutine_threadsafe(coro, target_loop)  # type: ignore[arg-type]
+            return future.result()
 
         return asyncio.run(coro)
 
