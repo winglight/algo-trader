@@ -363,6 +363,7 @@ def create_app(
             persistence=persistence_worker,
             historical_provider=provider,
             ib_client_supervisor=resources.ib_client_supervisor,
+            redis_manager=active_redis_manager,
         )
         resources.market_data_service = market_service
         app.state.market_data_service = market_service
