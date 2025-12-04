@@ -1,15 +1,11 @@
 import pytest
+from datetime import datetime, timezone
+from fastapi import status
+from starlette.websockets import WebSocketState
+from src.server.websocket import WebSocketHub
 
 pytest.importorskip("anyio")
 pytest.importorskip("fastapi")
-
-from datetime import datetime, timezone
-
-import pytest
-from fastapi import status
-from starlette.websockets import WebSocketState
-
-from src.server.websocket import WebSocketHub
 
 
 class DummyWebSocket:

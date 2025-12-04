@@ -1,9 +1,7 @@
 import asyncio
 import threading
 from pathlib import Path
-import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -281,8 +279,6 @@ async def test_fetch_scanner_metadata_timeout_raises_custom_exception(
 
 
 def test_parse_scanner_parameters_handles_default_namespace() -> None:
-    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
-
     xml_payload = """<?xml version='1.0' encoding='UTF-8'?>
 <ib:Parameters xmlns:ib='http://example.com/ib'>
   <ib:InstrumentList>
@@ -324,8 +320,6 @@ def test_parse_scanner_parameters_handles_default_namespace() -> None:
 
 
 def test_parse_scanner_parameters_reads_nested_elements() -> None:
-    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
-
     xml_payload = """<?xml version='1.0' encoding='UTF-8'?>
 <Parameters>
   <InstrumentList>
@@ -367,8 +361,6 @@ def test_parse_scanner_parameters_reads_nested_elements() -> None:
 
 
 def test_parse_scanner_parameters_supports_filter_attribute_keys() -> None:
-    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
-
     fixture_path = Path(__file__).with_name("metadata_with_filter_id.xml")
     xml_payload = fixture_path.read_text(encoding="utf-8")
 
@@ -389,8 +381,6 @@ def test_parse_scanner_parameters_supports_filter_attribute_keys() -> None:
 
 
 def test_parse_scanner_parameters_supports_tag_key_names() -> None:
-    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
-
     fixture_path = Path(__file__).with_name("metadata_with_tag_filters.xml")
     xml_payload = fixture_path.read_text(encoding="utf-8")
 
@@ -416,12 +406,10 @@ def test_parse_scanner_parameters_supports_tag_key_names() -> None:
 
 
 def test_parse_scanner_parameters_supports_abstract_fields() -> None:
-    client = IBScannerClient(ib_factory=lambda: AsyncFakeIB(), min_interval=0.0, max_retries=1)
-
     fixture_path = Path(__file__).with_name("metadata_with_abstract_fields.xml")
     xml_payload = fixture_path.read_text(encoding="utf-8")
 
-    metadata = client._parse_scanner_parameters(xml_payload)
+    metadata = parse_scanner_metadata_xml(xml_payload)
 
     definitions = metadata["filterDefinitions"]
     keys = {entry["key"] for entry in definitions}

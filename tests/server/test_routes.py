@@ -12,20 +12,22 @@ from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Any, Callable, Iterable, Iterator, Mapping, Tuple
 from urllib.error import URLError
-from urllib.request import Request
+from urllib.request import Request as UrlRequest
 
 import httpx
 import pytest
 from unittest.mock import AsyncMock
 
-pytest.importorskip("fastapi")
-pytest.importorskip("anyio")
-
-import anyio
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 from pydantic import ValidationError
+
+pytest.importorskip("fastapi")
+pytest.importorskip("anyio")
+
+import anyio
+ 
 
 from server import (
     AppResources,
@@ -3346,7 +3348,7 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
 
     captured_requests: list[Any] = []
 
-    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+    def fake_urlopen(request: UrlRequest, timeout: float) -> DummyResponse:
         captured_requests.append(request)
         return DummyResponse(payload)
 
@@ -3417,7 +3419,7 @@ def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch)
 
     captured_requests: list[tuple[str, str | None]] = []
 
-    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+    def fake_urlopen(request: UrlRequest, timeout: float) -> DummyResponse:
         url = request.get_full_url()
         if url == "http://account-service/openapi.json":
             captured_requests.append((url, request.get_header("Authorization")))
@@ -3455,7 +3457,7 @@ def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) 
 
     captured_requests: list[tuple[str, str | None]] = []
 
-    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+    def fake_urlopen(request: UrlRequest, timeout: float) -> DummyResponse:
         url = request.get_full_url()
         if url == "http://orders-service/openapi.json":
             captured_requests.append((url, request.get_header("Authorization")))
@@ -3497,7 +3499,7 @@ def test_market_data_service_docs_auto_registration(
 
     captured_requests: list[tuple[str, str | None]] = []
 
-    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+    def fake_urlopen(request: UrlRequest, timeout: float) -> DummyResponse:
         url = request.get_full_url()
         if url == "http://market-service/openapi.json":
             captured_requests.append((url, request.get_header("Authorization")))
@@ -3604,7 +3606,7 @@ def test_docs_aggregate_marks_cached_entries_stale_when_downstream_errors(
     cached_summary = summarise_openapi_spec(cached_spec)
     cached_timestamp = "2024-06-01T12:00:00+00:00"
 
-    def failing_urlopen(request: Request, timeout: float) -> None:
+    def failing_urlopen(request: UrlRequest, timeout: float) -> None:
         raise URLError("downstream timeout")
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", failing_urlopen)
@@ -5194,7 +5196,7 @@ def test_websocket_json_safe_converts_datetime_and_nested_structures() -> None:
     assert sorted(result["set_values"]) == ["alpha", "beta"]
     assert result["identifier"] == str(identifier)
 
-def test_account_client_recovers_after_timeout(
+def test_account_client_recovers_after_timeout_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hosts: list[str] = []
@@ -5268,7 +5270,7 @@ def test_account_client_recovers_after_timeout(
         assert second.json()["account"] == "DU789"
 
 
-def test_account_client_rebuilds_when_url_changes(
+def test_account_client_rebuilds_when_url_changes_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hosts: list[str] = []
@@ -5335,4 +5337,3 @@ def test_account_client_rebuilds_when_url_changes(
         assert second_client.base_url == "http://account-two.local"
         assert client.app.state.account_client_timeout == 2.0
         assert second_client is not first_client
-

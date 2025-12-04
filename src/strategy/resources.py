@@ -73,7 +73,6 @@ from src.ai_model_ops import schemas
 from ..common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
-    SubscriptionReleaseResult,
     _compose_metadata_payload,
 )
 from ..common.market_data.metrics import SubscriptionHealthMetrics
@@ -81,7 +80,6 @@ from ..server.market_data import (
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
     MarketDataServiceResponseError,
-    MarketDataSubscriptionStartRequest,
 )
 from ..server.account import AccountServiceClient
 from ..orders.models import OrderSide, OrderType
@@ -91,7 +89,7 @@ from ..risk.strategy_manager import (
     StrategyRiskManager,
 )
 
-from src.dom.service import DomSymbolConfig
+ 
 
 __all__ = [
     "StrategyServiceResources",
@@ -144,7 +142,6 @@ if TYPE_CHECKING:  # pragma: no cover - import only for typing
     from src.strategy_service.config import StrategyServiceSettings
     from src.strategy_service.live_strategy_runner import (
         PredictiveLiveStrategyRunner,
-        PredictiveRuntimeConfig,
     )
     from ..strategy_service.monitoring import StrategyServiceMonitor
 
@@ -710,6 +707,10 @@ class StrategyMarketDataCoordinator:
             tuple[str, str | None], StrategyMarketDataCoordinator._SubscriptionState
         ] = {}
         self._lock = asyncio.Lock()
+        try:
+            self._lock_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._lock_loop = None
         self._metrics = metrics or SubscriptionHealthMetrics()
         self._strategy_health: dict[str, StrategyMarketDataCoordinator._StrategyHealth] = {}
         self._last_retry_at: datetime | None = None
@@ -857,8 +858,15 @@ class StrategyMarketDataCoordinator:
             and existing_loop.is_running()
             and not existing_loop.is_closed()
         ):
+            # Keep existing event loop; ensure lock matches existing
+            if getattr(self, "_lock_loop", None) is not existing_loop:
+                self._lock = asyncio.Lock()
+                self._lock_loop = existing_loop
             return
         self._event_loop = loop
+        if getattr(self, "_lock_loop", None) is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
 
     async def _invoke_state_change_callback(self) -> None:
         callback = self._on_state_change
@@ -1393,6 +1401,7 @@ class StrategyMarketDataCoordinator:
         self._maybe_start_reconciliation_task()
         state_changed = False
         outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+        self._capture_event_loop()
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current == normalised:
@@ -1427,6 +1436,7 @@ class StrategyMarketDataCoordinator:
         self._maybe_start_reconciliation_task()
         state_changed = False
         missing = False
+        self._capture_event_loop()
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current is None:
@@ -1447,6 +1457,7 @@ class StrategyMarketDataCoordinator:
             await self._notify_state_change_async()
 
     async def list_symbols(self) -> set[str]:
+        self._capture_event_loop()
         async with self._lock:
             return {
                 demand.symbol
@@ -1465,6 +1476,7 @@ class StrategyMarketDataCoordinator:
         *,
         metadata_provider: Callable[[str], Mapping[str, str]] | None = None,
     ) -> bool:
+        self._capture_event_loop()
         current_ids = set(self._strategy_targets.keys())
         desired_order = list(desired.keys())
         desired_ids = set(desired_order)
@@ -1954,6 +1966,7 @@ class StrategyMarketDataCoordinator:
         self._last_retry_at = timestamp
 
         async def _update() -> None:
+            self._capture_event_loop()
             async with self._lock:
                 if strategy_id is None:
                     for health in self._strategy_health.values():
@@ -1962,15 +1975,25 @@ class StrategyMarketDataCoordinator:
                     self._get_or_create_health(strategy_id).last_retry_at = timestamp
 
         try:
-            loop = asyncio.get_running_loop()
+            current = asyncio.get_running_loop()
+            target = self.get_event_loop()
+            if target is not None and target is not current:
+                future = asyncio.run_coroutine_threadsafe(_update(), target)
+                future.add_done_callback(
+                    lambda fut: _handle_threadsafe_result(
+                        fut,
+                        context="Failed to update retry attempt in coordinator",
+                    )
+                )
+            else:
+                current.create_task(_update())
         except RuntimeError:
+            # No running loop; apply synchronously as best-effort fallback
             if strategy_id is None:
                 for health in self._strategy_health.values():
                     health.last_retry_at = timestamp
             else:
                 self._get_or_create_health(strategy_id).last_retry_at = timestamp
-        else:
-            loop.create_task(_update())
         self._notify_state_change_from_sync()
 
     def metrics_snapshot(self) -> Mapping[str, int]:
@@ -2214,7 +2237,7 @@ class StrategyServiceResources:
     _strategies_by_symbol: dict[str, set[StrategyIdentifier]] = field(
         default_factory=dict, init=False, repr=False
     )
-    _market_data_snapshot_lock: asyncio.Lock = field(init=False, repr=False)
+    _market_data_snapshot_lock: threading.Lock = field(init=False, repr=False)
     _latest_market_data_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
     )
@@ -2239,7 +2262,7 @@ class StrategyServiceResources:
     )
 
     def __post_init__(self) -> None:
-        self._market_data_snapshot_lock = asyncio.Lock()
+        self._market_data_snapshot_lock = threading.Lock()
 
     def _ensure_market_data_event_loop(self) -> None:
         loop = self._market_data_event_loop
@@ -2294,7 +2317,7 @@ class StrategyServiceResources:
             coordinator.set_event_loop(loop)
 
     def _attach_market_data_snapshot_handlers(self) -> None:
-        callback = self._publish_market_data_snapshot
+        callback = self._schedule_market_data_snapshot_publish
         has_source = False
         self._ensure_market_data_event_loop()
         coordinator = self.subscription_coordinator
@@ -2403,6 +2426,7 @@ class StrategyServiceResources:
                 LOGGER.exception(
                     "Failed to build strategy market data snapshot from coordinator"
                 )
+
         telemetry_snapshot: Mapping[str, Any] = {}
         telemetry = self.runtime_telemetry
         if telemetry is not None:
@@ -2466,7 +2490,7 @@ class StrategyServiceResources:
             if last_retry:
                 payload["last_retry_at"] = _isoformat(last_retry)
 
-        async with self._market_data_snapshot_lock:
+        with self._market_data_snapshot_lock:
             self._latest_market_data_snapshot = payload
 
         channel = self.pubsub_channel
@@ -3380,6 +3404,11 @@ class StrategyServiceResources:
             self.initialise(self._settings)
             assert self.runner_factory is not None
         runner = self.runner_factory(self.manager)
+        self._ensure_market_data_event_loop()
+        if self._market_data_event_loop is not None:
+            self.shared_dependencies.setdefault(
+                "background_event_loop", self._market_data_event_loop
+            )
         self.shared_dependencies["event_dispatcher"] = runner.dispatch_market_event
         scheduler = self.scanner_scheduler
         if scheduler is None and self._settings is not None:
@@ -4516,6 +4545,20 @@ class StrategyServiceResources:
             if not strategy.enabled:
                 continue
             desired[strategy.name] = self.derive_subscription_target(strategy)
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        target_loop = coordinator.get_event_loop()
+        if target_loop is not None and target_loop is not current_loop:
+            future = asyncio.run_coroutine_threadsafe(
+                coordinator.sync(
+                    desired,
+                    metadata_provider=self._strategy_metadata_payload,
+                ),
+                target_loop,
+            )
+            return await asyncio.wrap_future(future)
         return await coordinator.sync(
             desired,
             metadata_provider=self._strategy_metadata_payload,

@@ -246,8 +246,8 @@ class StrategyTemplate(BaseStrategy):
         quantity, discarded = self._coerce_order_quantity_components(source)
         return quantity, discarded
 
+# Re-export built-in strategy classes after definitions to avoid circular imports
+from .dom_structure_strategy import DomStructureStrategy  # noqa: F401
+from .dom_momentum_strategy import DomMomentumStrategy  # noqa: F401
+from .mean_reversion_strategy import MeanReversionStrategy  # noqa: F401
 
-
-from .dom_structure_strategy import DomStructureStrategy
-from .dom_momentum_strategy import DomMomentumStrategy
-from .mean_reversion_strategy import MeanReversionStrategy

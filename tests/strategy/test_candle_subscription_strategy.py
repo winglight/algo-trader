@@ -653,7 +653,7 @@ def test_unified_subscription_continues_when_history_unavailable(
         }
         topic = f"market.bar-{strategy.symbol}"
         manager.event_bus.emit(
-            topic=expected_channel,
+            topic=topic,
             payload={"symbol": "ES", "bar": bar_payload},
             symbol="ES",
         )

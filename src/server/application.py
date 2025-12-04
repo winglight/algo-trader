@@ -690,6 +690,7 @@ def create_app(
         register_asyncio_loop(asyncio.get_running_loop())
         logger = None
         queue_metrics_task: asyncio.Task | None = None
+        redis_ready_task: asyncio.Task | None = None
         queue_metrics_stop = asyncio.Event()
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
@@ -698,8 +699,25 @@ def create_app(
         if resources.redis_manager is not None:
             try:
                 app.state.redis_client = await resources.redis_manager.init_pool()
-            except RedisDependencyError as exc:  # pragma: no cover - requires redis package
+            except RedisDependencyError as exc:
                 raise RuntimeError("Redis support is required but not installed") from exc
+            except Exception:
+                LOGGER.exception(
+                    "Failed to initialise Redis client; will continue retrying"
+                )
+                app.state.redis_client = None
+            async def _await_redis_ready() -> None:
+                while True:
+                    ok = await resources.redis_manager.ensure_connected()
+                    if ok:
+                        try:
+                            app.state.redis_client = await resources.redis_manager.get_client()
+                            break
+                        except Exception:
+                            await asyncio.sleep(0.5)
+                            continue
+                    await asyncio.sleep(1.0)
+            redis_ready_task = asyncio.create_task(_await_redis_ready())
 
         app.state.queues = dict(queue_map)
 
@@ -957,6 +975,10 @@ def create_app(
         try:
             yield
         finally:
+            if redis_ready_task is not None:
+                redis_ready_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await redis_ready_task
             if queue_metrics_task is not None:
                 queue_metrics_stop.set()
                 queue_metrics_task.cancel()

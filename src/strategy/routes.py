@@ -12,7 +12,7 @@ import logging
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Iterable, Mapping, Literal
+from typing import Any, Iterable, Mapping, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -46,7 +46,7 @@ from ..server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
-from ..server.logs import LogReader
+from ..server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategy.scanner.strategy import ScannerStrategy as BaseScannerStrategy
@@ -2286,7 +2286,7 @@ async def start_strategy(
     runtime_name = record.name
     original_config = record.to_config().model_copy(deep=True)
     try:
-        strategy = manager.get(runtime_name)
+        manager.get(runtime_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -2310,6 +2310,7 @@ async def start_strategy(
             config=config_model,
         )
 
+    strategy = manager.get(runtime_name)
     try:
         await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
     except StrategyError as exc:
@@ -2477,7 +2478,7 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
 
     # Stop the strategy if it's running
     try:
-        strategy = manager.get(runtime_name)
+        manager.get(runtime_name)
         runner = _get_runner(request)
         await runner.stop_strategy(runtime_name)
     except StrategyRegistrationError:
@@ -2508,7 +2509,7 @@ async def update_parameters(
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
     try:
-        strategy = manager.get(runtime_name)
+        manager.get(runtime_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -3661,7 +3662,7 @@ async def get_strategy_risk_settings(
     repository = _get_repository(request)
     risk_repository = _get_risk_repository(request)
 
-    record = await _require_strategy_record(repository, strategy_id)
+    await _require_strategy_record(repository, strategy_id)
 
     payload: dict[str, Any] = {"risk_settings": None}
     if risk_repository:
@@ -3713,7 +3714,7 @@ async def save_strategy_risk_settings(
     repository = _get_repository(request)
     risk_repository = _get_risk_repository(request, required=True)
 
-    record = await _require_strategy_record(repository, strategy_id)
+    await _require_strategy_record(repository, strategy_id)
 
     settings = payload.to_model(strategy_id)
     saved_record = await risk_repository.save(settings)

@@ -991,7 +991,7 @@ async def test_cancel_order_by_identifier_uses_ib_order_id(orders_settings_facto
         publisher=publisher,  # type: ignore[arg-type]
     )
 
-    record = await repository.create(
+    _ = await repository.create(
         OrderRecord(
             symbol="AAPL",
             side=OrderSide.SELL,
@@ -1023,7 +1023,7 @@ async def test_cancel_order_by_identifier_uses_client_order_id(orders_settings_f
         publisher=publisher,  # type: ignore[arg-type]
     )
 
-    record = await repository.create(
+    _ = await repository.create(
         OrderRecord(
             symbol="MSFT",
             side=OrderSide.BUY,

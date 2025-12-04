@@ -350,42 +350,58 @@ def create_app(
                 raise RuntimeError(
                     "Redis support is required but the dependency is not available."
                 ) from exc
-            app.state.redis_client = redis_client
-            if discovery_helper is None and settings.service_discovery_enabled:
-                discovery_helper = RedisServiceDiscovery(
-                    resources.redis_manager,
-                    registry_key=settings.service_discovery_registry_key,
+            except Exception:
+                LOGGER.exception(
+                    "Failed to initialise Redis client; disabling Redis-backed features"
                 )
-                resources.service_discovery = discovery_helper
-            elif discovery_helper is not None:
-                resources.service_discovery = discovery_helper
-            if discovery_helper is not None:
-                app.state.service_discovery = discovery_helper
+                redis_client = None
+            app.state.redis_client = redis_client
             if pubsub_channel is None:
                 pubsub_channel = PubSubChannel(resources.redis_manager)
                 resources.publisher = pubsub_channel
             risk_service.set_publisher(pubsub_channel)
-            if settings.service_registry_enabled:
-                if hasattr(resources.redis_manager, "get_client"):
-                    registration = ServiceRegistrationConfig(
-                        name=settings.service_registry_name,
-                        registry_key=settings.service_registry_key,
-                        url=settings.service_registry_url,
-                        scheme=settings.service_registry_scheme,
-                        host=settings.service_registry_host,
-                        port=settings.service_registry_port,
-                        metadata=_build_registration_metadata(settings),
-                        heartbeat_interval=settings.service_registry_heartbeat,
-                    )
-                    registrar = ServiceRegistrar(
-                        resources.redis_manager,
-                        registration,
-                        retry_attempts=settings.service_registry_registration_attempts,
-                    )
-                else:  # pragma: no cover - defensive branch for stubs
-                    LOGGER.warning(
-                        "Redis manager does not expose get_client(); skipping service discovery registration",
-                )
+            async def _bootstrap_redis() -> None:
+                nonlocal discovery_helper, registrar
+                while True:
+                    ok = await resources.redis_manager.ensure_connected()
+                    if ok:
+                        try:
+                            app.state.redis_client = await resources.redis_manager.get_client()
+                        except Exception:
+                            await asyncio.sleep(0.5)
+                            continue
+                        if discovery_helper is None and settings.service_discovery_enabled:
+                            discovery_helper = RedisServiceDiscovery(
+                                resources.redis_manager,
+                                registry_key=settings.service_discovery_registry_key,
+                            )
+                            resources.service_discovery = discovery_helper
+                            app.state.service_discovery = discovery_helper
+                        if settings.service_registry_enabled and registrar is None:
+                            if hasattr(resources.redis_manager, "get_client"):
+                                registration = ServiceRegistrationConfig(
+                                    name=settings.service_registry_name,
+                                    registry_key=settings.service_registry_key,
+                                    url=settings.service_registry_url,
+                                    scheme=settings.service_registry_scheme,
+                                    host=settings.service_registry_host,
+                                    port=settings.service_registry_port,
+                                    metadata=_build_registration_metadata(settings),
+                                    heartbeat_interval=settings.service_registry_heartbeat,
+                                )
+                                registrar = ServiceRegistrar(
+                                    resources.redis_manager,
+                                    registration,
+                                    retry_attempts=settings.service_registry_registration_attempts,
+                                )
+                                try:
+                                    await registrar.start()
+                                    app.state.service_registrar = registrar
+                                except Exception:
+                                    LOGGER.exception("Failed to start risk service registrar")
+                        break
+                    await asyncio.sleep(1.0)
+            background_tasks.append(asyncio.create_task(_bootstrap_redis()))
         else:
             risk_service.set_publisher(resources.publisher)
 

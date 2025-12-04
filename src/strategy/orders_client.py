@@ -8,7 +8,8 @@ from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 import inspect
 import logging
-from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence
+import math
+from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 import httpx
 
@@ -1451,6 +1452,10 @@ class OrdersEventBridge:
         if strategy_name:
             metadata["strategy_name"] = strategy_name
         await self._performance.refresh_from_database(owner_identifier)
+        if price and math.isfinite(float(price)):
+            metadata["avg_fill_price"] = float(price)
+        if isinstance(timestamp, datetime):
+            metadata["filled_at"] = timestamp.astimezone(timezone.utc).isoformat()
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()

@@ -23,7 +23,7 @@ def temp_log_dir(tmp_path: Path) -> Path:
 
 def test_setup_logging_creates_file_and_handler(temp_log_dir: Path) -> None:
     config = LoggingConfig(module_name="test", log_dir=temp_log_dir, stream=False)
-    logger = setup_logging(config)
+    setup_logging(config)
 
     expected_file = config.resolve_log_path()
     assert expected_file.exists(), "log file should be created"
@@ -45,7 +45,7 @@ def test_setup_logging_can_use_distinct_handler_logger(temp_log_dir: Path) -> No
         handler_logger_name="src.test",
     )
 
-    logger = setup_logging(config)
+    setup_logging(config)
 
     handler_logger = logging.getLogger("src.test")
     assert any(

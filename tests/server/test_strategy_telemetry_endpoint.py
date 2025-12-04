@@ -1,13 +1,12 @@
 import httpx
 import pytest
 
-pytest.importorskip("fastapi")
-pytest.importorskip("anyio")
-
 from fastapi.testclient import TestClient
-
 from server import AppResources, AppSettings, create_app
 from server.strategy import StrategyServiceClient
+
+pytest.importorskip("fastapi")
+pytest.importorskip("anyio")
 
 
 @pytest.fixture()
