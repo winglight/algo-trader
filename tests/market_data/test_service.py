@@ -29,6 +29,7 @@ from src.market_data.service import (
     _is_bar_stream_reset_error,
     _is_dom_qualification_error,
     _is_dom_reset_error,
+    _bar_to_dict,
     SubscriptionFeatureState,
     SubscriptionNotFoundError,
 )
@@ -2106,6 +2107,133 @@ async def test_bar_history_is_trimmed_to_configured_limit(
     assert len(history) == 3
     assert history[0]["timestamp"].startswith("2024-05-21T00:02:00")
     assert history[-1]["timestamp"].startswith("2024-05-21T00:04:00")
+
+    await fake_ib.stop_bars(contract)
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_preloaded_bar_history_is_truncated_and_window_stable(
+    market_data_service_settings_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_MAX_IN_MEMORY_BARS": 2,
+            "MARKET_DATA_DEFAULT_BAR_DURATION": "3 m",
+        }
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+    )
+
+    contract = make_future_contract("CL", "NYMEX")
+    base_time = datetime.now(timezone.utc) - timedelta(minutes=2)
+    preloaded_bars = [
+        _bar_to_dict(
+            HistoricalBar(
+                time=base_time + timedelta(minutes=index),
+                open=70.0 + index,
+                high=71.0 + index,
+                low=69.5 + index,
+                close=70.5 + index,
+                volume=1000 + (index * 10),
+                wap=70.2 + index,
+                count=10 + index,
+            )
+        )
+        for index in range(4)
+    ]
+
+    async def load_redis_bars(
+        self,
+        handle: _SubscriptionHandle,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        return list(preloaded_bars)
+
+    async def load_cached_bars(
+        self,
+        handle: _SubscriptionHandle,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        return []
+
+    redis_writes: list[list[Mapping[str, Any]]] = []
+
+    async def write_bars_to_redis(
+        self, handle: _SubscriptionHandle, bars: list[Mapping[str, Any]], timeframe: str
+    ) -> None:
+        redis_writes.append(list(bars))
+
+    monkeypatch.setattr(
+        service, "_load_redis_bars", load_redis_bars.__get__(service, MarketDataService)
+    )
+    monkeypatch.setattr(
+        service, "_load_cached_bars", load_cached_bars.__get__(service, MarketDataService)
+    )
+    monkeypatch.setattr(
+        service,
+        "_write_bars_to_redis",
+        write_bars_to_redis.__get__(service, MarketDataService),
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="CL",
+        sec_type="FUT",
+        exchange="NYMEX",
+        contract=contract,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="bar_1m",
+        bar_size="1 min",
+        bar_duration="3 m",
+    )
+
+    sub_result = await service.upsert_subscription(subscription)
+    sub_id = sub_result.subscription_id
+
+    history = await service.get_historical_bars(sub_id)
+    assert history is not None
+    assert len(history) == 2
+    assert history[0]["timestamp"] == preloaded_bars[-2]["timestamp"]
+    assert history[1]["timestamp"] == preloaded_bars[-1]["timestamp"]
+
+    assert redis_writes and len(redis_writes[-1]) == 2
+    assert publisher.messages
+    snapshot_channel, snapshot_payload = publisher.messages[0]
+    assert snapshot_channel == subscription.bar_channel_name(settings)
+    assert snapshot_payload["is_snapshot"] is True
+    assert len(snapshot_payload["bars"]) == 2
+
+    await fake_ib.wait_for_bars(contract)
+    live_bar = HistoricalBar(
+        time=base_time + timedelta(minutes=4),
+        open=74.0,
+        high=74.5,
+        low=73.5,
+        close=74.25,
+        volume=1100,
+        wap=74.1,
+        count=16,
+    )
+    await fake_ib.push_bar(contract, live_bar)
+    await asyncio.sleep(0.05)
+
+    updated_history = await service.get_historical_bars(sub_id)
+    assert updated_history is not None
+    assert len(updated_history) == 2
+    assert updated_history[0]["timestamp"] == preloaded_bars[-1]["timestamp"]
+    assert updated_history[1]["timestamp"] == _bar_to_dict(live_bar)["timestamp"]
 
     await fake_ib.stop_bars(contract)
     await service.shutdown()
