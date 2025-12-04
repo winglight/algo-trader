@@ -26,12 +26,11 @@ from .repository import (
     StrategyRecord,
     StrategyRepository,
     StrategyRiskSettingsModel,
-    StrategyRiskSettingsRecord,
     StrategyRiskSettingsRepository,
 )
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
-from .resources import StrategyServiceResources
+from .resources import StrategyServiceResources, _record_to_risk_config
 from .scanner.controller import ChildStrategyController
 from .scanner.engine import ScannerMetadataUnavailable
 from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
@@ -41,7 +40,6 @@ from .scanner.models import (
     ScannerSubscriptionSpec,
 )
 from .types import normalize_strategy_identifier
-from ..risk.strategy_manager import StrategyRiskConfig
 from ..server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
@@ -1466,33 +1464,6 @@ def _serialize_risk_settings(
     }
 
 
-def _risk_record_to_config(
-    record: StrategyRiskSettingsRecord,
-) -> StrategyRiskConfig:
-    max_position = (
-        float(record.max_position)
-        if record.max_position is not None
-        else None
-    )
-    max_unrealized_loss = (
-        float(record.loss_threshold)
-        if record.loss_threshold is not None
-        else None
-    )
-    stop_timeout = None
-    if record.loss_duration_minutes is not None:
-        try:
-            stop_timeout = float(record.loss_duration_minutes) * 60.0
-        except (TypeError, ValueError):  # pragma: no cover - defensive
-            stop_timeout = None
-    return StrategyRiskConfig(
-        strategy_id=record.strategy_ref_id,
-        max_position=max_position,
-        max_trade_quantity=max_position,
-        max_unrealized_loss=max_unrealized_loss,
-        allow_add_ons=not record.forbid_pyramiding,
-        stop_timeout=stop_timeout,
-    )
 
 
 def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigModel:
@@ -3725,7 +3696,7 @@ async def save_strategy_risk_settings(
         payload["risk_settings"] = serialised
     resources = _get_resources(request)
     if resources is not None and resources.risk_manager is not None:
-        resources.risk_manager.register_strategy(_risk_record_to_config(saved_record))
+        resources.risk_manager.register_strategy(_record_to_risk_config(saved_record))
     return payload
 
 

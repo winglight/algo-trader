@@ -2915,7 +2915,13 @@ class MarketDataService:
             else self._historical_bars.get(config.subscription_id)
         )
 
-        if isinstance(existing, deque) and existing.maxlen == limit:
+        if limit is None or limit <= 0:
+            # ``max_in_memory_bars`` allows disabling the cache entirely by setting
+            # the limit to 0 (or a negative value). In that mode we still install
+            # an empty, zero-length deque so callers can keep appending without
+            # accumulating history in memory.
+            bounded = deque(maxlen=0)
+        elif isinstance(existing, deque) and existing.maxlen == limit:
             bounded = existing
         else:
             bounded = deque(existing or (), maxlen=limit)

@@ -20,7 +20,7 @@ from src.orders import (
     create_app,
 )
 
-from tests.orders.schema import orders_schema_sql
+from tests.orders.schema import order_fills_schema_sql, orders_schema_sql
 
 
 def test_create_app_configures_logging_defaults(
@@ -113,6 +113,7 @@ def _create_test_application(
     async def setup_schema() -> None:
         async with engine.begin() as session:
             await session.execute(orders_schema_sql())
+            await session.execute(order_fills_schema_sql())
 
     asyncio.run(setup_schema())
 

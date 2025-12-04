@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS orders (
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+    ib_perm_id VARCHAR(191) NULL AFTER ib_order_id,
+    CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
 
@@ -56,6 +58,67 @@ CREATE INDEX idx_orders_symbol_status ON orders (symbol, status);
 CREATE INDEX idx_orders_strategy ON orders (strategy);
 CREATE INDEX idx_orders_metrics_owner ON orders (metrics_owner_id);
 CREATE INDEX idx_orders_created_at ON orders (created_at);
+
+DELIMITER //
+CREATE PROCEDURE backfill_orders_metrics_owner()
+BEGIN
+    DECLARE raw_payload_exists INT DEFAULT 0;
+    DECLARE metrics_owner_exists INT DEFAULT 0;
+
+    SELECT COUNT(*) INTO raw_payload_exists
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'raw_payload';
+
+    SELECT COUNT(*) INTO metrics_owner_exists
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'metrics_owner_id';
+
+    IF raw_payload_exists > 0 AND metrics_owner_exists > 0 THEN
+        UPDATE orders
+        SET metrics_owner_id = NULLIF(
+                RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.metrics_owner_id'), '"', ''))),
+                ''
+            )
+        WHERE metrics_owner_id IS NULL
+          AND raw_payload IS NOT NULL
+          AND JSON_EXTRACT(raw_payload, '$.metrics_owner_id') IS NOT NULL;
+
+        UPDATE orders
+        SET metrics_owner_id = NULLIF(
+                RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.metadata.metrics_owner_id'), '"', ''))),
+                ''
+            )
+        WHERE metrics_owner_id IS NULL
+          AND raw_payload IS NOT NULL
+          AND JSON_EXTRACT(raw_payload, '$.metadata.metrics_owner_id') IS NOT NULL;
+    END IF;
+END//
+DELIMITER ;
+CALL backfill_orders_metrics_owner();
+DROP PROCEDURE backfill_orders_metrics_owner;
+
+CREATE TABLE IF NOT EXISTS order_fills (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    order_id BIGINT UNSIGNED NOT NULL,
+    exec_id VARCHAR(191) NOT NULL,
+    fill_time DATETIME NOT NULL,
+    quantity DOUBLE NULL,
+    price DOUBLE NULL,
+    commission DOUBLE NULL,
+    realized_pnl DOUBLE NULL,
+    currency VARCHAR(16) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_order_fills_exec (exec_id),
+    KEY idx_order_fills_order_id (order_id),
+    CONSTRAINT fk_order_fills_orders FOREIGN KEY (order_id)
+        REFERENCES orders(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS risk_rules (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
