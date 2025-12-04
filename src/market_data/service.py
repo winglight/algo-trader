@@ -2866,11 +2866,8 @@ class MarketDataService:
                 existing_length = len(existing)
             except TypeError:
                 existing_length = None
-            if existing_length:
-                if maxlen is None:
-                    maxlen = existing_length
-                else:
-                    maxlen = max(maxlen, existing_length)
+            if existing_length and maxlen is not None:
+                maxlen = max(maxlen, existing_length)
         if isinstance(existing, deque):
             if existing.maxlen != maxlen:
                 existing = deque(existing, maxlen=maxlen)
