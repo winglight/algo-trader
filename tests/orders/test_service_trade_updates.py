@@ -482,6 +482,254 @@ async def test_status_snapshot_updates_do_not_increment_metrics(
     await engine.dispose()
 
 
+async def test_contextual_match_uses_fill_timestamp_when_event_delayed(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="match-delayed",
+        account="DU9956252",
+    )
+
+    executed_at = datetime(2025, 12, 4, 2, 13, 41, tzinfo=timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-match-delayed",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=executed_at,
+    )
+
+    await repository.update_fields(
+        pending_order.id,
+        {
+            "status": OrderStatus.FILLED.value,
+            "executed_at": executed_at,
+            "filled_quantity": 1.0,
+            "remaining_quantity": 0.0,
+            "avg_fill_price": 25619.13,
+        },
+    )
+
+    delayed_event = executed_at + timedelta(hours=7)
+    trade_update = TradeUpdate(
+        ib_order_id=0,
+        commission=0.62,
+        realized_pnl=254.7,
+        event_time=delayed_event,
+        message={
+            "source": "commissionReportEvent",
+            "contract": {
+                "symbol": "MNQ",
+                "localSymbol": "MNQZ5",
+                "tradingClass": "MNQ",
+            },
+            "order": {
+                "symbol": "MNQ",
+                "totalQuantity": 1.0,
+                "account": "DU9956252",
+                "action": "SELL",
+            },
+            "status": {
+                "filled": 1.0,
+                "remaining": 0.0,
+                "avgFillPrice": 25619.13,
+            },
+            "fill": {
+                "time": "20251204 02:13:41",
+                "execution": {
+                    "side": "SLD",
+                    "shares": 1.0,
+                    "price": 25619.13,
+                    "avgPrice": 25619.13,
+                    "acctNumber": "DU9956252",
+                },
+                "commissionReport": {
+                    "commission": 0.62,
+                    "realizedPNL": 254.7,
+                },
+            },
+        },
+    )
+
+    matched = await service._match_order_by_context(trade_update)
+    assert matched is not None
+    assert matched.id == pending_order.id
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_contextual_match_tolerates_non_authoritative_event_time(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="ES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="match-late",
+        account="DU9956252",
+    )
+
+    executed_at = datetime(2025, 12, 4, 4, 55, 0, tzinfo=timezone.utc)
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-match-late",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=executed_at,
+    )
+
+    await repository.update_fields(
+        pending_order.id,
+        {
+            "status": OrderStatus.FILLED.value,
+            "executed_at": executed_at,
+            "filled_quantity": 1.0,
+            "remaining_quantity": 0.0,
+            "avg_fill_price": 6863.75,
+        },
+    )
+
+    # Simulate a commission update that only carries aggregate status values
+    # and arrives much later than the actual execution time.
+    delayed_event = executed_at + timedelta(hours=8)
+    trade_update = TradeUpdate(
+        ib_order_id=0,
+        commission=0.62,
+        realized_pnl=-29.5,
+        event_time=delayed_event,
+        message={
+            "source": "commissionReportEvent",
+            "contract": {"symbol": "ES"},
+            "order": {
+                "symbol": "ES",
+                "totalQuantity": 1.0,
+                "account": "DU9956252",
+                "action": "BUY",
+            },
+            "status": {
+                "filled": 1.0,
+                "remaining": 0.0,
+                "avgFillPrice": 6863.75,
+            },
+            "commissionReport": {
+                "commission": 0.62,
+                "realizedPNL": -29.5,
+            },
+        },
+    )
+
+    matched = await service._match_order_by_context(trade_update)
+    assert matched is not None
+    assert matched.id == pending_order.id
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_contextual_match_allows_small_partial_without_explicit_last_fill(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.SELL,
+        quantity=10,
+        order_type=OrderType.MARKET,
+        client_order_id="partial-without-last",
+        account="DU9956252",
+    )
+
+    executed_at = datetime(2025, 12, 4, 3, 26, 13, tzinfo=timezone.utc)
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-partial-without-last",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=executed_at,
+    )
+
+    await repository.update_fields(
+        pending_order.id,
+        {
+            "status": OrderStatus.FILLED.value,
+            "executed_at": executed_at,
+            "filled_quantity": 10.0,
+            "remaining_quantity": 0.0,
+            "avg_fill_price": 6858.75,
+        },
+    )
+
+    delayed_event = executed_at + timedelta(hours=7)
+    trade_update = TradeUpdate(
+        ib_order_id=0,
+        commission=0.62,
+        realized_pnl=18.75,
+        event_time=delayed_event,
+        message={
+            "source": "commissionReportEvent",
+            "contract": {"symbol": "MES"},
+            "status": {
+                "filled": 1.0,
+                "remaining": 0.0,
+                "avgFillPrice": 6858.75,
+            },
+            "commissionReport": {
+                "commission": 0.62,
+                "realizedPNL": 18.75,
+            },
+        },
+    )
+
+    matched = await service._match_order_by_context(trade_update)
+    assert matched is not None
+    assert matched.id == pending_order.id
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_duplicate_fill_updates_do_not_double_count(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
@@ -849,78 +1097,6 @@ async def test_trade_update_falls_back_to_symbol_agnostic_match(
     await engine.dispose()
 
 
-async def test_trade_update_matches_with_wide_time_window(
-    orders_settings_factory,
-):
-    engine, repository = await _create_repository()
-    publisher = DummyPublisher()
-    settings = orders_settings_factory()
-    service = OrderExecutionService(
-        repository,
-        settings,
-        ib_client_factory=None,
-        publisher=publisher,  # type: ignore[arg-type]
-        flush_interval=0.05,
-    )
-
-    execution_time = (datetime.now(timezone.utc) - timedelta(hours=6)).replace(microsecond=0)
-    order = OrderRecord(
-        symbol="MES",
-        action=OrderSide.BUY.value,
-        side=OrderSide.BUY,
-        quantity=1.0,
-        order_type=OrderType.MARKET,
-        status=OrderStatus.FILLED,
-        executed_at=execution_time,
-        filled_quantity=1.0,
-        remaining_quantity=0.0,
-        account="DU9956252",
-        commission=None,
-        realized_pnl=None,
-    )
-    stored = await repository.create(order)
-    assert stored.id is not None
-
-    trade_message = {
-        "source": "test",
-        "contract": {"symbol": "MES", "localSymbol": "MESZ5", "tradingClass": "MES"},
-        "order": {"action": "BUY", "totalQuantity": 1, "account": "DU9956252"},
-        "status": {
-            "filled": 1.0,
-            "remaining": 0.0,
-            "avgFillPrice": 6862.25,
-            "lastFillPrice": 6862.25,
-        },
-    }
-
-    service._contextual_match_window = timedelta(hours=6)
-
-    trade_update = TradeUpdate(
-        ib_order_id=0,
-        status="Filled",
-        filled=1.0,
-        remaining=0.0,
-        avg_fill_price=6862.25,
-        commission=0.62,
-        realized_pnl=12.5,
-        event_time=execution_time - timedelta(hours=5),
-        message=trade_message,
-    )
-
-    matched = await service.handle_trade_update(trade_update)
-    assert matched is not None
-    assert matched.id == stored.id
-
-    await service._flush_order_updates()
-    refreshed = await repository.get_by_id(stored.id)
-    assert refreshed is not None
-    assert refreshed.commission == pytest.approx(0.62)
-    assert refreshed.realized_pnl == pytest.approx(12.5)
-
-    await service.shutdown()
-    await engine.dispose()
-
-
 async def test_trade_update_partial_quantity_matches_large_order(
     orders_settings_factory,
 ):
@@ -959,7 +1135,9 @@ async def test_trade_update_partial_quantity_matches_large_order(
             "remaining": 9.0,
             "avgFillPrice": 25600.0,
             "lastFillPrice": 25600.0,
+            "permId": "partial-perm",
         },
+        "execution": {"execId": "exec-partial", "permId": "partial-perm"},
     }
 
     trade_update = TradeUpdate(

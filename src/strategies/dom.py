@@ -476,6 +476,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         if self.subscription_id is not None:
             text = str(self.subscription_id).strip()
             self.subscription_id = text or None
+        if isinstance(self.redis_channel_prefix, str):
+            self.redis_channel_prefix = self.redis_channel_prefix.strip()
         self._subscription_id_auto_derived = False
         self.depth_levels = max(1, int(self.depth_levels or 0))
         if self.dom_metadata_tag is not None:
@@ -548,6 +550,11 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             self.runtime_telemetry = runtime_telemetry
         if dom_service is not None:
             self._dom_service = dom_service
+        prefix_value = dependencies.get("redis_channel_prefix")
+        if isinstance(prefix_value, str):
+            token = prefix_value.strip()
+            if token or self.redis_channel_prefix != token:
+                self.redis_channel_prefix = token
         facade = dependencies.get("market_data_subscription_health")
         if facade is None:
             facade = getattr(self, "market_data_subscription_health", None)
@@ -691,62 +698,109 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         if dispatcher is None:
             return
         channel = self._resolve_channel(self.dom_channel)
-        try:
-            stream = await self._pubsub.listen(channel)
-            async for message in stream:
-                if not self.active:
-                    break
-                if not isinstance(message, Mapping):
-                    continue
-                if not self._accept_snapshot(message):
+        backoff = 1.0
+        while self.active:
+            try:
+                stream = await self._pubsub.listen(channel)
+                async for message in stream:
+                    if not self.active:
+                        break
+                    if not isinstance(message, Mapping):
+                        continue
+                    if not self._accept_snapshot(message):
+                        try:
+                            candidate_id = message.get("subscription_id")
+                            symbol = message.get("symbol")
+                        except Exception:
+                            candidate_id = None
+                            symbol = None
+                        self._telemetry_log(
+                            "DOM snapshot rejected",
+                            level="INFO",
+                            tone="neutral",
+                            deduplicate=False,
+                            details={
+                                "candidate_subscription_id": candidate_id,
+                                "candidate_symbol": symbol,
+                                "configured_subscription_id": self.subscription_id,
+                                "configured_symbol": self.symbol,
+                            },
+                        )
+                        continue
+                    snapshot = dict(message)
+                    self._telemetry_record_snapshot(snapshot)
+                    status_token = str(snapshot.get("status") or "").strip().lower()
+                    if status_token == "no_data":
+                        await self._on_no_data_snapshot(snapshot)
+                    self._latest_snapshot = snapshot
+                    event = self._build_dom_event(snapshot)
                     try:
-                        candidate_id = message.get("subscription_id")
-                        symbol = message.get("symbol")
+                        await dispatcher(event)
                     except Exception:
-                        candidate_id = None
-                        symbol = None
-                    self._telemetry_log(
-                        "DOM snapshot rejected",
-                        level="INFO",
-                        tone="neutral",
-                        deduplicate=False,
-                        details={
-                            "candidate_subscription_id": candidate_id,
-                            "candidate_symbol": symbol,
-                            "configured_subscription_id": self.subscription_id,
-                            "configured_symbol": self.symbol,
-                        },
-                    )
-                    continue
-                snapshot = dict(message)
-                self._telemetry_record_snapshot(snapshot)
-                self._latest_snapshot = snapshot
-                event = self._build_dom_event(snapshot)
-                try:
-                    await dispatcher(event)
-                except Exception:  # pragma: no cover - downstream errors
-                    self.logger.exception("DOM event dispatch failed")
-                    self._telemetry_log(
-                        "DOM event dispatch failed",
-                        level="ERROR",
-                        tone="negative",
-                    )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # pragma: no cover - runtime listener failure
-            self.logger.exception("DOM listener crashed")
+                        self.logger.exception("DOM event dispatch failed")
+                        self._telemetry_log(
+                            "DOM event dispatch failed",
+                            level="ERROR",
+                            tone="negative",
+                        )
+                backoff = 1.0
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.logger.exception("DOM listener crashed")
+                self._telemetry_log(
+                    "DOM listener crashed",
+                    level="ERROR",
+                    tone="negative",
+                )
+            finally:
+                self._listener_task = None
+                self._telemetry_log(
+                    "DOM listener stopped",
+                    level="INFO",
+                    tone="neutral",
+                )
+            if not self.active:
+                break
+            await asyncio.sleep(backoff)
+            backoff = min(30.0, backoff * 2)
+
+    async def _on_no_data_snapshot(self, snapshot: Mapping[str, Any]) -> None:
+        facade = self._coordinator_facade()
+        if facade is None:
+            return
+        if self._dom_stream_refresh_inflight:
+            return
+        refresher = getattr(facade, "refresh_subscription", None)
+        if not callable(refresher):
+            return
+        self._dom_stream_refresh_inflight = True
+        try:
+            ok = await refresher(self.name)
+        except Exception:
+            self._dom_stream_refresh_inflight = False
             self._telemetry_log(
-                "DOM listener crashed",
+                "DOM no_data snapshot; refresh failed",
                 level="ERROR",
                 tone="negative",
+                deduplicate=False,
             )
-        finally:
-            self._listener_task = None
+            return
+        if ok:
             self._telemetry_log(
-                "DOM listener stopped",
+                "DOM no_data snapshot; refresh requested",
                 level="INFO",
                 tone="neutral",
+                deduplicate=False,
             )
+        else:
+            self._telemetry_log(
+                "DOM no_data snapshot; refresh rejected",
+                level="WARN",
+                tone="warning",
+                deduplicate=False,
+            )
+        self._dom_stream_refresh_inflight = False
 
     # ------------------------------------------------------------------
     def _start_dom_stream_health_check(self) -> None:

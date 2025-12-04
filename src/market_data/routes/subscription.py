@@ -545,6 +545,7 @@ async def start_subscription(
                 config,
                 replace_subscription_id=subscription_id_hint if index == 0 else None,
                 owner_id=owner_token,
+                force_restart=True,
             )
         except ContractQualificationError as exc:
             LOGGER.warning(

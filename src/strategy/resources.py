@@ -1032,6 +1032,7 @@ class StrategyMarketDataCoordinator:
     async def get_subscription_health(
         self, strategy_id: str | None = None
     ) -> Mapping[str, Any]:
+        self._capture_event_loop()
         async with self._lock:
             if strategy_id is not None:
                 health = self._strategy_health.get(strategy_id)
@@ -1044,6 +1045,7 @@ class StrategyMarketDataCoordinator:
             }
 
     async def refresh_subscription(self, strategy_id: str) -> bool:
+        self._capture_event_loop()
         async with self._lock:
             demand = self._strategy_targets.get(strategy_id)
             if demand is None or not demand.is_active():
@@ -1075,6 +1077,7 @@ class StrategyMarketDataCoordinator:
             channels,
             strategy_id,
         )
+        self._capture_event_loop()
         async with self._lock:
             timestamp = datetime.now(timezone.utc)
             if refreshed:
@@ -1093,6 +1096,7 @@ class StrategyMarketDataCoordinator:
         if not stream_name:
             return True
 
+        self._capture_event_loop()
         async with self._lock:
             demand = self._strategy_targets.get(strategy_id)
             if demand is None or not demand.is_active():
@@ -1142,6 +1146,7 @@ class StrategyMarketDataCoordinator:
         metadata_payload: Mapping[str, Any] | None = None
         subscriber_metadata: Mapping[str, Any] | None = None
         try:
+            self._capture_event_loop()
             async with self._lock:
                 state = self._subscription_counts.get(key)
                 subscriber_entries: list[dict[str, Any]] = []
@@ -1221,6 +1226,7 @@ class StrategyMarketDataCoordinator:
             client = getattr(self._bootstrapper, "_client", None)
         if not isinstance(client, MarketDataServiceClient):
             return
+        self._capture_event_loop()
         try:
             configs = await client.list_subscriptions()
         except MarketDataServiceUnavailable as exc:
@@ -1530,6 +1536,7 @@ class StrategyMarketDataCoordinator:
 
     async def release_all(self) -> None:
         state_changed = False
+        self._capture_event_loop()
         async with self._lock:
             pending = list(self._strategy_targets.items())
             for strategy_id, demand in pending:
