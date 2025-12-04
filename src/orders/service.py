@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from decimal import Decimal, ROUND_HALF_UP
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -17,7 +18,14 @@ from ..ib.exceptions import IBOrderError
 from ..ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from ..redis_client.pubsub import PubSubChannel
 from .config import OrdersServiceSettings
-from .models import OrderRecord, OrderSide, OrderSource, OrderStatus, OrderType
+from .models import (
+    OrderFillRecord,
+    OrderRecord,
+    OrderSide,
+    OrderSource,
+    OrderStatus,
+    OrderType,
+)
 from .repository import OrderRepository
 from .trade_update import TradeUpdate
 
@@ -136,6 +144,18 @@ class _TradeMatchContext:
     event_time: datetime | None = None
     event_time_is_precise: bool = False
     account: str | None = None
+
+
+@dataclass(slots=True)
+class _ExecutionFill:
+    exec_id: str
+    fill_time: datetime
+    quantity: float | None = None
+    price: float | None = None
+    commission: float | None = None
+    realized_pnl: float | None = None
+    currency: str | None = None
+    symbol: str | None = None
 
 
 class OrderExecutionService:
@@ -700,6 +720,32 @@ class OrderExecutionService:
             )
             return None
 
+        perm_identifier = self._extract_perm_identifier(update)
+        if perm_identifier:
+            normalized_perm = self._normalise_identifier(perm_identifier)
+            if normalized_perm:
+                existing = await self._repository.get_by_ib_perm_id(normalized_perm)
+                if existing is not None and existing.id is not None:
+                    if order is None or existing.id != order.id:
+                        LOGGER.debug(
+                            "orders.perm_id.match",
+                            extra={
+                                "orders.perm_id": normalized_perm,
+                                "orders.previous_id": existing.id,
+                                "orders.new_id": order.id if order else None,
+                            },
+                        )
+                        order = existing
+                elif order is not None and order.id is not None:
+                    current_perm = self._normalise_identifier(order.ib_perm_id)
+                    if normalized_perm != current_perm:
+                        updated = await self._repository.update_fields(
+                            order.id,
+                            {"ib_perm_id": normalized_perm},
+                        )
+                        if updated is not None:
+                            order = updated
+
         if order.id is not None:
             buffered = self._buffered_order_state.get(order.id)
             if buffered is not None:
@@ -1142,6 +1188,7 @@ class OrderExecutionService:
 
     async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
         record = None
+        perm_identifier = self._extract_perm_identifier(update)
         if update.ib_order_id is not None:
             identifier = str(update.ib_order_id)
             record = await self._repository.get_by_ib_order_id(identifier)
@@ -1198,6 +1245,8 @@ class OrderExecutionService:
                         record = candidate
                     else:
                         record = None
+        if record is None and perm_identifier:
+            record = await self._repository.get_by_ib_perm_id(perm_identifier)
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         if record is None:
@@ -1273,6 +1322,179 @@ class OrderExecutionService:
             account,
         )
         return None
+
+    def _extract_perm_identifier(self, update: TradeUpdate) -> str | None:
+        message = update.message if isinstance(update.message, Mapping) else None
+        if not isinstance(message, Mapping):
+            return None
+        candidates: list[Any] = []
+        fill_section = message.get("fill")
+        if isinstance(fill_section, Mapping):
+            exec_section = fill_section.get("execution")
+            if isinstance(exec_section, Mapping):
+                candidates.append(exec_section)
+        for key in ("execution", "order", "status"):
+            section = message.get(key)
+            if isinstance(section, Mapping):
+                candidates.append(section)
+        identifier = message.get("order_identifier")
+        if identifier not in (None, ""):
+            candidates.insert(0, {"permId": identifier})
+        for container in candidates:
+            perm_candidate = container.get("permId") or container.get("perm_id")
+            normalized = self._normalise_identifier(perm_candidate)
+            if normalized:
+                return normalized
+        return None
+
+    def _extract_execution_fill(self, update: TradeUpdate) -> _ExecutionFill | None:
+        message = update.message if isinstance(update.message, Mapping) else None
+        execution_sources: list[Mapping[str, Any]] = []
+        commission_sources: list[Mapping[str, Any]] = []
+        symbol_hint: str | None = None
+        if isinstance(message, Mapping):
+            contract = message.get("contract")
+            if isinstance(contract, Mapping):
+                symbol_hint = contract.get("symbol") or contract.get("tradingClass") or contract.get("localSymbol")
+            fill_section = message.get("fill")
+            if isinstance(fill_section, Mapping):
+                exec_map = fill_section.get("execution")
+                if isinstance(exec_map, Mapping):
+                    execution_sources.append(exec_map)
+                commission = fill_section.get("commissionReport")
+                if isinstance(commission, Mapping):
+                    commission_sources.append(commission)
+            execution_section = message.get("execution")
+            if isinstance(execution_section, Mapping):
+                execution_sources.append(execution_section)
+            commission_section = message.get("commissionReport")
+            if isinstance(commission_section, Mapping):
+                commission_sources.append(commission_section)
+        exec_id: str | None = None
+        fill_time: datetime | None = None
+        quantity: float | None = None
+        price: float | None = None
+        for execution in execution_sources:
+            exec_id = exec_id or self._normalise_identifier(execution.get("execId"))
+            if not fill_time:
+                fill_time = self._ensure_aware_datetime(self._parse_datetime_hint(execution.get("time")))
+            if quantity is None:
+                quantity = self._safe_float(execution.get("shares"))
+            if price is None:
+                price = self._safe_float(execution.get("price")) or self._safe_float(execution.get("avgPrice"))
+            if symbol_hint is None:
+                symbol_hint = execution.get("symbol") or execution.get("tradingClass")
+        if exec_id is None:
+            # Fall back to commission report execId
+            for commission in commission_sources:
+                exec_id = self._normalise_identifier(commission.get("execId"))
+                if exec_id:
+                    break
+        if exec_id is None:
+            return None
+        commission_value: float | None = None
+        realized_value: float | None = None
+        currency: str | None = None
+        for commission in commission_sources:
+            if commission_value is None:
+                commission_value = self._safe_float(commission.get("commission"))
+            if realized_value is None:
+                realized_value = self._safe_float(
+                    commission.get("realizedPNL") or commission.get("realized") or commission.get("realizedPnl")
+                )
+            if currency is None:
+                raw_currency = commission.get("currency")
+                if isinstance(raw_currency, str) and raw_currency.strip():
+                    currency = raw_currency.strip().upper()
+        if update.last_fill_quantity is not None and quantity is None:
+            quantity = self._safe_float(update.last_fill_quantity)
+        if update.last_fill_price is not None and price is None:
+            price = self._safe_float(update.last_fill_price)
+        if update.avg_fill_price is not None and price is None:
+            price = self._safe_float(update.avg_fill_price)
+        if fill_time is None:
+            fill_time = self._ensure_aware_datetime(update.event_time) or datetime.now(timezone.utc)
+        if fill_time.tzinfo is None:
+            fill_time = fill_time.replace(tzinfo=timezone.utc)
+        return _ExecutionFill(
+            exec_id=exec_id,
+            fill_time=fill_time,
+            quantity=quantity,
+            price=price,
+            commission=commission_value,
+            realized_pnl=realized_value,
+            currency=currency,
+            symbol=symbol_hint,
+        )
+
+    def _parse_datetime_hint(self, value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed
+
+    async def _record_order_fill(self, order: OrderRecord, update: TradeUpdate) -> tuple[bool, datetime | None]:
+        if order.id is None:
+            return False, None
+        fill = self._extract_execution_fill(update)
+        if fill is None:
+            return False, None
+        existing = await self._repository.get_fill_by_exec_id(fill.exec_id)
+        if existing is not None:
+            return False, None
+        order_symbol = self._normalize_symbol_for_match(order.symbol)
+        fill_symbol = self._normalize_symbol_for_match(fill.symbol)
+        if order_symbol and fill_symbol and order_symbol != fill_symbol:
+            LOGGER.warning(
+                "Skipping fill due to symbol mismatch (order_id=%s order_symbol=%s fill_symbol=%s exec_id=%s)",
+                order.id,
+                order_symbol,
+                fill_symbol,
+                fill.exec_id,
+            )
+            return False, None
+        record = OrderFillRecord(
+            order_id=order.id,
+            exec_id=fill.exec_id,
+            fill_time=fill.fill_time,
+            quantity=fill.quantity,
+            price=fill.price,
+            commission=fill.commission,
+            realized_pnl=fill.realized_pnl,
+            currency=fill.currency,
+        )
+        stored, created = await self._repository.insert_fill(record)
+        stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
+        if not created:
+            LOGGER.debug(
+                "orders.fill.duplicate",
+                extra={
+                    "orders.id": order.id,
+                    "orders.exec_id": fill.exec_id,
+                },
+            )
+            return False, stored_timestamp
+        LOGGER.info(
+            "orders.fill.persisted",
+            extra={
+                "orders.id": order.id,
+                "orders.exec_id": fill.exec_id,
+                "orders.fill.qty": fill.quantity,
+                "orders.fill.price": fill.price,
+                "orders.fill.commission": fill.commission,
+                "orders.fill.realized": fill.realized_pnl,
+            },
+        )
+        return True, stored_timestamp
 
     def _extract_trade_match_context(self, update: TradeUpdate) -> _TradeMatchContext | None:
         message = update.message if isinstance(update.message, Mapping) else None
@@ -1562,6 +1784,20 @@ class OrderExecutionService:
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
+
+    @staticmethod
+    def _round_currency(value: float | None) -> float | None:
+        if value is None:
+            return None
+        quantized = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return float(quantized)
+
+    @staticmethod
+    def _round_price(value: float | None) -> float | None:
+        if value is None:
+            return None
+        quantized = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return float(quantized)
 
     @staticmethod
     def _safe_float(value: Any) -> float | None:
@@ -2014,6 +2250,66 @@ class OrderExecutionService:
         if update.last_fill_quantity is not None:
             fill_level_update = True
 
+        fill_recorded = False
+        last_fill_time: datetime | None = None
+        aggregated_metrics: dict[str, Any] | None = None
+        if fill_level_update and order_pk is not None:
+            try:
+                fill_recorded, last_fill_time = await self._record_order_fill(order, update)
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to record execution fill",
+                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                )
+            try:
+                aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
+            except Exception:  # pragma: no cover - defensive logging
+                aggregated_metrics = None
+                LOGGER.exception(
+                    "Failed to aggregate fills for order",
+                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                )
+
+        if aggregated_metrics:
+            filled_total = aggregated_metrics.get("filled_quantity")
+            if filled_total is not None:
+                updates["filled_quantity"] = filled_total
+                if order.quantity is not None and "remaining_quantity" not in updates:
+                    try:
+                        remaining_candidate = max(float(order.quantity) - float(filled_total), 0.0)
+                    except (TypeError, ValueError):
+                        remaining_candidate = None
+                    if remaining_candidate is not None:
+                        updates["remaining_quantity"] = remaining_candidate
+
+            avg_price = aggregated_metrics.get("avg_price")
+            if avg_price is not None:
+                rounded_price = self._round_price(avg_price)
+                updates["avg_fill_price"] = rounded_price
+                updates["fill_price"] = rounded_price
+
+            commission_total = aggregated_metrics.get("commission")
+            if commission_total is not None:
+                updates["commission"] = self._round_currency(commission_total)
+
+            realized_total = aggregated_metrics.get("realized_pnl")
+            if realized_total is not None:
+                realized_rounded = self._round_currency(realized_total)
+                updates["realized_pnl"] = realized_rounded
+                updates["pnl"] = realized_rounded
+
+            agg_fill_time = aggregated_metrics.get("last_fill_time")
+            if isinstance(agg_fill_time, datetime):
+                agg_fill_time = self._ensure_aware_datetime(agg_fill_time)
+            if last_fill_time is None and isinstance(agg_fill_time, datetime):
+                last_fill_time = agg_fill_time
+            executed_at_snapshot = self._ensure_aware_datetime(order.executed_at)
+            if (
+                last_fill_time is not None
+                and (executed_at_snapshot is None or executed_at_snapshot < last_fill_time)
+            ):
+                updates.setdefault("executed_at", last_fill_time)
+
         def _derive_fallback_fill_marker() -> str | None:
             """Attempt to create a deterministic marker when broker data lacks one."""
 
@@ -2098,108 +2394,21 @@ class OrderExecutionService:
             if marker:
                 accumulate_metrics = self._register_fill_marker(order_pk, marker)
 
-        tolerance = 1e-9
-        pnl_details_present = _has_pnl_details(update.message)
-        applied_realized = False
-        applied_unrealized = False
+        if not fill_recorded:
+            tolerance = 1e-9
+            pnl_details_present = _has_pnl_details(update.message)
+            applied_realized = False
+            applied_unrealized = False
 
-        realized = update.realized_pnl
-        if realized is not None and not out_of_order:
-            realised_float = _coerce_float(realized)
-            existing_realized = _coerce_float(order.realized_pnl)
-            if realised_float is not None:
-                allow_update = True
-                incoming_magnitude = abs(realised_float)
-                existing_magnitude = (
-                    abs(existing_realized) if existing_realized is not None else None
-                )
-                if incoming_magnitude < tolerance:
-                    if (
-                        existing_magnitude is not None
-                        and existing_magnitude >= tolerance
-                    ):
-                        allow_update = False
-                    elif not pnl_details_present:
-                        allow_update = False
-                elif (
-                    not pnl_details_present
-                    and existing_magnitude is not None
-                    and existing_magnitude > incoming_magnitude + tolerance
-                ):
-                    allow_update = False
-                if allow_update:
-                    if accumulate_metrics:
-                        base = existing_realized if existing_realized is not None else 0.0
-                        updates["realized_pnl"] = base + realised_float
-                    else:
-                        updates["realized_pnl"] = realized
-                    applied_realized = True
-
-        unrealized = update.unrealized_pnl
-        if unrealized is not None and not out_of_order:
-            unrealised_float = _coerce_float(unrealized)
-            existing_unrealized = _coerce_float(order.unrealized_pnl)
-            if unrealised_float is not None:
-                allow_update = True
-                incoming_magnitude = abs(unrealised_float)
-                existing_magnitude = (
-                    abs(existing_unrealized) if existing_unrealized is not None else None
-                )
-                if incoming_magnitude < tolerance:
-                    if (
-                        existing_magnitude is not None
-                        and existing_magnitude >= tolerance
-                    ):
-                        allow_update = False
-                    elif not pnl_details_present:
-                        allow_update = False
-                elif (
-                    not pnl_details_present
-                    and existing_magnitude is not None
-                    and existing_magnitude > incoming_magnitude + tolerance
-                ):
-                    allow_update = False
-                if allow_update:
-                    if accumulate_metrics:
-                        base = (
-                            existing_unrealized if existing_unrealized is not None else 0.0
-                        )
-                        updates["unrealized_pnl"] = base + unrealised_float
-                    else:
-                        updates["unrealized_pnl"] = unrealized
-                    applied_unrealized = True
-
-        if applied_realized or applied_unrealized:
-            realised_component = (
-                updates["realized_pnl"]
-                if applied_realized
-                else order.realized_pnl
-            )
-            unrealised_component = (
-                updates["unrealized_pnl"]
-                if applied_unrealized
-                else order.unrealized_pnl
-            )
-            realised_float = _coerce_float(realised_component) or 0.0
-            unrealised_float = _coerce_float(unrealised_component) or 0.0
-            updates["pnl"] = realised_float + unrealised_float
-
-        # Apply commission from update, with fallback extraction from message details
-        commission_value = update.commission
-        if commission_value is None:
-            commission_value = _extract_commission_value(update.message)
-        if commission_value is not None:
-            if not out_of_order:
-                existing_commission = _coerce_float(order.commission)
-                commission_float = _coerce_float(commission_value)
-                details_present = _has_commission_details(update.message)
-                allow_update = commission_float is not None
-                if allow_update and commission_float is not None:
-                    incoming_magnitude = abs(commission_float)
+            realized = update.realized_pnl
+            if realized is not None and not out_of_order:
+                realised_float = _coerce_float(realized)
+                existing_realized = _coerce_float(order.realized_pnl)
+                if realised_float is not None:
+                    allow_update = True
+                    incoming_magnitude = abs(realised_float)
                     existing_magnitude = (
-                        abs(existing_commission)
-                        if existing_commission is not None
-                        else None
+                        abs(existing_realized) if existing_realized is not None else None
                     )
                     if incoming_magnitude < tolerance:
                         if (
@@ -2207,20 +2416,108 @@ class OrderExecutionService:
                             and existing_magnitude >= tolerance
                         ):
                             allow_update = False
-                        elif not details_present:
+                        elif not pnl_details_present:
                             allow_update = False
                     elif (
-                        not details_present
+                        not pnl_details_present
                         and existing_magnitude is not None
                         and existing_magnitude > incoming_magnitude + tolerance
                     ):
                         allow_update = False
-                if allow_update:
-                    if accumulate_metrics and commission_float is not None:
-                        base = existing_commission if existing_commission is not None else 0.0
-                        updates["commission"] = base + commission_float
-                    else:
-                        updates["commission"] = commission_value
+                    if allow_update:
+                        if accumulate_metrics:
+                            base = existing_realized if existing_realized is not None else 0.0
+                            updates["realized_pnl"] = base + realised_float
+                        else:
+                            updates["realized_pnl"] = realized
+                        applied_realized = True
+
+            unrealized = update.unrealized_pnl
+            if unrealized is not None and not out_of_order:
+                unrealised_float = _coerce_float(unrealized)
+                existing_unrealized = _coerce_float(order.unrealized_pnl)
+                if unrealised_float is not None:
+                    allow_update = True
+                    incoming_magnitude = abs(unrealised_float)
+                    existing_magnitude = (
+                        abs(existing_unrealized) if existing_unrealized is not None else None
+                    )
+                    if incoming_magnitude < tolerance:
+                        if (
+                            existing_magnitude is not None
+                            and existing_magnitude >= tolerance
+                        ):
+                            allow_update = False
+                        elif not pnl_details_present:
+                            allow_update = False
+                    elif (
+                        not pnl_details_present
+                        and existing_magnitude is not None
+                        and existing_magnitude > incoming_magnitude + tolerance
+                    ):
+                        allow_update = False
+                    if allow_update:
+                        if accumulate_metrics:
+                            base = (
+                                existing_unrealized if existing_unrealized is not None else 0.0
+                            )
+                            updates["unrealized_pnl"] = base + unrealised_float
+                        else:
+                            updates["unrealized_pnl"] = unrealized
+                        applied_unrealized = True
+
+            if applied_realized or applied_unrealized:
+                realised_component = (
+                    updates["realized_pnl"]
+                    if applied_realized
+                    else order.realized_pnl
+                )
+                unrealised_component = (
+                    updates["unrealized_pnl"]
+                    if applied_unrealized
+                    else order.unrealized_pnl
+                )
+                realised_float = _coerce_float(realised_component) or 0.0
+                unrealised_float = _coerce_float(unrealised_component) or 0.0
+                updates["pnl"] = realised_float + unrealised_float
+
+            # Apply commission from update, with fallback extraction from message details
+            commission_value = update.commission
+            if commission_value is None:
+                commission_value = _extract_commission_value(update.message)
+            if commission_value is not None:
+                if not out_of_order:
+                    existing_commission = _coerce_float(order.commission)
+                    commission_float = _coerce_float(commission_value)
+                    details_present = _has_commission_details(update.message)
+                    allow_update = commission_float is not None
+                    if allow_update and commission_float is not None:
+                        incoming_magnitude = abs(commission_float)
+                        existing_magnitude = (
+                            abs(existing_commission)
+                            if existing_commission is not None
+                            else None
+                        )
+                        if incoming_magnitude < tolerance:
+                            if (
+                                existing_magnitude is not None
+                                and existing_magnitude >= tolerance
+                            ):
+                                allow_update = False
+                            elif not details_present:
+                                allow_update = False
+                        elif (
+                            not details_present
+                            and existing_magnitude is not None
+                            and existing_magnitude > incoming_magnitude + tolerance
+                        ):
+                            allow_update = False
+                    if allow_update:
+                        if accumulate_metrics and commission_float is not None:
+                            base = existing_commission if existing_commission is not None else 0.0
+                            updates["commission"] = base + commission_float
+                        else:
+                            updates["commission"] = commission_value
 
         if update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()

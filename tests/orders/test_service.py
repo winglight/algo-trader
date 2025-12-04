@@ -22,7 +22,7 @@ from src.orders import (
 )
 from src.orders.repository import OrderRepository
 
-from tests.orders.schema import orders_schema_sql
+from tests.orders.schema import order_fills_schema_sql, orders_schema_sql
 
 pytestmark = pytest.mark.anyio("asyncio")
 
@@ -141,6 +141,7 @@ async def _create_repository() -> tuple[object, OrderRepository]:
 
     async with engine.begin() as session:
         await session.execute(orders_schema_sql())
+        await session.execute(order_fills_schema_sql())
 
     repository = OrderRepository(session_factory)
     return engine, repository

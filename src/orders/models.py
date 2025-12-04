@@ -103,6 +103,7 @@ class OrderRecord(BaseModel):
     command_id: str | None = None
     client_order_id: str | None = None
     ib_order_id: str | None = None
+    ib_perm_id: str | None = None
     symbol: str = ""
     action: str | None = None
     side: OrderSide | None = None
@@ -145,6 +146,7 @@ class OrderRecord(BaseModel):
         "command_id": "command_id",
         "client_order_id": "client_order_id",
         "ib_order_id": "ib_order_id",
+        "ib_perm_id": "ib_perm_id",
         "symbol": "symbol",
         "action": "action",
         "side": "side",
@@ -239,26 +241,11 @@ class OrderRecord(BaseModel):
                 payload[column] = _format_datetime(value)
             elif field_name == "raw_payload":
                 payload[column] = json.loads(json.dumps(value)) if value is not None else None
+            elif field_name == "is_deleted":
+                payload[column] = int(bool(value))
             else:
                 payload[column] = value
-        payload["is_deleted"] = bool(payload["is_deleted"])
-        payload["created_at"] = _format_datetime(self.created_at)
-        payload["updated_at"] = _format_datetime(self.updated_at)
         return payload
-
-    def identifier_candidates(self) -> tuple[str, ...]:
-        """Return available identifiers for matching persisted orders."""
-
-        values: list[str] = []
-        if self.id is not None:
-            values.append(str(self.id))
-        for candidate in (self.ib_order_id, self.client_order_id):
-            if candidate in (None, ""):
-                continue
-            text = str(candidate).strip()
-            if text and text not in values:
-                values.append(text)
-        return tuple(values)
 
     def to_insert_columns(self) -> tuple[list[str], list[Any]]:
         columns: list[str] = []
@@ -275,6 +262,70 @@ class OrderRecord(BaseModel):
                 value = _dump_json(value)
             elif field_name == "is_deleted":
                 value = int(bool(value))
+            columns.append(column)
+            values.append(value)
+        return columns, values
+
+
+@dataclass(slots=True)
+class OrderFillRecord(BaseModel):
+    """Representation of a persisted execution fill row."""
+
+    order_id: int | None = None
+    exec_id: str = ""
+    fill_time: datetime | None = None
+    quantity: float | None = None
+    price: float | None = None
+    commission: float | None = None
+    realized_pnl: float | None = None
+    currency: str | None = None
+    created_at: datetime | None = None
+
+    _COLUMN_MAP: ClassVar[dict[str, str]] = {
+        "order_id": "order_id",
+        "exec_id": "exec_id",
+        "fill_time": "fill_time",
+        "quantity": "quantity",
+        "price": "price",
+        "commission": "commission",
+        "realized_pnl": "realized_pnl",
+        "currency": "currency",
+        "created_at": "created_at",
+    }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "OrderFillRecord":
+        row_map = dict(row)
+        data: MutableMapping[str, Any] = {}
+        for field_name, column in cls._COLUMN_MAP.items():
+            value = row_map.get(column)
+            if field_name in {"fill_time", "created_at"}:
+                data[field_name] = _parse_datetime(value)
+            else:
+                data[field_name] = value
+        if "id" in row_map:
+            data["id"] = row_map["id"]
+        return cls(**data)
+
+    def as_dict(self) -> dict[str, Any]:  # type: ignore[override]
+        payload = BaseModel.as_dict(self)
+        for field_name, column in self._COLUMN_MAP.items():
+            value = getattr(self, field_name)
+            if isinstance(value, datetime):
+                payload[column] = _format_datetime(value)
+            else:
+                payload[column] = value
+        return payload
+
+    def to_insert_columns(self) -> tuple[list[str], list[Any]]:
+        columns: list[str] = []
+        values: list[Any] = []
+        for field_name, column in self._COLUMN_MAP.items():
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, datetime):
+                value = _format_datetime(value)
             columns.append(column)
             values.append(value)
         return columns, values
@@ -307,5 +358,6 @@ __all__ = [
     "OrderStatus",
     "OrderSource",
     "OrderRecord",
+    "OrderFillRecord",
     "OrderQuery",
 ]

@@ -17,8 +17,9 @@ from src.orders import (
     OrderStatus,
     OrderType,
 )
+from src.orders.models import OrderFillRecord
 
-from tests.orders.schema import orders_schema_sql
+from tests.orders.schema import order_fills_schema_sql, orders_schema_sql
 
 
 async def _setup_repository():
@@ -28,6 +29,7 @@ async def _setup_repository():
 
     async with engine.begin() as session:
         await session.execute(orders_schema_sql())
+        await session.execute(order_fills_schema_sql())
 
     repository = OrderRepository(session_factory)
     return engine, repository
@@ -372,6 +374,48 @@ def test_count_and_list_open_orders():
             OrderStatus.SUBMITTED,
             OrderStatus.PENDING_SUBMIT,
         }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_insert_fill_ignores_duplicate_exec_ids():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        order = await repository.create(
+            OrderRecord(
+                symbol="ES",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+            )
+        )
+        assert order.id is not None
+
+        fill = OrderFillRecord(
+            order_id=order.id,
+            exec_id="exec-duplicate",
+            fill_time=datetime.now(timezone.utc),
+            quantity=1.0,
+            price=4800.25,
+            commission=1.25,
+            realized_pnl=5.0,
+            currency="USD",
+        )
+
+        stored, created = await repository.insert_fill(fill)
+        assert created is True
+        assert stored.exec_id == "exec-duplicate"
+
+        duplicate, created_again = await repository.insert_fill(fill)
+        assert created_again is False
+        assert duplicate.id == stored.id
+
+        fills = await repository.list_fills_for_order(order.id)
+        assert len(fills) == 1
 
         await engine.dispose()
 

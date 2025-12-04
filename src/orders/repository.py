@@ -6,8 +6,17 @@ from typing import Any, Mapping, Sequence
 
 import asyncio
 
+from sqlalchemy.exc import IntegrityError
+
 from ..database import BaseRepository
-from .models import OrderQuery, OrderRecord, OrderSide, OrderSource, OrderStatus
+from .models import (
+    OrderFillRecord,
+    OrderQuery,
+    OrderRecord,
+    OrderSide,
+    OrderSource,
+    OrderStatus,
+)
 
 
 class OrderRepository(BaseRepository):
@@ -88,6 +97,15 @@ class OrderRepository(BaseRepository):
             return None
         return OrderRecord.from_row(row)
 
+    async def get_by_ib_perm_id(self, ib_perm_id: str) -> OrderRecord | None:
+        columns = await self._get_available_columns()
+        if "ib_perm_id" not in columns:
+            return None
+        row = await self.fetch_one("SELECT * FROM orders WHERE ib_perm_id = ?", (ib_perm_id,))
+        if row is None:
+            return None
+        return OrderRecord.from_row(row)
+
     async def get_by_client_order_id(self, client_order_id: str) -> OrderRecord | None:
         columns = await self._get_available_columns()
         if "client_order_id" not in columns:
@@ -105,6 +123,7 @@ class OrderRepository(BaseRepository):
         *,
         id: int | None = None,
         ib_order_id: str | None = None,
+        ib_perm_id: str | None = None,
         client_order_id: str | None = None,
     ) -> OrderRecord | None:
         if id is not None:
@@ -113,6 +132,10 @@ class OrderRepository(BaseRepository):
                 return record
         if ib_order_id:
             record = await self.get_by_ib_order_id(ib_order_id)
+            if record is not None:
+                return record
+        if ib_perm_id:
+            record = await self.get_by_ib_perm_id(ib_perm_id)
             if record is not None:
                 return record
         if client_order_id:
@@ -143,6 +166,11 @@ class OrderRepository(BaseRepository):
         else:
             total = row[0]
         return int(total or 0)
+
+    @staticmethod
+    def _is_duplicate_fill_error(exc: IntegrityError) -> bool:
+        message = str(getattr(exc, "orig", exc)).lower()
+        return "exec_id" in message and ("duplicate" in message or "unique" in message)
 
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
         available = await self._get_available_columns()
@@ -245,6 +273,110 @@ class OrderRepository(BaseRepository):
 
         rows = await self.fetch_all(sql, params)
         return [OrderRecord.from_row(row) for row in rows]
+
+    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
+        row = await self.fetch_one("SELECT * FROM order_fills WHERE exec_id = ?", (exec_id,))
+        if row is None:
+            return None
+        return OrderFillRecord.from_row(row)
+
+    async def list_fills_for_order(self, order_id: int) -> list[OrderFillRecord]:
+        rows = await self.fetch_all(
+            "SELECT * FROM order_fills WHERE order_id = ? ORDER BY fill_time ASC, id ASC",
+            (order_id,),
+        )
+        return [OrderFillRecord.from_row(row) for row in rows]
+
+    async def insert_fill(self, fill: OrderFillRecord) -> tuple[OrderFillRecord, bool]:
+        if not fill.exec_id:
+            raise ValueError("exec_id is required for order fill persistence")
+        if fill.order_id is None:
+            raise ValueError("order_id is required for order fill persistence")
+        columns: list[str] = []
+        values: list[Any] = []
+        for field_name in (
+            "order_id",
+            "exec_id",
+            "fill_time",
+            "quantity",
+            "price",
+            "commission",
+            "realized_pnl",
+            "currency",
+        ):
+            value = getattr(fill, field_name)
+            if value is None:
+                continue
+            if isinstance(value, datetime):
+                value = self._format_datetime(value)
+            columns.append(field_name)
+            values.append(value)
+        if "fill_time" not in columns:
+            columns.append("fill_time")
+            values.append(self._format_datetime(datetime.now(timezone.utc)))
+        sql = f"INSERT INTO order_fills ({', '.join(columns)}) VALUES ({', '.join(['?'] * len(columns))})"
+        inserted = False
+        try:
+            await self.execute(sql, values)
+            inserted = True
+        except IntegrityError as exc:
+            if not self._is_duplicate_fill_error(exc):
+                raise
+        row = await self.fetch_one("SELECT * FROM order_fills WHERE exec_id = ?", (fill.exec_id,))
+        if row is None:
+            raise RuntimeError("Failed to fetch persisted order fill")
+        return OrderFillRecord.from_row(row), inserted
+
+    async def aggregate_fill_metrics(self, order_id: int) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            (
+                "SELECT "
+                "COUNT(*) AS fill_count, "
+                "SUM(quantity) AS filled_quantity, "
+                "SUM(quantity * price) AS notional, "
+                "SUM(commission) AS commission_total, "
+                "SUM(realized_pnl) AS realized_total, "
+                "MAX(fill_time) AS last_fill_time "
+                "FROM order_fills WHERE order_id = ?"
+            ),
+            (order_id,),
+        )
+        if not row:
+            return None
+        fill_count = int(row.get("fill_count") or 0)
+        if fill_count == 0:
+            return None
+
+        def _coerce_float(value: Any) -> float | None:
+            if value is None:
+                return None
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+
+        filled_quantity = _coerce_float(row.get("filled_quantity")) or 0.0
+        notional = _coerce_float(row.get("notional"))
+        avg_price = None
+        if filled_quantity and notional is not None:
+            avg_price = notional / filled_quantity if filled_quantity else None
+
+        last_fill_raw = row.get("last_fill_time")
+        if isinstance(last_fill_raw, datetime):
+            last_fill = last_fill_raw
+        else:
+            last_fill = None
+
+        commission_total = _coerce_float(row.get("commission_total"))
+        realized_total = _coerce_float(row.get("realized_total"))
+
+        return {
+            "filled_quantity": filled_quantity,
+            "avg_price": avg_price,
+            "commission": commission_total,
+            "realized_pnl": realized_total,
+            "last_fill_time": last_fill,
+        }
 
     async def _build_filters(self, query: OrderQuery) -> tuple[str, list[Any]]:
         conditions: list[str] = []

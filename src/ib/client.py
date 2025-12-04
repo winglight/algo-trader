@@ -15,6 +15,7 @@ from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar, Generic
 
 from concurrent.futures import ThreadPoolExecutor
@@ -2643,9 +2644,18 @@ def _require_contract(contract: Any) -> Any:
     return contract
 
 
+_IB_TIMESTAMP_ZONE = ZoneInfo("America/New_York")
+
+
+def _localize_ib_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=_IB_TIMESTAMP_ZONE)
+    return value.astimezone(timezone.utc)
+
+
 def _parse_ib_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return _localize_ib_datetime(value)
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(float(value), tz=timezone.utc)
 
@@ -2653,7 +2663,7 @@ def _parse_ib_datetime(value: Any) -> datetime:
     for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d", "%Y-%m-%d %H:%M:%S"):
         try:
             dt = datetime.strptime(text, fmt)
-            return dt.replace(tzinfo=timezone.utc)
+            return _localize_ib_datetime(dt)
         except ValueError:
             continue
     return datetime.now(timezone.utc)

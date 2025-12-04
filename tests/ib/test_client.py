@@ -14,7 +14,12 @@ from src.ib import (
     FutureOrderRequest,
     StockOrderRequest,
 )
-from src.ib.client import AccountSummaryItem, PositionItem, _build_realtime_price
+from src.ib.client import (
+    AccountSummaryItem,
+    PositionItem,
+    _build_realtime_price,
+    _parse_ib_datetime,
+)
 from src.ib.market_data import (
     DOMLevel,
     HistoricalTickBidAsk,
@@ -149,6 +154,19 @@ def test_build_realtime_price_filters_invalid_values() -> None:
     assert result.high == pytest.approx(4105.0)
     assert result.low is None
     assert result.volume is None
+
+
+def test_parse_ib_datetime_converts_eastern_string_to_utc() -> None:
+    dt = _parse_ib_datetime("20251204 06:06:22")
+    assert dt.tzinfo is timezone.utc
+    assert dt == datetime(2025, 12, 4, 11, 6, 22, tzinfo=timezone.utc)
+
+
+def test_parse_ib_datetime_converts_naive_datetime_to_utc() -> None:
+    naive = datetime(2025, 6, 15, 15, 30, 0)
+    dt = _parse_ib_datetime(naive)
+    # June is during daylight saving, so Eastern is UTC-4
+    assert dt == datetime(2025, 6, 15, 19, 30, 0, tzinfo=timezone.utc)
 
 
 class FakeIB:

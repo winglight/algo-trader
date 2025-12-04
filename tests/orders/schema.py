@@ -80,3 +80,19 @@ def orders_schema_sql(*, table: str = "orders", extra_columns: Iterable[str] | N
 
     body = ",\n".join(columns)
     return f"CREATE TABLE {table} (\n{body}\n)"
+
+
+def order_fills_schema_sql(*, table: str = "order_fills") -> str:
+    return (
+        f"CREATE TABLE {table} (\n"
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
+        "    order_id INTEGER NOT NULL,\n"
+        "    exec_id TEXT NOT NULL UNIQUE,\n"
+        "    fill_time TEXT,\n"
+        "    quantity REAL,\n"
+        "    price REAL,\n"
+        "    commission REAL,\n"
+        "    realized_pnl REAL,\n"
+        "    currency TEXT\n"
+        ")\n"
+    )

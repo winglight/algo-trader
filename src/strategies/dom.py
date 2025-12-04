@@ -555,6 +555,11 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             token = prefix_value.strip()
             if token or self.redis_channel_prefix != token:
                 self.redis_channel_prefix = token
+        dom_channel_value = dependencies.get("dom_channel")
+        if isinstance(dom_channel_value, str):
+            text = dom_channel_value.strip()
+            if text and text != self.dom_channel:
+                self.dom_channel = text
         facade = dependencies.get("market_data_subscription_health")
         if facade is None:
             facade = getattr(self, "market_data_subscription_health", None)
@@ -876,20 +881,24 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     # ------------------------------------------------------------------
     def _resolve_channel(self, name: str) -> str:
         prefix = (self.redis_channel_prefix or "").strip()
-        base_channel = f"{prefix}{name}" if prefix else name
-        if any(token in base_channel for token in ("*", "?")):
-            return base_channel
+        base_token = name.strip()
+        if not base_token:
+            return base_token
+        if any(token in base_token for token in ("*", "?")):
+            return base_token
+        base_channel = f"{prefix}{base_token}" if prefix else base_token
         identifier = (self.subscription_id or self.symbol or "").strip()
+        wildcard_prefix = "" if prefix else "*"
         if identifier:
             suffix = identifier.upper()
             if base_channel.upper().endswith(f"-{suffix}"):
-                return base_channel
+                return f"{wildcard_prefix}{base_channel}"
             if base_channel.endswith("-"):
-                return f"{base_channel}{suffix}"
-            return f"{base_channel}-{suffix}"
+                return f"{wildcard_prefix}{base_channel}{suffix}"
+            return f"{wildcard_prefix}{base_channel}-{suffix}"
         if base_channel.endswith("-"):
-            return f"{base_channel}*"
-        return f"{base_channel}-*"
+            return f"{wildcard_prefix}{base_channel}*"
+        return f"{wildcard_prefix}{base_channel}-*"
 
     # ------------------------------------------------------------------
     def _accept_snapshot(self, snapshot: Mapping[str, Any]) -> bool:

@@ -840,6 +840,146 @@ async def test_duplicate_fill_updates_do_not_double_count(orders_settings_factor
     assert stored.commission == pytest.approx(0.63)
     assert stored.realized_pnl == pytest.approx(1.5)
     assert stored.pnl == pytest.approx(1.5)
+    fills = await repository.list_fills_for_order(final_order.id)
+    assert len(fills) == 1
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_prefers_existing_order_for_conflicting_perm_id(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    perm_id = "PERM-777"
+    existing = await repository.create(
+        OrderRecord(
+            symbol="ES",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_perm_id=perm_id,
+        )
+    )
+    assert existing.id is not None
+
+    target = await repository.create(
+        OrderRecord(
+            symbol="ES",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="IB-2000",
+        )
+    )
+    assert target.id is not None
+
+    now = datetime.now(timezone.utc)
+    fill_message = {
+        "contract": {"symbol": "ES"},
+        "fill": {
+            "execution": {
+                "execId": "EXEC-REASSIGN",
+                "permId": perm_id,
+                "time": now.strftime("%Y%m%d %H:%M:%S"),
+                "shares": 1.0,
+                "price": 4800.5,
+                "symbol": "ES",
+            },
+            "commissionReport": {
+                "execId": "EXEC-REASSIGN",
+                "commission": 0.5,
+                "realizedPNL": 0.25,
+                "currency": "USD",
+            },
+        },
+    }
+
+    update = TradeUpdate(
+        ib_order_id="IB-2000",
+        filled=1.0,
+        remaining=0.0,
+        event_time=now,
+        message=fill_message,
+    )
+
+    await service.handle_trade_update(update)
+
+    refreshed_existing = await repository.get_by_id(existing.id)
+    refreshed_target = await repository.get_by_id(target.id)
+    assert refreshed_existing is not None
+    assert refreshed_existing.ib_perm_id == perm_id
+    assert refreshed_target is not None
+    assert refreshed_target.ib_perm_id in (None, "")
+
+    fills_existing = await repository.list_fills_for_order(existing.id)
+    fills_target = await repository.list_fills_for_order(target.id)
+    assert len(fills_existing) == 1
+    assert fills_target == []
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_record_order_fill_returns_aware_timestamp(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    order = await repository.create(
+        OrderRecord(
+            symbol="MNQ",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+        )
+    )
+    assert order.id is not None
+
+    now = datetime.now(timezone.utc)
+    update = TradeUpdate(
+        ib_order_id=order.ib_order_id,
+        filled=1.0,
+        remaining=0.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "EXEC-AWARE",
+                    "time": now.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 25000.0,
+                    "symbol": "MNQ",
+                },
+                "commissionReport": {
+                    "execId": "EXEC-AWARE",
+                    "commission": 0.4,
+                    "realizedPNL": 0.25,
+                },
+            },
+        },
+    )
+
+    recorded, timestamp = await service._record_order_fill(order, update)
+    assert recorded is True
+    assert timestamp is not None
+    assert timestamp.tzinfo is not None
 
     await service.shutdown()
     await engine.dispose()
