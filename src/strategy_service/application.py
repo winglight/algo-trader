@@ -659,7 +659,7 @@ def create_app(
             settings.account_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=None,  # No explicit base URL for account service
+            explicit_base_url=settings.account_service_base_url,
             explicit_channel_prefix=settings.account_channel_prefix,
             explicit_channels=account_channels,
         )

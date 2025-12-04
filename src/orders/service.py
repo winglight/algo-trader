@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from ..ib.client import IBAsyncClient
@@ -118,6 +119,24 @@ class _BufferedOrderUpdate:
     trade_update: TradeUpdate
 
 
+@dataclass(slots=True)
+class _TradeMatchContext:
+    """Fingerprint extracted from an IB update used for fallback matching."""
+
+    symbol: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+    side: OrderSide | None = None
+    total_quantity: float | None = None
+    filled_quantity: float | None = None
+    last_fill_quantity: float | None = None
+    remaining_quantity: float | None = None
+    avg_price: float | None = None
+    last_price: float | None = None
+    event_time: datetime | None = None
+    account: str | None = None
+
+
 class OrderExecutionService:
     """Coordinate order submissions, persistence, and event notifications."""
 
@@ -150,6 +169,7 @@ class OrderExecutionService:
         self._last_trade_event: dict[int, datetime] = {}
         self._fill_marker_cache: dict[int, OrderedDict[str, None]] = {}
         self._fill_marker_capacity = 32
+        self._contextual_match_window = timedelta(minutes=20)
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -524,14 +544,21 @@ class OrderExecutionService:
                 cancelled += 1
         return BulkCancelResult(cancelled=cancelled, failed=failures)
 
-    async def sync_with_broker(self) -> list[OrderRecord]:
+    async def sync_with_broker(
+        self,
+        *,
+        lookback: timedelta | None = None,
+        match_window: timedelta | None = None,
+    ) -> list[OrderRecord]:
         """Poll IB for order status updates when realtime events are unavailable."""
 
         client = await self._ensure_ib_client()
         updates: list[TradeUpdate] = []
 
         missing_metrics = await self._repository.list_orders_missing_trade_metrics()
-        buffer = timedelta(minutes=5)
+        buffer = lookback if lookback is not None else timedelta(minutes=5)
+        if buffer <= timedelta(0):
+            buffer = timedelta(minutes=5)
         backfill_filters: dict[str | None, datetime] = {}
         for record in missing_metrics:
             timestamp = record.executed_at or record.created_at
@@ -547,7 +574,15 @@ class OrderExecutionService:
             if existing is None or candidate < existing:
                 backfill_filters[account_key] = candidate
 
+        original_window = self._contextual_match_window
+        if match_window is not None and match_window > timedelta(0):
+            self._contextual_match_window = match_window
         poll_open = getattr(client, "request_open_orders", None)
+
+        LOGGER.info(
+            "Starting manual broker synchronisation (missing_metrics=%s)",
+            len(missing_metrics),
+        )
         if callable(poll_open):
             try:
                 updates.extend(await poll_open())
@@ -592,14 +627,26 @@ class OrderExecutionService:
                 LOGGER.exception("Failed to process trade update from IB poll")
                 continue
             if record is None or record.id is None:
+                LOGGER.info(
+                    "Broker sync skipped update; no matching order (ib_order_id=%s client_order_id=%s commission=%s pnl=%s)",
+                    update.ib_order_id,
+                    update.client_order_id,
+                    update.commission,
+                    update.realized_pnl if update.realized_pnl is not None else update.unrealized_pnl,
+                )
                 continue
             processed[record.id] = record
 
-        if not processed:
-            return []
+        try:
+            if not processed:
+                LOGGER.info("Broker synchronisation completed with no updates")
+                return []
 
-        await self._flush_order_updates()
-        return [processed[order_id] for order_id in sorted(processed)]
+            await self._flush_order_updates()
+            LOGGER.info("Broker synchronisation applied updates to %s orders", len(processed))
+            return [processed[order_id] for order_id in sorted(processed)]
+        finally:
+            self._contextual_match_window = original_window
 
     async def handle_trade_update(
         self, update: TradeUpdate, *, _skip_cache: bool = False
@@ -608,6 +655,19 @@ class OrderExecutionService:
 
         order = await self._locate_order(update)
         if order is None:
+            if (
+                update.commission not in (None, 0)
+                or (update.realized_pnl not in (None, 0))
+                or (update.unrealized_pnl not in (None, 0))
+            ):
+                LOGGER.info(
+                    "Trade update with metrics queued due to missing order match (ib_order_id=%s client_order_id=%s commission=%s realized=%s unrealized=%s)",
+                    update.ib_order_id,
+                    update.client_order_id,
+                    update.commission,
+                    update.realized_pnl,
+                    update.unrealized_pnl,
+                )
             if _skip_cache:
                 LOGGER.debug(
                     "Discarding unmatched trade update during replay: ib_order_id=%s client_order_id=%s",
@@ -1125,7 +1185,359 @@ class OrderExecutionService:
                         record = None
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
+        if record is None:
+            record = await self._match_order_by_context(update)
         return record
+
+    async def _match_order_by_context(self, update: TradeUpdate) -> OrderRecord | None:
+        """Fallback match when identifiers are insufficient."""
+
+        context = self._extract_trade_match_context(update)
+        if context is None:
+            LOGGER.warning(
+                "Contextual match unavailable for trade update (ib_order_id=%s client_order_id=%s)",
+                update.ib_order_id,
+                update.client_order_id,
+            )
+            return None
+        symbol_candidates = self._symbol_candidates_for_match(context)
+        account = context.account
+
+        window_options = self._contextual_match_windows(context)
+        symbol_filters: list[Sequence[str] | None] = []
+        if symbol_candidates:
+            symbol_filters.append(symbol_candidates)
+            symbol_filters.append(None)
+        else:
+            symbol_filters.append(None)
+
+        for window in window_options:
+            for symbol_filter in symbol_filters:
+                candidates = await self._repository.find_candidates_for_trade_match(
+                    symbols=symbol_filter,
+                    account=account,
+                    side=context.side,
+                    event_time=context.event_time,
+                    window=window,
+                    limit=25,
+                )
+                best: tuple[OrderRecord, float] | None = None
+                for candidate in candidates:
+                    score = self._score_trade_match_candidate(
+                        candidate,
+                        context,
+                        symbol_filter,
+                        account,
+                        window,
+                    )
+                    if score is None:
+                        continue
+                    if best is None or score < best[1]:
+                        best = (candidate, score)
+                if best is not None:
+                    LOGGER.debug(
+                        "Matched trade update to order %s via contextual fingerprint (window=%s symbols=%s)",
+                        best[0].id,
+                        window,
+                        symbol_filter or "ANY",
+                        extra={
+                            "orders.match.account": account,
+                            "orders.match.event_time": (
+                                context.event_time.isoformat() if context.event_time else None
+                            ),
+                        },
+                    )
+                    return best[0]
+
+        LOGGER.warning(
+            "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+            update.ib_order_id,
+            update.client_order_id,
+            context.event_time.isoformat() if context.event_time else None,
+            symbol_candidates or "ANY",
+            account,
+        )
+        return None
+
+    def _extract_trade_match_context(self, update: TradeUpdate) -> _TradeMatchContext | None:
+        message = update.message if isinstance(update.message, Mapping) else None
+        context = _TradeMatchContext()
+        context.event_time = self._ensure_aware_datetime(update.event_time)
+        context.filled_quantity = self._safe_float(update.filled)
+        context.last_fill_quantity = self._safe_float(update.last_fill_quantity)
+        context.remaining_quantity = self._safe_float(update.remaining)
+        context.avg_price = self._safe_float(update.avg_fill_price)
+        context.last_price = self._safe_float(update.last_fill_price)
+
+        if message:
+            contract = message.get("contract")
+            if isinstance(contract, Mapping):
+                context.symbol = self._normalize_symbol_for_match(contract.get("symbol"))
+                context.local_symbol = self._normalize_symbol_for_match(
+                    contract.get("localSymbol")
+                )
+                context.trading_class = self._normalize_symbol_for_match(
+                    contract.get("tradingClass")
+                )
+            order_section = message.get("order")
+            if isinstance(order_section, Mapping):
+                if context.symbol is None:
+                    context.symbol = self._normalize_symbol_for_match(
+                        order_section.get("symbol")
+                    )
+                context.total_quantity = self._safe_float(order_section.get("totalQuantity"))
+                account = self._normalize_account(order_section.get("account"))
+                if account:
+                    context.account = account
+                side_hint = self._coerce_side_hint(order_section.get("action"))
+                if side_hint is not None:
+                    context.side = side_hint
+            status_section = message.get("status")
+            if isinstance(status_section, Mapping):
+                if context.filled_quantity is None:
+                    context.filled_quantity = self._safe_float(status_section.get("filled"))
+                if context.remaining_quantity is None:
+                    context.remaining_quantity = self._safe_float(status_section.get("remaining"))
+                if context.avg_price is None:
+                    context.avg_price = self._safe_float(status_section.get("avgFillPrice"))
+                if context.last_price is None:
+                    context.last_price = self._safe_float(status_section.get("lastFillPrice"))
+            fill_section = message.get("fill")
+            if isinstance(fill_section, Mapping):
+                execution = fill_section.get("execution")
+                if isinstance(execution, Mapping):
+                    if context.last_fill_quantity is None:
+                        context.last_fill_quantity = self._safe_float(execution.get("shares"))
+                    if context.avg_price is None:
+                        context.avg_price = self._safe_float(execution.get("avgPrice"))
+                    if context.last_price is None:
+                        context.last_price = self._safe_float(execution.get("price"))
+                    side_hint = self._coerce_side_hint(execution.get("side"))
+                    if side_hint is not None and context.side is None:
+                        context.side = side_hint
+                    account = self._normalize_account(execution.get("acctNumber"))
+                    if account and context.account is None:
+                        context.account = account
+
+        if context.symbol is None and context.trading_class is None and context.local_symbol is None:
+            return None
+
+        if context.event_time is None and update.event_time is not None:
+            context.event_time = self._ensure_aware_datetime(update.event_time)
+
+        if context.total_quantity is None and (
+            context.filled_quantity is not None and context.remaining_quantity is not None
+        ):
+            context.total_quantity = context.filled_quantity + context.remaining_quantity
+
+        return context
+
+    def _contextual_match_windows(self, context: _TradeMatchContext) -> tuple[timedelta, ...]:
+        base = self._contextual_match_window
+        if base <= timedelta(0):
+            base = timedelta(minutes=15)
+        default_windows: list[timedelta] = [
+            base,
+            max(base, timedelta(hours=2)),
+            max(base, timedelta(hours=6)),
+            max(base, timedelta(days=1)),
+        ]
+
+        if context.event_time is None:
+            # Without a precise reference time widen the search aggressively.
+            default_windows.insert(0, max(base, timedelta(hours=6)))
+
+        windows: list[timedelta] = []
+        for candidate in default_windows:
+            if candidate <= timedelta(0):
+                continue
+            if candidate not in windows:
+                windows.append(candidate)
+        return tuple(windows)
+
+    def _score_trade_match_candidate(
+        self,
+        order: OrderRecord,
+        context: _TradeMatchContext,
+        symbol_candidates: Sequence[str],
+        normalized_account: str | None,
+        allowed_window: timedelta,
+    ) -> float | None:
+        if order.is_deleted:
+            return None
+
+        order_symbol = self._normalize_symbol_for_match(order.symbol)
+        if symbol_candidates and order_symbol not in symbol_candidates:
+            LOGGER.debug(
+                "Trade match candidate %s filtered out due to symbol mismatch (candidate=%s expected=%s)",
+                order.id,
+                order_symbol,
+                symbol_candidates,
+            )
+            return None
+
+        if normalized_account and order.account:
+            if self._normalize_account(order.account) != normalized_account:
+                LOGGER.debug(
+                    "Trade match candidate %s filtered out due to account mismatch (candidate=%s expected=%s)",
+                    order.id,
+                    self._normalize_account(order.account),
+                    normalized_account,
+                )
+                return None
+
+        if context.side and order.side and order.side != context.side:
+            LOGGER.debug(
+                "Trade match candidate %s filtered out due to side mismatch (candidate=%s expected=%s)",
+                order.id,
+                order.side,
+                context.side,
+            )
+            return None
+
+        event_time = context.event_time
+        order_time = order.executed_at or order.order_timestamp or order.created_at
+        if order_time is not None:
+            order_time = self._ensure_aware_datetime(order_time)
+
+        target_total = context.total_quantity
+        candidate_total = self._safe_float(order.quantity)
+        price_hint = context.avg_price if context.avg_price is not None else context.last_price
+        candidate_price = (
+            self._safe_float(order.avg_fill_price)
+            or self._safe_float(order.fill_price)
+            or self._safe_float(order.limit_price)
+            or self._safe_float(order.price)
+        )
+
+        quantity_hint_available = target_total is not None and candidate_total is not None
+        price_hint_available = price_hint is not None and candidate_price is not None
+        time_hint_available = event_time is not None and order_time is not None
+
+        available_hints = sum(
+            hint for hint in (quantity_hint_available, price_hint_available, time_hint_available)
+        )
+        if available_hints == 0:
+            return None
+
+        required_matches = 1 if available_hints == 1 else 2
+        matched = 0
+        score = 0.0
+
+        if time_hint_available and event_time and order_time:
+            delta = abs((order_time - event_time).total_seconds())
+            if delta > allowed_window.total_seconds():
+                LOGGER.debug(
+                    "Trade match candidate %s rejected: event_time delta %ss > window %ss",
+                    order.id,
+                    delta,
+                    allowed_window.total_seconds(),
+                )
+                return None
+            score += delta / 10.0
+            matched += 1
+
+        if quantity_hint_available and target_total is not None and candidate_total is not None:
+            diff = abs(candidate_total - target_total)
+            tolerance = max(0.01, abs(target_total) * 0.05, abs(candidate_total) * 0.05)
+            if diff <= tolerance:
+                score += diff * 100.0
+                matched += 1
+            else:
+                last_fill_qty = self._safe_float(context.last_fill_quantity)
+                if last_fill_qty is not None and last_fill_qty <= 1.0:
+                    # Treat single-lot executions as partial fills of larger parent orders.
+                    score += diff * 10.0
+                    matched += 1
+                else:
+                    LOGGER.debug(
+                        "Trade match candidate %s rejected: quantity delta=%s tolerance=%s",
+                        order.id,
+                        diff,
+                        tolerance,
+                    )
+                    return None
+
+        if price_hint_available and price_hint is not None and candidate_price is not None:
+            price_tolerance = max(0.5, abs(price_hint) * 0.005)
+            if abs(candidate_price - price_hint) > price_tolerance:
+                LOGGER.debug(
+                    "Trade match candidate %s rejected: price delta=%s tolerance=%s",
+                    order.id,
+                    abs(candidate_price - price_hint),
+                    price_tolerance,
+                )
+                return None
+            score += abs(candidate_price - price_hint)
+            matched += 1
+
+        if matched < required_matches:
+            return None
+
+        return score + (order.id or 0) * 1e-9
+
+    @staticmethod
+    def _ensure_aware_datetime(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @staticmethod
+    def _safe_float(value: Any) -> float | None:
+        try:
+            result = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(result):
+            return None
+        return result
+
+    @staticmethod
+    def _coerce_side_hint(value: Any) -> OrderSide | None:
+        if value is None:
+            return None
+        text = str(value).strip().upper()
+        if not text:
+            return None
+        mapping = {
+            "BUY": OrderSide.BUY,
+            "BOT": OrderSide.BUY,
+            "B": OrderSide.BUY,
+            "SELL": OrderSide.SELL,
+            "SLD": OrderSide.SELL,
+            "S": OrderSide.SELL,
+            "SHORT": OrderSide.SELL,
+        }
+        return mapping.get(text)
+
+    @staticmethod
+    def _normalize_account(value: Any) -> str | None:
+        if value in (None, ""):
+            return None
+        text = str(value).strip().upper()
+        return text or None
+
+    @staticmethod
+    def _normalize_symbol_for_match(value: Any) -> str | None:
+        if value in (None, ""):
+            return None
+        text = str(value).strip().upper()
+        return text or None
+
+    def _symbol_candidates_for_match(self, context: _TradeMatchContext) -> tuple[str, ...]:
+        candidates: list[str] = []
+        for value in (context.symbol, context.trading_class, context.local_symbol):
+            normalized = self._normalize_symbol_for_match(value)
+            if normalized and normalized not in candidates:
+                candidates.append(normalized)
+        local_symbol = self._normalize_symbol_for_match(context.local_symbol)
+        if local_symbol:
+            root = "".join(ch for ch in local_symbol if ch.isalpha())
+            if root and root not in candidates:
+                candidates.append(root)
+        return tuple(candidates)
 
     async def _cache_trade_update(self, update: TradeUpdate) -> bool:
         identifiers: list[str] = []

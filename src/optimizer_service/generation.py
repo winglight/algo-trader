@@ -83,17 +83,17 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from src.strategies.dom_strategy import DomStrategy
+from src.strategies.dom import DOMSubscriptionStrategy
 
 __all__ = ["{class_name}"]
 
 
-class {class_name}(DomStrategy):
+class {class_name}(DOMSubscriptionStrategy):
     """{description}"""
 
     strategy_type = "{strategy_type}"
     default_parameters = dict(
-        DomStrategy.default_parameters,
+        DOMSubscriptionStrategy.default_parameters,
         symbol="{symbol}"
     )
 
@@ -244,9 +244,9 @@ class StrategyGenerator:
         module = ".".join(part for part in (self.package, file_stem) if part)
         diagnostics: list[str] = []
         if spec.identifier == "dom":
-            if f"class {class_name}(DomStrategy" not in code:
+            if f"class {class_name}(DOMSubscriptionStrategy" not in code:
                 diagnostics.append(
-                    "Generated DOM strategy must inherit DomStrategy."
+                    "Generated DOM strategy must inherit DOMSubscriptionStrategy."
                 )
         compliant = not diagnostics
 

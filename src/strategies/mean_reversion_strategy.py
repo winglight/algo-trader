@@ -1,20 +1,17 @@
 """Mean reversion strategy based on candle z-scores."""
 from __future__ import annotations
 
-import logging
-import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from statistics import mean
-from typing import Any, Callable, Deque, Dict, Mapping, Sequence
+from typing import Any, Deque, Dict, Mapping
 
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from src.data_layer import DataSubscriptionRequest, get_data_source_manager
 from src.market_data.history_chunks import load_history_with_backoff
 from src.strategies.candle import CandleSubscriptionStrategy
-from src.strategies.templates import StrategySignal, StrategyTemplate, _extract_contract_metadata
+from src.strategies.templates import StrategySignal, StrategyTemplate
 
 
 class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
@@ -383,7 +380,6 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 return
 
             self._position = new_position
-            self._telemetry_record_signal(signal.side)
             # Track signal-generation phase telemetry for kline UI
             try:
                 if not hasattr(self, "_signals_generated"):

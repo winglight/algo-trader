@@ -316,7 +316,9 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_MARKET_DATA_RETRY_INTERVAL": (
             defaults.market_data_retry_interval_seconds
         ),
-        "STRATEGY_ACCOUNT_BASE_URL": defaults.account_service_base_url or "",
+        "STRATEGY_ACCOUNT_BASE_URL": (
+            defaults.account_service_base_url or "http://127.0.0.1:8100"
+        ),
         "STRATEGY_ACCOUNT_TIMEOUT": defaults.account_service_timeout,
         "STRATEGY_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "STRATEGY_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
@@ -407,10 +409,11 @@ def _build_strategy_env(env: Mapping[str, object] | None) -> dict[str, str]:
     # Resolve account channels from shared configuration
     account_channels = resolve_account_channels(merged)
     for key, value in account_channels.items():
-        if key == "channel_prefix":
-            merged["ACCOUNT_REDIS_CHANNEL_PREFIX"] = value
-        elif key == "positions_channel":
-            merged["ACCOUNT_REDIS_POSITIONS_CHANNEL"] = value
+        try:
+            if value:
+                merged[key] = value
+        except Exception:
+            pass
     
     return merged
 
@@ -603,7 +606,9 @@ def load_strategy_service_settings(
         )
     )
     if account_service_base_url_raw is None:
-        account_service_base_url_raw = defaults.account_service_base_url
+        account_service_base_url_raw = (
+            defaults.account_service_base_url or "http://127.0.0.1:8100"
+        )
     account_service_base_url = (
         account_service_base_url_raw.rstrip("/")
         if account_service_base_url_raw

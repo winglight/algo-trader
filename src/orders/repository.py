@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 import asyncio
 
 from ..database import BaseRepository
-from .models import OrderQuery, OrderRecord, OrderSource, OrderStatus
+from .models import OrderQuery, OrderRecord, OrderSide, OrderSource, OrderStatus
 
 
 class OrderRepository(BaseRepository):
@@ -303,6 +303,114 @@ class OrderRepository(BaseRepository):
         else:
             dt = value.astimezone(timezone.utc).replace(tzinfo=None)
         return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    async def find_candidates_for_trade_match(
+        self,
+        *,
+        symbols: Sequence[str] | None,
+        account: str | None,
+        side: OrderSide | None,
+        event_time: datetime | None,
+        window: timedelta,
+        limit: int = 50,
+    ) -> list[OrderRecord]:
+        """Locate recently-updated orders that could match a broker execution."""
+
+        available = await self._get_available_columns()
+        symbol_values: list[str] = []
+        if symbols:
+            seen: set[str] = set()
+            for symbol in symbols:
+                if symbol is None:
+                    continue
+                text = str(symbol).strip().upper()
+                if not text or text in seen:
+                    continue
+                seen.add(text)
+                symbol_values.append(text)
+
+        if "symbol" in available and not symbol_values:
+            if account is None and event_time is None:
+                # Without any scoping keys this would devolve into a full table scan.
+                return []
+
+        window = window if window > timedelta(0) else timedelta(minutes=5)
+        center = event_time or datetime.now(timezone.utc)
+        if center.tzinfo is None:
+            center = center.replace(tzinfo=timezone.utc)
+        else:
+            center = center.astimezone(timezone.utc)
+        start = center - window
+        end = center + window
+        start_fmt = self._format_datetime(start)
+        end_fmt = self._format_datetime(end)
+
+        conditions: list[str] = []
+        params: list[Any] = []
+
+        if "is_deleted" in available:
+            conditions.append("is_deleted = 0")
+
+        statuses = [
+            OrderStatus.PENDING_SUBMIT.value,
+            OrderStatus.PRESUBMITTED.value,
+            OrderStatus.SUBMITTED.value,
+            OrderStatus.FILLED.value,
+            OrderStatus.UNKNOWN.value,
+        ]
+        placeholders = ", ".join(["?"] * len(statuses))
+        conditions.append(f"status IN ({placeholders})")
+        params.extend(statuses)
+
+        if symbol_values and "symbol" in available:
+            symbol_placeholders = ", ".join(["?"] * len(symbol_values))
+            conditions.append(f"UPPER(symbol) IN ({symbol_placeholders})")
+            params.extend(symbol_values)
+
+        if account and "account" in available:
+            conditions.append("account = ?")
+            params.append(account)
+
+        if side and "side" in available:
+            conditions.append("side = ?")
+            params.append(side.value)
+
+        time_clauses: list[str] = []
+        if "executed_at" in available:
+            time_clauses.append("(executed_at BETWEEN ? AND ?)")
+            params.extend([start_fmt, end_fmt])
+        if "order_timestamp" in available:
+            time_clauses.append("(order_timestamp BETWEEN ? AND ?)")
+            params.extend([start_fmt, end_fmt])
+        elif "created_at" in available and not time_clauses:
+            time_clauses.append("(created_at BETWEEN ? AND ?)")
+            params.extend([start_fmt, end_fmt])
+
+        if time_clauses:
+            if len(time_clauses) == 1:
+                conditions.append(time_clauses[0])
+            else:
+                conditions.append("(" + " OR ".join(time_clauses) + ")")
+
+        sql = "SELECT * FROM orders"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+
+        order_columns: list[str] = []
+        for column in ("executed_at", "created_at", "id"):
+            if column in available and column not in order_columns:
+                order_columns.append(column)
+
+        if order_columns:
+            order_clause = ", ".join(f"{column} DESC" for column in order_columns)
+            sql += f" ORDER BY {order_clause}"
+
+        if limit > 0:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+
+        rows = await self.fetch_all(sql, params)
+        return [OrderRecord.from_row(row) for row in rows]
 
     async def _fetch_inserted_row(self, session) -> Mapping[str, Any] | None:
         """Retrieve the most recently inserted order using the provided session."""

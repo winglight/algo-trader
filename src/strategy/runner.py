@@ -286,6 +286,8 @@ class StrategyRunner:
         text = value.strip().lower()
         if not text:
             return None
+        if text in {"dom_structure_signal", "dom_signal", "dom_structure"}:
+            return "dom"
         if text in {"bar", "bars", "candle", "candles", "kline"}:
             return "bar"
         if text in {"dom", "depth", "order_book", "book"}:

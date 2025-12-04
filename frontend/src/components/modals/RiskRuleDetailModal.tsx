@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { formatWithTimezone, normalizeTimestampToUtc } from '@utils/timezone';
 import Modal from './Modal';
 import styles from './RiskRuleDetailModal.module.css';
 import type { OrderItem, RiskRuleItem } from '@features/dashboard/types';
@@ -56,11 +57,22 @@ const formatDateTime = (value: string | undefined): string => {
   if (!value) {
     return '—';
   }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return '—';
-  }
-  return date.toLocaleString();
+  const normalized = normalizeTimestampToUtc(value) ?? value;
+  const formatted = formatWithTimezone(
+    normalized,
+    {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    },
+    'zh-CN',
+    'Asia/Shanghai'
+  );
+  return formatted ?? '—';
 };
 
 const resolveEventQuantity = (event: RiskEventItem): number | null => {
@@ -338,7 +350,7 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
             <div className={styles.card}>
               <span className={styles.label}>最新事件</span>
               <span className={styles.value}>
-                {rule.metrics?.lastEventAt ? new Date(rule.metrics.lastEventAt).toLocaleString() : '—'}
+                {rule.metrics?.lastEventAt ? formatDateTime(rule.metrics.lastEventAt) : '—'}
               </span>
             </div>
             <div className={styles.card}>

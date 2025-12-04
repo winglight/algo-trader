@@ -681,6 +681,314 @@ async def test_sync_with_broker_backfills_missing_commission(orders_settings_fac
     await engine.dispose()
 
 
+async def test_trade_update_matches_order_by_context_when_identifiers_conflict(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    execution_time = (datetime.now(timezone.utc) - timedelta(minutes=10)).replace(microsecond=0)
+    order = OrderRecord(
+        symbol="ES",
+        action=OrderSide.SELL.value,
+        side=OrderSide.SELL,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.FILLED,
+        executed_at=execution_time,
+        order_timestamp=execution_time - timedelta(seconds=30),
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+        account="DU123",
+        commission=None,
+        realized_pnl=None,
+    )
+    stored = await repository.create(order)
+    assert stored.id is not None
+
+    other = OrderRecord(
+        symbol="ES",
+        action=OrderSide.SELL.value,
+        side=OrderSide.SELL,
+        quantity=2.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.FILLED,
+        executed_at=execution_time + timedelta(hours=1),
+        order_timestamp=execution_time + timedelta(minutes=5),
+        filled_quantity=2.0,
+        remaining_quantity=0.0,
+        account="DU123",
+        commission=None,
+        realized_pnl=None,
+    )
+    await repository.create(other)
+
+    trade_message = {
+        "source": "test",
+        "contract": {"symbol": "ES", "localSymbol": "ESH5", "tradingClass": "ES"},
+        "order": {"action": "SELL", "totalQuantity": 1, "account": "DU123"},
+        "status": {
+            "filled": 1.0,
+            "remaining": 0.0,
+            "avgFillPrice": 4865.25,
+            "lastFillPrice": 4865.25,
+        },
+        "fill": {
+            "execution": {
+                "side": "SELL",
+                "shares": 1,
+                "avgPrice": 4865.25,
+                "price": 4865.25,
+                "acctNumber": "DU123",
+            }
+        },
+    }
+
+    trade_update = TradeUpdate(
+        ib_order_id="unmatched-ib-id",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=4865.25,
+        commission=2.5,
+        realized_pnl=5.75,
+        event_time=execution_time,
+        message=trade_message,
+    )
+
+    matched = await service.handle_trade_update(trade_update)
+    assert matched is not None
+    assert matched.id == stored.id
+
+    await service._flush_order_updates()
+    refreshed = await repository.get_by_id(stored.id)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(2.5)
+    assert refreshed.realized_pnl == pytest.approx(5.75)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_falls_back_to_symbol_agnostic_match(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    execution_time = (datetime.now(timezone.utc) - timedelta(minutes=30)).replace(microsecond=0)
+    order = OrderRecord(
+        symbol="ESU5",
+        action=OrderSide.BUY.value,
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.FILLED,
+        executed_at=execution_time,
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+        account="DU555",
+        commission=None,
+        realized_pnl=None,
+    )
+    stored = await repository.create(order)
+    assert stored.id is not None
+
+    # IB contract data references a different contract month, ensuring symbol filters miss.
+    trade_message = {
+        "source": "test",
+        "contract": {"symbol": "ESZ5", "localSymbol": "ESZ5", "tradingClass": "ES"},
+        "order": {"action": "BUY", "totalQuantity": 1, "account": "DU555"},
+        "status": {
+            "filled": 1.0,
+            "remaining": 0.0,
+            "avgFillPrice": 4860.25,
+            "lastFillPrice": 4860.25,
+        },
+    }
+
+    trade_update = TradeUpdate(
+        ib_order_id="unmatched-ib-id-2",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=4860.25,
+        commission=3.5,
+        realized_pnl=4.2,
+        event_time=execution_time,
+        message=trade_message,
+    )
+
+    matched = await service.handle_trade_update(trade_update)
+    assert matched is not None
+    assert matched.id == stored.id
+
+    await service._flush_order_updates()
+    refreshed = await repository.get_by_id(stored.id)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(3.5)
+    assert refreshed.realized_pnl == pytest.approx(4.2)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_matches_with_wide_time_window(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    execution_time = (datetime.now(timezone.utc) - timedelta(hours=6)).replace(microsecond=0)
+    order = OrderRecord(
+        symbol="MES",
+        action=OrderSide.BUY.value,
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.FILLED,
+        executed_at=execution_time,
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+        account="DU9956252",
+        commission=None,
+        realized_pnl=None,
+    )
+    stored = await repository.create(order)
+    assert stored.id is not None
+
+    trade_message = {
+        "source": "test",
+        "contract": {"symbol": "MES", "localSymbol": "MESZ5", "tradingClass": "MES"},
+        "order": {"action": "BUY", "totalQuantity": 1, "account": "DU9956252"},
+        "status": {
+            "filled": 1.0,
+            "remaining": 0.0,
+            "avgFillPrice": 6862.25,
+            "lastFillPrice": 6862.25,
+        },
+    }
+
+    service._contextual_match_window = timedelta(hours=6)
+
+    trade_update = TradeUpdate(
+        ib_order_id=0,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=6862.25,
+        commission=0.62,
+        realized_pnl=12.5,
+        event_time=execution_time - timedelta(hours=5),
+        message=trade_message,
+    )
+
+    matched = await service.handle_trade_update(trade_update)
+    assert matched is not None
+    assert matched.id == stored.id
+
+    await service._flush_order_updates()
+    refreshed = await repository.get_by_id(stored.id)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(0.62)
+    assert refreshed.realized_pnl == pytest.approx(12.5)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_partial_quantity_matches_large_order(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    order = OrderRecord(
+        symbol="MNQ",
+        action=OrderSide.BUY.value,
+        side=OrderSide.BUY,
+        quantity=10.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.FILLED,
+        executed_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+        filled_quantity=10.0,
+        remaining_quantity=0.0,
+        account="DU9956252",
+    )
+    stored = await repository.create(order)
+    assert stored.id is not None
+
+    trade_message = {
+        "source": "test",
+        "contract": {"symbol": "MNQ", "localSymbol": "MNQZ5", "tradingClass": "MNQ"},
+        "order": {"action": "BUY", "totalQuantity": 1, "account": "DU9956252"},
+        "status": {
+            "filled": 1.0,
+            "remaining": 9.0,
+            "avgFillPrice": 25600.0,
+            "lastFillPrice": 25600.0,
+        },
+    }
+
+    trade_update = TradeUpdate(
+        ib_order_id=0,
+        status="Filled",
+        filled=1.0,
+        remaining=9.0,
+        avg_fill_price=25600.0,
+        last_fill_quantity=1.0,
+        commission=0.62,
+        realized_pnl=15.0,
+        event_time=datetime.now(timezone.utc) - timedelta(minutes=25),
+        message=trade_message,
+    )
+
+    matched = await service.handle_trade_update(trade_update)
+    assert matched is not None
+    assert matched.id == stored.id
+
+    await service._flush_order_updates()
+    refreshed = await repository.get_by_id(stored.id)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(0.62)
+    assert refreshed.realized_pnl == pytest.approx(15.0)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_commission_report_zero_does_not_override_existing_value(
     orders_settings_factory,
 ):

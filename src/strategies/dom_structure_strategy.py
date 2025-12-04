@@ -1287,6 +1287,8 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 fallback_symbol = snapshot.metadata.get("symbol")
             event_metadata["symbol"] = fallback_symbol or snapshot.symbol
         event: Dict[str, Any] = {
+            "stream": "dom",
+            "data_stream": "dom",
             "type": "dom_structure_signal",
             "side": signal.side,
             "quantity": signal.quantity,

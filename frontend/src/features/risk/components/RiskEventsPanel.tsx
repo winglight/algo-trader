@@ -1,6 +1,7 @@
 import PanelCard from '@features/dashboard/components/PanelCard';
 import type { RiskEventItem } from '../types';
 import styles from './RiskEventsPanel.module.css';
+import { formatWithTimezone, normalizeTimestampToUtc } from '@utils/timezone';
 
 interface RiskEventsPanelProps {
   events: RiskEventItem[];
@@ -34,7 +35,12 @@ function RiskEventsPanel({ events }: RiskEventsPanelProps) {
                 </span>
                 <span className={styles.symbol}>{event.symbol}</span>
                 <span className={styles.timestamp}>
-                  {new Date(event.createdAt).toLocaleString()}
+                  {formatWithTimezone(
+                    normalizeTimestampToUtc(event.createdAt) ?? event.createdAt,
+                    { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false },
+                    'zh-CN',
+                    'Asia/Shanghai'
+                  )}
                 </span>
               </div>
               <div className={styles.message}>{event.message}</div>

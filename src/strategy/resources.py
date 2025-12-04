@@ -726,6 +726,7 @@ class StrategyMarketDataCoordinator:
         )
         self._on_state_change = on_state_change
         self._event_loop: asyncio.AbstractEventLoop | None = None
+        self._event_loop_thread: threading.Thread | None = None
 
     @property
     def health_facade(self) -> SimpleNamespace:
@@ -894,10 +895,25 @@ class StrategyMarketDataCoordinator:
         except RuntimeError:
             loop = self._event_loop
             if loop is None or not loop.is_running() or loop.is_closed():
-                LOGGER.warning(
-                    "Strategy market data state-change callback skipped; event loop unavailable"
-                )
-                return
+                try:
+                    loop = asyncio.new_event_loop()
+                    self._event_loop = loop
+                    def _run_loop(target: asyncio.AbstractEventLoop) -> None:
+                        asyncio.set_event_loop(target)
+                        target.run_forever()
+                    thread = threading.Thread(
+                        target=_run_loop,
+                        name="strategy-market-data-state-loop",
+                        args=(loop,),
+                        daemon=True,
+                    )
+                    thread.start()
+                    self._event_loop_thread = thread
+                except Exception:
+                    LOGGER.warning(
+                        "Strategy market data state-change callback skipped; event loop unavailable"
+                    )
+                    return
             future = asyncio.run_coroutine_threadsafe(
                 self._invoke_state_change_callback(), loop
             )
@@ -985,6 +1001,12 @@ class StrategyMarketDataCoordinator:
             task = getattr(self, "_reconciliation_task", None)
             if task is not None and not task.done():
                 task.cancel()
+        except Exception:
+            pass
+        try:
+            loop = getattr(self, "_event_loop", None)
+            if loop is not None and loop.is_running() and not loop.is_closed():
+                loop.call_soon_threadsafe(loop.stop)
         except Exception:
             pass
 
@@ -2104,7 +2126,8 @@ def _extract_account_snapshot_quantities(
                     symbol_candidate = key
                 symbol_key = _normalise_symbol(symbol_candidate)
                 if symbol_key and quantity is not None:
-                    quantities[symbol_key] = quantity
+                    root_key = _extract_future_root(symbol_key) or symbol_key
+                    quantities[root_key] = quantities.get(root_key, 0.0) + float(quantity)
         elif isinstance(container, Sequence) and not isinstance(
             container, (str, bytes, bytearray)
         ):
@@ -2125,7 +2148,8 @@ def _extract_account_snapshot_quantities(
                         break
                 symbol_key = _normalise_symbol(symbol_candidate)
                 if symbol_key and quantity is not None:
-                    quantities[symbol_key] = quantity
+                    root_key = _extract_future_root(symbol_key) or symbol_key
+                    quantities[root_key] = quantities.get(root_key, 0.0) + float(quantity)
 
     # Known locations for per-symbol quantities.
     for key in ("positions", "position_metrics", "positions_summary"):
@@ -2153,7 +2177,8 @@ def _extract_account_snapshot_quantities(
                 continue
             quantity = _coerce_float(value)
             if quantity is not None:
-                quantities[normalized_symbol] = quantity
+                root_key = _extract_future_root(normalized_symbol) or normalized_symbol
+                quantities[root_key] = quantities.get(root_key, 0.0) + float(quantity)
 
     return quantities
 
@@ -2642,6 +2667,13 @@ class StrategyServiceResources:
             value = self._account_snapshot_cache.get(key)
             if value is not None:
                 return float(value)
+        for key in lookup_keys:
+            entry = self._position_cache.get(key)
+            if isinstance(entry, _CachedPositionEntry):
+                try:
+                    return float(entry.position)
+                except (TypeError, ValueError):
+                    pass
         return None
 
     def _create_account_snapshot_listener(self) -> Any | None:
@@ -2740,14 +2772,16 @@ class StrategyServiceResources:
             if isinstance(symbol_raw, str):
                 normalized = _normalise_symbol(symbol_raw)
                 if normalized is not None:
-                    return normalized
+                    root_key = _extract_future_root(normalized) or normalized
+                    return root_key
                 text = symbol_raw.strip()
                 return text or None
             text = str(symbol_raw).strip()
             if not text:
                 return None
             normalized = _normalise_symbol(text)
-            return normalized or text
+            root_key = _extract_future_root(normalized) if normalized else ""
+            return (root_key or normalized or text)
 
         def _lookup_keys(strategy_key: str | None, symbol_key: str) -> list[str]:
             keys = [symbol_key]
@@ -2934,10 +2968,11 @@ class StrategyServiceResources:
                             normalized_symbol = _normalise_symbol(symbol)
                             if normalized_symbol is None:
                                 continue
+                            root_key = _extract_future_root(normalized_symbol) or normalized_symbol
                             pos_value = _coerce_float(position.get("position"))
                             if pos_value is None:
                                 continue
-                            entry = self.position_cache.get(normalized_symbol)
+                            entry = self.position_cache.get(root_key)
                             if entry is None or not isinstance(entry, _CachedPositionEntry):
                                 entry = _CachedPositionEntry()
                             entry.position = pos_value
@@ -2954,23 +2989,23 @@ class StrategyServiceResources:
                                 "last_negative_at"
                             )
                             entry.loss_started_at = _parse_timestamp(loss_started_raw)
-                            self.position_cache[normalized_symbol] = entry
+                            self.position_cache[root_key] = entry
                             for cache_key in list(self.position_cache.keys()):
-                                if cache_key.endswith(f":{normalized_symbol}"):
+                                if cache_key.endswith(f":{root_key}"):
                                     self.position_cache[cache_key] = entry
 
                             strategies = self._resources._strategies_for_symbol(
-                                normalized_symbol
+                                root_key
                             )
                             for strategy_id in strategies:
-                                alias_key = f"{strategy_id}:{normalized_symbol}"
+                                alias_key = f"{strategy_id}:{root_key}"
                                 self.position_cache[alias_key] = entry
                             if self._risk_manager is not None and strategies:
                                 for strategy_id in strategies:
                                     try:
                                         await self._risk_manager.record_execution(
                                             strategy_id,
-                                            symbol=normalized_symbol,
+                                            symbol=root_key,
                                             net_position=entry.position,
                                             unrealized_pnl=entry.unrealized_pnl,
                                             loss_duration=entry.loss_duration,
