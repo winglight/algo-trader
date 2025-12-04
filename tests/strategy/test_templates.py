@@ -58,6 +58,31 @@ class StubTelemetryService:
     ) -> None:
         return None
 
+    def log_processing_step(
+        self,
+        identifier: str,
+        *,
+        step: str,
+        metric: float | str | None = None,
+        threshold: float | str | None = None,
+        comparison: str | None = None,
+        passed: bool | None = None,
+        stage: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.logs.append(
+            {
+                "identifier": identifier,
+                "step": step,
+                "metric": metric,
+                "threshold": threshold,
+                "comparison": comparison,
+                "passed": passed,
+                "stage": stage,
+                "details": details,
+            }
+        )
+
 
 def test_dom_momentum_strategy_generates_signal():
     telemetry = DomRuntimeTelemetryService(

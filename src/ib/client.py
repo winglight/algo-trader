@@ -877,7 +877,10 @@ class IBAsyncClient:
                 commission_report = getattr(entry, "commissionReport", None) or _safe_get(
                     execution, "commissionReport"
                 )
-                order_id = _safe_get(execution, "orderId")
+                order_id = _optional_int(_safe_get(execution, "orderId"))
+                if not order_id:
+                    fallback_perm = _optional_int(_safe_get(execution, "permId"))
+                    order_id = fallback_perm
                 if order_id is None:
                     continue
                 last_price = _optional_float(_safe_get(execution, "price"))

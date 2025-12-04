@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import MethodType
 
 import pytest
 
@@ -208,6 +209,83 @@ def test_list_filters_apply_correctly():
         assert filtered[0].symbol == "AAPL"
         assert filtered[0].status is OrderStatus.FILLED
         assert filtered[0].strategy == "alpha"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_trade_match_query_skips_missing_columns():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        # Prime column cache, then simulate a database lacking order_timestamp/created_at.
+        await repository._get_available_columns()
+        repository._orders_columns = {
+            "id",
+            "symbol",
+            "side",
+            "status",
+            "is_deleted",
+            "executed_at",
+        }
+
+        recorded: dict[str, object] = {}
+
+        async def fake_fetch_all(self, sql, params=None):  # type: ignore[override]
+            recorded["sql"] = sql
+            recorded["params"] = params
+            return []
+
+        repository.fetch_all = MethodType(fake_fetch_all, repository)
+
+        await repository.find_candidates_for_trade_match(
+            symbols=["ES"],
+            account=None,
+            side=OrderSide.BUY,
+            event_time=datetime.now(timezone.utc),
+            window=timedelta(minutes=15),
+            limit=10,
+        )
+
+        sql = recorded.get("sql")
+        assert isinstance(sql, str)
+        assert "order_timestamp" not in sql
+        assert "created_at" not in sql
+        assert "ORDER BY executed_at DESC" in sql
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_trade_match_query_does_not_reference_order_timestamp_even_if_present():
+    async def scenario():
+        engine, repository = await _setup_repository()
+        await repository._get_available_columns()
+
+        recorded: dict[str, object] = {}
+
+        async def fake_fetch_all(self, sql, params=None):  # type: ignore[override]
+            recorded["sql"] = sql
+            recorded["params"] = params
+            return []
+
+        repository.fetch_all = MethodType(fake_fetch_all, repository)
+
+        await repository.find_candidates_for_trade_match(
+            symbols=["ES"],
+            account="DU1",
+            side=OrderSide.SELL,
+            event_time=datetime.now(timezone.utc),
+            window=timedelta(minutes=15),
+            limit=5,
+        )
+
+        sql = recorded.get("sql")
+        assert isinstance(sql, str)
+        assert "ORDER BY executed_at DESC, order_timestamp" not in sql
+        assert "ORDER BY executed_at DESC" in sql
 
         await engine.dispose()
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -269,11 +269,13 @@ async def cancel_all_orders(
 async def sync_orders(request: Request) -> dict[str, Any]:
     service = _get_service(request)
     try:
-        updated = await service.sync_with_broker()
+        updated = await service.sync_with_broker(
+            lookback=timedelta(days=2),
+            match_window=timedelta(days=2),
+        )
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     return {
         "updated": [record.as_dict() for record in updated],
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
-

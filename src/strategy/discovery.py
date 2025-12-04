@@ -53,10 +53,10 @@ def _iter_modules(package: str) -> Iterable[ModuleType]:
 def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
     """Return concrete strategy template classes available in ``package``.
 
-    A template class is defined as any subclass of :class:`StrategyTemplate`
-    (and therefore :class:`BaseStrategy`) that exposes a non-empty
-    ``strategy_type`` attribute.  This matches the contract implemented by
-    ``StrategyTemplate`` and generated optimiser strategies.
+    Includes subclasses of :class:`StrategyTemplate` and any other
+    :class:`BaseStrategy` subclasses that expose a non-empty
+    ``strategy_type`` attribute. This ensures built-in streaming strategies
+    such as ``CandleSubscriptionStrategy`` are also discoverable.
     """
 
     discovered: list[Type[BaseStrategy]] = []
@@ -65,14 +65,16 @@ def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
         for _, candidate in inspect.getmembers(module, inspect.isclass):
             if not issubclass(candidate, BaseStrategy):
                 continue
-            if not issubclass(candidate, StrategyTemplate):
-                continue
             if candidate is BaseStrategy:
                 continue
             if candidate is StrategyTemplate:
                 continue
             identifier = getattr(candidate, "strategy_type", "") or ""
             if not identifier:
+                continue
+            # Accept StrategyTemplate subclasses and other BaseStrategy subclasses
+            # that declare a concrete strategy_type.
+            if not issubclass(candidate, StrategyTemplate) and not identifier:
                 continue
             if candidate in seen:
                 continue
@@ -85,4 +87,3 @@ def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
         )
     )
     return discovered
-

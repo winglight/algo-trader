@@ -44,8 +44,8 @@ def _parse_timestamp(value: str | None) -> datetime | None:
         try:
             parsed = datetime.strptime(value, fmt)
             if parsed.tzinfo is not None:
-                return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-            return parsed.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+                return parsed.astimezone(timezone.utc)
+            return parsed.replace(tzinfo=tz).astimezone(timezone.utc)
         except ValueError:
             continue
     try:
@@ -53,8 +53,8 @@ def _parse_timestamp(value: str | None) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is not None:
-        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-    return parsed.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed.astimezone(timezone.utc)
+    return parsed.replace(tzinfo=tz).astimezone(timezone.utc)
 
 
 def _normalize_level(level: str | None) -> str | None:
@@ -514,4 +514,3 @@ class AggregateLogStream:
     source_paths: tuple[Path, ...]
     source_updated_at: datetime | None
     available_levels: tuple[str, ...]
-
