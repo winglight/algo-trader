@@ -2507,12 +2507,11 @@ class MarketDataService:
             )
             normalised_combined.append(normalised)
 
-        await self._write_bars_to_redis(handle, normalised_combined, timeframe)
-
         async with self._state_lock:
             history = self._enforce_bar_history_limit(
                 handle.config, normalised_combined
             )
+            trimmed_bars = list(history)
             if history:
                 latest = history[-1]
                 self._latest_bar[handle.config.subscription_id] = latest
@@ -2521,11 +2520,13 @@ class MarketDataService:
                 self._latest_bar.pop(handle.config.subscription_id, None)
                 self._bar_watermarks.pop(handle.config.subscription_id, None)
 
+        await self._write_bars_to_redis(handle, trimmed_bars, timeframe)
+
         if new_bars:
             await self._persist_bars(handle, new_bars)
 
-        if combined_bars:
-            payload = self._serialize_bar_snapshot(handle, combined_bars)
+        if trimmed_bars:
+            payload = self._serialize_bar_snapshot(handle, trimmed_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
             await self._mark_stream_push(handle.config.subscription_id, "bars")
 
@@ -2913,25 +2914,14 @@ class MarketDataService:
             if history is not None
             else self._historical_bars.get(config.subscription_id)
         )
-        maxlen = limit
-        if existing is not None:
-            try:
-                existing_length = len(existing)
-            except TypeError:
-                existing_length = None
-            if existing_length:
-                if maxlen is None:
-                    maxlen = existing_length
-                else:
-                    maxlen = max(maxlen, existing_length)
-        if isinstance(existing, deque):
-            if existing.maxlen != maxlen:
-                existing = deque(existing, maxlen=maxlen)
-        else:
-            existing = deque(existing or (), maxlen=maxlen)
 
-        self._historical_bars[config.subscription_id] = existing
-        return existing
+        if isinstance(existing, deque) and existing.maxlen == limit:
+            bounded = existing
+        else:
+            bounded = deque(existing or (), maxlen=limit)
+
+        self._historical_bars[config.subscription_id] = bounded
+        return bounded
 
     async def _resolve_subscription(
         self,
