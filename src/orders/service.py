@@ -134,6 +134,7 @@ class _TradeMatchContext:
     avg_price: float | None = None
     last_price: float | None = None
     event_time: datetime | None = None
+    event_time_is_precise: bool = False
     account: str | None = None
 
 
@@ -169,6 +170,8 @@ class OrderExecutionService:
         self._last_trade_event: dict[int, datetime] = {}
         self._fill_marker_cache: dict[int, OrderedDict[str, None]] = {}
         self._fill_marker_capacity = 32
+        self._exec_match_cache: OrderedDict[str, int] = OrderedDict()
+        self._exec_match_capacity = 512
         self._contextual_match_window = timedelta(minutes=20)
 
     @staticmethod
@@ -653,7 +656,19 @@ class OrderExecutionService:
     ) -> OrderRecord | None:
         """Apply trade updates coming from the IB gateway to persisted orders."""
 
-        order = await self._locate_order(update)
+        order = None
+        exec_keys = self._extract_execution_identifiers(update)
+        for key in exec_keys:
+            cached_id = self._exec_match_cache.get(key)
+            if cached_id is None:
+                continue
+            candidate = await self._repository.get_by_id(cached_id)
+            if candidate is not None:
+                order = candidate
+                break
+
+        if order is None:
+            order = await self._locate_order(update)
         if order is None:
             if (
                 update.commission not in (None, 0)
@@ -1263,11 +1278,43 @@ class OrderExecutionService:
         message = update.message if isinstance(update.message, Mapping) else None
         context = _TradeMatchContext()
         context.event_time = self._ensure_aware_datetime(update.event_time)
+        context.event_time_is_precise = False
         context.filled_quantity = self._safe_float(update.filled)
         context.last_fill_quantity = self._safe_float(update.last_fill_quantity)
         context.remaining_quantity = self._safe_float(update.remaining)
         context.avg_price = self._safe_float(update.avg_fill_price)
         context.last_price = self._safe_float(update.last_fill_price)
+
+        def _coerce_event_time(value: Any) -> datetime | None:
+            if value is None:
+                return None
+            if isinstance(value, datetime):
+                return self._ensure_aware_datetime(value)
+            text = str(value).strip()
+            if not text:
+                return None
+            for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d %H:%M:%S.%f"):
+                try:
+                    parsed = datetime.strptime(text, fmt)
+                except ValueError:
+                    continue
+                return parsed.replace(tzinfo=timezone.utc)
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            else:
+                parsed = parsed.astimezone(timezone.utc)
+            return parsed
+
+        def _apply_precise_event_time(candidate: Any) -> None:
+            parsed_time = _coerce_event_time(candidate)
+            if parsed_time is None:
+                return
+            context.event_time = parsed_time
+            context.event_time_is_precise = True
 
         if message:
             contract = message.get("contract")
@@ -1304,6 +1351,8 @@ class OrderExecutionService:
                     context.last_price = self._safe_float(status_section.get("lastFillPrice"))
             fill_section = message.get("fill")
             if isinstance(fill_section, Mapping):
+                if not context.event_time_is_precise:
+                    _apply_precise_event_time(fill_section.get("time"))
                 execution = fill_section.get("execution")
                 if isinstance(execution, Mapping):
                     if context.last_fill_quantity is None:
@@ -1312,6 +1361,8 @@ class OrderExecutionService:
                         context.avg_price = self._safe_float(execution.get("avgPrice"))
                     if context.last_price is None:
                         context.last_price = self._safe_float(execution.get("price"))
+                    if not context.event_time_is_precise:
+                        _apply_precise_event_time(execution.get("time"))
                     side_hint = self._coerce_side_hint(execution.get("side"))
                     if side_hint is not None and context.side is None:
                         context.side = side_hint
@@ -1341,6 +1392,7 @@ class OrderExecutionService:
             max(base, timedelta(hours=2)),
             max(base, timedelta(hours=6)),
             max(base, timedelta(days=1)),
+            max(base, timedelta(days=2)),
         ]
 
         if context.event_time is None:
@@ -1426,16 +1478,23 @@ class OrderExecutionService:
 
         if time_hint_available and event_time and order_time:
             delta = abs((order_time - event_time).total_seconds())
-            if delta > allowed_window.total_seconds():
-                LOGGER.debug(
-                    "Trade match candidate %s rejected: event_time delta %ss > window %ss",
-                    order.id,
-                    delta,
-                    allowed_window.total_seconds(),
-                )
-                return None
-            score += delta / 10.0
-            matched += 1
+            window_seconds = allowed_window.total_seconds()
+            if delta > window_seconds:
+                if context.event_time_is_precise:
+                    LOGGER.debug(
+                        "Trade match candidate %s rejected: event_time delta %ss > window %ss",
+                        order.id,
+                        delta,
+                        window_seconds,
+                    )
+                    return None
+                # Event time came from a non-authoritative source (e.g. broker snapshot)
+                # so we skip the time hint entirely instead of rejecting the candidate.
+                time_hint_available = False
+            else:
+                weight = 10.0 if context.event_time_is_precise else 600.0
+                score += delta / weight
+                matched += 1
 
         if quantity_hint_available and target_total is not None and candidate_total is not None:
             diff = abs(candidate_total - target_total)
@@ -1444,9 +1503,29 @@ class OrderExecutionService:
                 score += diff * 100.0
                 matched += 1
             else:
+                small_fill_threshold = max(1.0, tolerance * 5)
                 last_fill_qty = self._safe_float(context.last_fill_quantity)
-                if last_fill_qty is not None and last_fill_qty <= 1.0:
-                    # Treat single-lot executions as partial fills of larger parent orders.
+                filled_total_hint = self._safe_float(context.filled_quantity)
+                remaining_hint = self._safe_float(context.remaining_quantity)
+
+                partial_fill_hint = False
+                if last_fill_qty is not None and abs(last_fill_qty) <= small_fill_threshold:
+                    partial_fill_hint = True
+                elif (
+                    filled_total_hint is not None
+                    and 0.0 < abs(filled_total_hint) < abs(candidate_total)
+                    and abs(filled_total_hint) <= small_fill_threshold
+                ):
+                    partial_fill_hint = True
+                elif (
+                    remaining_hint is not None
+                    and abs(candidate_total - remaining_hint) <= small_fill_threshold
+                    and remaining_hint >= 0.0
+                ):
+                    partial_fill_hint = True
+
+                if partial_fill_hint:
+                    # Treat small fills as partial slices of a larger order.
                     score += diff * 10.0
                     matched += 1
                 else:
@@ -1538,6 +1617,34 @@ class OrderExecutionService:
             if root and root not in candidates:
                 candidates.append(root)
         return tuple(candidates)
+
+    def _extract_execution_identifiers(self, update: TradeUpdate) -> tuple[str, ...]:
+        keys: list[str] = []
+        message = update.message if isinstance(update.message, Mapping) else None
+        candidates: list[Any] = []
+        if message:
+            execution = message.get("execution")
+            if isinstance(execution, Mapping):
+                candidates.append(execution)
+            fill = message.get("fill")
+            if isinstance(fill, Mapping):
+                exec_details = fill.get("execution")
+                if isinstance(exec_details, Mapping):
+                    candidates.append(exec_details)
+            status = message.get("status")
+            if isinstance(status, Mapping):
+                candidates.append(status)
+        for container in candidates:
+            for field in ("execId", "permId", "order_identifier"):
+                value = container.get(field)
+                if value in (None, "", 0):
+                    continue
+                text = str(value).strip()
+                if not text:
+                    continue
+                if text not in keys:
+                    keys.append(text)
+        return tuple(keys)
 
     async def _cache_trade_update(self, update: TradeUpdate) -> bool:
         identifiers: list[str] = []
@@ -2218,6 +2325,14 @@ class OrderExecutionService:
             return order
 
         await self._buffer_order_update(order, updates, event_time, update)
+
+        if order.id is not None:
+            for key in self._extract_execution_identifiers(update):
+                if not key:
+                    continue
+                self._exec_match_cache[key] = order.id
+                while len(self._exec_match_cache) > self._exec_match_capacity:
+                    self._exec_match_cache.popitem(last=False)
 
         predicted = self._copy_order_with_updates(order, updates)
         if order.id is not None:

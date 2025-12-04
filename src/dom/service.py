@@ -173,17 +173,26 @@ class DomService:
             raise RuntimeError("DomService must be started before starting a symbol")
         async with self._lock:
             if config.symbol in self._subscriptions:
-                LOGGER.debug("Symbol %s already subscribed", config.symbol)
-                return
-            callback = self._wrap_callback(config.symbol)
-            await self._depth_subscriber.subscribe(
-                config.symbol,
-                callback,
-                depth_levels=config.depth_levels,
-                metadata=config.metadata,
-            )
-            self._subscriptions[config.symbol] = _DomSubscription(config=config, callback=callback)
-            LOGGER.info("Started DOM subscription for %s", config.symbol)
+                current = self._subscriptions[config.symbol]
+                await self._depth_subscriber.subscribe(
+                    config.symbol,
+                    current.callback,
+                    depth_levels=config.depth_levels,
+                    force_restart=True,
+                    metadata=config.metadata,
+                )
+                self._subscriptions[config.symbol] = _DomSubscription(config=config, callback=current.callback)
+                LOGGER.info("Restarted DOM subscription for %s", config.symbol)
+            else:
+                callback = self._wrap_callback(config.symbol)
+                await self._depth_subscriber.subscribe(
+                    config.symbol,
+                    callback,
+                    depth_levels=config.depth_levels,
+                    metadata=config.metadata,
+                )
+                self._subscriptions[config.symbol] = _DomSubscription(config=config, callback=callback)
+                LOGGER.info("Started DOM subscription for %s", config.symbol)
 
     async def stop_symbol(self, symbol: str) -> None:
         """Stop streaming depth data for *symbol*."""
@@ -398,4 +407,3 @@ class DomService:
                 except (TypeError, ValueError):
                     continue
         return copied
-

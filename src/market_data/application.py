@@ -255,8 +255,6 @@ def create_app(
         and resources.logging_config.handler_logger_name is None
     ):
         resources.logging_config.handler_logger_name = "src.market_data"
-    if resources.logging_config is not None:
-        resources.logging_config.level = "INFO"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

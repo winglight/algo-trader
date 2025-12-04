@@ -1193,8 +1193,11 @@ class _SubscriptionHandle:
         duration = None
         if self.started_at is not None:
             duration = monotonic() - self.started_at
+        event_name = "market.subscription.stopped"
+        if (reason or "") == "configuration_changed":
+            event_name = "market.subscription.replaced"
         log_payload: dict[str, Any] = {
-            "event": "market.subscription.stopped",
+            "event": event_name,
             "subscription_id": self.config.subscription_id,
             "symbol": self.config.symbol,
             "features": self._enabled_features(),
@@ -1202,7 +1205,7 @@ class _SubscriptionHandle:
         }
         if duration is not None:
             log_payload["duration_seconds"] = round(duration, 6)
-        LOGGER.info("market.subscription.stopped", extra=log_payload)
+        LOGGER.info(event_name, extra=log_payload)
         self.started_at = None
 
     async def _run_bar_stream(self) -> None:
@@ -1630,6 +1633,7 @@ class MarketDataService:
         *,
         replace_subscription_id: str | None = None,
         owner_id: str | None = None,
+        force_restart: bool = False,
     ) -> SubscriptionUpsertResult:
         """Create or update a subscription and start corresponding streams."""
 
@@ -1724,12 +1728,15 @@ class MarketDataService:
                     existing_handle.config = config
                     self._subscription_owners[subscription_id] = baseline_owners
                     if not upgrade_features and not metadata_changed:
-                        self._ensure_handle_streams(existing_handle)
-                        self._ensure_stream_watchdog()
-                        return SubscriptionUpsertResult(
-                            subscription_id=subscription_id,
-                            created_new_stream=False,
-                        )
+                        if force_restart:
+                            plan_action = "restart"
+                        else:
+                            self._ensure_handle_streams(existing_handle)
+                            self._ensure_stream_watchdog()
+                            return SubscriptionUpsertResult(
+                                subscription_id=subscription_id,
+                                created_new_stream=False,
+                            )
                     plan_action = "upgrade"
                 else:
                     owners_to_assign = _clone_owner_state_map(baseline_owners)
@@ -1747,6 +1754,21 @@ class MarketDataService:
             if "bars" in upgrade_features:
                 await self._bootstrap_subscription(upgrade_handle)
             self._ensure_handle_streams(upgrade_handle)
+            self._ensure_stream_watchdog()
+            return SubscriptionUpsertResult(
+                subscription_id=subscription_id,
+                created_new_stream=False,
+            )
+
+        if plan_action == "restart" and upgrade_handle is not None:
+            try:
+                await upgrade_handle.stop(reason="restart_request")
+            except Exception:
+                LOGGER.exception(
+                    "Failed to stop subscription %s during restart",
+                    subscription_id,
+                )
+            await upgrade_handle.start()
             self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
                 subscription_id=subscription_id,
