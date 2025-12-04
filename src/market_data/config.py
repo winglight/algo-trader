@@ -80,6 +80,10 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "redis_ticker_channel": "market.ticker",
     "redis_bar_channel": "market.bar",
     "redis_channel_prefix": "",
+    "redis_bar_cache_multiplier": 10.0,
+    "redis_bar_cache_max_records": None,
+    "redis_dom_snapshot_window": 500,
+    "redis_cache_ttl_seconds": 0,
     "default_depth_rows": 10,
     "max_concurrent_dom_streams": 0,
     "dom_throttle_seconds": 0.0,
@@ -497,6 +501,22 @@ def _resolve_market_data_service_settings(
     redis_channel_prefix = env.get(
         "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults["redis_channel_prefix"]
     )
+    redis_bar_cache_multiplier = _coerce_float(
+        env.get("MARKET_DATA_REDIS_BAR_CACHE_MULTIPLIER"),
+        default=float(defaults.get("redis_bar_cache_multiplier", 10.0)),
+    )
+    redis_bar_cache_max_records = _coerce_int(
+        env.get("MARKET_DATA_REDIS_BAR_CACHE_MAX_RECORDS"),
+        default=defaults.get("redis_bar_cache_max_records"),
+    )
+    redis_dom_snapshot_window = _coerce_int(
+        env.get("MARKET_DATA_REDIS_DOM_SNAPSHOT_WINDOW"),
+        default=int(defaults.get("redis_dom_snapshot_window", 0)),
+    )
+    redis_cache_ttl_seconds = _coerce_int(
+        env.get("MARKET_DATA_REDIS_CACHE_TTL_SECONDS"),
+        default=defaults.get("redis_cache_ttl_seconds", 0),
+    )
 
     default_depth_rows = _coerce_int(
         env.get("MARKET_DATA_DEFAULT_DEPTH_ROWS"),
@@ -654,6 +674,10 @@ def _resolve_market_data_service_settings(
         "redis_ticker_channel": redis_ticker_channel,
         "redis_bar_channel": redis_bar_channel,
         "redis_channel_prefix": redis_channel_prefix,
+        "redis_bar_cache_multiplier": redis_bar_cache_multiplier,
+        "redis_bar_cache_max_records": redis_bar_cache_max_records,
+        "redis_dom_snapshot_window": redis_dom_snapshot_window,
+        "redis_cache_ttl_seconds": redis_cache_ttl_seconds,
         "default_depth_rows": default_depth_rows,
         "max_concurrent_dom_streams": max_concurrent_dom_streams,
         "dom_throttle_seconds": dom_throttle_seconds,
@@ -965,6 +989,26 @@ class MarketDataServiceSettings:
     )
     redis_channel_prefix: str = field(
         default_factory=lambda: str(_market_data_service_defaults()["redis_channel_prefix"])
+    )
+    redis_bar_cache_multiplier: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()["redis_bar_cache_multiplier"]
+        )
+    )
+    redis_bar_cache_max_records: int | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "redis_bar_cache_max_records"
+        )
+    )
+    redis_dom_snapshot_window: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults()["redis_dom_snapshot_window"]
+        )
+    )
+    redis_cache_ttl_seconds: int | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "redis_cache_ttl_seconds"
+        )
     )
     default_depth_rows: int = field(
         default_factory=lambda: int(_market_data_service_defaults()["default_depth_rows"])
