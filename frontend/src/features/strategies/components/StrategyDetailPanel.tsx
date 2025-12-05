@@ -437,6 +437,45 @@ const toParameterRecord = (
   return Object.keys(record).length ? record : null;
 };
 
+const normalizeExitConfigDefinitions = (
+  exitConfig: Array<Record<string, unknown>> | null | undefined
+): StrategyParameterConfig[] => {
+  if (!Array.isArray(exitConfig) || exitConfig.length === 0) {
+    return [];
+  }
+  return exitConfig
+    .map((item) => {
+      const name = typeof item.name === 'string' ? item.name : null;
+      if (!name) {
+        return null;
+      }
+      const label =
+        typeof item.label === 'string' && item.label.trim() ? item.label : name;
+      const type = typeof item.type === 'string' ? item.type : 'string';
+      const value = item.value ?? item.default;
+      const options = Array.isArray(item.choices)
+        ? item.choices.map((choice) => ({
+            value: choice as unknown,
+            label: typeof choice === 'string' ? choice : String(choice)
+          }))
+        : null;
+      return {
+        name,
+        label,
+        type,
+        value,
+        defaultValue: value,
+        description:
+          typeof item.description === 'string' ? item.description : null,
+        options,
+        min: typeof item.min === 'number' ? item.min : null,
+        max: typeof item.max === 'number' ? item.max : null,
+        step: typeof item.step === 'number' ? item.step : null
+      } satisfies StrategyParameterConfig;
+    })
+    .filter(Boolean) as StrategyParameterConfig[];
+};
+
 const findValueInSources = (sources: unknown[], keys: readonly string[]): unknown => {
   if (!keys.length) {
     return undefined;
@@ -2096,8 +2135,27 @@ function StrategyDetailPanel({
     lastSubmittedParameterRef.current = null;
     previousParameterStatusRef.current = 'idle';
   }, [strategy?.id]);
-
-  const detailParameters: Record<string, unknown> | null = detail?.parameters ?? null;
+  const exitParameterDefinitions = useMemo(
+    () =>
+      normalizeExitConfigDefinitions(
+        (detail?.exit_config as Array<Record<string, unknown>> | null | undefined) ??
+          (strategy?.exit_config as Array<Record<string, unknown>> | null | undefined)
+      ),
+    [detail?.exit_config, strategy?.exit_config]
+  );
+  const detailParameters: Record<string, unknown> | null = useMemo(() => {
+    const parameterRecord = toParameterRecord(
+      detail?.parameters as StrategyParameterConfig[] | null
+    );
+    const exitRecord = toParameterRecord(exitParameterDefinitions);
+    if (!parameterRecord && !exitRecord) {
+      return null;
+    }
+    return {
+      ...(parameterRecord ?? {}),
+      ...(exitRecord ?? {})
+    };
+  }, [detail?.parameters, exitParameterDefinitions]);
   const resubscribeInstrument = useMemo(
     () =>
       extractStrategyInstrumentMetadata(
@@ -3780,10 +3838,19 @@ function StrategyDetailPanel({
   ]);
 
   const parameterDefinitions = useMemo(() => {
-    const definitions: StrategyParameterConfig[] | null =
+    const baseDefinitions: StrategyParameterConfig[] | null =
       detail?.parameterDefinitions ?? strategy?.parameters ?? null;
-    if (definitions && definitions.length) {
-      const resolved = definitions.map((definition) => {
+    const mergedDefinitions: StrategyParameterConfig[] = [];
+    if (baseDefinitions && baseDefinitions.length) {
+      mergedDefinitions.push(...baseDefinitions);
+    }
+    exitParameterDefinitions.forEach((definition) => {
+      if (!mergedDefinitions.some((item) => item.name === definition.name)) {
+        mergedDefinitions.push(definition);
+      }
+    });
+    if (mergedDefinitions.length) {
+      const resolved = mergedDefinitions.map((definition) => {
         const override =
           detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, definition.name)
             ? detailParameters[definition.name]
@@ -3836,7 +3903,14 @@ function StrategyDetailPanel({
       }));
     }
     return [];
-  }, [detail?.parameterDefinitions, strategy?.parameters, detailParameters, normalizedStrategyFilePath, getParameterValue]);
+  }, [
+    detail?.parameterDefinitions,
+    strategy?.parameters,
+    detailParameters,
+    normalizedStrategyFilePath,
+    getParameterValue,
+    exitParameterDefinitions
+  ]);
 
   type KlineParameterField = 'interval' | 'lookback' | 'aggregation';
 

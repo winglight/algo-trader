@@ -123,6 +123,7 @@ export interface StrategyRecordPayload {
   selection_limit?: number | string | null;
   trigger_count?: number | string | null;
   last_triggered_at?: string | null;
+  exit_config?: Array<Record<string, unknown>> | null;
 }
 
 export interface StrategyListResponse {
