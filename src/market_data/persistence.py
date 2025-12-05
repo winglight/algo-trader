@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+import time
 
 from .config import MarketDataPersistenceSettings, MarketDataSubscription
 
@@ -109,6 +110,9 @@ class ParquetPersistenceWorker:
         self._bar_writers: dict[tuple[str, str], ParquetWriter] = {}
         self._dom_writers: dict[str, ParquetWriter] = {}
         self._dom_metrics_writers: dict[str, ParquetWriter] = {}
+        self._bar_writer_last_used: dict[tuple[str, str], float] = {}
+        self._dom_writer_last_used: dict[str, float] = {}
+        self._dom_metrics_writer_last_used: dict[str, float] = {}
         self._bars_root: Path | None = None
         self._dom_base_path: Path | None = None
         self._dom_metrics_base_path: Path | None = None
@@ -411,6 +415,7 @@ class ParquetPersistenceWorker:
                 LOGGER.exception("Failed to write %s batch to Parquet", message.kind)
                 self._handle_flush_error(exc)
                 break
+        self._evict_idle_writers()
 
     def _handle_flush_error(self, exc: Exception) -> None:
         self._error = exc
@@ -467,12 +472,26 @@ class ParquetPersistenceWorker:
                 date_value, supports_named_partition=hasattr(writer, "date_partition_name")
             )
 
+        # mark writer usage
+        now = time.monotonic()
+        if message.kind == "bar":
+            timeframe = message.timeframe or ""
+            symbol_key = str(partition_payload.get("symbol") or "")
+            self._bar_writer_last_used[(timeframe, symbol_key)] = now
+        elif message.kind == "dom":
+            symbol_key = str(partition_payload.get("symbol") or "")
+            self._dom_writer_last_used[symbol_key] = now
+        elif message.kind == "dom_metrics":
+            symbol_key = str(partition_payload.get("symbol") or "")
+            self._dom_metrics_writer_last_used[symbol_key] = now
+
         return writer, partition_payload
 
     def _bar_writer_for(self, timeframe: str, symbol: str) -> ParquetWriter | None:
         key = (timeframe, symbol)
         writer = self._bar_writers.get(key)
         if writer is not None:
+            self._bar_writer_last_used[key] = time.monotonic()
             return writer
 
         if ParquetWriter is None or ensure_schema is None:
@@ -518,11 +537,14 @@ class ParquetPersistenceWorker:
             date_partition_name="date",
         )
         self._bar_writers[key] = writer
+        self._bar_writer_last_used[key] = time.monotonic()
+        self._enforce_writer_cache_limits(kind="bar")
         return writer
 
     def _dom_writer_for(self, symbol: str) -> ParquetWriter | None:
         writer = self._dom_writers.get(symbol)
         if writer is not None:
+            self._dom_writer_last_used[symbol] = time.monotonic()
             return writer
 
         if ParquetWriter is None or ensure_schema is None:
@@ -568,11 +590,14 @@ class ParquetPersistenceWorker:
             date_partition_name="date",
         )
         self._dom_writers[symbol] = writer
+        self._dom_writer_last_used[symbol] = time.monotonic()
+        self._enforce_writer_cache_limits(kind="dom")
         return writer
 
     def _dom_metrics_writer_for(self, symbol: str) -> ParquetWriter | None:
         writer = self._dom_metrics_writers.get(symbol)
         if writer is not None:
+            self._dom_metrics_writer_last_used[symbol] = time.monotonic()
             return writer
 
         if ParquetWriter is None or ensure_schema is None:
@@ -623,6 +648,8 @@ class ParquetPersistenceWorker:
             date_partition_name="date",
         )
         self._dom_metrics_writers[symbol] = writer
+        self._dom_metrics_writer_last_used[symbol] = time.monotonic()
+        self._enforce_writer_cache_limits(kind="dom_metrics")
         return writer
 
     def _initialise_writer(
@@ -657,6 +684,60 @@ class ParquetPersistenceWorker:
                 kwargs["date_partition_name"] = date_partition_name
 
         return ParquetWriter(path, schema, **kwargs)
+
+    def _enforce_writer_cache_limits(self, *, kind: str) -> None:
+        try:
+            if kind == "bar":
+                limit = max(1, int(getattr(self.settings, "max_bar_writer_cache_size", 64)))
+                cache = self._bar_writers
+                last_used = self._bar_writer_last_used
+            elif kind == "dom":
+                limit = max(1, int(getattr(self.settings, "max_dom_writer_cache_size", 64)))
+                cache = self._dom_writers
+                last_used = self._dom_writer_last_used
+            else:
+                limit = max(1, int(getattr(self.settings, "max_dom_metrics_writer_cache_size", 64)))
+                cache = self._dom_metrics_writers
+                last_used = self._dom_metrics_writer_last_used
+        except Exception:
+            return
+
+        if len(cache) <= limit:
+            return
+
+        items = list(last_used.items())
+        items.sort(key=lambda kv: kv[1])
+        for key, _ in items[: max(0, len(cache) - limit)]:
+            writer = cache.pop(key, None)
+            if writer is not None:
+                with contextlib.suppress(Exception):
+                    writer.flush()
+                    writer.close()
+            last_used.pop(key, None)
+
+    def _evict_idle_writers(self) -> None:
+        now = time.monotonic()
+        try:
+            idle_seconds = float(getattr(self.settings, "writer_idle_seconds", 600.0) or 600.0)
+        except Exception:
+            idle_seconds = 600.0
+
+        def evict(cache: dict, marks: dict) -> None:
+            remove_keys: list[Any] = []
+            for key, ts in list(marks.items()):
+                if now - float(ts) >= idle_seconds:
+                    remove_keys.append(key)
+            for key in remove_keys:
+                writer = cache.pop(key, None)
+                if writer is not None:
+                    with contextlib.suppress(Exception):
+                        writer.flush()
+                        writer.close()
+                marks.pop(key, None)
+
+        evict(self._bar_writers, self._bar_writer_last_used)
+        evict(self._dom_writers, self._dom_writer_last_used)
+        evict(self._dom_metrics_writers, self._dom_metrics_writer_last_used)
 
     def _normalise_bar_record(
         self,
@@ -860,4 +941,3 @@ def _dump_metadata(metadata: Mapping[str, Any] | None) -> str:
     if not metadata:
         return "{}"
     return _json_dumps(metadata)
-
