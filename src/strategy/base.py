@@ -341,13 +341,36 @@ class BaseStrategy:
             self.exit_config = ExitConfig.from_mapping(config)
         else:  # pragma: no cover - defensive
             raise StrategyError("Invalid exit configuration payload")
+        data_mode = getattr(self, "data_feed_mode", None)
+        is_dom = isinstance(data_mode, str) and data_mode.lower() == "dom"
+        if is_dom and self.exit_config.mode != ExitMode.FIXED_RR:
+            self.logger.debug(
+                "DOM strategy exit mode forced to fixed_rr", extra={"strategy": self.name}
+            )
+            self.exit_config.mode = ExitMode.FIXED_RR
         return self.exit_config
 
     # ------------------------------------------------------------------
     def describe_exit_config(self) -> List[Dict[str, Any]]:
         """Expose exit parameters for UI editors."""
 
-        return self.exit_config.describe()
+        data_mode = getattr(self, "data_feed_mode", None)
+        is_dom = isinstance(data_mode, str) and data_mode.lower() == "dom"
+        description = self.exit_config.describe()
+        if not is_dom:
+            return description
+
+        filtered: List[Dict[str, Any]] = []
+        for item in description:
+            name = item.get("name")
+            if name == "mode":
+                item = dict(item)
+                item["choices"] = [ExitMode.FIXED_RR.value]
+                item["value"] = ExitMode.FIXED_RR.value
+            elif name in {"atr_length", "atr_multiplier", "trailing_multiplier"}:
+                continue
+            filtered.append(item)
+        return filtered
 
     # ------------------------------------------------------------------
     def evaluate_exit_signal(

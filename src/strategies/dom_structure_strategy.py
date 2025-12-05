@@ -1211,6 +1211,7 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "fake_breakout_prob": metrics.get("fake_breakout_prob"),
             },
             "conditions": dict(condition_flags),
+            "entry_price_hint": mid_price,
         }
         if model_thresholds:
             metadata["model_thresholds"] = dict(model_thresholds)
@@ -1390,6 +1391,23 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         while self._signals:
             signal = self._signals.popleft()
             order = signal.as_dict()
+            exit_targets = self.evaluate_exit_signal(
+                position=float(signal.quantity)
+                * (1.0 if signal.side.upper() == OrderSide.BUY.value else -1.0),
+                entry_price=self._coerce_float(signal.metadata.get("entry_price_hint")),
+                account_equity=getattr(self, "account_equity", None),
+                is_dom=True,
+            )
+            if exit_targets is not None:
+                order["metadata"]["exit_mode"] = exit_targets.mode.value
+                if exit_targets.stop_loss is not None:
+                    order["metadata"]["evaluated_stop_loss"] = float(
+                        exit_targets.stop_loss
+                    )
+                if exit_targets.take_profit is not None:
+                    order["metadata"]["evaluated_take_profit"] = float(
+                        exit_targets.take_profit
+                    )
             orders.append(order)
             self.logger.debug("Converted DOM signal to order payload: %s", order)
         self.logger.info(

@@ -8,19 +8,6 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from .candle import CandleSubscriptionStrategy
 from .templates import StrategyTemplate
 
-DEFAULT_FUTURE_TICKS: Mapping[str, float] = {
-    "ES": 0.25,
-    "MES": 0.25,
-    "NQ": 0.25,
-    "MNQ": 0.25,
-    "YM": 1.0,
-    "MYM": 1.0,
-    "RTY": 0.1,
-    "M2K": 0.1,
-    "VX": 0.05,
-}
-
-
 DEFAULT_INSTRUMENT_DETAILS: Mapping[str, Mapping[str, str]] = {
     "ES": {"exchange": "CME", "sec_type": "FUT"},
     "MES": {"exchange": "CME", "sec_type": "FUT"},
@@ -55,8 +42,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     dip_threshold: float = 0.001
     cvd_window: int = 20
     cvd_z_entry: float = 0.0
-    stop_loss_ticks: float = 10.0
-    take_profit_ticks: float = 16.0
     trend_tolerance: float = 0.001
     _last_order_payload: Optional[Dict[str, Any]] = field(
         default=None, init=False, repr=False
@@ -73,8 +58,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.dip_threshold = max(0.0, float(self.dip_threshold))
         self.cvd_window = max(5, int(self.cvd_window))
         self.cvd_z_entry = float(self.cvd_z_entry)
-        self.stop_loss_ticks = max(0.0, float(self.stop_loss_ticks))
-        self.take_profit_ticks = max(0.0, float(self.take_profit_ticks))
         self.trend_tolerance = max(0.0, float(self.trend_tolerance))
         self.summary_points = [
             "订阅统一K线数据并计算RSI、均线乖离与CVD z-score",
@@ -175,22 +158,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "min": -5.0,
                 "max": 5.0,
                 "label": "CVD Z-score Threshold",
-            },
-            "stop_loss_ticks": {
-                "type": "float",
-                "default": self.stop_loss_ticks,
-                "min": 0.0,
-                "max": 100.0,
-                "label": "Stop Loss (ticks)",
-                "step": 0.25,
-            },
-            "take_profit_ticks": {
-                "type": "float",
-                "default": self.take_profit_ticks,
-                "min": 0.0,
-                "max": 200.0,
-                "label": "Take Profit (ticks)",
-                "step": 0.25,
             },
             "trend_tolerance": {
                 "type": "float",
@@ -401,15 +368,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if quantity <= 0:
             return
         exchange, sec_type = self._resolve_instrument(self.symbol)
-        tick_size = self._resolve_tick_size(self.symbol)
-        stop_price = (
-            price - self.stop_loss_ticks * tick_size if self.stop_loss_ticks > 0 else None
-        )
-        take_profit = (
-            price + self.take_profit_ticks * tick_size
-            if self.take_profit_ticks > 0
-            else None
-        )
         metadata: Dict[str, Any] = {
             "entry_price": float(price),
             "rsi": float(latest_row.get("rsi", 0.0) or 0.0),
@@ -420,10 +378,21 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "interval_end_ns": candle.get("interval_end_ns"),
             "quantity": float(quantity),
         }
-        if stop_price is not None:
-            metadata["stop_loss"] = float(stop_price)
-        if take_profit is not None:
-            metadata["take_profit"] = float(take_profit)
+        exit_targets = self.evaluate_exit_signal(
+            position=float(quantity),
+            entry_price=float(price),
+            account_equity=getattr(self, "account_equity", None),
+            bar=candle,
+            is_dom=False,
+        )
+        if exit_targets is not None:
+            stop_price = exit_targets.stop_loss
+            take_profit = exit_targets.take_profit
+            metadata["exit_mode"] = exit_targets.mode.value
+            if stop_price is not None:
+                metadata["evaluated_stop_loss"] = float(stop_price)
+            if take_profit is not None:
+                metadata["evaluated_take_profit"] = float(take_profit)
 
         order_payload: Dict[str, Any] = {
             "side": "BUY",
@@ -487,10 +456,11 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "symbol": self.symbol,
             "entry_price": float(price),
         }
-        if stop_price is not None:
-            signal_details["stop_loss"] = float(stop_price)
-        if take_profit is not None:
-            signal_details["take_profit"] = float(take_profit)
+        if exit_targets is not None:
+            if exit_targets.stop_loss is not None:
+                signal_details["stop_loss"] = float(exit_targets.stop_loss)
+            if exit_targets.take_profit is not None:
+                signal_details["take_profit"] = float(exit_targets.take_profit)
         self._telemetry_set_phase_status(
             self._PHASE_SIGNALS,
             status="triggered",
@@ -535,16 +505,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if base.startswith(key):
                 return details.get("exchange", "CME"), details.get("sec_type", "FUT")
         return "SMART", "STK"
-
-    # ------------------------------------------------------------------
-    def _resolve_tick_size(self, symbol: str) -> float:
-        base = symbol.upper()
-        if base in DEFAULT_FUTURE_TICKS:
-            return DEFAULT_FUTURE_TICKS[base]
-        for key, value in DEFAULT_FUTURE_TICKS.items():
-            if base.startswith(key):
-                return value
-        return 0.01
 
     # ------------------------------------------------------------------
     def _moving_average(self, values: List[float], period: int) -> List[Optional[float]]:
