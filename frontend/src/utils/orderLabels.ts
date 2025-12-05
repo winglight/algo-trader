@@ -8,6 +8,12 @@ const AUTO_STOP_REASON_KEYS: Record<string, string> = {
   loss_breach: 'dashboard.orders.card.origin.auto_stop.reason.loss_breach'
 };
 
+const RISK_RULE_LABEL_KEYS: Record<string, string> = {
+  TP: 'dashboard.orders.card.origin.risk.tp',
+  TIME: 'dashboard.orders.card.origin.risk.time',
+  SL: 'dashboard.orders.card.origin.risk.sl'
+};
+
 const normaliseOrderTag = (value: string | null | undefined): string | null => {
   if (!value) {
     return null;
@@ -130,4 +136,39 @@ export const resolveOrderOriginLabel = (order: OrderItem): string | null => {
   }
 
   return autoStopReasonLabel;
+};
+
+export const resolveOrderActionStatus = (order: OrderItem): string => {
+  const rawSource = (order.orderSource ?? order.source ?? '').trim().toLowerCase();
+  const notes = (order.notes ?? '').toLowerCase();
+
+  const labelOpen = i18n.language === 'zh' ? '开仓' : 'Entry';
+  const labelClose = i18n.language === 'zh' ? '平仓' : 'Exit';
+  const labelRiskPrefix = i18n.t('dashboard.orders.card.origin.risk_prefix');
+
+  if (rawSource === 'risk') {
+    const ruleCode = (order.ruleId ?? '').trim().toUpperCase();
+    let ruleLabelKey = RISK_RULE_LABEL_KEYS.SL;
+    if (ruleCode && RISK_RULE_LABEL_KEYS[ruleCode]) {
+      ruleLabelKey = RISK_RULE_LABEL_KEYS[ruleCode];
+    } else if (notes.includes('loss_duration_breach') || notes.includes('unrealized_loss_duration_threshold')) {
+      ruleLabelKey = RISK_RULE_LABEL_KEYS.TIME;
+    } else if (notes.includes('loss_breach') || notes.includes('unrealized_loss_threshold')) {
+      ruleLabelKey = RISK_RULE_LABEL_KEYS.SL;
+    }
+    const ruleLabel = i18n.t(ruleLabelKey);
+    return `${labelRiskPrefix}-${ruleLabel}`;
+  }
+
+  if (notes.includes('strategy_exit')) {
+    return labelClose;
+  }
+  if (notes.includes('strategy_entry')) {
+    return labelOpen;
+  }
+
+  if (rawSource.includes('close') || rawSource.includes('reverse')) {
+    return labelClose;
+  }
+  return labelOpen;
 };

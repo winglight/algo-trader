@@ -52,6 +52,11 @@ class OrderRecordPayload(BaseModel):
     metrics_owner_id: str | None = Field(
         None, description="Identifier used when aggregating performance metrics"
     )
+    order_source: str | None = Field(None, description="Origin of the order (e.g. strategy, risk)")
+    strategy: str | None = Field(None, description="Strategy identifier associated with the order")
+    strategy_name: str | None = Field(None, description="Human-readable strategy name")
+    rule_id: str | None = Field(None, description="Rule identifier for risk-driven orders")
+    notes: str | None = Field(None, description="Additional context displayed in UI order cards")
 
 
 class OrderListResponse(BaseModel):

@@ -3697,6 +3697,10 @@ async def save_strategy_risk_settings(
     resources = _get_resources(request)
     if resources is not None and resources.risk_manager is not None:
         resources.risk_manager.register_strategy(_record_to_risk_config(saved_record))
+        try:
+            resources._refresh_risk_symbol_index()
+        except Exception:
+            LOGGER.debug("Failed to refresh risk symbol index after settings save", exc_info=True)
     return payload
 
 

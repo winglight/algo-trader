@@ -504,7 +504,7 @@ class ProtectiveStopHandler:
             order_type=OrderType.MARKET,
             strategy=str(strategy_id),
             rule_id="protective_stop",
-            notes=f"auto_stop:{reason}",
+            notes=self._build_stop_notes(strategy_id, reason, state),
         )
         metadata = self._contract_metadata(strategy_id, symbol)
         strategy_name = (
@@ -599,6 +599,52 @@ class ProtectiveStopHandler:
                     continue
                 metadata[str(key)] = str(value)
         return metadata
+
+    def _build_stop_notes(
+        self,
+        strategy_id: StrategyIdentifier,
+        reason: str,
+        state: Mapping[str, object] | None,
+    ) -> str:
+        normalized_id = normalize_strategy_identifier(strategy_id) or str(strategy_id)
+        rule_label = {
+            "loss_breach": "risk.unrealized_loss_threshold",
+            "loss_duration_breach": "risk.unrealized_loss_duration_threshold",
+        }.get(reason, f"risk.{reason}")
+
+        unrealized = None
+        loss_duration_seconds = None
+        if isinstance(state, Mapping):
+            try:
+                unrealized = float(state.get("unrealized_pnl"))
+            except Exception:
+                unrealized = None
+            try:
+                loss_duration_seconds = float(state.get("loss_duration"))
+            except Exception:
+                loss_duration_seconds = None
+
+        configs = getattr(self._risk_manager, "_configs", {})
+        threshold = None
+        duration_threshold_seconds = None
+        try:
+            config = configs.get(normalized_id)
+            if config is not None:
+                threshold = getattr(config, "max_unrealized_loss", None)
+                duration_threshold_seconds = getattr(config, "stop_timeout", None)
+        except Exception:
+            pass
+
+        parts: list[str] = ["strategy_exit", rule_label]
+        if unrealized is not None:
+            parts.append(f"unrealized={unrealized:.4f}")
+        if threshold is not None:
+            parts.append(f"threshold={float(threshold):.4f}")
+        if loss_duration_seconds is not None:
+            parts.append(f"duration={loss_duration_seconds/60.0:.2f}m")
+        if duration_threshold_seconds is not None:
+            parts.append(f"limit={float(duration_threshold_seconds)/60.0:.2f}m")
+        return " | ".join(parts)
 
     def _apply_contract_metadata(
         self,
@@ -2578,6 +2624,9 @@ class StrategyServiceResources:
                 continue
             symbol_index[strategy_id] = symbol
             reverse.setdefault(symbol, set()).add(strategy_id)
+            root = _extract_future_root(symbol)
+            if root and root != symbol:
+                reverse.setdefault(root, set()).add(strategy_id)
         self._risk_symbol_index = symbol_index
         self._strategies_by_symbol = reverse
         self._synchronise_snapshot_aliases()
@@ -2950,23 +2999,72 @@ class StrategyServiceResources:
                     listener = await self.pubsub.listen(channel)
                     async for payload in listener:
                         if not isinstance(payload, Mapping):
+                            LOGGER.debug(
+                                "Positions payload ignored due to type",
+                                extra={
+                                    "event": "account.positions.payload_ignored",
+                                    "payload": {
+                                        "type": type(payload).__name__,
+                                    },
+                                },
+                            )
                             continue
 
                         positions = payload.get("positions", [])
                         if not isinstance(positions, list):
+                            LOGGER.debug(
+                                "Positions field missing or invalid",
+                                extra={
+                                    "event": "account.positions.malformed",
+                                    "payload": {
+                                        "keys": list(payload.keys()),
+                                    },
+                                },
+                            )
                             continue
+                        try:
+                            count = len(positions)
+                        except Exception:
+                            count = -1
+                        LOGGER.debug(
+                            "Positions batch received",
+                            extra={
+                                "event": "account.positions.batch",
+                                "payload": {"count": count},
+                            },
+                        )
 
                         # Update position cache
                         for position in positions:
                             if not isinstance(position, Mapping):
+                                LOGGER.debug(
+                                    "Position entry ignored due to type",
+                                    extra={
+                                        "event": "account.positions.entry_ignored",
+                                        "payload": {"type": type(position).__name__},
+                                    },
+                                )
                                 continue
                             symbol = position.get("symbol")
                             normalized_symbol = _normalise_symbol(symbol)
                             if normalized_symbol is None:
+                                LOGGER.debug(
+                                    "Position entry missing symbol",
+                                    extra={
+                                        "event": "account.positions.no_symbol",
+                                    },
+                                )
                                 continue
                             root_key = _extract_future_root(normalized_symbol) or normalized_symbol
                             pos_value = _coerce_float(position.get("position"))
                             if pos_value is None:
+                                LOGGER.debug(
+                                    "Position entry missing numeric quantity",
+                                    extra={
+                                        "event": "account.positions.no_quantity",
+                                        "payload": {"symbol": normalized_symbol},
+                                    },
+                                )
                                 continue
                             entry = self.position_cache.get(root_key)
                             if entry is None or not isinstance(entry, _CachedPositionEntry):
@@ -2976,6 +3074,47 @@ class StrategyServiceResources:
                             entry.unrealized_pnl = (
                                 float(unrealized) if unrealized is not None else None
                             )
+                            if entry.unrealized_pnl is None:
+                                price = (
+                                    _coerce_float(position.get("mark_price"))
+                                    or _coerce_float(position.get("market_price"))
+                                    or _coerce_float(position.get("price"))
+                                )
+                                avg_cost = _coerce_float(position.get("avg_cost"))
+                                multiplier = 1.0
+                                sec_type = position.get("sec_type")
+                                sec_flag = str(sec_type).strip().upper() if sec_type is not None else None
+                                if sec_flag in {"FUT", "FOP"}:
+                                    meta = _INDEX_FUTURE_METADATA.get(root_key, {})
+                                    mult_value = meta.get("multiplier")
+                                    try:
+                                        multiplier = float(mult_value) if mult_value is not None else multiplier
+                                    except (TypeError, ValueError):
+                                        multiplier = multiplier
+                                    if not mult_value:
+                                        scale = _coerce_float(position.get("price_scale"))
+                                        if scale is not None and scale > 0:
+                                            multiplier = 1.0 / float(scale)
+                                if price is not None and avg_cost is not None:
+                                    try:
+                                        entry.unrealized_pnl = (float(price) - float(avg_cost)) * float(pos_value) * float(multiplier)
+                                        LOGGER.debug(
+                                            "Computed fallback unrealized PnL",
+                                            extra={
+                                                "event": "account.positions.pnl_fallback",
+                                                "payload": {
+                                                    "symbol": normalized_symbol,
+                                                    "root": root_key,
+                                                    "price": price,
+                                                    "avg_cost": avg_cost,
+                                                    "position": pos_value,
+                                                    "multiplier": multiplier,
+                                                    "pnl": entry.unrealized_pnl,
+                                                },
+                                            },
+                                        )
+                                    except Exception:
+                                        pass
                             loss_duration = _coerce_float(position.get("loss_duration"))
                             entry.loss_duration = max(
                                 float(loss_duration or 0.0),
@@ -2993,12 +3132,36 @@ class StrategyServiceResources:
                             strategies = self._resources._strategies_for_symbol(
                                 root_key
                             )
+                            if not strategies:
+                                LOGGER.debug(
+                                    "No strategies mapped for symbol",
+                                    extra={
+                                        "event": "strategy.risk.no_mapping",
+                                        "payload": {
+                                            "symbol": normalized_symbol,
+                                            "root": root_key,
+                                        },
+                                    },
+                                )
                             for strategy_id in strategies:
                                 alias_key = f"{strategy_id}:{root_key}"
                                 self.position_cache[alias_key] = entry
                             if self._risk_manager is not None and strategies:
                                 for strategy_id in strategies:
                                     try:
+                                        LOGGER.debug(
+                                            "Updating risk state",
+                                            extra={
+                                                "event": "strategy.risk.update",
+                                                "payload": {
+                                                    "strategy_id": str(strategy_id),
+                                                    "symbol": root_key,
+                                                    "net_position": entry.position,
+                                                    "unrealized_pnl": entry.unrealized_pnl,
+                                                    "loss_duration": entry.loss_duration,
+                                                },
+                                            },
+                                        )
                                         await self._risk_manager.record_execution(
                                             strategy_id,
                                             symbol=root_key,
@@ -3011,6 +3174,13 @@ class StrategyServiceResources:
                                             "Failed to update risk manager for strategy %s",
                                             strategy_id,
                                         )
+                            elif self._risk_manager is None:
+                                LOGGER.debug(
+                                    "Risk manager not initialized",
+                                    extra={
+                                        "event": "strategy.risk.unavailable",
+                                    },
+                                )
 
                 except asyncio.CancelledError:
                     raise

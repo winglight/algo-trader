@@ -293,6 +293,28 @@ def test_triggers_loss_stop_for_loss_threshold() -> None:
     asyncio.run(_run())
 
 
+def test_triggers_loss_stop_on_unrealized_breach_even_if_combined_recovers() -> None:
+    async def _run() -> None:
+        manager = StrategyRiskManager()
+        handler = StubStopHandler()
+        manager.set_stop_handler(handler)
+        manager.register_strategy(
+            StrategyRiskConfig(strategy_id=1213, max_unrealized_loss=200.0)
+        )
+
+        await manager.record_execution(
+            1213,
+            symbol="ES",
+            net_position=1.0,
+            realized_pnl=50.0,
+            unrealized_pnl=-210.0,
+        )
+
+        assert handler.calls == [(1213, "ES", "loss_breach")]
+
+    asyncio.run(_run())
+
+
 def test_cancels_loss_stop_when_recovered() -> None:
     async def _run() -> None:
         manager = StrategyRiskManager()
@@ -307,7 +329,7 @@ def test_cancels_loss_stop_when_recovered() -> None:
             symbol="ES",
             net_position=1.5,
             realized_pnl=-25.0,
-            unrealized_pnl=-20.0,
+            unrealized_pnl=-45.0,
         )
 
         await manager.record_execution(

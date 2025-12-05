@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from types import MethodType
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from src.ib.orders import OrderResult
 from src.orders import (
@@ -154,6 +155,108 @@ async def test_trade_updates_apply_with_client_identifier(
     assert fill_messages
     assert len(fill_messages) == 1
     assert fill_messages[-1]["fill_delta"] == pytest.approx(5.0)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_retains_match_when_client_id_missing(
+    orders_settings_factory,
+    monkeypatch,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    monkeypatch.setattr(service, "_ensure_flush_task", lambda: None)
+
+    submission = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="client-retain-1",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending = await service._create_pending_record(
+        submission,
+        command_id="retain-ib-match",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now,
+    )
+    order_result = OrderResult(
+        order_id=9999,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+    assert final_order.id is not None
+    # Simulate production schema lacking client_order_id by clearing the stored value.
+    await repository.update_fields(final_order.id, {"client_order_id": None})
+    refreshed = await repository.get_by_id(final_order.id)
+    assert refreshed is not None
+    assert refreshed.client_order_id is None
+
+    exec_id = "retain-exec-1"
+    trade_update = TradeUpdate(
+        ib_order_id=order_result.order_id,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=6880.25,
+        last_fill_price=6880.25,
+        last_fill_quantity=1.0,
+        client_order_id=submission.client_order_id,
+        event_time=now + timedelta(seconds=1),
+        message={
+            "fill": {
+                "time": (now + timedelta(seconds=1)).isoformat(),
+                "execution": {
+                    "execId": exec_id,
+                    "shares": 1.0,
+                    "price": 6880.25,
+                    "side": "BOT",
+                },
+                "commissionReport": {
+                    "execId": exec_id,
+                    "commission": 0.62,
+                    "currency": "USD",
+                },
+            }
+        },
+    )
+
+    result = await service.handle_trade_update(trade_update)
+    assert result is not None
+    await service._flush_order_updates()
+
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.filled_quantity == pytest.approx(1.0)
+    fills = await repository.list_fills_for_order(final_order.id)
+    assert fills
+    assert fills[0].exec_id == exec_id
 
     await service.shutdown()
     await engine.dispose()
@@ -361,6 +464,329 @@ async def test_fill_level_commission_reports_accumulate_totals(
     assert stored.unrealized_pnl == pytest.approx(expected_unrealized)
     assert stored.pnl == pytest.approx(expected_total)
 
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_commission_report_updates_existing_fill(
+    orders_settings_factory,
+    monkeypatch,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="commission-sync",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-commission-sync",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=4321,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+    assert final_order.ib_order_id == "4321"
+
+    first_update = TradeUpdate(
+        ib_order_id=4321,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_price=6875.0,
+        last_fill_quantity=1.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "exec-sync",
+                    "time": now.isoformat(),
+                    "shares": 1.0,
+                    "price": 6875.0,
+                }
+            }
+        },
+    )
+    await service.handle_trade_update(first_update)
+    await service._flush_order_updates()
+
+    second_update = TradeUpdate(
+        ib_order_id=4321,
+        status="Filled",
+        event_time=now + timedelta(seconds=1),
+        last_fill_quantity=1.0,
+        message={
+            "fill": {
+                "commissionReport": {
+                    "execId": "exec-sync",
+                    "commission": 0.62,
+                    "currency": "usd",
+                    "realizedPNL": 4.5678,
+                }
+            }
+        },
+    )
+    await service.handle_trade_update(second_update)
+    await service._flush_order_updates()
+
+    fills = await repository.list_fills_for_order(final_order.id)
+    assert len(fills) == 1
+    assert fills[0].commission == pytest.approx(0.62)
+    assert fills[0].realized_pnl == pytest.approx(4.57, rel=1e-3)
+
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(0.62)
+    assert stored.realized_pnl == pytest.approx(4.57, rel=1e-3)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_fill_reassignment_moves_metrics(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    now = datetime.now(timezone.utc)
+    submission_a = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="order-a",
+    )
+    pending_a = await service._create_pending_record(
+        submission_a,
+        command_id="cmd-a",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now,
+    )
+    result_a = OrderResult(
+        order_id=5401,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+    order_a = await service._finalise_submission(
+        pending_a,
+        submission_a,
+        result_a,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+
+    submission_b = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="order-b",
+    )
+    pending_b = await service._create_pending_record(
+        submission_b,
+        command_id="cmd-b",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now + timedelta(seconds=1),
+    )
+    result_b = OrderResult(
+        order_id=5402,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+    order_b = await service._finalise_submission(
+        pending_b,
+        submission_b,
+        result_b,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+
+    fill_update = TradeUpdate(
+        ib_order_id=5401,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_price=6875.0,
+        last_fill_quantity=1.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "exec-shared",
+                    "time": now.isoformat(),
+                    "shares": 1.0,
+                    "price": 6875.0,
+                },
+                "commissionReport": {
+                    "execId": "exec-shared",
+                    "commission": 0.62,
+                    "currency": "USD",
+                    "realizedPNL": 5.25,
+                },
+            }
+        },
+    )
+    await service._record_order_fill(order_a, fill_update)
+
+    fills_initial = await repository.list_fills_for_order(order_a.id)
+    assert len(fills_initial) == 1
+
+    # Reuse the same fill against a different order to trigger reassignment.
+    reassigned = await service._record_order_fill(order_b, fill_update)
+    assert reassigned[0] is True
+
+    fills_a = await repository.list_fills_for_order(order_a.id)
+    assert fills_a == []
+    fills_b = await repository.list_fills_for_order(order_b.id)
+    assert len(fills_b) == 1
+    assert fills_b[0].order_id == order_b.id
+
+    refreshed_a = await repository.get_by_id(order_a.id)
+    assert refreshed_a is not None
+    assert refreshed_a.filled_quantity in (None, 0.0)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_metric_updates_persist_without_flush(
+    orders_settings_factory,
+    monkeypatch,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.5,
+    )
+
+    # Prevent background flush to verify immediate persistence
+    monkeypatch.setattr(service, "_ensure_flush_task", lambda: None)
+
+    submission = OrderSubmission(
+        symbol="ES",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="persist-test",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-persist",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now,
+    )
+    order_result = OrderResult(
+        order_id=777,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+
+    trade_update = TradeUpdate(
+        ib_order_id=777,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_price=6875.25,
+        last_fill_quantity=1.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "exec-persist",
+                    "time": now.isoformat(),
+                    "shares": 1.0,
+                    "price": 6875.25,
+                },
+                "commissionReport": {
+                    "execId": "exec-persist",
+                    "commission": 0.62,
+                    "currency": "USD",
+                    "realizedPNL": 4.25,
+                },
+            }
+        },
+    )
+
+    await service.handle_trade_update(trade_update)
+
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(0.62)
+
+    await service._flush_order_updates()
     await service.shutdown()
     await engine.dispose()
 
@@ -930,6 +1356,99 @@ async def test_trade_update_prefers_existing_order_for_conflicting_perm_id(order
     await engine.dispose()
 
 
+async def test_trade_update_reassigns_perm_id_when_db_reports_conflict(orders_settings_factory, monkeypatch):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    perm_id = "PERM-CONFLICT"
+    conflict = await repository.create(
+        OrderRecord(
+            symbol="MES",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_perm_id=perm_id,
+        )
+    )
+    assert conflict.id is not None
+
+    target = await repository.create(
+        OrderRecord(
+            symbol="MES",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="IB-5000",
+        )
+    )
+    assert target.id is not None
+
+    original_update_fields = repository.update_fields
+
+    async def flaky_update_fields(order_id, fields):
+        if order_id == target.id and "ib_perm_id" in fields:
+            raise IntegrityError("duplicate", None, None)
+        return await original_update_fields(order_id, fields)
+
+    original_get_perm = repository.get_by_ib_perm_id
+    calls = {"count": 0}
+
+    async def staged_get_by_perm(value):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return None
+        return await original_get_perm(value)
+
+    monkeypatch.setattr(repository, "update_fields", flaky_update_fields)
+    monkeypatch.setattr(repository, "get_by_ib_perm_id", staged_get_by_perm)
+
+    now = datetime.now(timezone.utc)
+    update = TradeUpdate(
+        ib_order_id="IB-5000",
+        filled=1.0,
+        remaining=0.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "EXEC-CONFLICT",
+                    "permId": perm_id,
+                    "time": now.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 6866.25,
+                    "symbol": "MES",
+                },
+                "commissionReport": {
+                    "execId": "EXEC-CONFLICT",
+                    "commission": 0.5,
+                    "realizedPNL": 0.25,
+                },
+            },
+        },
+    )
+
+    await service.handle_trade_update(update)
+
+    refreshed_conflict = await repository.get_by_id(conflict.id)
+    refreshed_target = await repository.get_by_id(target.id)
+    assert refreshed_conflict is not None
+    assert refreshed_conflict.ib_perm_id in (None, "")
+    assert refreshed_target is not None
+    assert refreshed_target.ib_perm_id == perm_id
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_record_order_fill_returns_aware_timestamp(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
@@ -980,6 +1499,66 @@ async def test_record_order_fill_returns_aware_timestamp(orders_settings_factory
     assert recorded is True
     assert timestamp is not None
     assert timestamp.tzinfo is not None
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_record_order_fill_handles_index_alias(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    order = await repository.create(
+        OrderRecord(
+            symbol="ES",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="IB-7000",
+        )
+    )
+    assert order.id is not None
+
+    now = datetime.now(timezone.utc)
+    update = TradeUpdate(
+        ib_order_id="IB-7000",
+        filled=1.0,
+        remaining=0.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "EXEC-ALIAS",
+                    "permId": "PERM-ALIAS",
+                    "time": now.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 6866.25,
+                    "symbol": "MES",
+                },
+                "commissionReport": {
+                    "execId": "EXEC-ALIAS",
+                    "commission": 0.4,
+                    "realizedPNL": 0.25,
+                    "currency": "USD",
+                },
+            },
+        },
+    )
+
+    recorded, timestamp = await service._record_order_fill(order, update)
+    assert recorded is True
+    assert timestamp is not None
+
+    fills = await repository.list_fills_for_order(order.id)
+    assert len(fills) == 1
 
     await service.shutdown()
     await engine.dispose()

@@ -706,7 +706,13 @@ function DashboardPage() {
 
   const handleCancelOrder = useCallback(
     (order: typeof orders[number]) => {
-      void dispatch(cancelOrderById({ id: order.id }));
+      void dispatch(
+        cancelOrderById({
+          id: order.id,
+          ibOrderId: order.ibOrderId ?? null,
+          clientOrderId: order.clientOrderId ?? null
+        })
+      );
     },
     [dispatch]
   );

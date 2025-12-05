@@ -65,7 +65,7 @@ class StrategyServiceMonitor:
                 bucket["failures"] += 1
 
         log_payload = {
-            "event": "scanner.scheduler.tick",
+            "event": "strategy.scheduler.tick",
             "strategy_id": strategy_id,
             "reason": reason,
             "duration_seconds": round(rounded_duration, 6),
@@ -127,7 +127,7 @@ class StrategyServiceMonitor:
                 self._child_reclaims["failures"] += 1
 
         log_payload = {
-            "event": "scanner.child.reclaim",
+            "event": "strategy.child.reclaim",
             "child_id": child_id,
             "duration_seconds": round(rounded_duration, 6),
             "success": success,

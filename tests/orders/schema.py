@@ -11,6 +11,7 @@ _COLUMN_DEFINITIONS: dict[str, str] = {
     "command_id": "TEXT",
     "client_order_id": "TEXT",
     "ib_order_id": "TEXT",
+    "ib_perm_id": "TEXT",
     "symbol": "TEXT NOT NULL",
     "action": "TEXT",
     "side": "TEXT",

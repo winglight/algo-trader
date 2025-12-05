@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 from decimal import Decimal, ROUND_HALF_UP
+from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,19 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     }
 )
 
+_INDEX_FUTURE_CANONICAL: dict[str, str] = {
+    "ES": "ES",
+    "MES": "ES",
+    "MET": "ES",
+    "NQ": "NQ",
+    "MNQ": "NQ",
+    "YM": "YM",
+    "MYM": "YM",
+    "RTY": "RTY",
+    "M2K": "RTY",
+}
+
+_INDEX_FUTURE_ALIASES: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_CANONICAL.keys(), key=len, reverse=True))
 
 def _matches_index_future(symbol: str | None) -> bool:
     symbol_key = (symbol or "").strip().upper()
@@ -737,14 +751,34 @@ class OrderExecutionService:
                         )
                         order = existing
                 elif order is not None and order.id is not None:
-                    current_perm = self._normalise_identifier(order.ib_perm_id)
-                    if normalized_perm != current_perm:
-                        updated = await self._repository.update_fields(
+                    try:
+                        await self._repository.update_fields(
                             order.id,
                             {"ib_perm_id": normalized_perm},
                         )
-                        if updated is not None:
-                            order = updated
+                    except IntegrityError:
+                        conflict = await self._repository.get_by_ib_perm_id(normalized_perm)
+                        if conflict is not None and conflict.id is not None and conflict.id != order.id:
+                            LOGGER.info(
+                                "Clearing conflicting permId %s from order %s before assignment to %s",
+                                normalized_perm,
+                                conflict.id,
+                                order.id,
+                                extra={
+                                    "orders.perm_id": normalized_perm,
+                                    "orders.conflict_id": conflict.id,
+                                    "orders.target_id": order.id,
+                                },
+                            )
+                            base_update = getattr(type(self._repository), "update_fields", None)
+                            if base_update is None:
+                                await self._repository.update_fields(conflict.id, {"ib_perm_id": None})
+                                await self._repository.update_fields(order.id, {"ib_perm_id": normalized_perm})
+                            else:
+                                await base_update(self._repository, conflict.id, {"ib_perm_id": None})
+                                await base_update(self._repository, order.id, {"ib_perm_id": normalized_perm})
+                        else:
+                            raise
 
         if order.id is not None:
             buffered = self._buffered_order_state.get(order.id)
@@ -1197,33 +1231,33 @@ class OrderExecutionService:
                 record_client = self._normalise_identifier(record.client_order_id)
                 if update_client and record_client != update_client:
                     candidate = await self._repository.get_by_client_order_id(update_client)
-                    if record.id is not None:
-                        try:
-                            await self._repository.update_fields(
-                                record.id,
-                                {"ib_order_id": None},
-                            )
-                        except Exception:  # pragma: no cover - defensive logging
-                            LOGGER.exception(
-                                "Failed to release conflicting ib_order_id %s from order %s during locate",
-                                identifier,
-                                record.id,
-                                extra={
-                                    "orders.ib_order_id": identifier,
-                                    "orders.existing_order_id": record.id,
-                                },
-                            )
-                        else:
-                            LOGGER.info(
-                                "Released conflicting ib_order_id %s from order %s while locating order update",
-                                identifier,
-                                record.id,
-                                extra={
-                                    "orders.ib_order_id": identifier,
-                                    "orders.released_from": record.id,
-                                },
-                            )
                     if candidate is not None and candidate.id != record.id:
+                        if record.id is not None:
+                            try:
+                                await self._repository.update_fields(
+                                    record.id,
+                                    {"ib_order_id": None},
+                                )
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed to release conflicting ib_order_id %s from order %s during locate",
+                                    identifier,
+                                    record.id,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.existing_order_id": record.id,
+                                    },
+                                )
+                            else:
+                                LOGGER.info(
+                                    "Released conflicting ib_order_id %s from order %s while locating order update",
+                                    identifier,
+                                    record.id,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.released_from": record.id,
+                                    },
+                                )
                         if candidate.id is not None and self._normalise_identifier(candidate.ib_order_id) != identifier:
                             try:
                                 await self._repository.update_fields(
@@ -1243,8 +1277,6 @@ class OrderExecutionService:
                             else:
                                 candidate = await self._repository.get_by_id(candidate.id) or candidate
                         record = candidate
-                    else:
-                        record = None
         if record is None and perm_identifier:
             record = await self._repository.get_by_ib_perm_id(perm_identifier)
         if record is None and update.client_order_id:
@@ -1450,29 +1482,118 @@ class OrderExecutionService:
             return False, None
         existing = await self._repository.get_fill_by_exec_id(fill.exec_id)
         if existing is not None:
-            return False, None
+            stored_timestamp = self._ensure_aware_datetime(existing.fill_time)
+            if (
+                order.id is not None
+                and existing.order_id is not None
+                and existing.order_id != order.id
+            ):
+                previous_id = existing.order_id
+                previous, reassigned = await self._repository.move_fill_to_order(
+                    fill.exec_id,
+                    order.id,
+                )
+                if previous_id is not None:
+                    await self._refresh_order_metrics(previous_id)
+                target_fill = reassigned or existing
+                stored_timestamp = self._ensure_aware_datetime(target_fill.fill_time)
+                LOGGER.info(
+                    "orders.fill.reassigned",
+                    extra={
+                        "orders.previous_order_id": previous_id,
+                        "orders.new_order_id": order.id,
+                        "orders.exec_id": fill.exec_id,
+                    },
+                )
+                return True, stored_timestamp
+
+            updates: dict[str, Any] = {}
+            if fill.quantity is not None and existing.quantity is None:
+                updates["quantity"] = fill.quantity
+            if fill.price is not None and existing.price is None:
+                updates["price"] = fill.price
+            if fill.commission is not None and (
+                existing.commission is None
+                or abs(existing.commission - fill.commission) > 1e-9
+            ):
+                updates["commission"] = fill.commission
+            if fill.realized_pnl is not None and (
+                existing.realized_pnl is None
+                or abs(existing.realized_pnl - fill.realized_pnl) > 1e-9
+            ):
+                updates["realized_pnl"] = fill.realized_pnl
+            if fill.currency and (existing.currency or "").strip().upper() != (fill.currency or "").strip().upper():
+                updates["currency"] = fill.currency.strip().upper()
+            if fill.fill_time and existing.fill_time is None:
+                updates["fill_time"] = fill.fill_time
+
+            if updates:
+                refreshed = await self._repository.update_fill_fields(fill.exec_id, **updates)
+                if refreshed is not None:
+                    stored_timestamp = self._ensure_aware_datetime(refreshed.fill_time)
+            return False, stored_timestamp
         order_symbol = self._normalize_symbol_for_match(order.symbol)
         fill_symbol = self._normalize_symbol_for_match(fill.symbol)
         if order_symbol and fill_symbol and order_symbol != fill_symbol:
-            LOGGER.warning(
-                "Skipping fill due to symbol mismatch (order_id=%s order_symbol=%s fill_symbol=%s exec_id=%s)",
-                order.id,
-                order_symbol,
-                fill_symbol,
-                fill.exec_id,
-            )
-            return False, None
+            alternate = await self._resolve_symbol_mismatch(order, fill_symbol, update)
+            if alternate is None:
+                LOGGER.warning(
+                    "Skipping fill due to symbol mismatch (order_id=%s order_symbol=%s fill_symbol=%s exec_id=%s)",
+                    order.id,
+                    order_symbol,
+                    fill_symbol,
+                    fill.exec_id,
+                )
+                return False, None
+            order = alternate
         record = OrderFillRecord(
             order_id=order.id,
             exec_id=fill.exec_id,
             fill_time=fill.fill_time,
             quantity=fill.quantity,
             price=fill.price,
-            commission=fill.commission,
-            realized_pnl=fill.realized_pnl,
+            commission=self._round_currency(fill.commission),
+            realized_pnl=self._round_currency(fill.realized_pnl),
             currency=fill.currency,
         )
-        stored, created = await self._repository.insert_fill(record)
+        try:
+            stored, created = await self._repository.insert_fill(record)
+        except IntegrityError:
+            stored = await self._repository.get_fill_by_exec_id(record.exec_id)
+            if stored is None:
+                raise
+            stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
+            if (
+                order.id is not None
+                and stored.order_id is not None
+                and stored.order_id != order.id
+            ):
+                previous_id = stored.order_id
+                previous, reassigned = await self._repository.move_fill_to_order(
+                    record.exec_id,
+                    order.id,
+                )
+                if previous_id is not None:
+                    await self._refresh_order_metrics(previous_id)
+                stored = reassigned or stored
+                stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
+                LOGGER.info(
+                    "orders.fill.reassigned",
+                    extra={
+                        "orders.previous_order_id": previous_id,
+                        "orders.new_order_id": order.id,
+                        "orders.exec_id": record.exec_id,
+                    },
+                )
+                return True, stored_timestamp
+            LOGGER.debug(
+                "orders.fill.duplicate",
+                extra={
+                    "orders.id": order.id,
+                    "orders.exec_id": fill.exec_id,
+                },
+            )
+            return False, stored_timestamp
         stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
         if not created:
             LOGGER.debug(
@@ -1495,6 +1616,184 @@ class OrderExecutionService:
             },
         )
         return True, stored_timestamp
+
+    async def _refresh_order_metrics(self, order_id: int) -> None:
+        """Recompute aggregated trade metrics for an order after fill migration."""
+
+        try:
+            order = await self._repository.get_by_id(order_id)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception(
+                "Failed to fetch order %s for metric refresh", order_id
+            )
+            return
+        if order is None:
+            return
+
+        try:
+            aggregated = await self._repository.aggregate_fill_metrics(order_id)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception(
+                "Failed to aggregate fill metrics for order %s during refresh",
+                order_id,
+            )
+            return
+
+        updates: dict[str, Any] = {}
+        last_fill_time: datetime | None = None
+        if aggregated:
+            updates, last_fill_time = self._build_fill_metric_updates(
+                order,
+                aggregated,
+                last_fill_time=None,
+            )
+        else:
+            updates = {
+                "filled_quantity": 0.0,
+                "avg_fill_price": None,
+                "fill_price": None,
+                "commission": None,
+                "realized_pnl": None,
+                "unrealized_pnl": None,
+                "pnl": None,
+            }
+            if order.quantity is not None:
+                try:
+                    qty_value = max(float(order.quantity), 0.0)
+                except (TypeError, ValueError):
+                    qty_value = None
+            else:
+                qty_value = None
+            updates["remaining_quantity"] = qty_value
+            updates["executed_at"] = None
+
+        if not updates:
+            return
+
+        await self._persist_metric_snapshot(order_id, updates)
+
+    async def _persist_metric_snapshot(self, order_id: int, fields: Mapping[str, Any]) -> None:
+        """Persist monetary and fill metrics immediately to avoid stale UI values."""
+
+        if not fields:
+            return
+
+        allowed = {
+            "filled_quantity",
+            "remaining_quantity",
+            "avg_fill_price",
+            "fill_price",
+            "commission",
+            "pnl",
+            "realized_pnl",
+            "unrealized_pnl",
+            "executed_at",
+        }
+        payload: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            payload[key] = value
+        if not payload:
+            return
+
+        try:
+            await self._repository.update_fields(order_id, payload)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception(
+                "Failed to persist aggregated trade metrics",
+                extra={"orders.id": order_id},
+            )
+
+    async def _resolve_symbol_mismatch(
+        self,
+        order: OrderRecord,
+        fill_symbol: str,
+        update: TradeUpdate,
+    ) -> OrderRecord | None:
+        lookup_ids: list[str] = []
+        ib_id = self._normalise_identifier(order.ib_order_id) or self._normalise_identifier(update.ib_order_id)
+        if ib_id:
+            lookup_ids.append(ib_id)
+        perm_id = self._extract_perm_identifier(update)
+        if perm_id:
+            lookup_ids.append(perm_id)
+
+        for identifier in lookup_ids:
+            alternate: OrderRecord | None = None
+            if identifier == perm_id:
+                alternate = await self._repository.get_by_ib_perm_id(identifier)
+            else:
+                alternate = await self._repository.get_by_ib_order_id(identifier)
+            if alternate is None or alternate.id == order.id:
+                continue
+            alt_symbol = self._normalize_symbol_for_match(alternate.symbol)
+            if alt_symbol == fill_symbol:
+                LOGGER.info(
+                    "Resolved fill symbol mismatch by switching to order %s (previous=%s)",
+                    alternate.id,
+                    order.id,
+                    extra={
+                        "orders.original_id": order.id,
+                        "orders.alternate_id": alternate.id,
+                        "orders.fill_symbol": fill_symbol,
+                    },
+                )
+                return alternate
+        return None
+
+    def _build_fill_metric_updates(
+        self,
+        order: OrderRecord,
+        aggregated_metrics: Mapping[str, Any],
+        *,
+        last_fill_time: datetime | None,
+    ) -> tuple[dict[str, Any], datetime | None]:
+        updates: dict[str, Any] = {}
+
+        filled_total = aggregated_metrics.get("filled_quantity")
+        if filled_total is not None:
+            updates["filled_quantity"] = filled_total
+            if order.quantity is not None:
+                try:
+                    remaining_candidate = max(float(order.quantity) - float(filled_total), 0.0)
+                except (TypeError, ValueError):
+                    remaining_candidate = None
+                if remaining_candidate is not None:
+                    updates["remaining_quantity"] = remaining_candidate
+
+        avg_price = aggregated_metrics.get("avg_price")
+        if avg_price is not None:
+            rounded_price = self._round_price(avg_price)
+            updates["avg_fill_price"] = rounded_price
+            updates["fill_price"] = rounded_price
+
+        commission_total = aggregated_metrics.get("commission")
+        if commission_total is not None:
+            updates["commission"] = self._round_currency(commission_total)
+
+        realized_total = aggregated_metrics.get("realized_pnl")
+        if realized_total is not None:
+            realized_rounded = self._round_currency(realized_total)
+            updates["realized_pnl"] = realized_rounded
+            updates["pnl"] = realized_rounded
+
+        agg_fill_time = aggregated_metrics.get("last_fill_time")
+        if isinstance(agg_fill_time, datetime):
+            agg_fill_time = self._ensure_aware_datetime(agg_fill_time)
+        else:
+            agg_fill_time = None
+        if last_fill_time is None and agg_fill_time is not None:
+            last_fill_time = agg_fill_time
+
+        executed_at_snapshot = self._ensure_aware_datetime(order.executed_at)
+        if (
+            last_fill_time is not None
+            and (executed_at_snapshot is None or executed_at_snapshot < last_fill_time)
+        ):
+            updates.setdefault("executed_at", last_fill_time)
+
+        return updates, last_fill_time
 
     def _extract_trade_match_context(self, update: TradeUpdate) -> _TradeMatchContext | None:
         message = update.message if isinstance(update.message, Mapping) else None
@@ -1839,7 +2138,12 @@ class OrderExecutionService:
         if value in (None, ""):
             return None
         text = str(value).strip().upper()
-        return text or None
+        if not text:
+            return None
+        for alias in _INDEX_FUTURE_ALIASES:
+            if text.startswith(alias):
+                return _INDEX_FUTURE_CANONICAL.get(alias, alias)
+        return text
 
     def _symbol_candidates_for_match(self, context: _TradeMatchContext) -> tuple[str, ...]:
         candidates: list[str] = []
@@ -2125,13 +2429,11 @@ class OrderExecutionService:
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
         updates: dict[str, Any] = {}
-        status_changed = False
         new_status = self._coerce_status(update.status)
         if new_status is not None:
             if new_status is OrderStatus.PENDING_SUBMIT:
                 new_status = OrderStatus.SUBMITTED
             updates["status"] = new_status
-            status_changed = new_status != order.status
 
         arrival_time = datetime.now(timezone.utc)
 
@@ -2253,6 +2555,7 @@ class OrderExecutionService:
         fill_recorded = False
         last_fill_time: datetime | None = None
         aggregated_metrics: dict[str, Any] | None = None
+        aggregated_metric_fields: set[str] = set()
         if fill_level_update and order_pk is not None:
             try:
                 fill_recorded, last_fill_time = await self._record_order_fill(order, update)
@@ -2271,44 +2574,22 @@ class OrderExecutionService:
                 )
 
         if aggregated_metrics:
-            filled_total = aggregated_metrics.get("filled_quantity")
-            if filled_total is not None:
-                updates["filled_quantity"] = filled_total
-                if order.quantity is not None and "remaining_quantity" not in updates:
+            metric_updates, last_fill_time = self._build_fill_metric_updates(
+                order,
+                aggregated_metrics,
+                last_fill_time=last_fill_time,
+            )
+            updates.update(metric_updates)
+            aggregated_metric_fields = {
+                key for key, value in metric_updates.items() if value is not None
+            }
+            if metric_updates and order.id is not None:
+                await self._persist_metric_snapshot(order.id, metric_updates)
+                for key, value in metric_updates.items():
                     try:
-                        remaining_candidate = max(float(order.quantity) - float(filled_total), 0.0)
-                    except (TypeError, ValueError):
-                        remaining_candidate = None
-                    if remaining_candidate is not None:
-                        updates["remaining_quantity"] = remaining_candidate
-
-            avg_price = aggregated_metrics.get("avg_price")
-            if avg_price is not None:
-                rounded_price = self._round_price(avg_price)
-                updates["avg_fill_price"] = rounded_price
-                updates["fill_price"] = rounded_price
-
-            commission_total = aggregated_metrics.get("commission")
-            if commission_total is not None:
-                updates["commission"] = self._round_currency(commission_total)
-
-            realized_total = aggregated_metrics.get("realized_pnl")
-            if realized_total is not None:
-                realized_rounded = self._round_currency(realized_total)
-                updates["realized_pnl"] = realized_rounded
-                updates["pnl"] = realized_rounded
-
-            agg_fill_time = aggregated_metrics.get("last_fill_time")
-            if isinstance(agg_fill_time, datetime):
-                agg_fill_time = self._ensure_aware_datetime(agg_fill_time)
-            if last_fill_time is None and isinstance(agg_fill_time, datetime):
-                last_fill_time = agg_fill_time
-            executed_at_snapshot = self._ensure_aware_datetime(order.executed_at)
-            if (
-                last_fill_time is not None
-                and (executed_at_snapshot is None or executed_at_snapshot < last_fill_time)
-            ):
-                updates.setdefault("executed_at", last_fill_time)
+                        setattr(order, key, value)
+                    except AttributeError:
+                        continue
 
         def _derive_fallback_fill_marker() -> str | None:
             """Attempt to create a deterministic marker when broker data lacks one."""
@@ -2394,14 +2675,15 @@ class OrderExecutionService:
             if marker:
                 accumulate_metrics = self._register_fill_marker(order_pk, marker)
 
-        if not fill_recorded:
+        # Backfill monetary metrics when aggregation did not provide them.
+        if True:
             tolerance = 1e-9
             pnl_details_present = _has_pnl_details(update.message)
             applied_realized = False
             applied_unrealized = False
 
             realized = update.realized_pnl
-            if realized is not None and not out_of_order:
+            if realized is not None and not out_of_order and "realized_pnl" not in aggregated_metric_fields:
                 realised_float = _coerce_float(realized)
                 existing_realized = _coerce_float(order.realized_pnl)
                 if realised_float is not None:
@@ -2433,7 +2715,7 @@ class OrderExecutionService:
                         applied_realized = True
 
             unrealized = update.unrealized_pnl
-            if unrealized is not None and not out_of_order:
+            if unrealized is not None and not out_of_order and "unrealized_pnl" not in aggregated_metric_fields:
                 unrealised_float = _coerce_float(unrealized)
                 existing_unrealized = _coerce_float(order.unrealized_pnl)
                 if unrealised_float is not None:
@@ -2466,7 +2748,7 @@ class OrderExecutionService:
                             updates["unrealized_pnl"] = unrealized
                         applied_unrealized = True
 
-            if applied_realized or applied_unrealized:
+            if (applied_realized or applied_unrealized) and "pnl" not in aggregated_metric_fields:
                 realised_component = (
                     updates["realized_pnl"]
                     if applied_realized
@@ -2485,7 +2767,7 @@ class OrderExecutionService:
             commission_value = update.commission
             if commission_value is None:
                 commission_value = _extract_commission_value(update.message)
-            if commission_value is not None:
+            if commission_value is not None and "commission" not in aggregated_metric_fields:
                 if not out_of_order:
                     existing_commission = _coerce_float(order.commission)
                     commission_float = _coerce_float(commission_value)
@@ -2601,7 +2883,6 @@ class OrderExecutionService:
 
             if filled_reached or remaining_exhausted:
                 updates["status"] = OrderStatus.FILLED
-                status_changed = order.status != OrderStatus.FILLED
                 updates["remaining_quantity"] = 0.0
                 if (
                     "filled_quantity" not in updates
@@ -2617,6 +2898,12 @@ class OrderExecutionService:
             updates["fill_price"] = update.avg_fill_price
         elif update.last_fill_price is not None:
             updates["fill_price"] = update.last_fill_price
+
+        for monetary_field in ("commission", "realized_pnl", "unrealized_pnl", "pnl"):
+            if monetary_field in updates:
+                updates[monetary_field] = self._round_currency(
+                    self._safe_float(updates[monetary_field])
+                )
 
         if not updates:
             return order
@@ -2664,7 +2951,11 @@ class OrderExecutionService:
         for candidate in order.identifier_candidates():
             if order.id is not None and candidate == str(order.id):
                 continue
-            identifier = candidate
+            try:
+                ib_order_id = int(candidate)
+            except (TypeError, ValueError):
+                continue
+            identifier = ib_order_id
             break
         if identifier is not None:
             client = await self._ensure_ib_client()

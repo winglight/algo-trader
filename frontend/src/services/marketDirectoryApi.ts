@@ -51,17 +51,30 @@ type RequestJsonMethod = 'GET' | 'POST';
 interface RequestJsonOptions {
   method?: RequestJsonMethod;
   failureMessage: string;
+  timeoutMs?: number;
+  timeoutMessage?: string;
 }
 
 const requestJson = async <T>(path: string, token: string, options: RequestJsonOptions): Promise<T> => {
-  const { method = 'GET', failureMessage } = options;
-  const response = await fetch(resolveRequestUrl(path), {
-    method,
-    headers: {
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`
-    }
-  });
+  const { method = 'GET', failureMessage, timeoutMs, timeoutMessage } = options;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = typeof timeoutMs === 'number' && timeoutMs > 0 && controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let response: Response;
+  try {
+    response = await fetch(resolveRequestUrl(path), {
+      method,
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      signal: controller?.signal
+    });
+  } catch (error) {
+    if (timer) clearTimeout(timer);
+    const message = timeoutMessage || failureMessage;
+    throw new MarketDirectoryError(message, 408);
+  }
+  if (timer) clearTimeout(timer);
 
   if (response.status === 401) {
     throw new MarketDirectoryError('认证状态已失效，请重新登录', response.status);
@@ -502,7 +515,9 @@ const toMarketDirectoryResult = (payload: MarketCatalogListResponse): MarketDire
 
 export const fetchMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
   const payload = await requestJson<MarketCatalogListResponse>('/data/market/ranges', token, {
-    failureMessage: '获取行情目录失败'
+    failureMessage: '获取行情目录失败',
+    timeoutMs: 4000,
+    timeoutMessage: '获取行情目录超时'
   });
   return toMarketDirectoryResult(payload);
 };
