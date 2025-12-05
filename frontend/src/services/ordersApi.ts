@@ -489,8 +489,7 @@ export const mapOrderEventToChanges = (
   if (typeSource !== null && typeSource !== undefined) {
     changes.type = normalizeType(typeSource);
   }
-  if (payload.order_id !== undefined) {
-  }
+  // order_id presence is handled by resolveIdentifier; no direct field mapping required
   if (payload.ib_order_id !== undefined) {
     changes.ibOrderId = toNullableString(payload.ib_order_id);
   }
@@ -685,16 +684,43 @@ export const listOrders = async (
 export const cancelOrder = async (
   token: string,
   orderId: string | number,
-  options: { reason?: string } = {}
+  options: { reason?: string; ibOrderId?: string | null; clientOrderId?: string | null } = {}
 ): Promise<OrderItem> => {
-  const searchParams = new URLSearchParams();
-  if (options.reason) {
-    searchParams.set('reason', options.reason);
+  const isNumericId =
+    typeof orderId === 'number' || (typeof orderId === 'string' && /^\d+$/.test(orderId));
+
+  if (isNumericId) {
+    const searchParams = new URLSearchParams();
+    if (options.reason) {
+      searchParams.set('reason', options.reason);
+    }
+    const query = searchParams.toString();
+    const endpoint = query ? `/orders/${orderId}?${query}` : `/orders/${orderId}`;
+    const payload = await requestJson<OrderResponsePayload>(endpoint, token, { method: 'DELETE' });
+    if (!payload || typeof payload !== 'object' || !payload.order) {
+      throw new OrdersApiError('订单服务返回的结构异常');
+    }
+    return mapOrderRecord(payload.order);
   }
-  const query = searchParams.toString();
-  const endpoint = query ? `/orders/${orderId}?${query}` : `/orders/${orderId}`;
-  const payload = await requestJson<OrderResponsePayload>(endpoint, token, {
-    method: 'DELETE'
+
+  const body: Record<string, unknown> = {};
+  if (options.ibOrderId && options.ibOrderId.trim()) {
+    body.ib_order_id = options.ibOrderId.trim();
+  }
+  if (options.clientOrderId && options.clientOrderId.trim()) {
+    body.client_order_id = options.clientOrderId.trim();
+  }
+  if (options.reason) {
+    body.reason = options.reason;
+  }
+
+  if (!('ib_order_id' in body) && !('client_order_id' in body)) {
+    throw new OrdersApiError('无效的订单标识，无法撤单');
+  }
+
+  const payload = await requestJson<OrderResponsePayload>('/orders/cancel', token, {
+    method: 'POST',
+    body: JSON.stringify(body)
   });
   if (!payload || typeof payload !== 'object' || !payload.order) {
     throw new OrdersApiError('订单服务返回的结构异常');

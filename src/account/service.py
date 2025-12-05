@@ -1199,6 +1199,7 @@ class AccountDataService:
                     None,
                     source="account-service",
                     streams=stream_keys,
+                    metadata=metadata,
                 )
             except Exception:
                 LOGGER.exception(
@@ -1484,7 +1485,7 @@ class AccountDataService:
         return context, apply_scale
 
     def _ticker_channel_for_symbol(self, symbol: str) -> str:
-        return f"{self._ticker_channel_prefix}-{symbol}"
+        return f"{self._ticker_channel_prefix}-{symbol.strip().upper()}"
 
     async def _stop_publisher(self) -> None:
         scheduler = self._scheduler

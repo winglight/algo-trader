@@ -377,6 +377,14 @@ class StrategyOrderExecutor:
                 )
                 continue
 
+            # Ensure strategy-origin notes are informative for UI rendering
+            try:
+                self._annotate_submission_notes(strategy, submission, order)
+            except Exception:
+                self.logger.debug(
+                    "Failed to annotate submission notes for %s", strategy.name,
+                )
+
             try:
                 order_extra = {
                     "event": "strategy.order.submit",
@@ -1133,6 +1141,50 @@ class StrategyOrderExecutor:
             submission.sec_type = str(order_sec_type)
 
         return submission
+
+    def _annotate_submission_notes(
+        self,
+        strategy: BaseStrategy,
+        submission: OrderSubmissionRequest,
+        order: Mapping[str, Any],
+    ) -> None:
+        # Preserve existing notes if provided by the strategy
+        existing = submission.notes
+        base = str(existing).strip() if isinstance(existing, str) else ""
+
+        # Determine action based on current net position and side
+        current_position = 0.0
+        state = None
+        if self._risk_manager is not None:
+            key = _strategy_identifier(strategy)
+            state = self._risk_manager.current_state(key)
+            if state is not None:
+                try:
+                    current_position = float(state.get("net_position", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    current_position = 0.0
+
+        side = submission.side
+        action = "strategy_entry"
+        if side is not None:
+            if current_position > 0 and side == OrderSide.SELL:
+                action = "strategy_exit"
+            elif current_position < 0 and side == OrderSide.BUY:
+                action = "strategy_exit"
+            elif (current_position > 0 and side == OrderSide.BUY) or (
+                current_position < 0 and side == OrderSide.SELL
+            ):
+                action = "strategy_entry"
+
+        # Include rule code when present
+        rule_id = submission.rule_id or order.get("rule_id") or _get_metadata_value(order, "rule_id")
+        parts: list[str] = [action]
+        if rule_id:
+            parts.append(f"rule={str(rule_id)}")
+        annotations = " | ".join(parts)
+
+        final_notes = annotations if not base else f"{base} | {annotations}"
+        submission.notes = final_notes[:512]
 
     def _log_telemetry_event(
         self,

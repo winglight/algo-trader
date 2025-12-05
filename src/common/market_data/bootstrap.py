@@ -618,6 +618,16 @@ class MarketDataSubscriptionBootstrapper:
         symbol: str,
         streams_to_disable: FrozenSet[str],
     ) -> MarketDataSubscriptionStopRequest:
+        if not streams_to_disable:
+            return MarketDataSubscriptionStopRequest(
+                subscription_id=subscription_id,
+                symbol=symbol,
+                owner_id=owner_id,
+                source=source,
+                enable_dom=False,
+                enable_ticker=False,
+                enable_bars=False,
+            )
         return MarketDataSubscriptionStopRequest(
             subscription_id=subscription_id,
             symbol=symbol,

@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, ClassVar, Iterable, Mapping, MutableMapping, Sequence
+from typing import Any, ClassVar, Mapping, MutableMapping, Sequence
 
 from ..database import BaseModel
 
@@ -265,6 +265,18 @@ class OrderRecord(BaseModel):
             columns.append(column)
             values.append(value)
         return columns, values
+
+    def identifier_candidates(self) -> tuple[str, ...]:
+        values: list[str] = []
+        for key in ("ib_order_id", "client_order_id", "parent_order_id"):
+            val = getattr(self, key, None)
+            if val is None:
+                continue
+            text = str(val).strip()
+            if not text:
+                continue
+            values.append(text)
+        return tuple(values)
 
 
 @dataclass(slots=True)

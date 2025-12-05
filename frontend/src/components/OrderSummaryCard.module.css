@@ -222,6 +222,16 @@
   color: #7c3aed;
 }
 
+.originPrefix {
+  color: var(--color-text-primary);
+}
+
+.originNameEm {
+  color: #7c3aed;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
 .bottomRight {
   font-weight: 600;
 }
@@ -240,4 +250,10 @@
 
 .timeVeryLight {
   color: #fca5a5;
+}
+
+.actionStatus {
+  color: #16a34a;
+  font-size: 0.9rem;
+  font-weight: 600;
 }

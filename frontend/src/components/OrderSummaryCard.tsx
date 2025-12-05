@@ -3,7 +3,7 @@ import type { OrderItem } from '@features/dashboard/types';
 import { formatLocalDateTime } from '../utils/dateTime';
 import { normalizeTimestampToUtc } from '../utils/timezone';
 import { useTranslation } from '@i18n';
-import { resolveOrderOriginLabel } from '../utils/orderLabels';
+import { resolveOrderOriginLabel, resolveOrderActionStatus } from '../utils/orderLabels';
 import styles from './OrderSummaryCard.module.css';
 
 interface OrderSummaryCardProps {
@@ -162,6 +162,8 @@ function OrderSummaryCard({
     return styles.timeVeryLight;
   })();
 
+  const actionStatusText = resolveOrderActionStatus(order);
+
   const getExecutedDayTag = (ts: string | null | undefined): string | null => {
     if (!ts) return null;
     const normalizedIso = normalizeToIsoString(ts);
@@ -215,6 +217,7 @@ function OrderSummaryCard({
           <span className={clsx(styles.statusChip, styles[statusClass])}>{statusLabel}</span>
         </div>
         <div className={styles.actionGroup}>
+          <span className={clsx(styles.bottomRight, timeIntensityClass)}>{relativeLabel}</span>
           {isFilled ? (
             <span className={styles.dateTag}>{executedDayTag}</span>
           ) : onCancel ? (
@@ -261,11 +264,26 @@ function OrderSummaryCard({
       </div>
 
       <div className={styles.bottomRow}>
-        <span className={clsx(styles.bottomLeft, styles.originPurple)}>
-          {originLabel ? `${t('dashboard.orders.card.origin_prefix')}${originLabel}` : '—'}
+        <span className={clsx(styles.bottomLeft)}>
+          {(() => {
+            const sp = t('dashboard.orders.card.origin.strategy_prefix');
+            const ol = originLabel ?? null;
+            if (!ol) return '—';
+            const prefix = `${sp}-`;
+            if (ol.startsWith(prefix)) {
+              const name = ol.slice(prefix.length);
+              return (
+                <>
+                  <span className={styles.originPrefix}>{prefix}</span>
+                  <span className={styles.originNameEm}>{name}</span>
+                </>
+              );
+            }
+            return <span className={styles.originPurple}>{ol}</span>;
+          })()}
         </span>
-        <span className={clsx(styles.bottomRight, timeIntensityClass)}>
-          {relativeLabel}
+        <span className={clsx(styles.bottomRight, styles.actionStatus)}>
+          {actionStatusText}
         </span>
       </div>
     </div>

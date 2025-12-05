@@ -5,6 +5,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 import asyncio
+import logging
+from decimal import Decimal, ROUND_HALF_UP
+from enum import Enum
 
 from sqlalchemy.exc import IntegrityError
 
@@ -23,6 +26,7 @@ class OrderRepository(BaseRepository):
     """Data access object handling persistence for orders."""
 
     _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
+    _LOGGER = logging.getLogger(__name__)
 
     def __init__(
         self,
@@ -34,7 +38,7 @@ class OrderRepository(BaseRepository):
         self._columns_lock = asyncio.Lock()
 
     async def create(self, order: OrderRecord) -> OrderRecord:
-        columns, values = order.to_insert_columns()
+        columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
 
         if "symbol" not in available:
@@ -72,6 +76,43 @@ class OrderRepository(BaseRepository):
         if row is None:
             raise RuntimeError("Failed to fetch created order")
         return OrderRecord.from_row(row)
+
+    def _build_order_insert_columns(self, order: OrderRecord | Mapping[str, Any]) -> tuple[list[str], list[Any]]:
+        builder = getattr(order, "to_insert_columns", None)
+        if callable(builder):
+            return builder()
+
+        payload: Mapping[str, Any] | None = None
+        if isinstance(order, Mapping):
+            payload = order
+        else:
+            dumper = getattr(order, "model_dump", None)
+            if callable(dumper):
+                payload = dumper()
+            else:
+                as_dict = getattr(order, "as_dict", None)
+                if callable(as_dict):
+                    payload = as_dict()
+        if payload is None:
+            raise AttributeError("OrderRecord payload cannot be serialized for insertion")
+
+        columns: list[str] = []
+        values: list[Any] = []
+        for field_name, column in OrderRecord._COLUMN_MAP.items():
+            value = payload.get(field_name)
+            if value is None:
+                continue
+            if isinstance(value, Enum):
+                value = value.value
+            elif isinstance(value, datetime):
+                value = self._format_datetime(value)
+            elif field_name == "raw_payload" and isinstance(value, Mapping):
+                value = json.dumps(value)
+            elif field_name == "is_deleted":
+                value = int(bool(value))
+            columns.append(column)
+            values.append(value)
+        return columns, values
 
     async def get_by_id(self, order_id: int) -> OrderRecord | None:
         row = await self.fetch_one("SELECT * FROM orders WHERE id = ?", (order_id,))
@@ -170,9 +211,18 @@ class OrderRepository(BaseRepository):
     @staticmethod
     def _is_duplicate_fill_error(exc: IntegrityError) -> bool:
         message = str(getattr(exc, "orig", exc)).lower()
+        if "uq_order_fills_exec" in message:
+            return True
         return "exec_id" in message and ("duplicate" in message or "unique" in message)
 
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
+        fields = dict(fields)
+        perm_value = None
+        if "ib_perm_id" in fields:
+            perm_value = self._normalise_identifier(fields.get("ib_perm_id"))
+            fields["ib_perm_id"] = perm_value
+            if perm_value:
+                await self._release_conflicting_perm_id(order_id, perm_value)
         available = await self._get_available_columns()
         assignments: list[str] = []
         values: list[Any] = []
@@ -309,6 +359,8 @@ class OrderRepository(BaseRepository):
                 continue
             if isinstance(value, datetime):
                 value = self._format_datetime(value)
+            elif field_name in {"commission", "realized_pnl"}:
+                value = self._round_currency(value)
             columns.append(field_name)
             values.append(value)
         if "fill_time" not in columns:
@@ -362,10 +414,7 @@ class OrderRepository(BaseRepository):
             avg_price = notional / filled_quantity if filled_quantity else None
 
         last_fill_raw = row.get("last_fill_time")
-        if isinstance(last_fill_raw, datetime):
-            last_fill = last_fill_raw
-        else:
-            last_fill = None
+        last_fill = self._parse_datetime(last_fill_raw)
 
         commission_total = _coerce_float(row.get("commission_total"))
         realized_total = _coerce_float(row.get("realized_total"))
@@ -435,6 +484,42 @@ class OrderRepository(BaseRepository):
         else:
             dt = value.astimezone(timezone.utc).replace(tzinfo=None)
         return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    async def _release_conflicting_perm_id(self, order_id: int, perm_id: str) -> None:
+        row = await self.fetch_one(
+            "SELECT id FROM orders WHERE ib_perm_id = ? AND id <> ? LIMIT 1",
+            (perm_id, order_id),
+        )
+        if row is None:
+            return
+        conflict_id = row.get("id") if isinstance(row, Mapping) else row[0]
+        if conflict_id is None:
+            return
+        await self.execute("UPDATE orders SET ib_perm_id = NULL WHERE id = ?", (conflict_id,))
+        self._LOGGER.info(
+            "Released permId %s from prior order %s before reassignment",
+            perm_id,
+            conflict_id,
+            extra={
+                "orders.perm_id": perm_id,
+                "orders.conflict_id": conflict_id,
+                "orders.target_id": order_id,
+            },
+        )
+
+    @staticmethod
+    def _normalise_identifier(value: Any) -> str | None:
+        if value in (None, ""):
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @staticmethod
+    def _round_currency(value: float | None) -> float | None:
+        if value is None:
+            return None
+        quantized = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return float(quantized)
 
     async def find_candidates_for_trade_match(
         self,
@@ -603,6 +688,74 @@ class OrderRepository(BaseRepository):
                 columns = set(OrderRecord._COLUMN_MAP.values())
             self._orders_columns = columns
             return columns
+
+    async def update_fill_fields(self, exec_id: str, **fields: Any) -> OrderFillRecord | None:
+        """Update mutable fields on an existing fill identified by ``exec_id``."""
+
+        if not exec_id:
+            raise ValueError("exec_id is required for updating fill details")
+
+        assignments: list[str] = []
+        values: list[Any] = []
+
+        for column, value in fields.items():
+            if value is None:
+                continue
+            if column not in {"fill_time", "quantity", "price", "commission", "realized_pnl", "currency"}:
+                continue
+            if column == "fill_time" and isinstance(value, datetime):
+                value = self._format_datetime(value)
+            elif column in {"commission", "realized_pnl"}:
+                value = self._round_currency(value)
+            assignments.append(f"{column} = ?")
+            values.append(value)
+
+        if not assignments:
+            return await self.get_fill_by_exec_id(exec_id)
+
+        values.append(exec_id)
+        sql = f"UPDATE order_fills SET {', '.join(assignments)} WHERE exec_id = ?"
+        await self.execute(sql, values)
+        return await self.get_fill_by_exec_id(exec_id)
+
+    async def move_fill_to_order(
+        self,
+        exec_id: str,
+        new_order_id: int,
+    ) -> tuple[OrderFillRecord | None, OrderFillRecord | None]:
+        """Reassign an existing fill to a different order.
+
+        Returns a tuple of the previous fill snapshot and the updated record.
+        """
+
+        current = await self.get_fill_by_exec_id(exec_id)
+        if current is None:
+            return None, None
+        if current.order_id == new_order_id:
+            return current, current
+        await self.execute(
+            "UPDATE order_fills SET order_id = ? WHERE exec_id = ?",
+            (new_order_id, exec_id),
+        )
+        updated = await self.get_fill_by_exec_id(exec_id)
+        return current, updated
+
+    @staticmethod
+    def _parse_datetime(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value
+        if value in (None, ""):
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        # Support timestamps formatted as ``YYYY-MM-DD HH:MM:SS``.
+        text = text.replace(" ", "T", 1)
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed
 
 
 __all__ = ["OrderRepository"]

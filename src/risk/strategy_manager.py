@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import logging
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -465,7 +465,6 @@ class StrategyRiskManager:
         projected_abs = abs(projected)
 
         active_tier: StrategyRiskTierConfig | None = None
-        active_tier_index: int | None = None
         tier_position_limit: float | None = None
 
         if config.tiers:
@@ -487,7 +486,6 @@ class StrategyRiskManager:
                 tier_passed = False
                 tier_code = "tier_limit"
             else:
-                active_tier_index = tier_index
                 active_tier = config.tiers[tier_index]
                 tier_position_limit = active_tier.position_cap
                 tier_details["tier_index"] = tier_index
@@ -857,8 +855,24 @@ class StrategyRiskManager:
 
             max_loss = config.max_unrealized_loss
             if max_loss is not None:
-                combined_loss = state.unrealized_pnl + (state.realized_pnl or 0.0)
-                if combined_loss <= -abs(max_loss) - 1e-9:
+                unrealized_loss = min(state.unrealized_pnl, 0.0)
+                if unrealized_loss <= -abs(max_loss) - 1e-9:
+                    try:
+                        _LOGGER.warning(
+                            "Loss threshold breach detected",
+                            extra={
+                                "event": "strategy.risk.loss_breach",
+                                "payload": {
+                                    "strategy_id": key,
+                                    "symbol": symbol,
+                                    "net_position": state.net_position,
+                                    "unrealized_pnl": state.unrealized_pnl,
+                                    "threshold": float(max_loss),
+                                },
+                            },
+                        )
+                    except Exception:
+                        pass
                     loss_trigger = self._schedule_loss_stop_locked(
                         key,
                         config,

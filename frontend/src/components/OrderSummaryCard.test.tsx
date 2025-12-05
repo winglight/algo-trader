@@ -48,21 +48,21 @@ const renderOrder = (order: OrderItem): string =>
 const manualOrder = makeOrder({ source: 'manual', orderSource: 'dashboard' });
 const manualRender = renderOrder(manualOrder);
 assert(
-  manualRender.includes('来源 Manual'),
-  'Manual orders should display Manual origin label'
+  manualRender.includes('Manual'),
+  'Manual orders should display Manual origin label without prefix'
 );
 
 const riskOrder = makeOrder({ source: 'risk', orderSource: 'risk', ruleId: 'TP' });
 const riskRender = renderOrder(riskOrder);
 assert(
-  riskRender.includes('来源 风控-止盈'),
+  riskRender.includes('风控-止盈'),
   'Risk orders should display 风控 origin label derived from rule ID'
 );
 
 const strategyOrder = makeOrder({ source: 'strategy', orderSource: 'strategy' });
 const strategyRender = renderOrder(strategyOrder);
 assert(
-  strategyRender.includes('来源 策略-Alpha Strategy'),
+  strategyRender.includes('策略-Alpha Strategy'),
   'Strategy orders should display 策略 origin label with strategy name'
 );
 
@@ -74,7 +74,7 @@ const protectiveStopOrder = makeOrder({
 });
 const protectiveStopRender = renderOrder(protectiveStopOrder);
 assert(
-  protectiveStopRender.includes('来源 风控-止损（亏损超限自动止损）'),
+  protectiveStopRender.includes('风控-止损（亏损超限自动止损）'),
   'Protective stop orders should append auto stop reason to origin label'
 );
 
@@ -85,7 +85,7 @@ const unknownAutoStopOrder = makeOrder({
 });
 const unknownAutoStopRender = renderOrder(unknownAutoStopOrder);
 assert(
-  unknownAutoStopRender.includes('来源 策略-Alpha Strategy（自动止损(custom_reason)）'),
+  unknownAutoStopRender.includes('策略-Alpha Strategy（自动止损(custom_reason)）'),
   'Orders with unknown auto stop reason should fall back to displaying the code'
 );
 

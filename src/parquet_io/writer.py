@@ -27,6 +27,7 @@ class ParquetWriter:
     file_name: str = "data.parquet"
     timestamp_column: str = "timestamp"
     date_partition_name: str = "date"
+    file_prefix: Optional[str] = None
     legacy_file_prefixes: Sequence[str] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -37,6 +38,13 @@ class ParquetWriter:
         self._partition_columns = tuple(self.partition_columns)
         if self.date_partition_name and self.date_partition_name not in self._partition_columns:
             self._partition_columns = (*self._partition_columns, self.date_partition_name)
+        prefix = (self.file_prefix or "").strip()
+        self._file_prefix = prefix or None
+        self._legacy_file_prefixes = tuple(
+            candidate.strip()
+            for candidate in self.legacy_file_prefixes
+            if isinstance(candidate, str) and candidate.strip()
+        )
 
     def write_batch(
         self,
@@ -60,25 +68,30 @@ class ParquetWriter:
             partition_values = dict(partition_keys or {})
             partition_values[self.date_partition_name] = date_key
             target_directory = self._resolve_partition_path(partition_values)
-            file_path = target_directory / self.file_name
-            self._maybe_consolidate_legacy_files(target_directory, file_path)
-            tables: list[pa.Table] = [day_table]
-            if file_path.exists():
-                try:
-                    existing_table = pq.read_table(file_path, schema=self.schema)
-                except (ArrowInvalid, ValueError, OSError) as exc:
-                    backup_path = file_path.with_suffix(file_path.suffix + ".corrupted")
-                    with contextlib.suppress(OSError):
-                        file_path.replace(backup_path)
-                    self._logger.warning(
-                        "Detected unreadable Parquet file at %s; renamed to %s and regenerating."
-                        " Error: %s",
-                        file_path,
-                        backup_path,
-                        exc,
-                    )
-                else:
-                    tables.insert(0, existing_table)
+            if self._file_prefix:
+                self._migrate_static_partition_file(target_directory)
+                file_path = self._allocate_partition_file(target_directory)
+                tables: list[pa.Table] = [day_table]
+            else:
+                file_path = target_directory / self.file_name
+                self._maybe_consolidate_legacy_files(target_directory, file_path)
+                tables = [day_table]
+                if file_path.exists():
+                    try:
+                        existing_table = pq.read_table(file_path, schema=self.schema)
+                    except (ArrowInvalid, ValueError, OSError) as exc:
+                        backup_path = file_path.with_suffix(file_path.suffix + ".corrupted")
+                        with contextlib.suppress(OSError):
+                            file_path.replace(backup_path)
+                        self._logger.warning(
+                            "Detected unreadable Parquet file at %s; renamed to %s and regenerating."
+                            " Error: %s",
+                            file_path,
+                            backup_path,
+                            exc,
+                        )
+                    else:
+                        tables.insert(0, existing_table)
             combined = pa.concat_tables(tables).combine_chunks()
             with contextlib.suppress(AttributeError):
                 combined = combined.drop_duplicates()
@@ -119,7 +132,7 @@ class ParquetWriter:
             return
 
         legacy_files: list[Path] = []
-        for prefix in self.legacy_file_prefixes:
+        for prefix in self._legacy_file_prefixes:
             legacy_files.extend(sorted(directory.glob(f"{prefix}-*.parquet")))
             candidate = directory / f"{prefix}.parquet"
             if candidate.exists():
@@ -204,3 +217,24 @@ class ParquetWriter:
             with contextlib.suppress(OSError):
                 temp_path.unlink()
             raise
+
+    def _allocate_partition_file(self, directory: Path) -> Path:
+        timestamp = datetime.utcnow().strftime("%Y%m%dT%H%M%S%f")
+        suffix = uuid4().hex[:8]
+        prefix = self._file_prefix or Path(self.file_name).stem or "data"
+        return directory / f"{prefix}-{timestamp}-{suffix}.parquet"
+
+    def _migrate_static_partition_file(self, directory: Path) -> None:
+        if not self._file_prefix:
+            return
+        legacy_targets = [directory / self.file_name]
+        for prefix in self._legacy_file_prefixes:
+            legacy_targets.append(directory / f"{prefix}.parquet")
+        for legacy_path in legacy_targets:
+            if not legacy_path.exists():
+                continue
+            migrated = directory / f"{self._file_prefix}-legacy-{uuid4().hex}.parquet"
+            try:
+                legacy_path.replace(migrated)
+            except OSError:
+                continue

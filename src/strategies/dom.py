@@ -807,6 +807,62 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             )
         self._dom_stream_refresh_inflight = False
 
+    async def _restart_dom_listener_if_inactive(self) -> None:
+        try:
+            telemetry = getattr(self, "runtime_telemetry", None)
+            if telemetry is None:
+                return
+            key = telemetry._normalise_strategy_id(getattr(self, "identifier", None) or self.name)
+            session = telemetry._require_session(key)
+        except Exception:
+            return
+
+        now = datetime.now(timezone.utc)
+        last_at = getattr(session, "last_dom_at", None)
+        start_time = getattr(session, "start_time", now)
+        threshold = max(float(getattr(self, "dom_stream_health_check_interval", 30.0)) * 2.0, 60.0)
+        inactive_seconds = (now - (last_at or start_time)).total_seconds()
+        if inactive_seconds < threshold:
+            return
+
+        task = getattr(self, "_listener_task", None)
+        if task is None:
+            return
+        if not getattr(self, "active", False):
+            return
+
+        self._telemetry_log(
+            "DOM consumer inactivity detected; restarting listener",
+            level="WARN",
+            tone="warning",
+            deduplicate=False,
+            details={
+                "inactive_seconds": round(inactive_seconds, 1),
+                "threshold_seconds": round(threshold, 1),
+            },
+        )
+
+        try:
+            self._cancel_listener()
+        except Exception:
+            pass
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        try:
+            self._listener_task = loop.create_task(
+                self._run_listener(), name=f"{self.name}-dom-listener"
+            )
+        except Exception:
+            self.logger.exception("Failed to restart DOM listener after inactivity")
+            self._telemetry_log(
+                "Failed to restart DOM listener",
+                level="ERROR",
+                tone="negative",
+                deduplicate=False,
+            )
+
     # ------------------------------------------------------------------
     def _start_dom_stream_health_check(self) -> None:
         task = self._dom_stream_health_check_task
@@ -840,6 +896,12 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                     self.logger.exception("DOM stream health check failed")
                 finally:
                     self._dom_stream_refresh_inflight = False
+                try:
+                    await self._restart_dom_listener_if_inactive()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self.logger.exception("DOM listener inactivity watchdog failed")
                 await asyncio.sleep(self._dom_stream_health_check_interval)
         except asyncio.CancelledError:
             return

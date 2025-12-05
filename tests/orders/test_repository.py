@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from types import MethodType
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
@@ -416,6 +417,208 @@ def test_insert_fill_ignores_duplicate_exec_ids():
 
         fills = await repository.list_fills_for_order(order.id)
         assert len(fills) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_insert_fill_handles_duplicate_error_message(monkeypatch):
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        order = await repository.create(
+            OrderRecord(
+                symbol="ES",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+            )
+        )
+        assert order.id is not None
+
+        fill = OrderFillRecord(
+            order_id=order.id,
+            exec_id="exec-conflict",
+            fill_time=datetime.now(timezone.utc),
+            quantity=1.0,
+            price=4800.25,
+        )
+
+        stored, created = await repository.insert_fill(fill)
+        assert created is True
+        assert stored.exec_id == "exec-conflict"
+
+        original_execute = repository.execute
+
+        async def flaky_execute(sql, params=None, *, commit=True):
+            if "INSERT INTO order_fills" in sql:
+                raise IntegrityError(
+                    "Duplicate entry 'exec-conflict' for key 'uq_order_fills_exec'",
+                    None,
+                    None,
+                )
+            return await original_execute(sql, params, commit=commit)
+
+        monkeypatch.setattr(repository, "execute", flaky_execute)
+
+        duplicate, created_again = await repository.insert_fill(fill)
+        assert created_again is False
+        assert duplicate.exec_id == stored.exec_id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_create_accepts_legacy_payload():
+    class LegacyOrder:
+        def __init__(self):
+            self.symbol = "ES"
+            self.side = OrderSide.BUY
+            self.quantity = 1
+            self.order_type = OrderType.MARKET
+            self.status = OrderStatus.SUBMITTED
+
+        def model_dump(self):
+            return {
+                "symbol": self.symbol,
+                "side": self.side,
+                "quantity": self.quantity,
+                "order_type": self.order_type,
+                "status": self.status,
+            }
+
+    async def scenario():
+        engine, repository = await _setup_repository()
+        legacy = LegacyOrder()
+        created = await repository.create(legacy)  # type: ignore[arg-type]
+        assert created.symbol == "ES"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_update_fill_fields_rounds_and_persists():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        order = await repository.create(
+            OrderRecord(
+                symbol="MES",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+            )
+        )
+        assert order.id is not None
+
+        fill = OrderFillRecord(
+            order_id=order.id,
+            exec_id="exec-update",
+            fill_time=datetime.now(timezone.utc),
+            quantity=1.0,
+            price=6875.0,
+        )
+        stored, created = await repository.insert_fill(fill)
+        assert created is True
+        assert stored.commission is None
+
+        refreshed = await repository.update_fill_fields(
+            "exec-update",
+            commission=0.629,
+            realized_pnl=12.3456,
+            currency="usd",
+        )
+        assert refreshed is not None
+        assert refreshed.commission == pytest.approx(0.63)
+        assert refreshed.realized_pnl == pytest.approx(12.35)
+        assert refreshed.currency == "USD"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_move_fill_to_order_reassigns_exec():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        primary = await repository.create(
+            OrderRecord(
+                symbol="MES",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+            )
+        )
+        secondary = await repository.create(
+            OrderRecord(
+                symbol="MES",
+                side=OrderSide.SELL,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+            )
+        )
+        assert primary.id and secondary.id
+
+        fill = OrderFillRecord(
+            order_id=primary.id,
+            exec_id="exec-move",
+            fill_time=datetime.now(timezone.utc),
+            quantity=1.0,
+            price=6876.0,
+        )
+        await repository.insert_fill(fill)
+
+        previous, updated = await repository.move_fill_to_order("exec-move", secondary.id)
+        assert previous is not None and updated is not None
+        assert previous.order_id == primary.id
+        assert updated.order_id == secondary.id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_update_fields_reassigns_perm_id():
+    async def scenario():
+        engine, repository = await _setup_repository()
+        first = await repository.create(
+            OrderRecord(
+                symbol="MES",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+                ib_perm_id="PERM-123",
+            )
+        )
+        assert first.id is not None
+        second = await repository.create(
+            OrderRecord(
+                symbol="MES",
+                side=OrderSide.BUY,
+                quantity=1,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+            )
+        )
+        assert second.id is not None
+
+        updated = await repository.update_fields(second.id, {"ib_perm_id": "PERM-123"})
+        refreshed_first = await repository.get_by_id(first.id)
+        refreshed_second = await repository.get_by_id(second.id)
+        assert refreshed_first is not None
+        assert refreshed_first.ib_perm_id in (None, "")
+        assert refreshed_second is not None
+        assert refreshed_second.ib_perm_id == "PERM-123"
+        assert updated is not None
+        assert updated.ib_perm_id == "PERM-123"
 
         await engine.dispose()
 

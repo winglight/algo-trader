@@ -83,17 +83,23 @@ export const fetchOrders = createAsyncThunk<FetchOrdersResult, FetchOrdersArgs |
 
 export interface CancelOrderArgs {
   id: string;
+  ibOrderId?: string | null;
+  clientOrderId?: string | null;
   reason?: string;
 }
 
 export const cancelOrderById = createAsyncThunk<OrderItem, CancelOrderArgs, { state: RootState }>(
   'orders/cancelOrderById',
-  async ({ id, reason }: CancelOrderArgs, thunkAPI) => {
+  async ({ id, ibOrderId, clientOrderId, reason }: CancelOrderArgs, thunkAPI) => {
     const state = thunkAPI.getState();
     const token = requireToken(state);
 
     try {
-      const record = await cancelOrderRequest(token, id, { reason });
+      const record = await cancelOrderRequest(token, id, {
+        reason,
+        ibOrderId: ibOrderId ?? null,
+        clientOrderId: clientOrderId ?? null
+      });
       thunkAPI.dispatch(addToast({ message: '撤单请求已提交', variant: 'success' }));
       return record;
     } catch (error) {
