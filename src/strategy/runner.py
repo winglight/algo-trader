@@ -313,6 +313,61 @@ class StrategyRunner:
         return token
 
     # ------------------------------------------------------------------
+    def _evaluate_exit_targets(
+        self,
+        strategy: BaseStrategy,
+        event: StrategyEvent,
+        *,
+        stream: str | None = None,
+    ) -> None:
+        if stream is None:
+            stream = self._infer_event_stream(event)
+        if stream != "bar":
+            return
+        evaluator = getattr(strategy, "evaluate_exit_signal", None)
+        if not callable(evaluator):
+            return
+
+        def _to_float(value: Any, *, default: float | None = None) -> float | None:
+            try:
+                if value is None:
+                    return default
+                coerced = float(value)
+            except (TypeError, ValueError):
+                return default
+            return coerced
+
+        position = _to_float(getattr(strategy, "current_position", 0.0), default=0.0) or 0.0
+        entry_price = _to_float(getattr(strategy, "entry_price", None))
+        account_equity = _to_float(getattr(strategy, "account_equity", None))
+        strategy_id = getattr(strategy, "identifier", None) or getattr(strategy, "name", None)
+        risk_manager = getattr(strategy, "risk_manager", None)
+        if risk_manager is not None and strategy_id is not None:
+            try:
+                state = risk_manager.current_state(strategy_id)
+            except Exception:  # pragma: no cover - defensive
+                state = None
+            if isinstance(state, Mapping):
+                position = _to_float(state.get("net_position"), default=position) or 0.0
+                account_equity = _to_float(state.get("equity"), default=account_equity)
+                entry_hint = _to_float(state.get("avg_entry_price"))
+                if entry_hint is None:
+                    entry_hint = _to_float(state.get("entry_price"))
+                if entry_hint is not None:
+                    entry_price = entry_hint
+
+        try:
+            evaluator(
+                position=position,
+                entry_price=entry_price,
+                account_equity=account_equity,
+                bar=event,
+                is_dom=stream == "dom",
+            )
+        except Exception:  # pragma: no cover - defensive telemetry guard
+            LOGGER.debug("Exit evaluation failed for %s", strategy.name, exc_info=True)
+        
+    # ------------------------------------------------------------------
     async def shutdown(self) -> None:
         for strategy_id in list(self._tasks):
             await self.stop_strategy(strategy_id)
@@ -365,6 +420,9 @@ class StrategyRunner:
                     )
                     await strategy.on_market_event(event)
                     orders = await strategy.generate_orders()
+                    self._evaluate_exit_targets(
+                        strategy, event, stream=subscription.stream
+                    )
                     if not orders:
                         LOGGER.debug(
                             "Strategy %s generated no orders for event: %s",
