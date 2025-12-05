@@ -300,7 +300,17 @@ class OrderRepository(BaseRepository):
             metric_clauses.append(f"({column} IS NULL OR ABS({column}) <= ?)")
             params.append(abs_tolerance)
 
-        conditions = ["filled_quantity IS NOT NULL", "filled_quantity > 0"]
+        conditions = []
+        quantity_positive = "filled_quantity IS NOT NULL AND filled_quantity > 0"
+        filled_status = "status = ?"
+        remaining_exhausted = "remaining_quantity IS NOT NULL AND remaining_quantity <= 0"
+        executed_present = "executed_at IS NOT NULL"
+        # Consider orders as candidates for trade metric backfill if:
+        # - they have positive filled quantity, or
+        # - they reached a terminal filled status, or
+        # - remaining quantity is exhausted, or
+        # - an execution timestamp is present.
+        conditions.append("(" + " OR ".join([quantity_positive, filled_status, remaining_exhausted, executed_present]) + ")")
         if "is_deleted" in available:
             conditions.append("is_deleted = 0")
         if metric_clauses:
@@ -321,7 +331,10 @@ class OrderRepository(BaseRepository):
         if order_by:
             sql += " ORDER BY " + ", ".join(order_by)
 
-        rows = await self.fetch_all(sql, params)
+        # Include the filled status value parameter when available
+        params_with_status: list[Any] = list(params)
+        params_with_status.insert(0, OrderStatus.FILLED.value)
+        rows = await self.fetch_all(sql, params_with_status)
         return [OrderRecord.from_row(row) for row in rows]
 
     async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
