@@ -3645,6 +3645,14 @@ class MarketDataService:
                 explicit_value = None
             if explicit_value is not None and explicit_value > 0:
                 redis_limit = explicit_value if redis_limit is None else min(redis_limit, explicit_value)
+        fallback_cap = getattr(self.settings, "redis_bar_cache_cap", None)
+        if fallback_cap:
+            try:
+                cap_value = int(fallback_cap)
+            except Exception:
+                cap_value = None
+            if cap_value is not None and cap_value > 0:
+                redis_limit = cap_value if redis_limit is None else min(redis_limit, cap_value)
         return redis_limit
 
     async def _maybe_apply_redis_ttl(self, client: Any, key: str, ttl: int | None) -> None:
@@ -3678,8 +3686,17 @@ class MarketDataService:
         if client is None:
             return []
         key = self._redis_bar_key(handle.config, timeframe)
+        limit = self._resolve_redis_bar_limit(handle.config)
+        range_start = 0
+        if limit is not None:
+            try:
+                stored_length = await client.llen(key)
+            except Exception:
+                stored_length = None
+            if stored_length is not None and stored_length > limit:
+                range_start = -limit
         try:
-            payloads = await client.lrange(key, 0, -1)
+            payloads = await client.lrange(key, range_start, -1)
         except Exception:
             LOGGER.exception("Failed to read cached bars from Redis for %s", key)
             return []
@@ -3793,24 +3810,32 @@ class MarketDataService:
             last_timestamp = timestamp if timestamp is not None else last_timestamp
 
         if payloads_to_append:
+            pipe = client.pipeline()
+            pipe.rpush(key, *payloads_to_append)
+            if limit is not None:
+                pipe.ltrim(key, -limit, -1)
+            if ttl is not None:
+                pipe.expire(key, ttl)
             try:
-                await client.rpush(key, *payloads_to_append)
+                await pipe.execute()
             except Exception:
                 LOGGER.debug(
                     "Failed to append bars to Redis for %s", key,
                     exc_info=LOGGER.isEnabledFor(logging.DEBUG),
                 )
-
-        if limit is not None:
+        elif limit is not None or ttl is not None:
+            pipe = client.pipeline()
+            if limit is not None:
+                pipe.ltrim(key, -limit, -1)
+            if ttl is not None:
+                pipe.expire(key, ttl)
             try:
-                await client.ltrim(key, -limit, -1)
+                await pipe.execute()
             except Exception:
                 LOGGER.debug(
-                    "Failed to trim Redis bars list for %s", key,
+                    "Failed to trim/expire Redis bars list for %s", key,
                     exc_info=LOGGER.isEnabledFor(logging.DEBUG),
                 )
-
-        await self._maybe_apply_redis_ttl(client, key, ttl)
 
     async def _append_dom_snapshot_to_redis(
         self, handle: _SubscriptionHandle, snapshot: Mapping[str, Any]
