@@ -80,6 +80,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "redis_ticker_channel": "market.ticker",
     "redis_bar_channel": "market.bar",
     "redis_channel_prefix": "",
+    "redis_bar_cache_cap": 50000,
     "redis_bar_cache_multiplier": 10.0,
     "redis_bar_cache_max_records": None,
     "redis_dom_snapshot_window": 500,
@@ -144,6 +145,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
         "MARKET_DATA_REDIS_TICKER_CHANNEL": "market.ticker",
         "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
+        "MARKET_DATA_REDIS_BAR_CACHE_CAP": "50000",
         "MARKET_DATA_DEFAULT_DEPTH_ROWS": "10",
         "MARKET_DATA_MAX_CONCURRENT_DOM_STREAMS": "0",
         "MARKET_DATA_DOM_THROTTLE_SECONDS": "0.0",
@@ -501,6 +503,10 @@ def _resolve_market_data_service_settings(
     redis_channel_prefix = env.get(
         "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults["redis_channel_prefix"]
     )
+    redis_bar_cache_cap = _coerce_int(
+        env.get("MARKET_DATA_REDIS_BAR_CACHE_CAP"),
+        default=defaults.get("redis_bar_cache_cap"),
+    )
     redis_bar_cache_multiplier = _coerce_float(
         env.get("MARKET_DATA_REDIS_BAR_CACHE_MULTIPLIER"),
         default=float(defaults.get("redis_bar_cache_multiplier", 10.0)),
@@ -674,6 +680,7 @@ def _resolve_market_data_service_settings(
         "redis_ticker_channel": redis_ticker_channel,
         "redis_bar_channel": redis_bar_channel,
         "redis_channel_prefix": redis_channel_prefix,
+        "redis_bar_cache_cap": redis_bar_cache_cap,
         "redis_bar_cache_multiplier": redis_bar_cache_multiplier,
         "redis_bar_cache_max_records": redis_bar_cache_max_records,
         "redis_dom_snapshot_window": redis_dom_snapshot_window,
@@ -989,6 +996,11 @@ class MarketDataServiceSettings:
     )
     redis_channel_prefix: str = field(
         default_factory=lambda: str(_market_data_service_defaults()["redis_channel_prefix"])
+    )
+    redis_bar_cache_cap: int | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "redis_bar_cache_cap"
+        )
     )
     redis_bar_cache_multiplier: float = field(
         default_factory=lambda: float(
