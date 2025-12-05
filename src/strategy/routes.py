@@ -2495,6 +2495,12 @@ async def update_parameters(
         config.parameters.update(applied)
         # Save the updated config to database
         await repository.save(config)
+        resources = _get_resources(request)
+        if resources is not None:
+            try:
+                resources.record_strategy_identity(runtime_name, config.id, config=config)
+            except Exception:
+                LOGGER.debug("Failed to refresh strategy identity after parameter update", exc_info=True)
 
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",
@@ -2582,12 +2588,24 @@ async def update_strategy_summary(
 
     if repository:
         updated_record = await repository.save(config)
+        resources = _get_resources(request)
+        if resources is not None:
+            try:
+                resources.record_strategy_identity(runtime_name, updated_record.id, config=updated_record.to_config())
+            except Exception:
+                LOGGER.debug("Failed to refresh strategy identity after summary update", exc_info=True)
         return {
             "message": f"Summary updated for strategy '{runtime_name}'",
             "config": _serialize_strategy_config(updated_record.to_config(), registry),
             "summary": summary_payload,
         }
     else:
+        resources = _get_resources(request)
+        if resources is not None:
+            try:
+                resources.record_strategy_identity(runtime_name, config.id, config=config)
+            except Exception:
+                LOGGER.debug("Failed to refresh strategy identity after in-memory summary update", exc_info=True)
         return {
             "message": f"Summary metadata updated for strategy '{runtime_name}' (in-memory only)",
             "summary": summary_payload,

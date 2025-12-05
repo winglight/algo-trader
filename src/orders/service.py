@@ -1282,6 +1282,23 @@ class OrderExecutionService:
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         if record is None:
+            exec_candidates = self._extract_execution_identifiers(update)
+            if exec_candidates:
+                for exec_key in exec_candidates:
+                    if not exec_key:
+                        continue
+                    fill = await self._repository.get_fill_by_exec_id(exec_key)
+                    if fill is None or fill.order_id is None:
+                        continue
+                    record = await self._repository.get_by_id(fill.order_id)
+                    if record is not None:
+                        LOGGER.debug(
+                            "Resolved trade update via existing fill execId=%s order_id=%s",
+                            exec_key,
+                            record.id,
+                        )
+                        break
+        if record is None:
             record = await self._match_order_by_context(update)
         return record
 
@@ -2171,9 +2188,15 @@ class OrderExecutionService:
                 exec_details = fill.get("execution")
                 if isinstance(exec_details, Mapping):
                     candidates.append(exec_details)
+                commission_details = fill.get("commissionReport")
+                if isinstance(commission_details, Mapping):
+                    candidates.append(commission_details)
             status = message.get("status")
             if isinstance(status, Mapping):
                 candidates.append(status)
+            commission_report = message.get("commissionReport")
+            if isinstance(commission_report, Mapping):
+                candidates.append(commission_report)
         for container in candidates:
             for field in ("execId", "permId", "order_identifier"):
                 value = container.get(field)
