@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 
+from .exit import ExitConfig, ExitEvaluationResult, ExitMode, ExitRuntimeState
+
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
 from .types import StrategyIdentifier
 
@@ -36,6 +38,7 @@ class BaseStrategy:
     enabled: bool = True
     active: bool = False
     identifier: StrategyIdentifier | None = None
+    exit_config: ExitConfig = field(default_factory=ExitConfig)
     strategy_manager: "StrategyManager" | None = field(default=None, init=False, repr=False)
     ml_signal_filter: Callable[[Mapping[str, Any]], Awaitable[float] | float] | None = field(
         default=None, init=False, repr=False
@@ -54,6 +57,7 @@ class BaseStrategy:
         self._parameter_definitions: Dict[str, Dict[str, Any]] = {}
         self._dependencies: Dict[str, Any] = {}
         self._scanner_filter_definitions: Dict[str, Dict[str, Any]] = {}
+        self._exit_state = ExitRuntimeState()
 
     # ------------------------------------------------------------------
     @property
@@ -322,6 +326,209 @@ class BaseStrategy:
         return value
 
     # ------------------------------------------------------------------
+    def configure_exit(self, config: Mapping[str, Any] | ExitConfig | None) -> ExitConfig:
+        """Update the strategy exit configuration.
+
+        Parameters supplied as plain mappings will be coerced into an
+        :class:`ExitConfig` instance.
+        """
+
+        if config is None:
+            self.exit_config = ExitConfig()
+        elif isinstance(config, ExitConfig):
+            self.exit_config = config
+        elif isinstance(config, Mapping):
+            self.exit_config = ExitConfig.from_mapping(config)
+        else:  # pragma: no cover - defensive
+            raise StrategyError("Invalid exit configuration payload")
+        return self.exit_config
+
+    # ------------------------------------------------------------------
+    def describe_exit_config(self) -> List[Dict[str, Any]]:
+        """Expose exit parameters for UI editors."""
+
+        return self.exit_config.describe()
+
+    # ------------------------------------------------------------------
+    def evaluate_exit_signal(
+        self,
+        *,
+        position: float,
+        entry_price: float | None,
+        account_equity: float | None = None,
+        bar: Mapping[str, Any] | None = None,
+        is_dom: bool | None = None,
+    ) -> ExitEvaluationResult | None:
+        """Compute exit targets based on the configured exit logic."""
+
+        config = self.exit_config or ExitConfig()
+        if is_dom is None:
+            data_mode = getattr(self, "data_feed_mode", None)
+            is_dom = isinstance(data_mode, str) and data_mode.lower() == "dom"
+        if is_dom and config.mode != ExitMode.FIXED_RR:
+            self.logger.debug(
+                "Skipping exit evaluation for %s; DOM strategies only allow fixed RR exits",
+                self.name,
+            )
+            return None
+
+        state = self._exit_state
+        if position == 0 or entry_price is None:
+            cleared = state.stop_loss is not None or state.take_profit is not None
+            if cleared:
+                state.reset_levels()
+                self._record_exit_telemetry(None, None, config.mode, changed=True)
+            state.last_position = float(position)
+            state.last_entry_price = entry_price
+            return ExitEvaluationResult(
+                stop_loss=None,
+                take_profit=None,
+                changed=cleared,
+                mode=config.mode,
+                details={"reason": "empty_position"},
+            )
+
+        close_price: float | None = None
+        atr_value: float | None = None
+        if isinstance(bar, Mapping):
+            close_price = self._coerce_float(bar.get("close"))
+            high = self._coerce_float(bar.get("high"), default=close_price)
+            low = self._coerce_float(bar.get("low"), default=close_price)
+            if close_price is not None and high is not None and low is not None:
+                state.push_true_range(high, low, close_price)
+                atr_value = state.current_atr(max(config.atr_length, 1))
+
+        direction = 1.0 if position > 0 else -1.0
+        stop_loss = state.stop_loss
+        take_profit = state.take_profit
+        changed = False
+
+        def _assign_levels(sl: float | None, tp: float | None) -> None:
+            nonlocal stop_loss, take_profit, changed
+            if sl is not None:
+                if stop_loss is None or abs(stop_loss - sl) > 1e-9:
+                    stop_loss = sl
+                    changed = True
+            if tp is not None:
+                if take_profit is None or abs(take_profit - tp) > 1e-9:
+                    take_profit = tp
+                    changed = True
+
+        if config.mode == ExitMode.FIXED_RR:
+            risk_amount = config.risk_amount
+            per_unit_risk: float | None = None
+            if risk_amount is not None and abs(position) > 0:
+                try:
+                    per_unit_risk = abs(float(risk_amount)) / abs(position)
+                except Exception:
+                    per_unit_risk = None
+            if per_unit_risk is None and account_equity is not None:
+                try:
+                    per_unit_risk = (abs(float(account_equity)) * 0.001) / abs(position)
+                except Exception:
+                    per_unit_risk = None
+            if per_unit_risk is None and close_price is not None:
+                per_unit_risk = abs(close_price - entry_price) * 0.5
+            if per_unit_risk is not None and per_unit_risk > 0:
+                stop_candidate = entry_price - direction * per_unit_risk
+                take_candidate = entry_price + direction * per_unit_risk * max(
+                    config.rr_ratio, 0.0
+                )
+                _assign_levels(stop_candidate, take_candidate)
+        elif config.mode in {ExitMode.ATR, ExitMode.TRAILING_ATR}:
+            if atr_value is None and close_price is not None:
+                atr_value = state.current_atr(max(config.atr_length, 1))
+            if atr_value is not None and atr_value > 0 and close_price is not None:
+                multiplier = (
+                    config.trailing_multiplier
+                    if config.mode == ExitMode.TRAILING_ATR
+                    else config.atr_multiplier
+                )
+                anchor_price = close_price if config.mode == ExitMode.TRAILING_ATR else entry_price
+                if anchor_price is not None:
+                    stop_candidate = anchor_price - direction * atr_value * multiplier
+                    take_candidate = entry_price + direction * atr_value * max(
+                        config.rr_ratio, 0.0
+                    )
+                    if config.mode == ExitMode.TRAILING_ATR and stop_loss is not None:
+                        if direction > 0:
+                            stop_candidate = max(stop_candidate, stop_loss)
+                        else:
+                            stop_candidate = min(stop_candidate, stop_loss)
+                    _assign_levels(stop_candidate, take_candidate)
+
+        state.stop_loss = stop_loss
+        state.take_profit = take_profit
+        state.last_position = float(position)
+        state.last_entry_price = entry_price
+
+        if changed:
+            self._record_exit_telemetry(stop_loss, take_profit, config.mode, changed)
+
+        return ExitEvaluationResult(
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            changed=changed,
+            mode=config.mode,
+            details={
+                "close": close_price,
+                "atr": atr_value,
+                "position": position,
+            },
+        )
+
+    # ------------------------------------------------------------------
+    def _coerce_float(self, value: Any, *, default: float | None = None) -> float | None:
+        try:
+            if value is None:
+                return default
+            coerced = float(value)
+        except (TypeError, ValueError):
+            return default
+        if coerced != coerced:  # NaN guard
+            return default
+        return coerced
+
+    # ------------------------------------------------------------------
+    def _record_exit_telemetry(
+        self,
+        stop_loss: float | None,
+        take_profit: float | None,
+        mode: ExitMode,
+        changed: bool,
+    ) -> None:
+        telemetry = getattr(self, "runtime_telemetry", None)
+        strategy_id = getattr(self, "identifier", None) or self.name
+        if telemetry is not None:
+            try:
+                telemetry.record_stop_levels(
+                    strategy_id,
+                    stop_loss_enabled=stop_loss is not None,
+                    stop_loss_price=stop_loss,
+                    take_profit_enabled=take_profit is not None,
+                    take_profit_price=take_profit,
+                )
+                if changed:
+                    telemetry.log_event(
+                        strategy_id,
+                        "Exit targets updated",
+                        details={
+                            "stop_loss": stop_loss,
+                            "take_profit": take_profit,
+                            "mode": mode.value,
+                        },
+                    )
+            except Exception:  # pragma: no cover - telemetry errors shouldn't crash strategies
+                self.logger.debug("Failed to record exit telemetry", exc_info=True)
+        if changed:
+            self.logger.info(
+                "Updated exit targets | mode=%s stop_loss=%s take_profit=%s",
+                mode.value,
+                stop_loss,
+                take_profit,
+            )
+
+    # ------------------------------------------------------------------
     def describe(self) -> Dict[str, Any]:
         schedule = self.runtime_config.schedule
         payload: Dict[str, Any] = {
@@ -333,6 +540,7 @@ class BaseStrategy:
             "windows": schedule.describe(),
             "timezone": schedule.timezone,
             "parameters": self.describe_parameters(),
+            "exit_config": self.describe_exit_config(),
             "symbol": getattr(self, "symbol", None),
             "primary_symbol": getattr(self, "primary_symbol", None)
             or (self.runtime_config.primary_symbol if self.runtime_config else None),
