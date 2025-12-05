@@ -3687,14 +3687,15 @@ class MarketDataService:
             return []
         key = self._redis_bar_key(handle.config, timeframe)
         limit = self._resolve_redis_bar_limit(handle.config)
-        range_start = 0
+        duration = end - start
+        interval = _timeframe_interval(timeframe)
+        interval_seconds = max(interval.total_seconds(), 1.0)
+        duration_seconds = max(duration.total_seconds(), 0.0)
+        bars_needed = max(1, math.ceil(duration_seconds / interval_seconds) + 2)
+        slice_length = bars_needed
         if limit is not None:
-            try:
-                stored_length = await client.llen(key)
-            except Exception:
-                stored_length = None
-            if stored_length is not None and stored_length > limit:
-                range_start = -limit
+            slice_length = min(slice_length, limit)
+        range_start = -slice_length
         try:
             payloads = await client.lrange(key, range_start, -1)
         except Exception:
@@ -3702,7 +3703,7 @@ class MarketDataService:
             return []
 
         cached: list[dict[str, Any]] = []
-        for payload in payloads:
+        for payload in reversed(payloads):
             try:
                 decoded = deserialize_message(payload)
             except Exception:
@@ -3720,8 +3721,10 @@ class MarketDataService:
                 parsed_ts = _parse_iso_timestamp(timestamp)
             except Exception:
                 continue
-            if parsed_ts < start or parsed_ts > end:
+            if parsed_ts > end:
                 continue
+            if parsed_ts < start:
+                break
             cached.append({**decoded})
 
         cached.sort(key=lambda item: item.get("timestamp", ""))

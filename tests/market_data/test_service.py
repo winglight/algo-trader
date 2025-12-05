@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import date, datetime, timedelta, timezone
 from itertools import count
 
@@ -30,12 +31,15 @@ from src.market_data.service import (
     _is_dom_qualification_error,
     _is_dom_reset_error,
     _bar_to_dict,
+    _parse_duration,
+    _timeframe_interval,
     SubscriptionFeatureState,
     SubscriptionNotFoundError,
 )
 from src.ib.client import _build_realtime_price
 from src.ib.exceptions import IBMarketDataError
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
+from src.redis_client.serialization import serialize_message
 
 
 @pytest.fixture
@@ -2297,6 +2301,118 @@ async def test_preloaded_bar_history_is_truncated_and_window_stable(
     assert updated_history[1]["timestamp"] == _bar_to_dict(live_bar)["timestamp"]
 
     await fake_ib.stop_bars(contract)
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_bootstrap_reads_bounded_redis_slice(
+    market_data_service_settings_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_MAX_IN_MEMORY_BARS": 10,
+        }
+    )
+    service = MarketDataService(settings, publisher=RecordingPublisher())
+
+    subscription = MarketDataSubscription(
+        symbol="AAPL",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="bar_1s",
+        bar_size="1 secs",
+        bar_duration="5 s",
+        contract=make_stock_contract("AAPL", "NASDAQ"),
+    )
+
+    base_start = datetime.now(timezone.utc) - timedelta(seconds=499)
+    redis_bars = [
+        {
+            "timestamp": (base_start + timedelta(seconds=index)).isoformat(),
+            "open": 100.0 + index,
+            "high": 101.0 + index,
+            "low": 99.5 + index,
+            "close": 100.5 + index,
+            "volume": 1000 + index,
+        }
+        for index in range(500)
+    ]
+    payloads = [serialize_message(bar) for bar in redis_bars]
+
+    class RecordingRedisClient:
+        def __init__(self, messages: list[bytes | str]) -> None:
+            self.messages = messages
+            self.lrange_calls: list[tuple[int, int]] = []
+
+        async def llen(self, key: str) -> int:
+            return len(self.messages)
+
+        async def lrange(self, key: str, start: int, end: int):
+            self.lrange_calls.append((start, end))
+            start_index = start if start >= 0 else len(self.messages) + start
+            if start_index < 0:
+                start_index = 0
+            end_index = len(self.messages) if end == -1 else end + 1
+            return self.messages[start_index:end_index]
+
+    redis_client = RecordingRedisClient(payloads)
+
+    async def fake_get_redis_client(self: MarketDataService) -> RecordingRedisClient:
+        return redis_client
+
+    async def fake_load_cached_bars(
+        self: MarketDataService,
+        handle: _SubscriptionHandle,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def fake_write_bars_to_redis(
+        self: MarketDataService,
+        handle: _SubscriptionHandle,
+        bars: list[Mapping[str, Any]],
+        timeframe: str,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(
+        service,
+        "_get_redis_client",
+        fake_get_redis_client.__get__(service, MarketDataService),
+    )
+    monkeypatch.setattr(
+        service,
+        "_load_cached_bars",
+        fake_load_cached_bars.__get__(service, MarketDataService),
+    )
+    monkeypatch.setattr(
+        service,
+        "_write_bars_to_redis",
+        fake_write_bars_to_redis.__get__(service, MarketDataService),
+    )
+
+    duration = _parse_duration(subscription.resolved_bar_duration(settings))
+    interval = _timeframe_interval(subscription.resolved_bar_timeframe(settings))
+    duration_seconds = max(duration.total_seconds(), 0.0)
+    interval_seconds = max(interval.total_seconds(), 1.0)
+    bars_needed = max(1, math.ceil(duration_seconds / interval_seconds) + 2)
+    redis_limit = service._resolve_redis_bar_limit(subscription)
+    expected_slice = min(bars_needed, redis_limit) if redis_limit is not None else bars_needed
+
+    upsert_result = await service.upsert_subscription(subscription)
+    history = await service.get_historical_bars(upsert_result.subscription_id)
+
+    assert redis_client.lrange_calls
+    assert redis_client.lrange_calls[0] == (-expected_slice, -1)
+    assert history is not None
+    assert len(history) <= expected_slice
+    assert len(history) <= settings.max_in_memory_bars
+    assert len(history) < len(redis_bars)
+
     await service.shutdown()
 
 
