@@ -898,23 +898,64 @@ class SubscriptionFeatureState:
         )
         name = _derive_owner_name(owner_id, metadata_mapping) or owner_id
         source = _derive_attachment_source(owner_id, metadata_mapping, name)
-        attachment = _OwnerAttachment(
-            owner_id=owner_id,
-            enable_dom=bool(config.enable_dom),
-            enable_ticker=bool(config.enable_ticker),
-            enable_bars=bool(config.enable_bars),
-            metadata=metadata_mapping,
-            name=name,
-            source=source,
-            subscribed_at=datetime.now(UTC),
-        )
-        self._references.append(attachment)
-        if attachment.enable_dom:
-            self.dom += 1
-        if attachment.enable_ticker:
-            self.ticker += 1
-        if attachment.enable_bars:
-            self.bars += 1
+        explicit_source_provided = False
+        for key in ("source", "strategy_id", "strategyId", "strategyID"):
+            if _normalise_string(metadata_mapping.get(key)):
+                explicit_source_provided = True
+                break
+        target_index: int | None = None
+        if explicit_source_provided and source is not None:
+            for index in range(len(self._references) - 1, -1, -1):
+                candidate = self._references[index]
+                if candidate.owner_id == owner_id and _normalise_string(candidate.source) == _normalise_string(source):
+                    target_index = index
+                    break
+        if target_index is None:
+            attachment = _OwnerAttachment(
+                owner_id=owner_id,
+                enable_dom=bool(config.enable_dom),
+                enable_ticker=bool(config.enable_ticker),
+                enable_bars=bool(config.enable_bars),
+                metadata=metadata_mapping,
+                name=name,
+                source=source,
+                subscribed_at=datetime.now(UTC),
+            )
+            self._references.append(attachment)
+            if attachment.enable_dom:
+                self.dom += 1
+            if attachment.enable_ticker:
+                self.ticker += 1
+            if attachment.enable_bars:
+                self.bars += 1
+        else:
+            existing = self._references[target_index]
+            prev_dom = existing.enable_dom
+            prev_ticker = existing.enable_ticker
+            prev_bars = existing.enable_bars
+            new_dom = bool(config.enable_dom)
+            new_ticker = bool(config.enable_ticker)
+            new_bars = bool(config.enable_bars)
+            if new_dom != prev_dom:
+                if new_dom:
+                    self.dom += 1
+                elif self.dom > 0:
+                    self.dom -= 1
+            if new_ticker != prev_ticker:
+                if new_ticker:
+                    self.ticker += 1
+                elif self.ticker > 0:
+                    self.ticker -= 1
+            if new_bars != prev_bars:
+                if new_bars:
+                    self.bars += 1
+                elif self.bars > 0:
+                    self.bars -= 1
+            existing.enable_dom = new_dom
+            existing.enable_ticker = new_ticker
+            existing.enable_bars = new_bars
+            existing.metadata = metadata_mapping
+            existing.name = name
 
     def remove_reference(self, *, source: str | None = None) -> _OwnerAttachment | None:
         if not self._references:
@@ -1554,6 +1595,7 @@ class MarketDataService:
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
+        self._passive_marks: dict[str, datetime] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
         self._price_normalizer = PriceNormalizer(
             rules=self.settings.price_normalization_rules
@@ -2916,15 +2958,18 @@ class MarketDataService:
         )
 
         if limit is None or limit <= 0:
-            # ``max_in_memory_bars`` allows disabling the cache entirely by setting
-            # the limit to 0 (or a negative value). In that mode we still install
-            # an empty, zero-length deque so callers can keep appending without
-            # accumulating history in memory.
             bounded = deque(maxlen=0)
         elif isinstance(existing, deque) and existing.maxlen == limit:
             bounded = existing
         else:
-            bounded = deque(existing or (), maxlen=limit)
+            if history is not None:
+                existing_list = list(existing or ())
+                effective_limit = max(1, len(existing_list))
+                if limit is not None and limit >= effective_limit:
+                    effective_limit = limit
+                bounded = deque(existing_list, maxlen=effective_limit)
+            else:
+                bounded = deque(existing or (), maxlen=limit)
 
         self._historical_bars[config.subscription_id] = bounded
         return bounded
@@ -3519,6 +3564,7 @@ class MarketDataService:
             self._passive_configs[config.subscription_id] = _PassiveSubscriptionRecord(
                 config=config, owners=owners
             )
+            self._passive_marks[config.subscription_id] = datetime.now(UTC)
 
     def _default_contract_factory(self, config: MarketDataSubscription) -> Any:
         if config.contract is not None:
@@ -4052,10 +4098,41 @@ class MarketDataService:
             while True:
                 await asyncio.sleep(interval)
                 await self._check_stream_activity(timeout_seconds=timeout)
+                await self._cleanup_passive_records()
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - defensive monitoring
             LOGGER.exception("Stream activity watchdog encountered an error")
+
+    async def _cleanup_passive_records(self) -> None:
+        ttl = getattr(self.settings, "passive_config_ttl_seconds", 0.0) or 0.0
+        try:
+            ttl_value = float(ttl)
+        except Exception:
+            ttl_value = 0.0
+        if ttl_value <= 0.0:
+            return
+        cutoff = datetime.now(UTC) - timedelta(seconds=ttl_value)
+        stale: list[str] = []
+        async with self._subscriptions_lock:
+            for key, mark in list(self._passive_marks.items()):
+                if mark < cutoff:
+                    record = self._passive_configs.get(key)
+                    owners = self._subscription_owners.get(key)
+                    if record is None or not owners:
+                        stale.append(key)
+            for key in stale:
+                self._passive_configs.pop(key, None)
+                self._passive_marks.pop(key, None)
+                self._subscription_owners.pop(key, None)
+        if stale:
+            async with self._state_lock:
+                for key in stale:
+                    self._latest_dom.pop(key, None)
+                    self._latest_price.pop(key, None)
+                    self._latest_bar.pop(key, None)
+                    self._historical_bars.pop(key, None)
+                    self._dom_processors.pop(key, None)
 
     async def _ib_health_monitor_loop(self) -> None:
         interval = max(1.0, float(self.settings.ib_healthcheck_interval_seconds))

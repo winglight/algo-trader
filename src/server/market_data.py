@@ -6,7 +6,7 @@ import asyncio
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from importlib.util import find_spec
 import logging
 import math
@@ -441,6 +441,7 @@ class BackfillJob:
     error: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     logs: list[str] = field(default_factory=list)
+    max_logs: int = 200
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the job for API responses."""
@@ -475,6 +476,8 @@ class BackfillManager:
         catalog: MarketDataCatalog | None = None,
         websocket_hub: WebSocketHub | None = None,
         publisher: "PubSubChannelType | None" = None,
+        retention_ttl_seconds: float | None = None,
+        max_retained_jobs: int | None = None,
     ) -> None:
         self._queue: TaskQueue | None = queue
         self._catalog: MarketDataCatalog | None = catalog
@@ -482,6 +485,8 @@ class BackfillManager:
         self._lock = asyncio.Lock()
         self._websocket_hub: WebSocketHub | None = websocket_hub
         self._publisher: "PubSubChannelType | None" = publisher
+        self._retention_ttl_seconds: float = float(retention_ttl_seconds or 86400.0)
+        self._max_retained_jobs: int = int(max_retained_jobs or 2000)
 
     @property
     def has_queue(self) -> bool:
@@ -526,6 +531,7 @@ class BackfillManager:
 
         async with self._lock:
             self._jobs[job.id] = job
+            self._cleanup_jobs()
 
         await self._publish_backfill_event(
             job,
@@ -549,6 +555,7 @@ class BackfillManager:
         """Return all tracked jobs sorted from newest to oldest."""
 
         async with self._lock:
+            self._cleanup_jobs()
             jobs = list(self._jobs.values())
         jobs.sort(key=lambda job: job.created_at, reverse=True)
         return jobs
@@ -736,6 +743,8 @@ class BackfillManager:
 
         job = await self.get_job(job_id)
         async with self._lock:
+            if job.max_logs > 0 and len(job.logs) >= job.max_logs:
+                job.logs.pop(0)
             job.logs.append(message)
             job.updated_at = datetime.now(timezone.utc)
         await self._publish_backfill_event(
@@ -819,6 +828,33 @@ class BackfillManager:
             tasks.append(publisher.publish(channel, event_payload))
         if tasks:
             await asyncio.gather(*tasks)
+        async with self._lock:
+            self._cleanup_jobs()
+
+    def _cleanup_jobs(self) -> None:
+        ttl = max(0.0, float(self._retention_ttl_seconds))
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=ttl) if ttl > 0.0 else None
+        keep_pending = {"pending", "running"}
+        if not self._jobs:
+            return
+        items = list(self._jobs.values())
+        items.sort(key=lambda j: j.updated_at)
+        remove_ids: list[str] = []
+        if cutoff is not None:
+            for job in items:
+                if job.status in keep_pending:
+                    continue
+                if job.updated_at < cutoff:
+                    remove_ids.append(job.id)
+        remaining = [j for j in items if j.id not in remove_ids]
+        overflow = len(remaining) - max(1, int(self._max_retained_jobs))
+        if overflow > 0:
+            for job in remaining[:overflow]:
+                if job.status in keep_pending:
+                    continue
+                remove_ids.append(job.id)
+        for job_id in remove_ids:
+            self._jobs.pop(job_id, None)
 
 
 def _ensure_utc(value: datetime) -> datetime:

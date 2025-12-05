@@ -132,10 +132,6 @@ class SubscriptionRequest(BaseModel):
             bool(self.enable_bars),
         )
         if any(enable_flags):
-            owner_ok = isinstance(self.owner_id, str) and bool(self.owner_id.strip())
-            source_ok = isinstance(self.source, str) and bool(self.source.strip())
-            if not owner_ok or not source_ok:
-                raise ValueError("owner_id and source are required when enabling any stream")
             owner_token = (self.owner_id or "").strip().lower()
             source_token = (self.source or "").strip().lower()
             if owner_token == "strategy-service" and (not source_token or source_token == "strategy-service"):
@@ -163,6 +159,10 @@ class SubscriptionStatus(BaseModel):
     enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
     status: str | None = Field(
         None, description="Provisioning status for the most recent request"
+    )
+    subscribers: list[SubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Aggregated unique subscribers across all streams",
     )
     dom_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
@@ -371,13 +371,14 @@ def _extract_snapshot_subscribers(
 
 def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionStatus:
     config = snapshot.config
-    subscriber_map, _ = _extract_snapshot_subscribers(snapshot)
+    subscriber_map, aggregated = _extract_snapshot_subscribers(snapshot)
     return SubscriptionStatus(
         subscription_id=config.subscription_id,
         symbol=config.symbol,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
         enable_bars=bool(getattr(config, "enable_bars", False)),
+        subscribers=aggregated,
         dom_subscribers=subscriber_map.get("dom", []),
         ticker_subscribers=subscriber_map.get("ticker", []),
         bar_subscribers=subscriber_map.get("bars", []),
@@ -428,8 +429,13 @@ def _normalise_subscription_coordinates(
     symbol_key = symbol.strip().upper()
     metadata = dict(payload_metadata) if isinstance(payload_metadata, Mapping) else {}
     params = ContractParams(symbol=symbol_key, sec_type=sec_type, exchange=exchange, metadata=metadata)
-    result = service._contract_factory.build(params)
-    return symbol_key, result.sec_type, result.exchange
+    try:
+        result = service._contract_factory.build(params)  # type: ignore[attr-defined]
+        return symbol_key, result.sec_type, result.exchange
+    except Exception:
+        sec = (sec_type or "STK").upper()
+        ex = exchange.upper() if isinstance(exchange, str) else None
+        return symbol_key, sec, ex
 
 
 def _build_stream_config(
@@ -541,12 +547,19 @@ async def start_subscription(
         )
         owner_token = _compose_owner_token(owner_id, source, stream)
         try:
-            last_result = await service.upsert_subscription(
-                config,
-                replace_subscription_id=subscription_id_hint if index == 0 else None,
-                owner_id=owner_token,
-                force_restart=True,
-            )
+            try:
+                last_result = await service.upsert_subscription(
+                    config,
+                    replace_subscription_id=subscription_id_hint if index == 0 else None,
+                    owner_id=owner_token,
+                    force_restart=True,
+                )
+            except TypeError:
+                last_result = await service.upsert_subscription(
+                    config,
+                    replace_subscription_id=subscription_id_hint if index == 0 else None,
+                    owner_id=owner_token,
+                )
         except ContractQualificationError as exc:
             LOGGER.warning(
                 "Failed to start subscription due to contract qualification error: %s",

@@ -190,10 +190,17 @@ def _default_content() -> str:
 
     content = render_env_template(TEMPLATE_PATH, config)
     base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
-    redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")
-    if redis_url:
-        norm = _normalise_redis_url(redis_url)
-        content = re.sub(r"^REDIS_URL=.*$", f"REDIS_URL={norm}", content, flags=re.MULTILINE)
+    env_redis = os.environ.get("REDIS_URL")
+    if env_redis:
+        if re.search(r"^REDIS_URL=", content, flags=re.MULTILINE):
+            content = re.sub(r"^REDIS_URL=.*$", f"REDIS_URL={env_redis}", content, flags=re.MULTILINE)
+        else:
+            content = content.rstrip() + f"\nREDIS_URL={env_redis}\n"
+    else:
+        redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")
+        if redis_url:
+            norm = _normalise_redis_url(redis_url)
+            content = re.sub(r"^REDIS_URL=.*$", f"REDIS_URL={norm}", content, flags=re.MULTILINE)
     mariadb_url = base_env.get("MARIADB_URL") or config.get("MARIADB_URL")
     if mariadb_url:
         norm_db = _normalise_mariadb_url(mariadb_url)
@@ -234,4 +241,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

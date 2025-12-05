@@ -72,6 +72,10 @@ _MARKET_DATA_PERSISTENCE_BASELINE: Mapping[str, object] = {
     "bar_partition_columns": ("symbol", "date"),
     "dom_partition_columns": ("symbol", "date"),
     "dom_metrics_partition_columns": ("symbol", "date"),
+    "max_bar_writer_cache_size": 64,
+    "max_dom_writer_cache_size": 64,
+    "max_dom_metrics_writer_cache_size": 64,
+    "writer_idle_seconds": 600.0,
 }
 
 
@@ -120,6 +124,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "ib_healthcheck_alert_cooldown_seconds": 3600.0,
     "ib_restart_url": None,
     "ib_restart_timeout_seconds": 10.0,
+    "passive_config_ttl_seconds": 3600.0,
 }
 
 
@@ -178,6 +183,10 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_PERSISTENCE_BAR_PARTITION_COLUMNS": "symbol,date",
         "MARKET_DATA_PERSISTENCE_DOM_PARTITION_COLUMNS": "symbol,date",
         "MARKET_DATA_PERSISTENCE_DOM_METRICS_PARTITION_COLUMNS": "symbol,date",
+        "MARKET_DATA_PERSISTENCE_MAX_BAR_WRITER_CACHE_SIZE": "64",
+        "MARKET_DATA_PERSISTENCE_MAX_DOM_WRITER_CACHE_SIZE": "64",
+        "MARKET_DATA_PERSISTENCE_MAX_DOM_METRICS_WRITER_CACHE_SIZE": "64",
+        "MARKET_DATA_PERSISTENCE_WRITER_IDLE_SECONDS": "600.0",
         "MARKET_DATA_SERVICE_REGISTRY_ENABLED": "true",
         "MARKET_DATA_SERVICE_REGISTRY_NAME": "market-data",
         "MARKET_DATA_SERVICE_REGISTRY_SCHEME": "http",
@@ -201,6 +210,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_IB_HEALTHCHECK_ALERT_COOLDOWN_SECONDS": "3600.0",
         "MARKET_DATA_IB_RESTART_URL": "",
         "MARKET_DATA_IB_RESTART_TIMEOUT_SECONDS": "10.0",
+        "MARKET_DATA_PASSIVE_CONFIG_TTL_SECONDS": "3600.0",
     }
 
 
@@ -473,6 +483,23 @@ def _resolve_market_data_persistence_settings(
         or tuple(defaults["dom_metrics_partition_columns"])
     )
 
+    max_bar_writer_cache_size = _coerce_int(
+        env.get("MARKET_DATA_PERSISTENCE_MAX_BAR_WRITER_CACHE_SIZE"),
+        default=int(defaults.get("max_bar_writer_cache_size", 64)),
+    )
+    max_dom_writer_cache_size = _coerce_int(
+        env.get("MARKET_DATA_PERSISTENCE_MAX_DOM_WRITER_CACHE_SIZE"),
+        default=int(defaults.get("max_dom_writer_cache_size", 64)),
+    )
+    max_dom_metrics_writer_cache_size = _coerce_int(
+        env.get("MARKET_DATA_PERSISTENCE_MAX_DOM_METRICS_WRITER_CACHE_SIZE"),
+        default=int(defaults.get("max_dom_metrics_writer_cache_size", 64)),
+    )
+    writer_idle_seconds = _coerce_float(
+        env.get("MARKET_DATA_PERSISTENCE_WRITER_IDLE_SECONDS"),
+        default=float(defaults.get("writer_idle_seconds", 600.0)),
+    )
+
     return {
         "enabled": enabled,
         "base_path": base_path,
@@ -485,6 +512,10 @@ def _resolve_market_data_persistence_settings(
         "bar_partition_columns": bar_partition_columns,
         "dom_partition_columns": dom_partition_columns,
         "dom_metrics_partition_columns": dom_metrics_partition_columns,
+        "max_bar_writer_cache_size": max_bar_writer_cache_size,
+        "max_dom_writer_cache_size": max_dom_writer_cache_size,
+        "max_dom_metrics_writer_cache_size": max_dom_metrics_writer_cache_size,
+        "writer_idle_seconds": writer_idle_seconds,
     }
 
 
@@ -674,6 +705,10 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_ALLOW_DEGRADED_MODE"),
         default=bool(defaults["allow_degraded_mode"])
     )
+    passive_config_ttl_seconds = _coerce_float(
+        env.get("MARKET_DATA_PASSIVE_CONFIG_TTL_SECONDS"),
+        default=float(defaults.get("passive_config_ttl_seconds", 3600.0)),
+    )
 
     return {
         "redis_dom_channel": redis_dom_channel,
@@ -720,6 +755,7 @@ def _resolve_market_data_service_settings(
         "ib_connection_retry_attempts": ib_connection_retry_attempts,
         "ib_connection_retry_delay": ib_connection_retry_delay,
         "allow_degraded_mode": allow_degraded_mode,
+        "passive_config_ttl_seconds": passive_config_ttl_seconds,
     }
 
 
@@ -977,6 +1013,26 @@ class MarketDataPersistenceSettings:
             _market_data_persistence_defaults()["dom_metrics_partition_columns"]
         )
     )
+    max_bar_writer_cache_size: int = field(
+        default_factory=lambda: int(
+            _market_data_persistence_defaults()["max_bar_writer_cache_size"]
+        )
+    )
+    max_dom_writer_cache_size: int = field(
+        default_factory=lambda: int(
+            _market_data_persistence_defaults()["max_dom_writer_cache_size"]
+        )
+    )
+    max_dom_metrics_writer_cache_size: int = field(
+        default_factory=lambda: int(
+            _market_data_persistence_defaults()["max_dom_metrics_writer_cache_size"]
+        )
+    )
+    writer_idle_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_persistence_defaults()["writer_idle_seconds"]
+        )
+    )
 
 
 @dataclass(slots=True, frozen=True)
@@ -1171,6 +1227,11 @@ class MarketDataServiceSettings:
     ib_restart_timeout_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults()["ib_restart_timeout_seconds"]
+        )
+    )
+    passive_config_ttl_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()["passive_config_ttl_seconds"]
         )
     )
 
