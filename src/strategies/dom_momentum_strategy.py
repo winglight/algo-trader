@@ -899,6 +899,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "quantity_scale": quantity_scale,
             **contract_metadata,
         }
+        if mid_price_value is not None:
+            metadata["entry_price_hint"] = float(mid_price_value)
         if fractional_quantity > 0.0:
             metadata["quantity_fractional_discarded"] = fractional_quantity
 
@@ -1014,7 +1016,27 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         orders: list[Mapping[str, Any]] = []
         while self._signals:
             signal = self._signals.popleft()
-            orders.append(signal.as_dict())
+            payload = signal.as_dict()
+            exit_targets = self.evaluate_exit_signal(
+                position=float(signal.quantity)
+                * (1.0 if signal.side.upper() == OrderSide.BUY.value else -1.0),
+                entry_price=self._coerce_float(
+                    signal.metadata.get("entry_price_hint")
+                ),
+                account_equity=getattr(self, "account_equity", None),
+                is_dom=True,
+            )
+            if exit_targets is not None:
+                payload["metadata"]["exit_mode"] = exit_targets.mode.value
+                if exit_targets.stop_loss is not None:
+                    payload["metadata"]["evaluated_stop_loss"] = float(
+                        exit_targets.stop_loss
+                    )
+                if exit_targets.take_profit is not None:
+                    payload["metadata"]["evaluated_take_profit"] = float(
+                        exit_targets.take_profit
+                    )
+            orders.append(payload)
         return orders
 
     def _log_skip_reason(

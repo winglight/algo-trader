@@ -325,6 +325,7 @@ export interface StrategyItem {
   isKlineStrategy?: boolean;
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
+  exit_config?: Array<Record<string, unknown>> | null;
 }
 
 export interface StrategyRuntimeLogEntry {
@@ -474,6 +475,7 @@ export interface StrategyDetailSummary {
   parameters?: Record<string, unknown> | null;
   parameterDefinitions?: StrategyParameterConfig[] | null;
   isKlineStrategy?: boolean;
+  exit_config?: Array<Record<string, unknown>> | null;
 }
 
 export interface StrategyRiskSettings {
