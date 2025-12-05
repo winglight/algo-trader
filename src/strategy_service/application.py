@@ -943,6 +943,20 @@ def create_app(
                             "Failed to update order executor position provider",
                             exc_info=True,
                         )
+        else:
+            try:
+                resources._ensure_account_observers()
+            except Exception:
+                LOGGER.debug(
+                    "Failed to initialise account observers", exc_info=True
+                )
+
+        if resources.position_subscriber is not None:
+            try:
+                await resources.start_position_subscriber()
+                LOGGER.info("Position subscriber started successfully")
+            except Exception:
+                LOGGER.exception("Failed to start position subscriber")
 
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
@@ -1325,14 +1339,6 @@ def create_app(
             )
             await orders_event_bridge.start()
             app.state.orders_event_bridge = orders_event_bridge
-
-        # Start position subscriber if available
-        if resources.position_subscriber is not None:
-            try:
-                await resources.start_position_subscriber()
-                LOGGER.info("Position subscriber started successfully")
-            except Exception:
-                LOGGER.exception("Failed to start position subscriber")
 
         if resources.account_snapshot_listener is not None:
             try:
