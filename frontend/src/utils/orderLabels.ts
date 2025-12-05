@@ -146,7 +146,14 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
   const labelClose = i18n.language === 'zh' ? '平仓' : 'Exit';
   const labelRiskPrefix = i18n.t('dashboard.orders.card.origin.risk_prefix');
 
-  if (rawSource === 'risk') {
+  const isRiskByNotes =
+    notes.includes('risk.') ||
+    notes.includes('loss_breach') ||
+    notes.includes('loss_duration_breach') ||
+    notes.includes('unrealized_loss_threshold') ||
+    notes.includes('unrealized_loss_duration_threshold');
+
+  if (rawSource === 'risk' || isRiskByNotes) {
     const ruleCode = (order.ruleId ?? '').trim().toUpperCase();
     let ruleLabelKey = RISK_RULE_LABEL_KEYS.SL;
     if (ruleCode && RISK_RULE_LABEL_KEYS[ruleCode]) {

@@ -462,11 +462,14 @@ class ProtectiveStopHandler:
         *,
         metadata_provider: Callable[[StrategyIdentifier], Mapping[str, Any]] | None = None,
         logger: logging.Logger | None = None,
+        redis_manager: RedisClientManager | None = None,
     ) -> None:
         self._risk_manager = risk_manager
         self._orders_client = orders_client
         self._metadata_provider = metadata_provider
         self._logger = logger or LOGGER.getChild("ProtectiveStopHandler")
+        self._redis_manager = redis_manager
+        self._recent_submissions: dict[str, datetime] = {}
 
     async def trigger_stop(
         self, strategy_id: StrategyIdentifier, symbol: str, reason: str
@@ -518,6 +521,43 @@ class ProtectiveStopHandler:
             strategy_id, symbol, submission, metadata=metadata
         )
 
+        # Deduplicate protective stops across strategies for the same symbol
+        try:
+            now = datetime.now(timezone.utc)
+            lock_key = f"strategy:protective_stop:lock:{symbol}"
+            lock_val = f"{normalized_strategy_id}:{side.value}:{quantity}:{int(now.timestamp())}"
+            acquired: bool | None = None
+            if self._redis_manager is not None:
+                try:
+                    client = await self._redis_manager.get_client()
+                    acquired = bool(await client.set(lock_key, lock_val, nx=True, ex=30))
+                except Exception:
+                    acquired = None
+            if acquired is None:
+                # Fallback in-memory 30s TTL
+                last = self._recent_submissions.get(symbol)
+                if last is not None and (now - last).total_seconds() < 30.0:
+                    self._logger.warning(
+                        "Suppressing duplicate protective stop for %s on %s within TTL",
+                        strategy_id,
+                        symbol,
+                        extra={
+                            "event": "strategy.protective_stop.suppressed",
+                            "payload": {
+                                "strategy_id": normalized_strategy_id,
+                                "symbol": symbol,
+                                "side": side.value,
+                                "quantity": quantity,
+                                "reason": reason,
+                            },
+                        },
+                    )
+                    return
+                self._recent_submissions[symbol] = now
+        except Exception:
+            # Defensive: failure to dedup should not prevent stop submission
+            pass
+
         self._logger.warning(
             "Triggering protective stop for %s on %s (side=%s, qty=%.4f, reason=%s)",
             strategy_id,
@@ -559,7 +599,7 @@ class ProtectiveStopHandler:
             response_payload = (
                 dict(response) if isinstance(response, Mapping) else response
             )
-            self._logger.info(
+            self._logger.warning(
                 "Protective stop order submitted for %s", strategy_id,
                 extra={
                     "event": "strategy.protective_stop.completed",
@@ -2627,6 +2667,29 @@ class StrategyServiceResources:
             root = _extract_future_root(symbol)
             if root and root != symbol:
                 reverse.setdefault(root, set()).add(strategy_id)
+        try:
+            strategies: Iterable[BaseStrategy] = self.manager.iter_strategies()
+        except Exception:
+            strategies = ()
+        for strategy in strategies:
+            identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+            if identifier is None:
+                continue
+            existing = symbol_index.get(identifier)
+            runtime_symbol: str | None = None
+            runtime_cfg = getattr(strategy, "runtime_config", None)
+            if runtime_cfg is not None:
+                runtime_symbol = _normalise_symbol(getattr(runtime_cfg, "primary_symbol", None))
+            if not runtime_symbol:
+                runtime_symbol = _normalise_symbol(getattr(strategy, "symbol", None))
+            if not runtime_symbol:
+                continue
+            if not existing:
+                symbol_index[identifier] = runtime_symbol
+            reverse.setdefault(runtime_symbol, set()).add(identifier)
+            runtime_root = _extract_future_root(runtime_symbol)
+            if runtime_root and runtime_root != runtime_symbol:
+                reverse.setdefault(runtime_root, set()).add(identifier)
         self._risk_symbol_index = symbol_index
         self._strategies_by_symbol = reverse
         self._synchronise_snapshot_aliases()
@@ -2964,7 +3027,6 @@ class StrategyServiceResources:
                 self._resources = resources
                 self.pubsub = resources.pubsub_channel
                 self.position_cache = resources._position_cache
-                self._risk_manager = resources.risk_manager
                 self._listener_task: asyncio.Task[None] | None = None
 
             async def start(self, channel: str) -> None:
@@ -3070,7 +3132,12 @@ class StrategyServiceResources:
                             if entry is None or not isinstance(entry, _CachedPositionEntry):
                                 entry = _CachedPositionEntry()
                             entry.position = pos_value
+                            # Support multiple common field aliases for unrealized PnL
                             unrealized = _coerce_float(position.get("unrealized_pnl"))
+                            if unrealized is None:
+                                unrealized = _coerce_float(position.get("unrealizedPnl"))
+                            if unrealized is None:
+                                unrealized = _coerce_float(position.get("unrealizedPNL"))
                             entry.unrealized_pnl = (
                                 float(unrealized) if unrealized is not None else None
                             )
@@ -3078,11 +3145,28 @@ class StrategyServiceResources:
                                 price = (
                                     _coerce_float(position.get("mark_price"))
                                     or _coerce_float(position.get("market_price"))
+                                    or _coerce_float(position.get("last_price"))
+                                    or _coerce_float(position.get("close_price"))
                                     or _coerce_float(position.get("price"))
+                                    or _coerce_float(position.get("markPrice"))
+                                    or _coerce_float(position.get("marketPrice"))
+                                    or _coerce_float(position.get("lastPrice"))
+                                    or _coerce_float(position.get("close"))
                                 )
-                                avg_cost = _coerce_float(position.get("avg_cost"))
+                                avg_cost = (
+                                    _coerce_float(position.get("avg_cost"))
+                                    or _coerce_float(position.get("avgCost"))
+                                    or _coerce_float(position.get("average_cost"))
+                                    or _coerce_float(position.get("averageCost"))
+                                    or _coerce_float(position.get("avgPrice"))
+                                    or _coerce_float(position.get("averagePrice"))
+                                )
                                 multiplier = 1.0
-                                sec_type = position.get("sec_type")
+                                sec_type = (
+                                    position.get("sec_type")
+                                    or position.get("sectype")
+                                    or position.get("secType")
+                                )
                                 sec_flag = str(sec_type).strip().upper() if sec_type is not None else None
                                 if sec_flag in {"FUT", "FOP"}:
                                     meta = _INDEX_FUTURE_METADATA.get(root_key, {})
@@ -3092,7 +3176,10 @@ class StrategyServiceResources:
                                     except (TypeError, ValueError):
                                         multiplier = multiplier
                                     if not mult_value:
-                                        scale = _coerce_float(position.get("price_scale"))
+                                        scale = (
+                                            _coerce_float(position.get("price_scale"))
+                                            or _coerce_float(position.get("priceScale"))
+                                        )
                                         if scale is not None and scale > 0:
                                             multiplier = 1.0 / float(scale)
                                 if price is not None and avg_cost is not None:
@@ -3115,13 +3202,18 @@ class StrategyServiceResources:
                                         )
                                     except Exception:
                                         pass
-                            loss_duration = _coerce_float(position.get("loss_duration"))
+                            loss_duration = (
+                                _coerce_float(position.get("loss_duration"))
+                                or _coerce_float(position.get("lossDuration"))
+                            )
                             entry.loss_duration = max(
                                 float(loss_duration or 0.0),
                                 0.0,
                             )
-                            loss_started_raw = position.get("loss_started_at") or position.get(
-                                "last_negative_at"
+                            loss_started_raw = (
+                                position.get("loss_started_at")
+                                or position.get("last_negative_at")
+                                or position.get("lossStartedAt")
                             )
                             entry.loss_started_at = _parse_timestamp(loss_started_raw)
                             self.position_cache[root_key] = entry
@@ -3133,23 +3225,101 @@ class StrategyServiceResources:
                                 root_key
                             )
                             if not strategies:
-                                LOGGER.debug(
-                                    "No strategies mapped for symbol",
-                                    extra={
-                                        "event": "strategy.risk.no_mapping",
-                                        "payload": {
-                                            "symbol": normalized_symbol,
-                                            "root": root_key,
+                                fallback: set[StrategyIdentifier] = set()
+                                try:
+                                    configs = getattr(self._resources.risk_manager, "_configs", {})
+                                except Exception:
+                                    configs = {}
+                                for sid in list(configs.keys()):
+                                    cfg_model = self._resources.get_strategy_config(sid)
+                                    sym = self._resources._resolve_strategy_symbol(cfg_model)
+                                    sym_key = _normalise_symbol(sym)
+                                    if not sym_key:
+                                        continue
+                                    if sym_key == root_key or _extract_future_root(sym_key) == root_key:
+                                        fallback.add(sid)
+                                try:
+                                    for strategy in self._resources.manager.iter_strategies():
+                                        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+                                        if identifier is None:
+                                            continue
+                                        runtime_sym = _normalise_symbol(getattr(getattr(strategy, "runtime_config", None), "primary_symbol", None))
+                                        if not runtime_sym:
+                                            runtime_sym = _normalise_symbol(getattr(strategy, "symbol", None))
+                                        if not runtime_sym:
+                                            continue
+                                        if runtime_sym == root_key or _extract_future_root(runtime_sym) == root_key:
+                                            fallback.add(identifier)
+                                except Exception:
+                                    pass
+                                if fallback:
+                                    # Prefer exact symbol match over root; fall back to lowest id deterministically
+                                    exact: list[StrategyIdentifier] = []
+                                    for sid in fallback:
+                                        cfg_model = self._resources.get_strategy_config(sid)
+                                        sym = _normalise_symbol(self._resources._resolve_strategy_symbol(cfg_model))
+                                        if sym == normalized_symbol:
+                                            exact.append(sid)
+                                    preferred: StrategyIdentifier | None = None
+                                    if exact:
+                                        preferred = min(exact, key=lambda s: str(s))
+                                    else:
+                                        preferred = min(fallback, key=lambda s: str(s))
+                                    chosen = {preferred} if preferred is not None else set(fallback)
+                                    mapped = self._resources._strategies_by_symbol.get(root_key, set())
+                                    merged = set(mapped) | set(chosen)
+                                    self._resources._strategies_by_symbol[root_key] = merged
+                                    strategies = set(chosen)
+                                else:
+                                    LOGGER.warning(
+                                        "No strategies mapped for symbol",
+                                        extra={
+                                            "event": "strategy.risk.no_mapping",
+                                            "payload": {
+                                                "symbol": normalized_symbol,
+                                                "root": root_key,
+                                            },
                                         },
-                                    },
-                                )
+                                    )
                             for strategy_id in strategies:
                                 alias_key = f"{strategy_id}:{root_key}"
                                 self.position_cache[alias_key] = entry
-                            if self._risk_manager is not None and strategies:
+                            risk_manager = getattr(self._resources, "risk_manager", None)
+                            if risk_manager is None:
+                                try:
+                                    self._resources.risk_manager = StrategyRiskManager()
+                                    risk_manager = self._resources.risk_manager
+                                    if (
+                                        risk_manager is not None
+                                        and self._resources.stop_handler is not None
+                                    ):
+                                        risk_manager.set_stop_handler(self._resources.stop_handler)
+                                    if self._resources.risk_repository is not None:
+                                        await self._resources.refresh_risk_settings()
+                                except Exception:
+                                    LOGGER.exception("Failed to initialise risk manager in subscriber")
+                            if risk_manager is not None and strategies:
                                 for strategy_id in strategies:
                                     try:
-                                        LOGGER.debug(
+                                        try:
+                                            if entry.position is not None and abs(entry.position) >= 1e-9:
+                                                await risk_manager.resume_strategy(strategy_id)
+                                        except Exception:
+                                            LOGGER.debug(
+                                                "Failed to resume risk manager for strategy %s",
+                                                strategy_id,
+                                                exc_info=True,
+                                            )
+                                        try:
+                                            if getattr(risk_manager, "_stop_handler", None) is None and self._resources.stop_handler is not None:
+                                                risk_manager.set_stop_handler(self._resources.stop_handler)
+                                        except Exception:
+                                            LOGGER.debug(
+                                                "Failed to attach stop handler for strategy %s",
+                                                strategy_id,
+                                                exc_info=True,
+                                            )
+                                        LOGGER.warning(
                                             "Updating risk state",
                                             extra={
                                                 "event": "strategy.risk.update",
@@ -3162,7 +3332,7 @@ class StrategyServiceResources:
                                                 },
                                             },
                                         )
-                                        await self._risk_manager.record_execution(
+                                        await risk_manager.record_execution(
                                             strategy_id,
                                             symbol=root_key,
                                             net_position=entry.position,
@@ -3174,8 +3344,8 @@ class StrategyServiceResources:
                                             "Failed to update risk manager for strategy %s",
                                             strategy_id,
                                         )
-                            elif self._risk_manager is None:
-                                LOGGER.debug(
+                            elif risk_manager is None:
+                                LOGGER.warning(
                                     "Risk manager not initialized",
                                     extra={
                                         "event": "strategy.risk.unavailable",
@@ -3192,6 +3362,34 @@ class StrategyServiceResources:
     async def start_position_subscriber(self) -> None:
         """Start the position subscriber if available."""
         if self.position_subscriber is not None and self._settings is not None:
+            # Ensure risk manager exists and risk settings are loaded before subscribing
+            if self.risk_manager is None:
+                self.risk_manager = StrategyRiskManager()
+            try:
+                if self.risk_manager is not None and self.risk_repository is not None:
+                    await self.refresh_risk_settings()
+            except Exception:
+                LOGGER.debug(
+                    "Failed to refresh risk settings prior to starting position subscriber",
+                    exc_info=True,
+                )
+            try:
+                cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
+                symbol_map = getattr(self, "_strategies_by_symbol", {})
+                LOGGER.warning(
+                    "Risk manager ready for subscriber (configs=%d, mappings=%d)",
+                    len(cfgs or {}),
+                    len(symbol_map or {}),
+                    extra={
+                        "event": "strategy.risk.ready",
+                        "payload": {
+                            "configs": len(cfgs or {}),
+                            "mappings": len(symbol_map or {}),
+                        },
+                    },
+                )
+            except Exception:
+                LOGGER.debug("Failed to log risk readiness metrics", exc_info=True)
             settings = self._settings
             channel_name = (
                 getattr(settings, "account_positions_channel", None)
@@ -3573,6 +3771,7 @@ class StrategyServiceResources:
                 self.risk_manager,
                 self.orders_client,
                 metadata_provider=self._strategy_metadata_payload,
+                redis_manager=self.redis_manager,
             )
         if self.risk_manager is not None and self.stop_handler is not None:
             self.risk_manager.set_stop_handler(self.stop_handler)

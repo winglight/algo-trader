@@ -94,6 +94,8 @@ interface DistributionBin {
 
 const DEFAULT_DISTRIBUTION_BIN_COUNT = 12;
 
+const EMPTY_REQUEST_STATUS_MAP = Object.freeze({}) as Readonly<Record<string, RequestStatus>>;
+const EMPTY_ERROR_STRING_MAP = Object.freeze({}) as Readonly<Record<string, string>>;
 const extractNumericValues = (label: string): number[] => {
   if (!label) {
     return [];
@@ -454,10 +456,14 @@ const normalizeExitConfigDefinitions = (
       const type = typeof item.type === 'string' ? item.type : 'string';
       const value = item.value ?? item.default;
       const options = Array.isArray(item.choices)
-        ? item.choices.map((choice) => ({
-            value: choice as unknown,
-            label: typeof choice === 'string' ? choice : String(choice)
-          }))
+        ? item.choices.map((choice) => {
+            const normalizedLabel = typeof choice === 'string' ? choice : String(choice);
+            const normalizedValue =
+              typeof choice === 'string' || typeof choice === 'number' || typeof choice === 'boolean'
+                ? choice
+                : normalizedLabel;
+            return { value: normalizedValue, label: normalizedLabel };
+          })
         : null;
       return {
         name,
@@ -1859,10 +1865,14 @@ function StrategyDetailPanel({
     scannerStrategyId ? state.strategies.scannerChildError[scannerStrategyId] : undefined
   );
   const scannerChildRunStatusMap = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerChildRunStatus[scannerStrategyId] ?? {} : {}
+    scannerStrategyId
+      ? state.strategies.scannerChildRunStatus[scannerStrategyId] ?? EMPTY_REQUEST_STATUS_MAP
+      : EMPTY_REQUEST_STATUS_MAP
   );
   const scannerChildRunErrorMap = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerChildRunError[scannerStrategyId] ?? {} : {}
+    scannerStrategyId
+      ? state.strategies.scannerChildRunError[scannerStrategyId] ?? EMPTY_ERROR_STRING_MAP
+      : EMPTY_ERROR_STRING_MAP
   );
   const templates = useAppSelector((state) => state.strategies.templates);
   const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
@@ -2144,9 +2154,9 @@ function StrategyDetailPanel({
     [detail?.exit_config, strategy?.exit_config]
   );
   const detailParameters: Record<string, unknown> | null = useMemo(() => {
-    const parameterRecord = toParameterRecord(
-      detail?.parameters as StrategyParameterConfig[] | null
-    );
+    const parameterRecord = isRecord(detail?.parameters)
+      ? (detail?.parameters as Record<string, unknown>)
+      : toParameterRecord(detail?.parameterDefinitions ?? strategy?.parameters ?? null);
     const exitRecord = toParameterRecord(exitParameterDefinitions);
     if (!parameterRecord && !exitRecord) {
       return null;
@@ -2155,7 +2165,7 @@ function StrategyDetailPanel({
       ...(parameterRecord ?? {}),
       ...(exitRecord ?? {})
     };
-  }, [detail?.parameters, exitParameterDefinitions]);
+  }, [detail?.parameters, detail?.parameterDefinitions, strategy?.parameters, exitParameterDefinitions]);
   const resubscribeInstrument = useMemo(
     () =>
       extractStrategyInstrumentMetadata(

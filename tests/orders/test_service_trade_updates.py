@@ -262,6 +262,117 @@ async def test_trade_update_retains_match_when_client_id_missing(
     await engine.dispose()
 
 
+async def test_commission_report_matches_existing_fill_via_exec_id(
+    orders_settings_factory,
+    monkeypatch,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    submission = OrderSubmission(
+        symbol="ES",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        client_order_id="commission-exec-fallback",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-commission-exec-fallback",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=5005,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "CME"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+    )
+    assert final_order.id is not None
+
+    fill_update = TradeUpdate(
+        ib_order_id=order_result.order_id,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_price=6881.5,
+        last_fill_quantity=1.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "exec-fallback",
+                    "time": now.isoformat(),
+                    "shares": 1.0,
+                    "price": 6881.5,
+                }
+            }
+        },
+    )
+    await service.handle_trade_update(fill_update)
+    await service._flush_order_updates()
+
+    # Force contextual matcher to fail so we rely on execId fallback.
+    async def fail_match(update):
+        return None
+
+    monkeypatch.setattr(service, "_match_order_by_context", fail_match)
+
+    commission_update = TradeUpdate(
+        ib_order_id=None,
+        status="Filled",
+        event_time=now + timedelta(seconds=1),
+        message={
+            "fill": {
+                "commissionReport": {
+                    "execId": "exec-fallback",
+                    "commission": 2.25,
+                    "currency": "USD",
+                    "realizedPNL": -12.5,
+                }
+            }
+        },
+    )
+
+    matched = await service.handle_trade_update(commission_update)
+    assert matched is not None
+    await service._flush_order_updates()
+
+    fills = await repository.list_fills_for_order(final_order.id)
+    assert fills and fills[0].commission == pytest.approx(2.25)
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(2.25)
+    assert stored.realized_pnl == pytest.approx(-12.5)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_commission_report_update_applies_pnl_and_commission(
     orders_settings_factory,
 ):
