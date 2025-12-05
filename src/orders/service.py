@@ -664,12 +664,20 @@ class OrderExecutionService:
                 LOGGER.exception("Failed to process trade update from IB poll")
                 continue
             if record is None or record.id is None:
+                exec_keys = self._extract_execution_identifiers(update)
+                perm_key = self._extract_perm_identifier(update)
                 LOGGER.info(
-                    "Broker sync skipped update; no matching order (ib_order_id=%s client_order_id=%s commission=%s pnl=%s)",
+                    "Broker sync skipped update; no matching order (ib_order_id=%s client_order_id=%s)",
                     update.ib_order_id,
                     update.client_order_id,
-                    update.commission,
-                    update.realized_pnl if update.realized_pnl is not None else update.unrealized_pnl,
+                    extra={
+                        "orders.update.source": (update.message or {}).get("source") if isinstance(update.message, dict) else None,
+                        "orders.update.commission": update.commission,
+                        "orders.update.realized_pnl": update.realized_pnl,
+                        "orders.update.unrealized_pnl": update.unrealized_pnl,
+                        "orders.update.exec_keys": ",".join(exec_keys) if exec_keys else None,
+                        "orders.update.perm_id": perm_key,
+                    },
                 )
                 continue
             processed[record.id] = record
@@ -784,6 +792,16 @@ class OrderExecutionService:
             buffered = self._buffered_order_state.get(order.id)
             if buffered is not None:
                 order = self._snapshot_order(buffered)
+
+        order = await self._replay_cached_updates(
+            order,
+            (
+                update.ib_order_id,
+                update.client_order_id,
+                self._extract_perm_identifier(update),
+                *exec_keys,
+            ),
+        )
 
         return await self._apply_trade_update(order, update)
 
@@ -1079,6 +1097,7 @@ class OrderExecutionService:
         identifiers = [
             self._normalise_identifier(updated.ib_order_id),
             self._normalise_identifier(updated.client_order_id),
+            self._normalise_identifier(getattr(updated, "ib_perm_id", None)),
         ]
         updated = await self._replay_cached_updates(updated, identifiers)
 
@@ -1439,6 +1458,20 @@ class OrderExecutionService:
                 exec_id = self._normalise_identifier(commission.get("execId"))
                 if exec_id:
                     break
+        if exec_id is None:
+            for execution in execution_sources:
+                perm_candidate = execution.get("permId") or execution.get("perm_id")
+                perm_id = self._normalise_identifier(perm_candidate)
+                if perm_id:
+                    exec_id = perm_id
+                    break
+            if exec_id is None:
+                for commission in commission_sources:
+                    perm_candidate = commission.get("permId") or commission.get("perm_id")
+                    perm_id = self._normalise_identifier(perm_candidate)
+                    if perm_id:
+                        exec_id = perm_id
+                        break
         if exec_id is None:
             return None
         commission_value: float | None = None
@@ -2214,10 +2247,17 @@ class OrderExecutionService:
         for identifier in (
             update.ib_order_id,
             update.client_order_id,
+            self._extract_perm_identifier(update),
         ):
             normalised = self._normalise_identifier(identifier)
             if normalised is not None and normalised not in identifiers:
                 identifiers.append(normalised)
+
+        for key in self._extract_execution_identifiers(update):
+            normalised = self._normalise_identifier(key)
+            if normalised is not None and normalised not in identifiers:
+                identifiers.append(normalised)
+
         if not identifiers:
             return False
         async with self._pending_updates_lock:
@@ -2603,8 +2643,11 @@ class OrderExecutionService:
                 last_fill_time=last_fill_time,
             )
             updates.update(metric_updates)
+            epsilon = 1e-9
             aggregated_metric_fields = {
-                key for key, value in metric_updates.items() if value is not None
+                key
+                for key, value in metric_updates.items()
+                if (value is not None and (not isinstance(value, (int, float)) or abs(float(value)) > epsilon))
             }
             if metric_updates and order.id is not None:
                 await self._persist_metric_snapshot(order.id, metric_updates)
@@ -2721,7 +2764,7 @@ class OrderExecutionService:
                             and existing_magnitude >= tolerance
                         ):
                             allow_update = False
-                        elif not pnl_details_present:
+                        elif not pnl_details_present and existing_magnitude is not None:
                             allow_update = False
                     elif (
                         not pnl_details_present
@@ -2753,7 +2796,7 @@ class OrderExecutionService:
                             and existing_magnitude >= tolerance
                         ):
                             allow_update = False
-                        elif not pnl_details_present:
+                        elif not pnl_details_present and existing_magnitude is not None:
                             allow_update = False
                     elif (
                         not pnl_details_present
@@ -2809,7 +2852,7 @@ class OrderExecutionService:
                                 and existing_magnitude >= tolerance
                             ):
                                 allow_update = False
-                            elif not details_present:
+                            elif not details_present and existing_magnitude is not None:
                                 allow_update = False
                         elif (
                             not details_present

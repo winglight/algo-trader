@@ -921,12 +921,7 @@ class IBAsyncClient:
                         message={
                             "source": "poll.executions",
                             "contract": _contract_to_dict(contract),
-                            "execution": {
-                                "side": _safe_get(execution, "side"),
-                                "perm_id": _safe_get(execution, "permId"),
-                                "client_id": _safe_get(execution, "clientId"),
-                                "last_liquidity": _safe_get(execution, "lastLiquidity"),
-                            },
+                            "execution": _execution_to_dict(execution),
                             "commissionReport": _commission_report_to_dict(commission_report),
                         },
                     )
