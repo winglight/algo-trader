@@ -35,18 +35,64 @@ prompt_secret() {
   printf '%s' "$value"
 }
 
-TWS_USERID="$(prompt_secret TWS_USERID "Please input TWS_USERID")"
-TWS_PASSWORD="$(prompt_secret TWS_PASSWORD "Please input TWS_PASSWORD")"
-VNC_SERVER_PASSWORD="$(prompt_secret VNC_SERVER_PASSWORD "Please input VNC_SERVER_PASSWORD")"
-REDIS_PASSWORD="$(prompt_secret REDIS_PASSWORD "Please input REDIS_PASSWORD")"
-MARIADB_PASSWORD="$(prompt_secret MARIADB_PASSWORD "Please input MARIADB_PASSWORD")"
+# Read key value from an env file (after first '=')
+read_env_value() {
+  local file="$1" key="$2"
+  if [ -f "$file" ]; then
+    grep -E "^${key}=" "$file" | tail -n 1 | cut -d'=' -f2-
+  fi
+}
 
-# 4) update middle/.env
-sed -i '' -e "s/^TWS_USERID=.*/TWS_USERID=${TWS_USERID}/" \
-          -e "s/^TWS_PASSWORD=.*/TWS_PASSWORD=${TWS_PASSWORD}/" \
-          -e "s/^VNC_SERVER_PASSWORD=.*/VNC_SERVER_PASSWORD=${VNC_SERVER_PASSWORD}/" \
-          -e "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=${REDIS_PASSWORD}/" \
-          -e "s/^MARIADB_PASSWORD=.*/MARIADB_PASSWORD=${MARIADB_PASSWORD}/" "${MIDDLE_DIR}/.env"
+# Use current middle/.env value if set and not default, else prompt
+get_or_prompt() {
+  local key="$1" prompt="$2"
+  local current default
+  current="$(read_env_value "${MIDDLE_DIR}/.env" "$key")"
+  default="$(read_env_value "${MIDDLE_DIR}/.env.example" "$key")"
+  if [ -n "$current" ] && [ "$current" != "$default" ]; then
+    printf '%s' "$current"
+  else
+    prompt_secret "$key" "$prompt"
+  fi
+}
+
+TWS_USERID="$(get_or_prompt TWS_USERID "Please input TWS_USERID")"
+TWS_PASSWORD="$(get_or_prompt TWS_PASSWORD "Please input TWS_PASSWORD")"
+VNC_SERVER_PASSWORD="$(get_or_prompt VNC_SERVER_PASSWORD "Please input VNC_SERVER_PASSWORD")"
+REDIS_PASSWORD="$(get_or_prompt REDIS_PASSWORD "Please input REDIS_PASSWORD")"
+MARIADB_PASSWORD="$(get_or_prompt MARIADB_PASSWORD "Please input MARIADB_PASSWORD")"
+
+# 4) update middle/.env (escape sed replacement to handle '&' and delimiter)
+sed_escape_repl_pipe() {
+  # Escape characters that have special meaning in sed replacement with '|' delimiter
+  # Specifically: '&' (expands to match) and '|' (our delimiter)
+  printf '%s' "$1" | sed -e 's/[|&]/\\&/g'
+}
+
+# Escape for double-quoted shell context inside container commands
+# Escapes: \  $  " to avoid inner-shell expansion/capture
+sh_escape_dq() {
+  printf '%s' "$1" | sed -e 's/[\\$"]/\\&/g'
+}
+
+# Escape for SQL single-quoted string literal
+# Escapes: backslash and single quote for MySQL default backslash-escape mode
+mysql_escape_sq() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\'/g"
+}
+
+SAFE_TWS_USERID="$(sed_escape_repl_pipe "$TWS_USERID")"
+SAFE_TWS_PASSWORD="$(sed_escape_repl_pipe "$TWS_PASSWORD")"
+SAFE_VNC_SERVER_PASSWORD="$(sed_escape_repl_pipe "$VNC_SERVER_PASSWORD")"
+SAFE_REDIS_PASSWORD="$(sed_escape_repl_pipe "$REDIS_PASSWORD")"
+SAFE_MARIADB_PASSWORD="$(sed_escape_repl_pipe "$MARIADB_PASSWORD")"
+
+sed -i '' \
+  -e "s|^TWS_USERID=.*|TWS_USERID=${SAFE_TWS_USERID}|" \
+  -e "s|^TWS_PASSWORD=.*|TWS_PASSWORD=${SAFE_TWS_PASSWORD}|" \
+  -e "s|^VNC_SERVER_PASSWORD=.*|VNC_SERVER_PASSWORD=${SAFE_VNC_SERVER_PASSWORD}|" \
+  -e "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=${SAFE_REDIS_PASSWORD}|" \
+  -e "s|^MARIADB_PASSWORD=.*|MARIADB_PASSWORD=${SAFE_MARIADB_PASSWORD}|" "${MIDDLE_DIR}/.env"
 
 # 5) start infra
 (
@@ -58,7 +104,9 @@ sed -i '' -e "s/^TWS_USERID=.*/TWS_USERID=${TWS_USERID}/" \
 wait_for_mariadb() {
   local tries=60
   while [ $tries -gt 0 ]; do
-    if docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -c "mysqladmin ping -uroot -p\"${MARIADB_PASSWORD}\" --silent" >/dev/null 2>&1; then
+    local DQ_MARIADB_PASSWORD
+    DQ_MARIADB_PASSWORD="$(sh_escape_dq "${MARIADB_PASSWORD}")"
+    if docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -c "mysqladmin ping -uroot -p\"${DQ_MARIADB_PASSWORD}\" --silent" >/dev/null 2>&1; then
       return 0
     fi
     sleep 2
@@ -69,15 +117,20 @@ wait_for_mariadb() {
 
 wait_for_mariadb || { echo "MariaDB 未就绪" >&2; exit 1; }
 
-docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -lc "mysql -uroot -p\"${MARIADB_PASSWORD}\" -e \"CREATE DATABASE IF NOT EXISTS algo_trader; CREATE USER IF NOT EXISTS 'algo_trader'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}'; GRANT ALL PRIVILEGES ON algo_trader.* TO 'algo_trader'@'%'; FLUSH PRIVILEGES;\""
+DQ_MARIADB_PASSWORD="$(sh_escape_dq "${MARIADB_PASSWORD}")"
+SQL_MARIADB_PASSWORD="$(mysql_escape_sq "${MARIADB_PASSWORD}")"
 
-docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -lc "mysql -uroot -p\"${MARIADB_PASSWORD}\" algo_trader" < "${ROOT_DIR}/mariadb_init.sql"
+docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -lc "mysql -uroot -p\"${DQ_MARIADB_PASSWORD}\" -e \"CREATE DATABASE IF NOT EXISTS algo_trader; CREATE USER IF NOT EXISTS 'algo_trader'@'%' IDENTIFIED BY '${SQL_MARIADB_PASSWORD}'; GRANT ALL PRIVILEGES ON algo_trader.* TO 'algo_trader'@'%'; FLUSH PRIVILEGES;\""
+
+docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -lc "mysql -uroot -p\"${DQ_MARIADB_PASSWORD}\" algo_trader" < "${ROOT_DIR}/mariadb_init.sql"
 
 # 6) update public .env (REDIS_URL, MARIADB_URL)
 update_env_line() {
   local file="$1" key="$2" value="$3"
+  local escaped_value
+  escaped_value="$(printf '%s' "$value" | sed -e 's/[|&]/\\&/g')"
   if grep -q "^${key}=" "$file"; then
-    sed -i '' -e "s|^${key}=.*|${key}=${value}|" "$file"
+    sed -i '' -e "s|^${key}=.*|${key}=${escaped_value}|" "$file"
   else
     printf '\n%s=%s\n' "$key" "$value" >>"$file"
   fi
