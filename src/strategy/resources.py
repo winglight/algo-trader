@@ -261,6 +261,10 @@ def _extract_future_root(symbol: str | None) -> str:
         token = token[4:]
     if not token:
         return ""
+    known_roots = tuple(sorted(_INDEX_FUTURE_METADATA.keys(), key=len, reverse=True))
+    for root in known_roots:
+        if token.startswith(root):
+            return root
     letters = "".join(ch for ch in token if ch.isalpha())
     has_digits = any(ch.isdigit() for ch in token)
     if has_digits and letters:
@@ -3301,15 +3305,48 @@ class StrategyServiceResources:
                             if risk_manager is not None and strategies:
                                 for strategy_id in strategies:
                                     try:
+                                        cfg_model = self._resources.get_strategy_config(strategy_id)
+                                        runtime_name = getattr(cfg_model, "title", None) if cfg_model is not None else None
+                                        strategy_obj = None
+                                        is_active = False
+                                        is_available = True
+                                        tz_name = None
+                                        if runtime_name:
+                                            try:
+                                                strategy_obj = self._resources.manager.get(runtime_name)
+                                                is_active = bool(getattr(strategy_obj, "active", False))
+                                                try:
+                                                    is_available = bool(strategy_obj.runtime_config.is_available())
+                                                except Exception:
+                                                    is_available = True
+                                                tz_name = getattr(getattr(strategy_obj, "runtime_config", None), "schedule", None)
+                                                tz_name = getattr(tz_name, "timezone", None)
+                                            except Exception:
+                                                strategy_obj = None
+                                        if tz_name is None:
+                                            try:
+                                                tz_name = getattr(getattr(cfg_model, "schedule", None), "timezone", None)
+                                            except Exception:
+                                                tz_name = None
+                                        if tz_name is None:
+                                            tz_name = getattr(self._resources._settings, "market_timezone", "UTC")
                                         try:
-                                            if entry.position is not None and abs(entry.position) >= 1e-9:
-                                                await risk_manager.resume_strategy(strategy_id)
+                                            from zoneinfo import ZoneInfo
+                                            now_local = datetime.now(ZoneInfo(tz_name))
                                         except Exception:
-                                            LOGGER.debug(
-                                                "Failed to resume risk manager for strategy %s",
-                                                strategy_id,
-                                                exc_info=True,
-                                            )
+                                            now_local = datetime.now(timezone.utc)
+                                        is_weekend = now_local.weekday() >= 5
+
+                                        if not is_active or not is_available or is_weekend:
+                                            try:
+                                                await risk_manager.suspend_strategy(strategy_id)
+                                            except Exception:
+                                                LOGGER.debug(
+                                                    "Failed to suspend risk manager for strategy %s",
+                                                    strategy_id,
+                                                    exc_info=True,
+                                                )
+                                            continue
                                         try:
                                             if getattr(risk_manager, "_stop_handler", None) is None and self._resources.stop_handler is not None:
                                                 risk_manager.set_stop_handler(self._resources.stop_handler)

@@ -1759,7 +1759,7 @@ function StrategyDetailPanel({
   const [resubscribeConId, setResubscribeConId] = useState<string>('');
   const [resubscribeConIdDirty, setResubscribeConIdDirty] = useState<boolean>(false);
   const [ordersPage, setOrdersPage] = useState<number>(1);
-  const pendingOrdersPageRef = useRef<number | null>(null);
+  const lastLoadedOrdersPageRef = useRef<number | null>(null);
   const resubscribeStrategyIdRef = useRef<string | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
   const [loadedSections, setLoadedSections] = useState<
@@ -2378,7 +2378,7 @@ function StrategyDetailPanel({
     setSelectedPeriod('day');
     setActiveTab('summary');
     setCandlesInterval('5m');
-    pendingOrdersPageRef.current = 1;
+    lastLoadedOrdersPageRef.current = null;
     setOrdersPage(1);
     setLoadedRisk(false);
     setLoadedSections({});
@@ -2390,7 +2390,7 @@ function StrategyDetailPanel({
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
-    pendingOrdersPageRef.current = 1;
+    lastLoadedOrdersPageRef.current = null;
     setOrdersPage(1);
   }, [selectedPeriod]);
 
@@ -2425,8 +2425,8 @@ function StrategyDetailPanel({
             break;
           case 'orders':
             thunk = loadStrategyPerformanceOrders;
-            // Use calendar dates if available, otherwise use period-based filtering
-            const calendarData = performance?.calendar;
+            // Use calendar dates from store if available, otherwise use period-based filtering
+            const calendarData = performanceFromStore?.calendar;
             
             // If calendar data is available, use it for date filtering
             // Otherwise, calculate date range based on selected period to ensure proper filtering
@@ -2440,7 +2440,7 @@ function StrategyDetailPanel({
             } else {
               // Calculate date range based on selected period to avoid showing all historical orders
               const now = new Date();
-              const marketTimezone = performance?.marketTimezone || 'UTC';
+              
               
               switch (selectedPeriod) {
                 case 'day':
@@ -2521,7 +2521,7 @@ function StrategyDetailPanel({
         setSectionLoading((prev) => ({ ...prev, [section]: false }));
       }
     },
-    [dispatch, strategy?.id, selectedPeriod, performance?.calendar]
+    [dispatch, strategy?.id, selectedPeriod, performanceFromStore?.calendar]
   );
 
   const detailRequestingRef = useRef<boolean>(false);
@@ -2595,27 +2595,25 @@ function StrategyDetailPanel({
     if (ordersSectionLoading) {
       return;
     }
-    
-    // Simple logic: load orders if not loaded or if page changed
-    const shouldLoadOrders = !loadedSections.orders || 
-                            performance?.period !== selectedPeriod ||
-                            (loadedSections.orders && pendingOrdersPageRef.current !== ordersPage);
-    
-    if (!shouldLoadOrders) {
+
+    const currentPage = performanceFromStore?.page ?? null;
+    const currentPeriod = performanceFromStore?.period ?? null;
+    const needsLoad =
+      !loadedSections.orders || currentPeriod !== selectedPeriod || currentPage !== ordersPage;
+
+    if (!needsLoad) {
       return;
     }
-    
-    // Update pending page reference
-    pendingOrdersPageRef.current = ordersPage;
-    
+
     void requestPerformanceSection('orders', { page: ordersPage, pageSize: ORDERS_PAGE_SIZE });
+    lastLoadedOrdersPageRef.current = ordersPage;
   }, [
     strategy?.id,
     activeTab,
     ordersPage,
     ordersSectionLoading,
     loadedSections.orders,
-    performance?.period,
+    performanceFromStore?.period,
     selectedPeriod,
     requestPerformanceSection
   ]);
@@ -2637,7 +2635,7 @@ function StrategyDetailPanel({
     if (!ordersSectionError) {
       return;
     }
-    pendingOrdersPageRef.current = null;
+    lastLoadedOrdersPageRef.current = null;
     setLoadedSections((prev) => {
       if (!prev.orders) {
         return prev;
@@ -3109,39 +3107,32 @@ function StrategyDetailPanel({
   const calendarData = performance?.calendar ?? null;
   const chartsError = sectionErrors.charts ?? null;
   const calendarError = sectionErrors.calendar ?? null;
+  const ordersSnapshot = performanceFromStore ?? null;
   const resolvedOrdersPage = ordersSectionLoading
     ? ordersPage
-    : performance?.page ?? ordersPage;
-  const resolvedOrdersPageSize = performance?.pageSize ?? ORDERS_PAGE_SIZE;
-  const resolvedOrdersTotal = performance?.totalOrders ?? performance?.orders?.length ?? 0;
+    : ordersSnapshot?.page ?? ordersPage;
+  const resolvedOrdersPageSize = ordersSnapshot?.pageSize ?? ORDERS_PAGE_SIZE;
+  const resolvedOrdersTotal = ordersSnapshot?.totalOrders ?? ordersSnapshot?.orders?.length ?? 0;
   const ordersTotalPages =
     resolvedOrdersPageSize > 0
       ? Math.max(1, Math.ceil(resolvedOrdersTotal / resolvedOrdersPageSize))
       : 1;
   const hasNextOrdersPage = ordersSectionLoading
     ? ordersPage < ordersTotalPages
-    : performance?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
+    : ordersSnapshot?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
   const hasPreviousOrdersPage = ordersSectionLoading ? ordersPage > 1 : resolvedOrdersPage > 1;
-  const performanceMarketTimezone = performance?.marketTimezone ?? null;
+  const performanceMarketTimezone = ordersSnapshot?.marketTimezone ?? null;
   const goToPreviousOrdersPage = useCallback(() => {
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
       return;
     }
-    setOrdersPage((prev) => {
-      const next = Math.max(1, prev - 1);
-      pendingOrdersPageRef.current = next;
-      return next;
-    });
+    setOrdersPage((prev) => Math.max(1, prev - 1));
   }, [hasPreviousOrdersPage, ordersSectionLoading]);
   const goToNextOrdersPage = useCallback(() => {
     if (!hasNextOrdersPage || ordersSectionLoading) {
       return;
     }
-    setOrdersPage((prev) => {
-      const next = prev + 1;
-      pendingOrdersPageRef.current = next;
-      return next;
-    });
+    setOrdersPage((prev) => prev + 1);
   }, [hasNextOrdersPage, ordersSectionLoading]);
 
   const runtimeSummaryMetrics = useMemo<Record<string, number | string | null>>(() => {
@@ -4025,6 +4016,150 @@ function StrategyDetailPanel({
     () => findKlineParameterInfo(KLINE_AGGREGATION_PARAMETER_NAMES),
     [findKlineParameterInfo]
   );
+
+  const EXIT_MODE_PARAMETER_NAMES = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'];
+  interface NormalizedExitOption {
+    label: string;
+    value: string;
+    rawValue: unknown;
+  }
+  const DEFAULT_EXIT_OPTIONS: KlineOptionSource[] = [
+    { label: '固定', value: 'fixed' },
+    { label: '价格跟踪', value: 'trailing' },
+    { label: 'ATR 跟踪', value: 'atr_trailing' }
+  ];
+  const findExitModeInfo = useCallback(
+    (): KlineParameterInfo => {
+      const primary = findKlineParameterInfo(EXIT_MODE_PARAMETER_NAMES);
+      if (primary.name) {
+        return primary;
+      }
+      const candidates: StrategyParameterConfig[] = [];
+      if (exitParameterDefinitions.length) {
+        candidates.push(...exitParameterDefinitions);
+      }
+      if (parameterDefinitions.length) {
+        candidates.push(...parameterDefinitions);
+      }
+      // Prefer definitions whose name or label hints at exit, or whose options include known values
+      const knownValues = new Set(['fixed_rr', 'atr', 'trailing_atr', 'fixed', 'trailing', 'atr_trailing']);
+      const match = candidates.find((def) => {
+        const name = (def.name ?? '').toLowerCase();
+        const label = (def.label ?? '').toLowerCase();
+        const hasExitKeyword = name.includes('exit') || label.includes('exit') || label.includes('退出');
+        const hasKnownOptions = Array.isArray(def.options) && def.options.some((opt) => {
+          const v = (opt?.value as unknown);
+          const s = typeof v === 'string' ? v.toLowerCase() : String(v).toLowerCase();
+          return knownValues.has(s);
+        });
+        return hasExitKeyword || hasKnownOptions;
+      });
+      if (match && match.name) {
+        const name = match.name;
+        const currentValue = detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, name)
+          ? detailParameters[name]
+          : match.value ?? match.defaultValue ?? null;
+        return { name, definition: match, currentValue };
+      }
+      return { name: null, definition: null, currentValue: null };
+    },
+    [findKlineParameterInfo, EXIT_MODE_PARAMETER_NAMES, exitParameterDefinitions, parameterDefinitions, detailParameters]
+  );
+  const buildExitOptions = useCallback(
+    (
+      info: { definition: StrategyParameterConfig | null; currentValue: unknown },
+      fallback: KlineOptionSource[]
+    ): NormalizedExitOption[] => {
+      const optionSources:
+        | Array<{ label: string; value: unknown }>
+        | null = info.definition?.options?.length
+        ? info.definition.options.map((option) => ({ label: option.label, value: option.value }))
+        : fallback;
+      const normalized: NormalizedExitOption[] = optionSources
+        ? optionSources
+            .map((option) => ({
+              label: option.label,
+              value: toOptionValueString(option.value),
+              rawValue: option.value
+            }))
+            .filter((option) => option.value !== '')
+        : [];
+      const currentValueString = toOptionValueString(info.currentValue);
+      if (currentValueString) {
+        const exists = normalized.some((option) => option.value === currentValueString);
+        if (!exists) {
+          normalized.push({
+            label: currentValueString,
+            value: currentValueString,
+            rawValue: info.currentValue
+          });
+        }
+      }
+      return normalized.length ? normalized : [];
+    },
+    []
+  );
+  const exitModeInfo = useMemo(() => findExitModeInfo(), [findExitModeInfo]);
+  const exitModeOptions = useMemo(
+    () => buildExitOptions({ definition: exitModeInfo.definition, currentValue: exitModeInfo.currentValue }, DEFAULT_EXIT_OPTIONS),
+    [buildExitOptions, exitModeInfo.definition, exitModeInfo.currentValue]
+  );
+  const exitModeOptionMap = useMemo(() => new Map(exitModeOptions.map((o) => [o.value, o.rawValue])), [exitModeOptions]);
+  const exitModeLabel = useMemo(() => {
+    const currentValueString = toOptionValueString(exitModeInfo.currentValue);
+    const match = exitModeOptions.find((o) => o.value === currentValueString);
+    return match?.label ?? (currentValueString || '—');
+  }, [exitModeInfo.currentValue, exitModeOptions]);
+  const [isExitModeEditing, setIsExitModeEditing] = useState<boolean>(false);
+  const [exitModeDraft, setExitModeDraft] = useState<string>('');
+  const [exitModePending, setExitModePending] = useState<boolean>(false);
+  const beginExitModeEdit = useCallback(() => {
+    if (exitModePending) {
+      return;
+    }
+    const currentValueString = toOptionValueString(exitModeInfo.currentValue);
+    const initial = currentValueString || (exitModeOptions[0]?.value ?? '');
+    setExitModeDraft(initial);
+    setIsExitModeEditing(true);
+  }, [exitModePending, exitModeInfo.currentValue, exitModeOptions]);
+  const cancelExitModeEdit = useCallback(() => {
+    setIsExitModeEditing(false);
+    setExitModeDraft('');
+  }, []);
+  const submitExitMode = useCallback(async () => {
+    if (!strategy?.id) {
+      return;
+    }
+    if (!exitModeInfo.name) {
+      dispatch(
+        addToast({
+          message: '未找到对应的退出方式参数名称，无法保存。',
+          variant: 'error',
+          preventDuplicates: true
+        })
+      );
+      return;
+    }
+    const resolved = exitModeOptionMap.get(exitModeDraft) ?? exitModeDraft;
+    if (parameterValuesAreEquivalent(exitModeInfo.currentValue, resolved)) {
+      setIsExitModeEditing(false);
+      return;
+    }
+    setExitModePending(true);
+    try {
+      await dispatch(
+        updateStrategyParameters({ strategyId: strategy.id, parameters: { [exitModeInfo.name]: resolved } })
+      ).unwrap();
+      setIsExitModeEditing(false);
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : '保存退出方式失败';
+      dispatch(
+        addToast({ message, variant: 'error', preventDuplicates: true })
+      );
+    } finally {
+      setExitModePending(false);
+    }
+  }, [dispatch, exitModeInfo.name, exitModeInfo.currentValue, exitModeOptionMap, exitModeDraft, strategy?.id]);
 
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),
@@ -4974,14 +5109,24 @@ function StrategyDetailPanel({
                   canEditAggregation={canEditKlineAggregation}
                   optimizerAssessment={optimizerAssessment}
                   placeholder="例如：MNQ"
+                  exitModeLabel={exitModeLabel}
+                  exitModeOptions={exitModeOptions.map((o) => ({ label: o.label, value: o.value }))}
+                  exitModeValue={isExitModeEditing ? exitModeDraft : toOptionValueString(exitModeInfo.currentValue)}
+                  isExitModeEditing={isExitModeEditing}
+                  exitModeDisabled={exitModePending || summarySaving}
+                  canEditExitMode={summaryEditAllowed}
+                  onExitModeStartEdit={beginExitModeEdit}
+                  onExitModeChange={(value) => setExitModeDraft(value)}
+                  onExitModeSave={() => { void submitExitMode(); }}
+                  onExitModeCancel={cancelExitModeEdit}
                 />
               ) : (
                 <div className={styles.sectionCard}>
-                  <div className={styles.sectionHeader}>Strategy Overview</div>
-                  <div className={styles.detailGrid}>
-                    <div>
-                      <div className={styles.detailLabel}>Primary Symbol</div>
-                      <div className={styles.detailValueRow}>
+                    <div className={styles.sectionHeader}>Strategy Overview</div>
+                    <div className={styles.detailGrid}>
+                      <div>
+                        <div className={styles.detailLabel}>Primary Symbol</div>
+                        <div className={styles.detailValueRow}>
                         <div
                           className={clsx(
                             styles.detailValue,
@@ -5018,12 +5163,75 @@ function StrategyDetailPanel({
                           编辑
                         </button>
                       </div>
-                    </div>
-                    <div>
-                      <div className={styles.detailLabel}>Schedule</div>
-                      <div className={styles.detailValue}>
-                        {scheduleWindows.length
-                          ? `${scheduleWindows[0]!.start} → ${scheduleWindows[0]!.end}`
+                      </div>
+                      <div>
+                        <div className={styles.detailLabel}>退出方式</div>
+                        <div className={styles.detailValueRow}>
+                          <div
+                            className={clsx(
+                              styles.detailValue,
+                              styles.detailValueEditable,
+                              isExitModeEditing && styles.detailValueEditing,
+                              !summaryEditAllowed && styles.detailValueLocked
+                            )}
+                            onDoubleClick={summaryEditAllowed ? beginExitModeEdit : undefined}
+                          >
+                            {isExitModeEditing ? (
+                              <select
+                                className={styles.detailInlineInput}
+                                value={exitModeDraft}
+                                onChange={(e) => setExitModeDraft(e.target.value)}
+                                disabled={exitModePending || !strategy?.id}
+                                aria-label="退出方式"
+                              >
+                                {exitModeOptions.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              exitModeLabel
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className={styles.detailEditButton}
+                            onClick={beginExitModeEdit}
+                            disabled={exitModePending || isExitModeEditing || !strategy?.id || !summaryEditAllowed}
+                            aria-label="编辑退出方式"
+                          >
+                            编辑
+                          </button>
+                          {isExitModeEditing ? (
+                            <>
+                              <button
+                                type="button"
+                                className={styles.detailEditButton}
+                                onClick={() => { void submitExitMode(); }}
+                                disabled={exitModePending || !strategy?.id}
+                                aria-label="保存退出方式"
+                              >
+                                保存
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.detailEditButton}
+                                onClick={cancelExitModeEdit}
+                                disabled={exitModePending}
+                                aria-label="取消退出方式编辑"
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div>
+                        <div className={styles.detailLabel}>Schedule</div>
+                        <div className={styles.detailValue}>
+                          {scheduleWindows.length
+                            ? `${scheduleWindows[0]!.start} → ${scheduleWindows[0]!.end}`
                           : '默认全天'}
                       </div>
                     </div>
@@ -6025,10 +6233,10 @@ function StrategyDetailPanel({
                 <div className={styles.ordersTimezone}>市场时区：{performanceMarketTimezone}</div>
               ) : null}
             </div>
-            {ordersSectionLoading && performance?.orders?.length ? (
+            {ordersSectionLoading && ordersSnapshot?.orders?.length ? (
               <div className={styles.statusMessage}>成交记录加载中...</div>
             ) : null}
-            {ordersSectionError && performance?.orders?.length ? (
+            {ordersSectionError && ordersSnapshot?.orders?.length ? (
               <div className={clsx(styles.statusMessage, styles.statusError)}>
                 加载订单失败：{ordersSectionError}
               </div>
@@ -6050,8 +6258,8 @@ function StrategyDetailPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {performance?.orders?.length ? (
-                    performance.orders.map((order) => {
+                  {ordersSnapshot?.orders?.length ? (
+                    ordersSnapshot.orders.map((order) => {
                       const resolvedSymbol = order.symbol ?? strategy?.symbol ?? '—';
                       const rawStatus = order.status ?? order.metadata?.status;
                       const resolvedStatus =
@@ -6118,7 +6326,7 @@ function StrategyDetailPanel({
                   ) : (
                     <tr>
                       <td colSpan={10} className={styles.emptyBody}>
-                        {ordersSectionError
+                    {ordersSectionError
                           ? `加载订单失败：${ordersSectionError}`
                           : ordersSectionLoading
                             ? '成交记录加载中...'

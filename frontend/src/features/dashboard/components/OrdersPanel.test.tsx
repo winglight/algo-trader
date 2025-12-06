@@ -51,4 +51,38 @@ assert(
   'OrdersPanel should render the last synced timestamp using localized formatter'
 );
 
+// Verify that cancelled orders are hidden when scope is default "active"
+const cancelledOrder: OrderItem = {
+  ...sampleOrder,
+  id: 'order-2',
+  symbol: 'CANCEL1',
+  status: 'cancelled',
+  updatedAt: '2024-06-15T12:35:00Z'
+};
+
+const renderedCancelledOnly = renderToString(
+  <OrdersPanel
+    orders={[cancelledOrder]}
+    onSelectSymbol={() => undefined}
+    onViewDetail={() => undefined}
+    onCreateOrder={() => undefined}
+    lastUpdated={lastSyncedAt}
+  />
+);
+
+const normalizedCancelledOnly = renderedCancelledOnly
+  .replace(/<!--.*?-->/gs, '')
+  .replace(/<[^>]+>/g, '')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+assert(
+  !normalizedCancelledOnly.includes('已撤销'),
+  'Cancelled orders should not appear under the default "有效" filter'
+);
+assert(
+  normalizedCancelledOnly.includes('暂无委托记录'),
+  'OrdersPanel should show empty state when only cancelled orders exist under "有效" filter'
+);
+
 console.log('OrdersPanel component test passed');

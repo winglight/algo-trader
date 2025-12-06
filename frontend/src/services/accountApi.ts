@@ -363,7 +363,8 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
     const normalizedAvg =
       normalizePriceByTick(avgCost, position.symbol, {
         reference: markPriceCandidate ?? undefined,
-        tickValue: multiplier > 0 ? 1 / multiplier : undefined
+        tickValue: multiplier > 0 ? 1 / multiplier : undefined,
+        allowDownscale: true
       }) ?? avgCost;
     const normalizedMark = markPriceCandidate ?? null;
 

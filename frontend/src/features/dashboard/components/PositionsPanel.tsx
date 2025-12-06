@@ -111,7 +111,8 @@ function PositionsPanel({
                     <span className={styles.detailValue}>
                       {formatPriceWithTick(position.avgPrice, position.symbol, {
                         tickSize: resolveTickSize(position.symbol, symbols),
-                        reference: position.markPrice ?? undefined
+                        reference: position.markPrice ?? undefined,
+                        allowDownscale: true
                       })}
                     </span>
                   </div>

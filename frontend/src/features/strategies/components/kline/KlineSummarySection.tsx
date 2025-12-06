@@ -74,6 +74,16 @@ interface KlineSummarySectionProps {
   canEditAggregation?: boolean;
   optimizerAssessment?: OptimizerAssessment | null;
   placeholder?: string;
+  exitModeLabel?: string | null;
+  exitModeOptions?: Array<{ label: string; value: string }>;
+  exitModeValue?: string;
+  isExitModeEditing?: boolean;
+  exitModeDisabled?: boolean;
+  canEditExitMode?: boolean;
+  onExitModeStartEdit?: () => void;
+  onExitModeChange?: (value: string) => void;
+  onExitModeSave?: () => void;
+  onExitModeCancel?: () => void;
 }
 
 const toneClassNameMap: Record<string, string | undefined> = {
@@ -141,6 +151,17 @@ const KlineSummarySection = ({
   canEditAggregation = true,
   optimizerAssessment,
   placeholder = '例如：MNQ'
+  ,
+  exitModeLabel,
+  exitModeOptions = [],
+  exitModeValue = '',
+  isExitModeEditing = false,
+  exitModeDisabled = false,
+  canEditExitMode = true,
+  onExitModeStartEdit,
+  onExitModeChange,
+  onExitModeSave,
+  onExitModeCancel
 }: KlineSummarySectionProps) => {
   const { t } = useTranslation();
   const scheduleHint =
@@ -315,6 +336,20 @@ const KlineSummarySection = ({
           onCancel: onAggregationCancel,
           testId: 'kline-aggregation-select',
           displayValue: aggregationLabel
+        })}
+        {renderEditableSelect({
+          label: '退出方式',
+          value: exitModeValue,
+          options: exitModeOptions,
+          disabled: exitModeDisabled,
+          isEditing: isExitModeEditing,
+          canEdit: canEditExitMode ?? true,
+          onStartEdit: onExitModeStartEdit ?? (() => undefined),
+          onChange: onExitModeChange ?? (() => undefined),
+          onSave: onExitModeSave ?? (() => undefined),
+          onCancel: onExitModeCancel ?? (() => undefined),
+          testId: 'kline-exit-mode-select',
+          displayValue: exitModeLabel ?? undefined
         })}
         <div className={styles.field}>
         <div className={panelStyles.detailLabel}>{t('strategies.kline.summary.labels.trading_window')}</div>

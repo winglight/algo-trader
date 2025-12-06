@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 from decimal import Decimal, ROUND_HALF_UP
+import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -1479,15 +1480,22 @@ class OrderExecutionService:
         currency: str | None = None
         for commission in commission_sources:
             if commission_value is None:
-                commission_value = self._safe_float(commission.get("commission"))
+                commission_value = self._extract_numeric_value(commission.get("commission"))
             if realized_value is None:
-                realized_value = self._safe_float(
+                realized_value = self._extract_numeric_value(
                     commission.get("realizedPNL") or commission.get("realized") or commission.get("realizedPnl")
                 )
             if currency is None:
                 raw_currency = commission.get("currency")
                 if isinstance(raw_currency, str) and raw_currency.strip():
                     currency = raw_currency.strip().upper()
+        if commission_value is None and isinstance(message, Mapping):
+            status_map = message.get("status")
+            if isinstance(status_map, Mapping) and commission_value is None:
+                commission_value = self._extract_numeric_value(status_map.get("commission"))
+            exec_map = message.get("execution")
+            if isinstance(exec_map, Mapping) and commission_value is None:
+                commission_value = self._extract_numeric_value(exec_map.get("commission"))
         if update.last_fill_quantity is not None and quantity is None:
             quantity = self._safe_float(update.last_fill_quantity)
         if update.last_fill_price is not None and price is None:
@@ -2159,6 +2167,26 @@ class OrderExecutionService:
         return result
 
     @staticmethod
+    def _extract_numeric_value(value: Any) -> float | None:
+        try:
+            result = float(value)
+        except (TypeError, ValueError):
+            text = str(value).strip()
+            if not text:
+                return None
+            text = text.replace(",", ".")
+            match = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+            if not match:
+                return None
+            try:
+                result = float(match.group(0))
+            except (TypeError, ValueError):
+                return None
+        if not math.isfinite(result):
+            return None
+        return result
+
+    @staticmethod
     def _coerce_side_hint(value: Any) -> OrderSide | None:
         if value is None:
             return None
@@ -2569,10 +2597,9 @@ class OrderExecutionService:
                     continue
                 if isinstance(raw, str) and not raw.strip():
                     continue
-                try:
-                    return float(raw)
-                except (TypeError, ValueError):
-                    continue
+                value = self._extract_numeric_value(raw)
+                if value is not None:
+                    return value
             return None
 
         def _has_pnl_details(message: Mapping[str, Any] | None) -> bool:
@@ -2605,6 +2632,34 @@ class OrderExecutionService:
                     except (TypeError, ValueError):
                         continue
             return False
+
+        def _extract_pnl_value(message: Mapping[str, Any] | None, component: str) -> float | None:
+            if not isinstance(message, Mapping):
+                return None
+            containers: list[Any] = []
+            fill_section = message.get("fill")
+            if isinstance(fill_section, Mapping):
+                containers.append(fill_section.get("commissionReport"))
+            containers.append(message.get("commissionReport"))
+            containers.append(message.get("status"))
+            containers.append(message.get("execution"))
+            if component == "realized":
+                keys = ("realizedPNL", "mktRealizedPNL", "realized", "realizedPnl")
+            else:
+                keys = ("unrealizedPNL", "mktUnrealizedPNL", "unrealized", "unrealizedPnl")
+            for container in containers:
+                if not isinstance(container, Mapping):
+                    continue
+                for key in keys:
+                    raw = container.get(key)
+                    if raw is None:
+                        continue
+                    if isinstance(raw, str) and not raw.strip():
+                        continue
+                    value = self._extract_numeric_value(raw)
+                    if value is not None:
+                        return value
+            return None
 
         message_mapping = update.message if isinstance(update.message, Mapping) else None
         fill_level_update = False
@@ -2749,6 +2804,8 @@ class OrderExecutionService:
             applied_unrealized = False
 
             realized = update.realized_pnl
+            if realized is None:
+                realized = _extract_pnl_value(update.message, "realized")
             if realized is not None and not out_of_order and "realized_pnl" not in aggregated_metric_fields:
                 realised_float = _coerce_float(realized)
                 existing_realized = _coerce_float(order.realized_pnl)
@@ -2781,6 +2838,8 @@ class OrderExecutionService:
                         applied_realized = True
 
             unrealized = update.unrealized_pnl
+            if unrealized is None:
+                unrealized = _extract_pnl_value(update.message, "unrealized")
             if unrealized is not None and not out_of_order and "unrealized_pnl" not in aggregated_metric_fields:
                 unrealised_float = _coerce_float(unrealized)
                 existing_unrealized = _coerce_float(order.unrealized_pnl)
@@ -2814,7 +2873,7 @@ class OrderExecutionService:
                             updates["unrealized_pnl"] = unrealized
                         applied_unrealized = True
 
-            if (applied_realized or applied_unrealized) and "pnl" not in aggregated_metric_fields:
+            if applied_realized or applied_unrealized:
                 realised_component = (
                     updates["realized_pnl"]
                     if applied_realized

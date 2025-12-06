@@ -252,6 +252,17 @@ class StrategyRegistry:
             if parameters:
                 strategy.apply_parameter_updates(parameters)
 
+        try:
+            exit_payload = None
+            if isinstance(config.parameters, dict):
+                value = config.parameters.get("exit_config")
+                if isinstance(value, dict):
+                    exit_payload = value
+            if exit_payload is not None:
+                strategy.configure_exit(exit_payload)
+        except Exception:
+            pass
+
         if config.scanner_profile:
             from .scanner.models import ScannerSubscriptionSpec
 
