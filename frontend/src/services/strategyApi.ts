@@ -2669,7 +2669,8 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
         ? payload.last_triggered_at
         : typeof payload.updated_at === 'string'
           ? payload.updated_at
-          : null
+          : null,
+    exit_config: Array.isArray(payload.exit_config) ? payload.exit_config : null
   };
 };
 
@@ -3776,6 +3777,12 @@ export const getStrategyDetailSnapshot = async (
   let detail: StrategyDetailSummary;
   if (configPayload) {
     detail = mapStrategyDetailSummary(configPayload);
+    if (payload.strategy) {
+      const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
+      if (record.exit_config) {
+        detail.exit_config = record.exit_config;
+      }
+    }
   } else if (payload.strategy) {
     const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
     detail = {
@@ -3799,7 +3806,8 @@ export const getStrategyDetailSnapshot = async (
           }, {})
         : null,
       parameterDefinitions: record.parameters ?? null,
-      isKlineStrategy: record.isKlineStrategy
+      isKlineStrategy: record.isKlineStrategy,
+      exit_config: record.exit_config ?? null
     };
   } else {
     const fallbackId = toIdentifier(strategyId) ?? 'unknown-strategy';

@@ -262,6 +262,141 @@ async def test_trade_update_retains_match_when_client_id_missing(
     await engine.dispose()
 
 
+async def test_parse_string_currency_commission(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    now = datetime.now(timezone.utc)
+    final_order = OrderRecord(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+        ib_order_id="12345",
+        account="DU123",
+    )
+    final_order = await repository.create(final_order)
+    assert final_order.id is not None
+
+    exec_id = "exec-string-commission"
+    trade_update = TradeUpdate(
+        ib_order_id=12345,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_price=6875.25,
+        last_fill_quantity=1.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": exec_id,
+                    "time": now.isoformat(),
+                    "shares": 1.0,
+                    "price": 6875.25,
+                },
+                "commissionReport": {
+                    "execId": exec_id,
+                    "commission": "USD 0.62",
+                    "currency": "USD",
+                },
+            }
+        },
+    )
+
+    result = await service.handle_trade_update(trade_update)
+    assert result is not None
+    await service._flush_order_updates()
+
+    stored = await repository.get_by_id(final_order.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(0.62)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_parse_string_pnl_values(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+        flush_interval=0.05,
+    )
+
+    now = datetime.now(timezone.utc)
+    order = OrderRecord(
+        symbol="MES",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+        ib_order_id="9999",
+        account="DU123",
+    )
+    order = await repository.create(order)
+    assert order.id is not None
+
+    exec_id = "exec-string-pnl"
+    trade_update = TradeUpdate(
+        ib_order_id=9999,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_price=6875.25,
+        last_fill_quantity=1.0,
+        event_time=now,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": exec_id,
+                    "time": now.isoformat(),
+                    "shares": 1.0,
+                    "price": 6875.25,
+                },
+                "commissionReport": {
+                    "execId": exec_id,
+                    "commission": 0.50,
+                    "realizedPNL": "USD 4.25",
+                    "currency": "USD",
+                },
+            },
+            # Provide unrealized in status to exercise fallback
+            "status": {
+                "unrealizedPNL": "USD 1.10",
+            },
+        },
+    )
+
+    result = await service.handle_trade_update(trade_update)
+    assert result is not None
+    await service._flush_order_updates()
+
+    stored = await repository.get_by_id(order.id)
+    assert stored is not None
+    assert stored.realized_pnl == pytest.approx(4.25)
+    assert stored.unrealized_pnl == pytest.approx(1.10)
+    assert stored.pnl == pytest.approx(5.35)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_commission_report_matches_existing_fill_via_exec_id(
     orders_settings_factory,
     monkeypatch,

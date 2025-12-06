@@ -987,6 +987,18 @@ def _serialize_strategy_config(
         "last_triggered_at": _isoformat(config.last_triggered_at),
     }
 
+    try:
+        from .exit import ExitConfig
+    except Exception:
+        ExitConfig = None  # type: ignore[assignment]
+    if isinstance(config.parameters, dict):
+        raw_exit = config.parameters.get("exit_config")
+        if ExitConfig is not None and isinstance(raw_exit, dict):
+            try:
+                payload["exit_config"] = ExitConfig.from_mapping(raw_exit).describe()
+            except Exception:
+                payload["exit_config"] = None
+
     _inject_template_metadata(payload, config.strategy_type, registry)
     return payload
 
@@ -2484,7 +2496,24 @@ async def update_parameters(
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    applied = manager.apply_parameters(runtime_name, payload.parameters)
+    params = dict(payload.parameters or {})
+    exit_keys = {
+        "mode",
+        "risk_amount",
+        "rr_ratio",
+        "atr_length",
+        "atr_multiplier",
+        "trailing_multiplier",
+    }
+    exit_updates = {k: v for k, v in list(params.items()) if k in exit_keys}
+    for k in exit_updates:
+        params.pop(k, None)
+
+    applied = manager.apply_parameters(runtime_name, params)
+
+    if exit_updates:
+        strategy = manager.get(runtime_name)
+        strategy.configure_exit(exit_updates)
 
     # Persist parameter updates to database
     if repository:
@@ -2493,6 +2522,17 @@ async def update_parameters(
         if config.parameters is None:
             config.parameters = {}
         config.parameters.update(applied)
+        if exit_updates:
+            try:
+                current = strategy.describe_exit_config()
+            except Exception:
+                current = []
+            mapping: dict[str, object] = {}
+            for item in current:
+                name = item.get("name")
+                if isinstance(name, str):
+                    mapping[name] = item.get("value")
+            config.parameters["exit_config"] = mapping
         # Save the updated config to database
         await repository.save(config)
         resources = _get_resources(request)
@@ -2502,9 +2542,14 @@ async def update_parameters(
             except Exception:
                 LOGGER.debug("Failed to refresh strategy identity after parameter update", exc_info=True)
 
+    response_parameters: dict[str, Any] = dict(applied)
+    if exit_updates:
+        for key, value in exit_updates.items():
+            response_parameters[key] = value
+
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",
-        "parameters": applied,
+        "parameters": response_parameters,
     }
 
 

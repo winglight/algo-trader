@@ -73,6 +73,7 @@ export interface PriceNormalizationOptions {
   tickSize?: number | null;
   tickValue?: number | null;
   reference?: number | null;
+  allowDownscale?: boolean | null;
 }
 
 const isFiniteNumber = (value: unknown): value is number =>
@@ -102,6 +103,7 @@ export function normalizePriceByTick(
 
   const tickValue = options.tickValue ?? getTickValue(symbol);
   const reference = isFiniteNumber(options.reference) ? Math.abs(options.reference) : null;
+  const allowDownscale = Boolean(options.allowDownscale);
 
   let normalized = value;
 
@@ -144,18 +146,23 @@ export function normalizePriceByTick(
         return { magnitude: null };
       }
       consider(absoluteValue * magnitude);
+      if (allowDownscale) {
+        consider(absoluteValue / magnitude);
+      }
       return { magnitude };
     };
 
     const { magnitude: primaryFactor } = registerFactor(tickSize > 1 ? tickSize : 1 / tickSize);
     const { magnitude: secondaryFactor } = registerFactor(tickValue);
 
-    // 保持价格归一化仅考虑放大因子（>1），避免改动当前价格显示。
 
     if (primaryFactor && secondaryFactor) {
       const combined = ensureFactor(primaryFactor * secondaryFactor);
       if (combined) {
         consider(absoluteValue * combined);
+        if (allowDownscale) {
+          consider(absoluteValue / combined);
+        }
       }
     }
 

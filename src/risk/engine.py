@@ -720,7 +720,7 @@ class RiskEngine:
 
         if quantity > 0:
             stop_candidates: list[float] = []
-            stop_from_offset = self._apply_directional_offset(
+            stop_from_offset = self._apply_stop_offset(
                 context.avg_cost, offset_loss, quantity
             )
             if stop_from_offset is not None:
@@ -758,7 +758,7 @@ class RiskEngine:
                         return event
             profit_candidates: list[float] = []
             reduction_candidates: list[float] = []
-            profit_from_offset = self._apply_directional_offset(
+            profit_from_offset = self._apply_take_profit_offset(
                 context.avg_cost, offset_profit, quantity
             )
             if profit_from_offset is not None:
@@ -865,7 +865,7 @@ class RiskEngine:
                         return event
         else:
             stop_candidates = []
-            stop_from_offset = self._apply_directional_offset(
+            stop_from_offset = self._apply_stop_offset(
                 context.avg_cost, offset_loss, quantity
             )
             if stop_from_offset is not None:
@@ -903,7 +903,7 @@ class RiskEngine:
                         return event
             profit_candidates = []
             reduction_candidates = []
-            profit_from_offset = self._apply_directional_offset(
+            profit_from_offset = self._apply_take_profit_offset(
                 context.avg_cost, offset_profit, quantity
             )
             if profit_from_offset is not None:
@@ -1467,6 +1467,32 @@ class RiskEngine:
         if sign == 0:
             return None
         return base_price + numeric_offset * sign
+
+    def _apply_stop_offset(
+        self,
+        base_price: float | None,
+        offset: float | int | None,
+        quantity: float,
+    ) -> float | None:
+        if base_price is None:
+            return None
+        distance = self._coerce_positive(offset)
+        if distance is None:
+            return None
+        return base_price - distance if quantity > 0 else base_price + distance
+
+    def _apply_take_profit_offset(
+        self,
+        base_price: float | None,
+        offset: float | int | None,
+        quantity: float,
+    ) -> float | None:
+        if base_price is None:
+            return None
+        distance = self._coerce_positive(offset)
+        if distance is None:
+            return None
+        return base_price + distance if quantity > 0 else base_price - distance
 
     def _position_sign(self, quantity: float) -> int:
         if math.isclose(quantity, 0.0, abs_tol=self._position_epsilon):

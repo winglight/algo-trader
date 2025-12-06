@@ -61,12 +61,7 @@ DEFAULT_PRICE_NORMALIZATION_RULES: Mapping[str, float] = _build_default_rules()
 
 
 def extract_index_future_root(symbol: str | None) -> str:
-    """Return the root symbol for an equity index future.
-
-    Strings like ``MNQM4`` will resolve to ``MNQ`` while already normalised
-    roots (``ES``) pass through unchanged. Non-string inputs yield an empty
-    string so callers can gracefully fall back to default handling.
-    """
+    """Return the root symbol for an equity index future."""
 
     if symbol is None:
         return ""
@@ -75,6 +70,10 @@ def extract_index_future_root(symbol: str | None) -> str:
         token = token[4:]
     if not token:
         return ""
+    known_roots = tuple(sorted(_INDEX_FUTURE_POINT_VALUES.keys(), key=len, reverse=True))
+    for root in known_roots:
+        if token.startswith(root):
+            return root
     letters = "".join(ch for ch in token if ch.isalpha())
     has_digits = any(ch.isdigit() for ch in token)
     if has_digits and letters:
