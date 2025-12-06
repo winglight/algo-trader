@@ -479,6 +479,11 @@ class BaseStrategy:
                         else:
                             stop_candidate = min(stop_candidate, stop_loss)
                     _assign_levels(stop_candidate, take_candidate)
+        elif config.mode == ExitMode.NONE:
+            if stop_loss is not None or take_profit is not None:
+                stop_loss = None
+                take_profit = None
+                changed = True
 
         state.stop_loss = stop_loss
         state.take_profit = take_profit
@@ -497,6 +502,7 @@ class BaseStrategy:
                 "close": close_price,
                 "atr": atr_value,
                 "position": position,
+                "reason": "none" if config.mode == ExitMode.NONE else "computed",
             },
         )
 

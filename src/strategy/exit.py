@@ -21,6 +21,7 @@ class ExitMode(str, Enum):
     FIXED_RR = "fixed_rr"
     ATR = "atr"
     TRAILING_ATR = "trailing_atr"
+    NONE = "none"
 
 
 @dataclass(slots=True)
