@@ -4024,6 +4024,7 @@ function StrategyDetailPanel({
     rawValue: unknown;
   }
   const DEFAULT_EXIT_OPTIONS: KlineOptionSource[] = [
+    { label: '无', value: 'none' },
     { label: '固定', value: 'fixed' },
     { label: '价格跟踪', value: 'trailing' },
     { label: 'ATR 跟踪', value: 'atr_trailing' }
@@ -4042,7 +4043,7 @@ function StrategyDetailPanel({
         candidates.push(...parameterDefinitions);
       }
       // Prefer definitions whose name or label hints at exit, or whose options include known values
-      const knownValues = new Set(['fixed_rr', 'atr', 'trailing_atr', 'fixed', 'trailing', 'atr_trailing']);
+      const knownValues = new Set(['none', 'fixed_rr', 'atr', 'trailing_atr', 'fixed', 'trailing', 'atr_trailing']);
       const match = candidates.find((def) => {
         const name = (def.name ?? '').toLowerCase();
         const label = (def.label ?? '').toLowerCase();
@@ -4084,6 +4085,21 @@ function StrategyDetailPanel({
             }))
             .filter((option) => option.value !== '')
         : [];
+      const labelMap: Record<string, string> = {
+        none: '无',
+        fixed_rr: '固定',
+        atr: 'ATR',
+        trailing_atr: 'ATR 跟踪',
+        fixed: '固定',
+        trailing: '价格跟踪',
+        atr_trailing: 'ATR 跟踪'
+      };
+      for (const option of normalized) {
+        const key = option.value.toLowerCase();
+        if (labelMap[key]) {
+          option.label = labelMap[key];
+        }
+      }
       const currentValueString = toOptionValueString(info.currentValue);
       if (currentValueString) {
         const exists = normalized.some((option) => option.value === currentValueString);

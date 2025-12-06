@@ -309,6 +309,54 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
     asyncio.run(_run())
 
 
+def test_exit_fixed_rr_levels() -> None:
+    strategy = CandleSubscriptionStrategy(name="TestFixedRR")
+    strategy.configure_exit({"mode": "fixed_rr", "rr_ratio": 2.0, "risk_amount": 50.0})
+    result = strategy.evaluate_exit_signal(
+        position=5,
+        entry_price=100.0,
+        account_equity=None,
+        bar={"close": 100.0},
+        is_dom=False,
+    )
+    assert result is not None
+    assert result.mode.value == "fixed_rr"
+    assert result.stop_loss == pytest.approx(90.0)
+    assert result.take_profit == pytest.approx(120.0)
+
+
+def test_exit_atr_levels() -> None:
+    strategy = CandleSubscriptionStrategy(name="TestATR")
+    strategy.configure_exit({"mode": "atr", "atr_length": 1, "atr_multiplier": 1.0, "rr_ratio": 2.0})
+    result = strategy.evaluate_exit_signal(
+        position=5,
+        entry_price=100.0,
+        account_equity=None,
+        bar={"high": 112.0, "low": 108.0, "close": 110.0},
+        is_dom=False,
+    )
+    assert result is not None
+    assert result.mode.value == "atr"
+    assert result.stop_loss == pytest.approx(96.0)
+    assert result.take_profit == pytest.approx(108.0)
+
+
+def test_exit_trailing_atr_levels() -> None:
+    strategy = CandleSubscriptionStrategy(name="TestTrailingATR")
+    strategy.configure_exit({"mode": "trailing_atr", "atr_length": 1, "trailing_multiplier": 1.0, "rr_ratio": 2.0})
+    result = strategy.evaluate_exit_signal(
+        position=5,
+        entry_price=100.0,
+        account_equity=None,
+        bar={"high": 112.0, "low": 108.0, "close": 110.0},
+        is_dom=False,
+    )
+    assert result is not None
+    assert result.mode.value == "trailing_atr"
+    assert result.stop_loss == pytest.approx(106.0)
+    assert result.take_profit == pytest.approx(108.0)
+
+
 def test_unified_handler_logs_aggregation_phase_and_legacy_unchanged() -> None:
     telemetry = DomRuntimeTelemetryService(stale_after=timedelta(seconds=10), max_logs=10)
     strategy = RecordingCandleStrategy(name="telemetry-unified", symbol="ES")
