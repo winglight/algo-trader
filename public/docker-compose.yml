@@ -22,7 +22,6 @@ services:
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
-      - ./strategies:/app/src/strategies
       - ./.env:/app/.env:ro
       - ./config:/app/config
     networks:

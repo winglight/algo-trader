@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     ib_order_id VARCHAR(191) NULL,
+    ib_perm_id VARCHAR(191) NULL,
     symbol VARCHAR(64) NOT NULL,
     action VARCHAR(64) NULL,
     side VARCHAR(16) NULL,
@@ -49,15 +50,14 @@ CREATE TABLE IF NOT EXISTS orders (
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
-    ib_perm_id VARCHAR(191) NULL AFTER ib_order_id,
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
 
-CREATE INDEX idx_orders_symbol_status ON orders (symbol, status);
-CREATE INDEX idx_orders_strategy ON orders (strategy);
-CREATE INDEX idx_orders_metrics_owner ON orders (metrics_owner_id);
-CREATE INDEX idx_orders_created_at ON orders (created_at);
+ALTER TABLE orders ADD INDEX IF NOT EXISTS idx_orders_symbol_status (symbol, status);
+ALTER TABLE orders ADD INDEX IF NOT EXISTS idx_orders_strategy (strategy);
+ALTER TABLE orders ADD INDEX IF NOT EXISTS idx_orders_metrics_owner (metrics_owner_id);
+ALTER TABLE orders ADD INDEX IF NOT EXISTS idx_orders_created_at (created_at);
 
 DELIMITER //
 CREATE PROCEDURE backfill_orders_metrics_owner()
@@ -141,8 +141,8 @@ CREATE TABLE IF NOT EXISTS risk_rules (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol);
-CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
+ALTER TABLE risk_rules ADD UNIQUE INDEX IF NOT EXISTS ux_risk_rules_symbol (symbol);
+ALTER TABLE risk_rules ADD INDEX IF NOT EXISTS idx_risk_rules_enabled (enabled);
 
 CREATE TABLE IF NOT EXISTS optimizer_plans (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -177,9 +177,9 @@ CREATE TABLE IF NOT EXISTS optimizer_jobs (
     CONSTRAINT fk_optimizer_jobs_plan FOREIGN KEY (optimizer_plan_id) REFERENCES optimizer_plans (id)
 );
 
-CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
-CREATE INDEX idx_optimizer_jobs_optimizer_plan_id ON optimizer_jobs (optimizer_plan_id);
-CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
+ALTER TABLE optimizer_jobs ADD INDEX IF NOT EXISTS idx_optimizer_jobs_status (status);
+ALTER TABLE optimizer_jobs ADD INDEX IF NOT EXISTS idx_optimizer_jobs_optimizer_plan_id (optimizer_plan_id);
+ALTER TABLE optimizer_jobs ADD INDEX IF NOT EXISTS idx_optimizer_jobs_created_at (created_at);
 
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -194,8 +194,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_notifications_created_at ON notifications (created_at);
-CREATE INDEX idx_notifications_is_read ON notifications (is_read);
+ALTER TABLE notifications ADD INDEX IF NOT EXISTS idx_notifications_created_at (created_at);
+ALTER TABLE notifications ADD INDEX IF NOT EXISTS idx_notifications_is_read (is_read);
 
 CREATE TABLE IF NOT EXISTS strategies (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -222,8 +222,8 @@ CREATE TABLE IF NOT EXISTS strategies (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_strategies_enabled ON strategies (enabled);
-CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
+ALTER TABLE strategies ADD INDEX IF NOT EXISTS idx_strategies_enabled (enabled);
+ALTER TABLE strategies ADD INDEX IF NOT EXISTS idx_strategies_updated_at (updated_at);
 
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

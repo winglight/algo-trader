@@ -240,3 +240,5 @@ data/cache/
 docker/tmp/
 *.tmp
 .trae
+
+public/middle/data/

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     ib_order_id VARCHAR(191) NULL,
+    ib_perm_id VARCHAR(191) NULL,
     symbol VARCHAR(64) NOT NULL,
     action VARCHAR(64) NULL,
     side VARCHAR(16) NULL,
@@ -49,7 +50,6 @@ CREATE TABLE IF NOT EXISTS orders (
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
-    ib_perm_id VARCHAR(191) NULL AFTER ib_order_id,
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
