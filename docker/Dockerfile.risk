@@ -24,7 +24,6 @@ COPY src/ai_model_ops ./src/ai_model_ops
 COPY src/market_data ./src/market_data
 COPY src/ib ./src/ib
 COPY src/strategy ./src/strategy
-COPY src/strategies ./src/strategies
 COPY src/dom ./src/dom
 COPY src/account ./src/account
 
