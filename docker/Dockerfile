@@ -19,7 +19,7 @@ COPY src/queue_manager ./src/queue_manager
 COPY src/market_data ./src/market_data
 COPY src/orders ./src/orders
 COPY src/strategy ./src/strategy
-COPY src/strategies ./src/strategies
+## Do not copy strategies; they are mounted from host via compose
 COPY src/risk ./src/risk
 COPY src/ai ./src/ai
 COPY src/ai_model_ops ./src/ai_model_ops
