@@ -97,10 +97,10 @@ const toParameterDraft = (parameter: StrategyParameterConfig): ParameterDraft =>
   return {
     id: `${parameter.name}-${createId()}`,
     name: parameter.name,
-    label: parameter.label ?? '',
-    type: parameter.type ?? '',
+    label: typeof parameter.label === 'string' ? parameter.label : '',
+    type: typeof parameter.type === 'string' ? parameter.type : '',
     value: formatParameterValue(rawValue),
-    description: parameter.description ?? '',
+    description: typeof parameter.description === 'string' ? parameter.description : '',
     defaultValue: parameter.defaultValue,
     options: parameter.options ?? null,
     min: parameter.min ?? null,
@@ -149,10 +149,19 @@ const normalizeParameters = (parameters: ParameterDraft[]): StrategyParameterCon
     .filter((parameter) => parameter.name.trim())
     .map((parameter) => ({
       name: parameter.name.trim(),
-      label: parameter.label.trim() || parameter.name.trim(),
-      type: parameter.type.trim() ? parameter.type.trim() : null,
+      label:
+        typeof parameter.label === 'string' && parameter.label.trim()
+          ? parameter.label.trim()
+          : parameter.name.trim(),
+      type:
+        typeof parameter.type === 'string' && parameter.type.trim()
+          ? parameter.type.trim()
+          : null,
       value: parseParameterValue(parameter.value),
-      description: parameter.description.trim() ? parameter.description.trim() : null,
+      description:
+        typeof parameter.description === 'string' && parameter.description.trim()
+          ? parameter.description.trim()
+          : null,
       defaultValue: parameter.defaultValue ?? null,
       options: parameter.options ?? null,
       min: parameter.min ?? null,
