@@ -8,8 +8,6 @@ WORKDIR /app
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/market_data ./src/market_data
-COPY src/ib ./src/ib
-COPY src/dom ./src/dom
 COPY src/common ./src/common
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
@@ -18,13 +16,9 @@ COPY src/parquet_io ./src/parquet_io
 COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
 COPY src/server ./src/server
-COPY src/orders ./src/orders
 COPY src/shared ./src/shared
-COPY src/ai ./src/ai
-COPY src/ai_model_ops ./src/ai_model_ops
-COPY src/strategy ./src/strategy
-COPY src/risk ./src/risk
-COPY src/account ./src/account
+COPY src/ib ./src/ib
+COPY src/dom ./src/dom
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
