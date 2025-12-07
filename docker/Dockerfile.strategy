@@ -21,7 +21,6 @@ COPY src/strategy ./src/strategy
 COPY src/orders ./src/orders
 COPY src/ai_model_ops/__init__.py ./src/ai_model_ops/__init__.py
 COPY src/ai_model_ops/schemas.py ./src/ai_model_ops/schemas.py
-COPY src/dom ./src/dom
 ## Do not copy strategies; they are mounted from host via compose
 
 RUN mkdir -p ./config
