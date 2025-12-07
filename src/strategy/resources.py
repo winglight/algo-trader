@@ -3275,16 +3275,27 @@ class StrategyServiceResources:
                                     self._resources._strategies_by_symbol[root_key] = merged
                                     strategies = set(chosen)
                                 else:
-                                    LOGGER.warning(
-                                        "No strategies mapped for symbol",
-                                        extra={
-                                            "event": "strategy.risk.no_mapping",
-                                            "payload": {
-                                                "symbol": normalized_symbol,
-                                                "root": root_key,
+                                    try:
+                                        has_configs = bool(getattr(self._resources.risk_manager, "_configs", {}))
+                                    except Exception:
+                                        has_configs = False
+                                    try:
+                                        any_strategies = any(True for _ in self._resources.manager.iter_strategies())
+                                    except Exception:
+                                        any_strategies = False
+                                    if any_strategies or has_configs:
+                                        LOGGER.warning(
+                                            "No strategies mapped for symbol",
+                                            extra={
+                                                "event": "strategy.risk.no_mapping",
+                                                "payload": {
+                                                    "symbol": normalized_symbol,
+                                                    "root": root_key,
+                                                },
                                             },
-                                        },
-                                    )
+                                        )
+                                    else:
+                                        pass
                             for strategy_id in strategies:
                                 alias_key = f"{strategy_id}:{root_key}"
                                 self.position_cache[alias_key] = entry

@@ -23,7 +23,6 @@ COPY src/shared ./src/shared
 COPY src/ai ./src/ai
 COPY src/ai_model_ops ./src/ai_model_ops
 COPY src/strategy ./src/strategy
-COPY src/strategies ./src/strategies
 COPY src/risk ./src/risk
 COPY src/account ./src/account
 

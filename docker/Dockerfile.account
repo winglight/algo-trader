@@ -23,7 +23,6 @@ COPY src/market_data ./src/market_data
 COPY src/orders ./src/orders
 COPY src/ai ./src/ai
 COPY src/ai_model_ops ./src/ai_model_ops
-COPY src/strategies ./src/strategies
 COPY src/risk ./src/risk
 COPY src/dom ./src/dom
 
