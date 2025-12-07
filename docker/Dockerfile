@@ -13,18 +13,10 @@ COPY src/common ./src/common
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
 COPY src/database ./src/database
-COPY src/parquet_io ./src/parquet_io
 COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
-COPY src/market_data ./src/market_data
-COPY src/orders ./src/orders
 COPY src/strategy ./src/strategy
 ## Do not copy strategies; they are mounted from host via compose
-COPY src/risk ./src/risk
-COPY src/ai ./src/ai
-COPY src/ai_model_ops ./src/ai_model_ops
-COPY src/ib ./src/ib
-COPY src/dom ./src/dom
 
 # Copy only required configuration
 COPY config/scanner_metadata_fallback.json ./config/

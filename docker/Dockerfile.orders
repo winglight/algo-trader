@@ -12,18 +12,11 @@ COPY src/common ./src/common
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
 COPY src/database ./src/database
-COPY src/parquet_io ./src/parquet_io
 COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
 COPY src/server ./src/server
-COPY src/ib ./src/ib
 COPY src/shared ./src/shared
-COPY src/market_data ./src/market_data
-COPY src/ai ./src/ai
-COPY src/ai_model_ops ./src/ai_model_ops
-COPY src/strategy ./src/strategy
-COPY src/risk ./src/risk
-COPY src/dom ./src/dom
+COPY src/ib ./src/ib
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

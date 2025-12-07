@@ -14,7 +14,6 @@ COPY src/common ./src/common
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
 COPY src/database ./src/database
-COPY src/parquet_io ./src/parquet_io
 COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
 
@@ -34,4 +33,3 @@ ENV PYTHONPATH=/app \
 EXPOSE 8000
 
 CMD ["uvicorn", "src.ai_model_ops.main:app", "--host", "0.0.0.0", "--port", "8000"]
-
