@@ -12,6 +12,7 @@ PLATFORMS="linux/amd64,linux/arm64"
 VERSION=""
 CURRENT_VERSION=""
 DEFAULT_VERSION="0.0.1"
+PRUNE_KEEP=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,6 +34,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --current-version)
       CURRENT_VERSION="$2"
+      shift 2
+      ;;
+    --prune-keep)
+      PRUNE_KEEP="$2"
       shift 2
       ;;
     *)
@@ -59,6 +64,42 @@ bump_patch() {
   MAJ="${MAJ:-0}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"
   PAT=$((PAT+1))
   echo "${MAJ}.${MIN}.${PAT}"
+}
+
+ghcr_prune_tag_versions() {
+  local owner="$1"
+  local package="$2"
+  local tag="$3"
+  local keep_count="${4:-1}"
+  if ! command -v gh >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    return 0
+  fi
+  local enc base
+  enc="${package//\//%2F}"
+  if gh api "/users/${owner}/packages/container/${enc}" >/dev/null 2>&1; then
+    base="/users/${owner}/packages/container/${enc}/versions"
+  elif gh api "/orgs/${owner}/packages/container/${enc}" >/dev/null 2>&1; then
+    base="/orgs/${owner}/packages/container/${enc}/versions"
+  else
+    return 0
+  fi
+  local ids
+  ids=$(gh api "${base}?per_page=100" | jq -r --arg TAG "$tag" --argjson KEEP "$keep_count" '
+    map(select(.metadata.container.tags[]? == $TAG))
+    | sort_by(.created_at) | reverse
+    | (.[ $KEEP: ] // [])
+    | .[]?.id
+  ' 2>/dev/null || true)
+  if [[ -z "$ids" ]]; then
+    return 0
+  fi
+  while IFS= read -r vid; do
+    [[ -z "$vid" ]] && continue
+    gh api -X DELETE "${base}/${vid}" >/dev/null 2>&1 || true
+  done <<<"$ids"
 }
 
 if [[ -n "$VERSION" ]]; then
@@ -112,6 +153,7 @@ for i in "${!services[@]}"; do
   df="${dockerfiles[$i]}"
   image="ghcr.io/${USERNAME}/algo-trader/${svc}:${TAG}"
   image_latest="ghcr.io/${USERNAME}/algo-trader/${svc}:latest"
+  ghcr_prune_tag_versions "$USERNAME" "algo-trader/${svc}" "$TAG" "$PRUNE_KEEP"
   if [[ "$svc" == "frontend" ]]; then
     api_base="${VITE_API_BASE_URL:-http://backend:8000}"
     ws_url="${VITE_WS_URL:-ws://backend:8000/ws}"
@@ -133,6 +175,7 @@ for i in "${!services[@]}"; do
       --push \
       .
   fi
+  ghcr_prune_tag_versions "$USERNAME" "algo-trader/${svc}" "$TAG" 1
 done
 
 echo "done"
