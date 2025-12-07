@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from importlib import import_module
-from types import ModuleType
 from typing import Any
 
 __all__ = [
@@ -14,7 +13,6 @@ __all__ = [
     "FiveMinuteMomentumStrategy",
     "OpeningRangeBreakoutStrategy",
     "PredictiveStrategy",
-    "TestDom1",
 ]
 
 
@@ -27,7 +25,6 @@ _MODULE_MAP = {
     "FiveMinuteMomentumStrategy": "src.strategies.five_minute_momentum",
     "OpeningRangeBreakoutStrategy": "src.strategies.orb_fvg",
     "PredictiveStrategy": "src.strategies.predictive_strategy",
-    "TestDom1": "src.strategies.test_dom_1",
 }
 
 
@@ -46,4 +43,3 @@ def __getattr__(name: str) -> Any:  # pragma: no cover - exercised indirectly
 
 def __dir__() -> list[str]:  # pragma: no cover - introspection helper
     return sorted(__all__)
-
