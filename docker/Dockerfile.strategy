@@ -26,7 +26,7 @@ COPY src/market_data ./src/market_data
 COPY src/ib ./src/ib
 COPY src/dom ./src/dom
 COPY src/account ./src/account
-COPY src/strategies ./src/strategies
+## Do not copy strategies; they are mounted from host via compose
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
