@@ -1888,7 +1888,7 @@ class OrderExecutionService:
             updates["avg_fill_price"] = rounded_price
             updates["fill_price"] = rounded_price
 
-        commission_total = aggregated_metrics.get("commission")
+        commission_total = aggregated_metrics.get("costs_total")
         if commission_total is not None:
             updates["commission"] = self._round_currency(commission_total)
 
@@ -2739,8 +2739,8 @@ class OrderExecutionService:
         if fill_level_update and order_pk is not None:
             try:
                 fill_recorded, last_fill_time = await self._record_order_fill(order, update)
-            except Exception:  # pragma: no cover - defensive logging
-                LOGGER.warning(
+            except Exception:
+                LOGGER.exception(
                     "Failed to record execution fill",
                     extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
                 )
@@ -2982,8 +2982,6 @@ class OrderExecutionService:
                         ):
                             allow_update = False
                     if allow_update:
-                        if commission_float is not None:
-                            commission_float = -abs(commission_float)
                         if accumulate_metrics and commission_float is not None:
                             base = existing_commission if existing_commission is not None else 0.0
                             updates["commission"] = base + commission_float

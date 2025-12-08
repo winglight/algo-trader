@@ -83,9 +83,7 @@ class AccountLedger:
 
         realized = self._reconcile_position(symbol_state, signed_qty, price)
         if realized != 0:
-            self._realized_pnl += realized - fee
-        else:
-            self._realized_pnl -= fee
+            self._realized_pnl += realized
 
         self._last_prices[fill.symbol] = price
         snapshot = self.snapshot()
@@ -165,8 +163,10 @@ class AccountLedger:
             "market_value": market_value,
             "equity": equity,
             "realized_pnl": self._realized_pnl,
+            "realized_pnl_net": self._realized_pnl - self._fees_paid,
             "unrealized_pnl": self._unrealized_pnl,
             "total_pnl": self._realized_pnl + self._unrealized_pnl,
+            "total_pnl_net": (self._realized_pnl - self._fees_paid) + self._unrealized_pnl,
             "fees_paid": self._fees_paid,
             "positions": positions,
             "timestamp": self._clock().isoformat(),

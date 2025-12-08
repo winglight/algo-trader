@@ -40,7 +40,7 @@ async def backfill_metrics() -> None:
         if avg_price is not None:
             updates["avg_fill_price"] = avg_price
             updates["fill_price"] = avg_price
-        commission_total = aggregated.get("commission")
+        commission_total = aggregated.get("costs_total") or aggregated.get("commission")
         if commission_total is not None:
             updates["commission"] = commission_total
         realized_total = aggregated.get("realized_pnl")
@@ -57,10 +57,18 @@ async def backfill_metrics() -> None:
         if updates:
             await repo.update_fields(order.id, updates)
             print(f"[backfill] order_id={order.id} updated")
+        realized_net = None
+        if commission_total is not None and realized_total is not None:
+            try:
+                realized_net = float(realized_total) - float(commission_total)
+            except Exception:
+                realized_net = None
+        print(
+            f"[reconcile] order_id={order.id} filled={filled_total} avg_price={avg_price} costs_total={commission_total} realized_gross={realized_total} realized_net={realized_net}"
+        )
 
     await engine.dispose()
 
 
 if __name__ == "__main__":
     asyncio.run(backfill_metrics())
-
