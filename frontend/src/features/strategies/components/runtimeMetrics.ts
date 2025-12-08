@@ -1637,7 +1637,39 @@ export const buildKlineRuntimeMetrics = (
     | Record<string, unknown>
     | null;
 
-  const intervalValue = pickString(
+  const normalizeIntervalText = (value: unknown): string | null => {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return value % 60 === 0 ? `${Math.floor(value / 60)}m` : `${value}s`;
+    }
+    if (typeof value === 'string') {
+      const text = value.trim().toLowerCase();
+      if (!text) return null;
+      let m = text.match(/^([0-9]+)\s*m(?:in(?:ute)?s?)?$/);
+      if (m) return `${Number(m[1])}m`;
+      m = text.match(/^([0-9]+)\s*s(?:ec(?:ond)?s?)?$/);
+      if (m) return `${Number(m[1])}s`;
+      m = text.match(/^([0-9]+)\s*h(?:our)?s?$/);
+      if (m) return `${Number(m[1])}h`;
+      m = text.match(/^(?:bar|candle|kline)[_\-\s]?([0-9]+)m$/);
+      if (m) return `${Number(m[1])}m`;
+      m = text.match(/^pt([0-9]+)m$/);
+      if (m) return `${Number(m[1])}m`;
+      m = text.match(/^pt([0-9]+)s$/);
+      if (m) return `${Number(m[1])}s`;
+      m = text.match(/^([0-9]+)$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > 0) return n % 60 === 0 ? `${Math.floor(n / 60)}m` : `${n}s`;
+      }
+      m = text.match(/^([0-9]+)m$/);
+      if (m) return `${Number(m[1])}m`;
+      m = text.match(/^([0-9]+)s$/);
+      if (m) return `${Number(m[1])}s`;
+    }
+    return null;
+  };
+
+  const rawInterval = pickString(
     summaryRecord?.['interval'],
     summaryRecord?.['candle_interval'],
     dataPushRecord?.['interval'],
@@ -1650,7 +1682,31 @@ export const buildKlineRuntimeMetrics = (
     subscriptionCounts?.['interval']
   );
 
-  const intervalLabel =
+  const intervalSeconds = pickNumber(
+    summaryRecord?.['intervalSeconds'],
+    dataPushRecord?.['intervalSeconds'],
+    subscriptionMetrics?.['intervalSeconds'],
+    subscriptionSummary?.['intervalSeconds'],
+    subscriptionCounts?.['intervalSeconds']
+  );
+
+  const barMinutes = pickNumber(
+    summaryRecord?.['bar_minutes'],
+    dataPushRecord?.['bar_minutes'],
+    subscriptionMetrics?.['bar_minutes'],
+    subscriptionSummary?.['bar_minutes'],
+    subscriptionCounts?.['bar_minutes']
+  );
+
+  const intervalValue =
+    normalizeIntervalText(rawInterval) ??
+    (typeof barMinutes === 'number' && Number.isFinite(barMinutes) && barMinutes > 0
+      ? `${Math.floor(barMinutes)}m`
+      : null) ??
+    normalizeIntervalText(intervalSeconds) ??
+    rawInterval;
+
+  const rawLabel =
     pickString(
       summaryRecord?.['interval_label'],
       summaryRecord?.['interval_display'],
@@ -1663,6 +1719,8 @@ export const buildKlineRuntimeMetrics = (
       subscriptionSummary?.['interval_label'],
       subscriptionCounts?.['interval_label']
     ) ?? intervalValue;
+
+  const intervalLabel = normalizeIntervalText(rawLabel) ?? rawLabel;
 
   const normalizedTemplateKey =
     typeof normalizedTemplate === 'string' ? normalizedTemplate.trim().toLowerCase() : '';

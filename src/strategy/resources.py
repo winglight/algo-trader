@@ -12,6 +12,7 @@ import os
 import re
 import time
 import threading
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -128,6 +129,17 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
     "MYM": {"exchange": "CBOT", "multiplier": "0.5", "tradingClass": "MYM"},
     "RTY": {"exchange": "CME", "multiplier": "50", "tradingClass": "RTY"},
     "M2K": {"exchange": "CME", "multiplier": "5", "tradingClass": "M2K"},
+}
+
+EQUIVALENT_FUTURE_ROOTS: Mapping[str, set[str]] = {
+    "NQ": {"MNQ"},
+    "MNQ": {"NQ"},
+    "ES": {"MES"},
+    "MES": {"ES"},
+    "YM": {"MYM"},
+    "MYM": {"YM"},
+    "RTY": {"M2K"},
+    "M2K": {"RTY"},
 }
 
 
@@ -537,7 +549,28 @@ class ProtectiveStopHandler:
                     acquired = bool(await client.set(lock_key, lock_val, nx=True, ex=30))
                 except Exception:
                     acquired = None
-            if acquired is None:
+
+            if acquired is True:
+                self._recent_submissions[symbol] = now
+            elif acquired is False:
+                self._logger.warning(
+                    "Suppressing duplicate protective stop for %s on %s (redis lock)",
+                    strategy_id,
+                    symbol,
+                    extra={
+                        "event": "strategy.protective_stop.suppressed",
+                        "payload": {
+                            "strategy_id": normalized_strategy_id,
+                            "symbol": symbol,
+                            "side": side.value,
+                            "quantity": quantity,
+                            "reason": reason,
+                            "dedup": "redis",
+                        },
+                    },
+                )
+                return
+            else:
                 # Fallback in-memory 30s TTL
                 last = self._recent_submissions.get(symbol)
                 if last is not None and (now - last).total_seconds() < 30.0:
@@ -553,6 +586,7 @@ class ProtectiveStopHandler:
                                 "side": side.value,
                                 "quantity": quantity,
                                 "reason": reason,
+                                "dedup": "memory",
                             },
                         },
                     )
@@ -2671,6 +2705,8 @@ class StrategyServiceResources:
             root = _extract_future_root(symbol)
             if root and root != symbol:
                 reverse.setdefault(root, set()).add(strategy_id)
+                for eq in EQUIVALENT_FUTURE_ROOTS.get(root, set()):
+                    reverse.setdefault(eq, set()).add(strategy_id)
         try:
             strategies: Iterable[BaseStrategy] = self.manager.iter_strategies()
         except Exception:
@@ -2694,6 +2730,8 @@ class StrategyServiceResources:
             runtime_root = _extract_future_root(runtime_symbol)
             if runtime_root and runtime_root != runtime_symbol:
                 reverse.setdefault(runtime_root, set()).add(identifier)
+                for eq in EQUIVALENT_FUTURE_ROOTS.get(runtime_root, set()):
+                    reverse.setdefault(eq, set()).add(identifier)
         self._risk_symbol_index = symbol_index
         self._strategies_by_symbol = reverse
         self._synchronise_snapshot_aliases()
@@ -3142,70 +3180,95 @@ class StrategyServiceResources:
                                 unrealized = _coerce_float(position.get("unrealizedPnl"))
                             if unrealized is None:
                                 unrealized = _coerce_float(position.get("unrealizedPNL"))
-                            entry.unrealized_pnl = (
-                                float(unrealized) if unrealized is not None else None
+                            value = float(unrealized) if unrealized is not None else None
+                            if value is not None and not math.isfinite(value):
+                                value = None
+                            entry.unrealized_pnl = value
+                            price = (
+                                _coerce_float(position.get("mark_price"))
+                                or _coerce_float(position.get("market_price"))
+                                or _coerce_float(position.get("last_price"))
+                                or _coerce_float(position.get("close_price"))
+                                or _coerce_float(position.get("price"))
+                                or _coerce_float(position.get("markPrice"))
+                                or _coerce_float(position.get("marketPrice"))
+                                or _coerce_float(position.get("lastPrice"))
+                                or _coerce_float(position.get("close"))
                             )
-                            if entry.unrealized_pnl is None:
-                                price = (
-                                    _coerce_float(position.get("mark_price"))
-                                    or _coerce_float(position.get("market_price"))
-                                    or _coerce_float(position.get("last_price"))
-                                    or _coerce_float(position.get("close_price"))
-                                    or _coerce_float(position.get("price"))
-                                    or _coerce_float(position.get("markPrice"))
-                                    or _coerce_float(position.get("marketPrice"))
-                                    or _coerce_float(position.get("lastPrice"))
-                                    or _coerce_float(position.get("close"))
-                                )
-                                avg_cost = (
-                                    _coerce_float(position.get("avg_cost"))
-                                    or _coerce_float(position.get("avgCost"))
-                                    or _coerce_float(position.get("average_cost"))
-                                    or _coerce_float(position.get("averageCost"))
-                                    or _coerce_float(position.get("avgPrice"))
-                                    or _coerce_float(position.get("averagePrice"))
-                                )
-                                multiplier = 1.0
-                                sec_type = (
-                                    position.get("sec_type")
-                                    or position.get("sectype")
-                                    or position.get("secType")
-                                )
-                                sec_flag = str(sec_type).strip().upper() if sec_type is not None else None
-                                if sec_flag in {"FUT", "FOP"}:
-                                    meta = _INDEX_FUTURE_METADATA.get(root_key, {})
-                                    mult_value = meta.get("multiplier")
+                            avg_cost = (
+                                _coerce_float(position.get("avg_cost"))
+                                or _coerce_float(position.get("avgCost"))
+                                or _coerce_float(position.get("average_cost"))
+                                or _coerce_float(position.get("averageCost"))
+                                or _coerce_float(position.get("avgPrice"))
+                                or _coerce_float(position.get("averagePrice"))
+                            )
+                            multiplier = 1.0
+                            sec_type = (
+                                position.get("sec_type")
+                                or position.get("sectype")
+                                or position.get("secType")
+                            )
+                            sec_flag = str(sec_type).strip().upper() if sec_type is not None else None
+                            if sec_flag in {"FUT", "FOP"}:
+                                meta = _INDEX_FUTURE_METADATA.get(root_key, {})
+                                mult_value = meta.get("multiplier")
+                                try:
+                                    multiplier = float(mult_value) if mult_value is not None else multiplier
+                                except (TypeError, ValueError):
+                                    multiplier = multiplier
+                                if not mult_value:
+                                    scale = (
+                                        _coerce_float(position.get("price_scale"))
+                                        or _coerce_float(position.get("priceScale"))
+                                    )
+                                    if scale is not None and scale > 0:
+                                        multiplier = 1.0 / float(scale)
+                            if price is not None and avg_cost is not None:
+                                try:
+                                    computed_pnl = (float(price) - float(avg_cost)) * float(pos_value) * float(multiplier)
+                                except Exception:
+                                    computed_pnl = None
+                                if entry.unrealized_pnl is None and computed_pnl is not None:
+                                    entry.unrealized_pnl = computed_pnl
+                                    LOGGER.debug(
+                                        "Computed fallback unrealized PnL",
+                                        extra={
+                                            "event": "account.positions.pnl_fallback",
+                                            "payload": {
+                                                "symbol": normalized_symbol,
+                                                "root": root_key,
+                                                "price": price,
+                                                "avg_cost": avg_cost,
+                                                "position": pos_value,
+                                                "multiplier": multiplier,
+                                                "pnl": entry.unrealized_pnl,
+                                            },
+                                        },
+                                    )
+                                elif computed_pnl is not None and entry.unrealized_pnl is not None:
                                     try:
-                                        multiplier = float(mult_value) if mult_value is not None else multiplier
-                                    except (TypeError, ValueError):
-                                        multiplier = multiplier
-                                    if not mult_value:
-                                        scale = (
-                                            _coerce_float(position.get("price_scale"))
-                                            or _coerce_float(position.get("priceScale"))
-                                        )
-                                        if scale is not None and scale > 0:
-                                            multiplier = 1.0 / float(scale)
-                                if price is not None and avg_cost is not None:
-                                    try:
-                                        entry.unrealized_pnl = (float(price) - float(avg_cost)) * float(pos_value) * float(multiplier)
-                                        LOGGER.debug(
-                                            "Computed fallback unrealized PnL",
+                                        current = float(entry.unrealized_pnl)
+                                    except Exception:
+                                        current = None
+                                    if current is not None and (current > 0 > computed_pnl or current < 0 < computed_pnl):
+                                        entry.unrealized_pnl = computed_pnl
+                                        LOGGER.warning(
+                                            "Corrected unrealized PnL sign from payload",
                                             extra={
-                                                "event": "account.positions.pnl_fallback",
+                                                "event": "account.positions.pnl_sign_corrected",
                                                 "payload": {
                                                     "symbol": normalized_symbol,
                                                     "root": root_key,
+                                                    "position": pos_value,
                                                     "price": price,
                                                     "avg_cost": avg_cost,
-                                                    "position": pos_value,
                                                     "multiplier": multiplier,
-                                                    "pnl": entry.unrealized_pnl,
+                                                    "payload_pnl": current,
+                                                    "corrected_pnl": computed_pnl,
                                                 },
                                             },
                                         )
-                                    except Exception:
-                                        pass
                             loss_duration = (
                                 _coerce_float(position.get("loss_duration"))
                                 or _coerce_float(position.get("lossDuration"))
@@ -3229,6 +3292,19 @@ class StrategyServiceResources:
                                 root_key
                             )
                             if not strategies:
+                                eq_roots = {root_key}
+                                eq_roots |= EQUIVALENT_FUTURE_ROOTS.get(root_key, set())
+                                for eq in eq_roots:
+                                    mapped = self._resources._strategies_by_symbol.get(eq)
+                                    if mapped:
+                                        try:
+                                            merged = set(mapped) | set(self._resources._strategies_by_symbol.get(root_key, set()))
+                                        except Exception:
+                                            merged = set(mapped)
+                                        self._resources._strategies_by_symbol[root_key] = merged
+                                        strategies = set(mapped)
+                                        break
+                            if not strategies:
                                 fallback: set[StrategyIdentifier] = set()
                                 try:
                                     configs = getattr(self._resources.risk_manager, "_configs", {})
@@ -3240,7 +3316,10 @@ class StrategyServiceResources:
                                     sym_key = _normalise_symbol(sym)
                                     if not sym_key:
                                         continue
-                                    if sym_key == root_key or _extract_future_root(sym_key) == root_key:
+                                    eq_roots = {root_key}
+                                    eq_roots |= EQUIVALENT_FUTURE_ROOTS.get(root_key, set())
+                                    sym_root = _extract_future_root(sym_key)
+                                    if sym_key in eq_roots or sym_root in eq_roots:
                                         fallback.add(sid)
                                 try:
                                     for strategy in self._resources.manager.iter_strategies():
@@ -3252,7 +3331,10 @@ class StrategyServiceResources:
                                             runtime_sym = _normalise_symbol(getattr(strategy, "symbol", None))
                                         if not runtime_sym:
                                             continue
-                                        if runtime_sym == root_key or _extract_future_root(runtime_sym) == root_key:
+                                        eq_roots = {root_key}
+                                        eq_roots |= EQUIVALENT_FUTURE_ROOTS.get(root_key, set())
+                                        runtime_root = _extract_future_root(runtime_sym)
+                                        if runtime_sym in eq_roots or runtime_root in eq_roots:
                                             fallback.add(identifier)
                                 except Exception:
                                     pass
@@ -3357,7 +3439,6 @@ class StrategyServiceResources:
                                                     strategy_id,
                                                     exc_info=True,
                                                 )
-                                            continue
                                         try:
                                             if getattr(risk_manager, "_stop_handler", None) is None and self._resources.stop_handler is not None:
                                                 risk_manager.set_stop_handler(self._resources.stop_handler)
@@ -3421,23 +3502,32 @@ class StrategyServiceResources:
                     "Failed to refresh risk settings prior to starting position subscriber",
                     exc_info=True,
                 )
-            try:
-                cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
-                symbol_map = getattr(self, "_strategies_by_symbol", {})
+        try:
+            cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
+            symbol_map = getattr(self, "_strategies_by_symbol", {})
+            LOGGER.warning(
+                "Risk manager ready for subscriber (configs=%d, mappings=%d)",
+                len(cfgs or {}),
+                len(symbol_map or {}),
+                extra={
+                    "event": "strategy.risk.ready",
+                    "payload": {
+                        "configs": len(cfgs or {}),
+                        "mappings": len(symbol_map or {}),
+                    },
+                },
+            )
+            rm = self.risk_manager
+            if rm is not None and getattr(rm, "_stop_handler", None) is None:
                 LOGGER.warning(
-                    "Risk manager ready for subscriber (configs=%d, mappings=%d)",
-                    len(cfgs or {}),
-                    len(symbol_map or {}),
+                    "Protective stop handler unavailable; orders client not configured",
                     extra={
-                        "event": "strategy.risk.ready",
-                        "payload": {
-                            "configs": len(cfgs or {}),
-                            "mappings": len(symbol_map or {}),
-                        },
+                        "event": "strategy.risk.stop_handler_unavailable",
                     },
                 )
-            except Exception:
-                LOGGER.debug("Failed to log risk readiness metrics", exc_info=True)
+        except Exception:
+            LOGGER.debug("Failed to log risk readiness metrics", exc_info=True)
+        if self.position_subscriber is not None and self._settings is not None:
             settings = self._settings
             channel_name = (
                 getattr(settings, "account_positions_channel", None)

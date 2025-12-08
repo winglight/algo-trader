@@ -32,7 +32,7 @@ async def test_protective_stop_handler_flattens_position() -> None:
     assert submission.symbol == "ES"
     assert submission.side is OrderSide.SELL
     assert submission.quantity == pytest.approx(3.0)
-    assert submission.notes == "auto_stop:loss_breach"
+    assert "risk.unrealized_loss_threshold" in submission.notes
 
 
 @pytest.mark.asyncio
@@ -82,10 +82,8 @@ async def test_resources_wire_stop_handler_for_loss_breach() -> None:
         unrealized_pnl=-28.0,
     )
 
-    assert len(client.submissions) == 2
-    second = client.submissions[1]
-    assert second.side is OrderSide.BUY
-    assert second.quantity == pytest.approx(2.0)
+    # 在去重窗口内不会重复提交
+    assert len(client.submissions) == 1
 
 
 @pytest.mark.asyncio
@@ -177,3 +175,76 @@ async def test_protective_stop_handler_uses_configured_strategy_name() -> None:
     assert len(client.submissions) == 1
     submission = client.submissions[0]
     assert submission.strategy_name == "Alpha Strategy"
+
+
+class _StubRedisClient:
+    def __init__(self, results: list[bool]) -> None:
+        self._results = list(results)
+        self._idx = 0
+
+    async def set(self, *args, **kwargs):  # nx=True, ex=30
+        if self._idx < len(self._results):
+            result = self._results[self._idx]
+            self._idx += 1
+            return result
+        return False
+
+
+class _StubRedisManager:
+    def __init__(self, client: _StubRedisClient) -> None:
+        self._client = client
+
+    async def get_client(self):
+        return self._client
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_handler_dedup_with_redis_lock() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(StrategyRiskConfig(strategy_id="theta"))
+    client = _StubOrdersClient()
+
+    # First call acquires lock (True); second call sees lock (False) and is suppressed
+    redis_client = _StubRedisClient([True, False])
+    redis_manager = _StubRedisManager(redis_client)
+    handler = ProtectiveStopHandler(manager, client, redis_manager=redis_manager)
+
+    await manager.record_execution("theta", symbol="MNQ", net_position=1.0)
+    await handler.trigger_stop("theta", "MNQ", "loss_breach")
+    await handler.trigger_stop("theta", "MNQ", "loss_duration_breach")
+
+    assert len(client.submissions) == 1
+
+
+@pytest.mark.asyncio
+async def test_strategy_risk_manager_mutex_loss_vs_duration() -> None:
+    manager = StrategyRiskManager()
+    client = _StubOrdersClient()
+    resources = StrategyServiceResources(risk_manager=manager, orders_client=client)
+    resources.initialise()
+
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id="omega", max_unrealized_loss=50.0, stop_timeout=60.0)
+    )
+
+    # Simultaneously breach loss threshold and duration threshold
+    await manager.record_execution(
+        "omega",
+        symbol="NQ",
+        net_position=1.0,
+        unrealized_pnl=-60.0,
+        loss_duration=120.0,
+    )
+
+    # Only one order should be submitted (loss breach takes precedence)
+    assert len(client.submissions) == 1
+
+    # Subsequent evaluation in same breached state should not submit another order
+    await manager.record_execution(
+        "omega",
+        symbol="NQ",
+        net_position=1.0,
+        unrealized_pnl=-55.0,
+        loss_duration=180.0,
+    )
+    assert len(client.submissions) == 1

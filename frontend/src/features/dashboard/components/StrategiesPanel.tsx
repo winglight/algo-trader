@@ -132,6 +132,38 @@ const buildModeLabelMap = (t: (key: string) => string): Record<StrategyItem['mod
   backtest: t('dashboard_strategies.card.mode.backtest')
 });
 
+const normalizeIntervalText = (value: unknown): string | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value % 60 === 0 ? `${Math.floor(value / 60)}m` : `${value}s`;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (!text) return null;
+    let m = text.match(/^([0-9]+)\s*m(?:in(?:ute)?s?)?$/);
+    if (m) return `${Number(m[1])}m`;
+    m = text.match(/^([0-9]+)\s*s(?:ec(?:ond)?s?)?$/);
+    if (m) return `${Number(m[1])}s`;
+    m = text.match(/^([0-9]+)\s*h(?:our)?s?$/);
+    if (m) return `${Number(m[1])}h`;
+    m = text.match(/^(?:bar|candle|kline)[_\-\s]?([0-9]+)m$/);
+    if (m) return `${Number(m[1])}m`;
+    m = text.match(/^pt([0-9]+)m$/);
+    if (m) return `${Number(m[1])}m`;
+    m = text.match(/^pt([0-9]+)s$/);
+    if (m) return `${Number(m[1])}s`;
+    m = text.match(/^([0-9]+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return n % 60 === 0 ? `${Math.floor(n / 60)}m` : `${n}s`;
+    }
+    m = text.match(/^([0-9]+)m$/);
+    if (m) return `${Number(m[1])}m`;
+    m = text.match(/^([0-9]+)s$/);
+    if (m) return `${Number(m[1])}s`;
+  }
+  return null;
+};
+
 function StrategiesPanel({
   strategies,
   onInspect,
@@ -370,9 +402,330 @@ function StrategiesPanel({
                         className={`${styles.symbol} ${styles.symbolLink}`}
                         onClick={handleSymbolClick}
                       >
-                        {strategy.symbol}
+                        {(() => {
+                          const base = strategy.symbol ?? '';
+                          const runtimeSnapshot = runtime?.snapshot as Record<string, unknown> | null | undefined;
+                          const summary = runtimeSnapshot?.summary as Record<string, unknown> | undefined;
+                          const dataPush = runtimeSnapshot?.data_push as Record<string, unknown> | undefined;
+                          const subscription = runtimeSnapshot?.subscription as Record<string, unknown> | undefined;
+
+                          const metricsRecord = metricsById?.[strategy.id]?.metrics as Record<string, unknown> | undefined;
+                          const metricsFromItem = strategy.metricsSnapshot?.metrics as Record<string, unknown> | undefined;
+
+                          const fromParametersInterval = Array.isArray(strategy.parameters)
+                            ? (strategy.parameters.find((p) => p?.name === 'interval')?.value as string | null)
+                            : null;
+                          const fromParametersTimeframe = Array.isArray(strategy.parameters)
+                            ? (strategy.parameters.find((p) => p?.name === 'timeframe')?.value as string | null)
+                            : null;
+                          const fromParametersBarMinutes = Array.isArray(strategy.parameters)
+                            ? (strategy.parameters.find((p) => p?.name === 'barMinutes' || p?.name === 'bar_minutes')?.value as number | string | null)
+                            : null;
+                          const fromParametersIntervalSeconds = Array.isArray(strategy.parameters)
+                            ? (strategy.parameters.find((p) => p?.name === 'intervalSeconds')?.value as number | string | null)
+                            : null;
+
+                          const candidates: Array<unknown> = [
+                            klineMetrics?.intervalLabel,
+                            klineMetrics?.interval,
+                            summary?.['interval_label'],
+                            summary?.['interval'],
+                            summary?.['candle_interval'],
+                            summary?.['kline_interval'],
+                            summary?.['timeframe'],
+                            dataPush?.['interval_label'],
+                            dataPush?.['interval'],
+                            dataPush?.['subscription_interval'],
+                            dataPush?.['timeframe'],
+                            subscription?.['interval_label'],
+                            subscription?.['interval'],
+                            subscription?.['subscription_interval'],
+                            subscription?.['timeframe'],
+                            metricsRecord?.['interval_label'],
+                            metricsRecord?.['interval'],
+                            metricsRecord?.['candle_interval'],
+                            metricsRecord?.['subscription_interval'],
+                            metricsRecord?.['timeframe'],
+                            metricsFromItem?.['interval_label'],
+                            metricsFromItem?.['interval'],
+                            metricsFromItem?.['candle_interval'],
+                            metricsFromItem?.['subscription_interval'],
+                            metricsFromItem?.['timeframe'],
+                            fromParametersInterval,
+                            fromParametersTimeframe
+                          ];
+                          let interval: string | null = null;
+                          for (const v of candidates) {
+                            const normalized = normalizeIntervalText(v);
+                            if (normalized) {
+                              interval = normalized;
+                              break;
+                            }
+                            if (typeof v === 'string') {
+                              const trimmed = v.trim();
+                              if (trimmed) {
+                                interval = trimmed;
+                                break;
+                              }
+                            }
+                          }
+                          if (!interval) {
+                            const minutesCandidates: Array<unknown> = [
+                              metricsRecord?.['bar_minutes'],
+                              summary?.['bar_minutes'],
+                              dataPush?.['bar_minutes'],
+                              subscription?.['bar_minutes'],
+                              fromParametersBarMinutes
+                            ];
+                            minutesCandidates.push(metricsFromItem?.['bar_minutes']);
+                            for (const mv of minutesCandidates) {
+                              if (typeof mv === 'number' && Number.isFinite(mv) && mv > 0) {
+                                interval = `${mv}m`;
+                                break;
+                              }
+                              if (typeof mv === 'string') {
+                                const trimmed = mv.trim();
+                                if (!trimmed) continue;
+                                const asNum = Number(trimmed);
+                                if (Number.isFinite(asNum) && asNum > 0) {
+                                  interval = `${asNum}m`;
+                                  break;
+                                }
+                              }
+                            }
+                          }
+                          if (!interval) {
+                            const secondsCandidates: Array<unknown> = [
+                              metricsRecord?.['intervalSeconds'],
+                              summary?.['intervalSeconds'],
+                              dataPush?.['intervalSeconds'],
+                              subscription?.['intervalSeconds'],
+                              fromParametersIntervalSeconds
+                            ];
+                            secondsCandidates.push(metricsFromItem?.['intervalSeconds']);
+                            for (const sv of secondsCandidates) {
+                              const toNum = (v: unknown): number | null => {
+                                if (typeof v === 'number' && Number.isFinite(v)) return v;
+                                if (typeof v === 'string') {
+                                  const n = Number(v.trim());
+                                  return Number.isFinite(n) ? n : null;
+                                }
+                                return null;
+                              };
+                              const val = toNum(sv);
+                              if (val && val > 0) {
+                                if (val % 60 === 0) {
+                                  interval = `${val / 60}m`;
+                                } else {
+                                  interval = `${val}s`;
+                                }
+                                break;
+                              }
+                            }
+                          }
+                          if (!interval) {
+                            const stageCache = (summary?.['stage_cache'] ?? summary?.['stages']) as unknown;
+                            const toStageMinutes = (entry: unknown): number | null => {
+                              if (!entry || typeof entry !== 'object') return null;
+                              const rec = entry as Record<string, unknown>;
+                              const min = rec['minutes'];
+                              if (typeof min === 'number' && Number.isFinite(min) && min > 0) return min;
+                              if (typeof min === 'string') {
+                                const n = Number(min.trim());
+                                return Number.isFinite(n) && n > 0 ? n : null;
+                              }
+                              return null;
+                            };
+                            if (stageCache && typeof stageCache === 'object') {
+                              const entries: Array<[string, unknown]> = Object.entries(stageCache as Record<string, unknown>);
+                              let candidateMinutes: number | null = null;
+                              for (const [key, value] of entries) {
+                                const mv = toStageMinutes(value);
+                                if (mv && mv > 0) {
+                                  candidateMinutes = mv;
+                                  break;
+                                }
+                                if (typeof key === 'string') {
+                                  const m = key.match(/ORB(\d+)/i);
+                                  if (m && m[1]) {
+                                    const num = Number(m[1]);
+                                    if (Number.isFinite(num) && num > 0) {
+                                      candidateMinutes = num;
+                                      break;
+                                    }
+                                  }
+                                }
+                              }
+                              if (candidateMinutes && candidateMinutes > 0) {
+                                interval = `${candidateMinutes}m`;
+                              }
+                            }
+                          }
+                          const isBarDisplay = strategyKind === 'Bar' || Boolean(interval);
+                          return isBarDisplay && interval ? `${base}-${interval}` : base;
+                        })()}
                       </button>
-                      <span className={styles.mode}>{modeLabelMap[strategy.mode]}</span>
+                      <span className={styles.mode}>
+                        {(() => {
+                            const runtimeSnapshot = runtime?.snapshot as Record<string, unknown> | null | undefined;
+                            const summary = runtimeSnapshot?.summary as Record<string, unknown> | undefined;
+                            const dataPush = runtimeSnapshot?.data_push as Record<string, unknown> | undefined;
+                            const subscription = runtimeSnapshot?.subscription as Record<string, unknown> | undefined;
+                            const metricsRecord = metricsById?.[strategy.id]?.metrics as Record<string, unknown> | undefined;
+                            const metricsFromItem = strategy.metricsSnapshot?.metrics as Record<string, unknown> | undefined;
+                            const fromParametersInterval = Array.isArray(strategy.parameters)
+                              ? (strategy.parameters.find((p) => p?.name === 'interval')?.value as string | null)
+                              : null;
+                            const fromParametersTimeframe = Array.isArray(strategy.parameters)
+                              ? (strategy.parameters.find((p) => p?.name === 'timeframe')?.value as string | null)
+                              : null;
+                            const fromParametersBarMinutes = Array.isArray(strategy.parameters)
+                              ? (strategy.parameters.find((p) => p?.name === 'barMinutes' || p?.name === 'bar_minutes')?.value as number | string | null)
+                              : null;
+                            const fromParametersIntervalSeconds = Array.isArray(strategy.parameters)
+                              ? (strategy.parameters.find((p) => p?.name === 'intervalSeconds')?.value as number | string | null)
+                              : null;
+
+                            const candidates: Array<unknown> = [
+                              klineMetrics?.intervalLabel,
+                              klineMetrics?.interval,
+                              summary?.['interval_label'],
+                              summary?.['interval'],
+                              summary?.['candle_interval'],
+                              summary?.['kline_interval'],
+                              summary?.['timeframe'],
+                              dataPush?.['interval_label'],
+                              dataPush?.['interval'],
+                              dataPush?.['subscription_interval'],
+                              dataPush?.['timeframe'],
+                              subscription?.['interval_label'],
+                              subscription?.['interval'],
+                              subscription?.['subscription_interval'],
+                              subscription?.['timeframe'],
+                              metricsRecord?.['interval_label'],
+                              metricsRecord?.['interval'],
+                              metricsRecord?.['candle_interval'],
+                              metricsRecord?.['subscription_interval'],
+                              metricsRecord?.['timeframe'],
+                              metricsFromItem?.['interval_label'],
+                              metricsFromItem?.['interval'],
+                              metricsFromItem?.['candle_interval'],
+                              metricsFromItem?.['subscription_interval'],
+                              metricsFromItem?.['timeframe'],
+                              fromParametersInterval,
+                              fromParametersTimeframe
+                            ];
+
+                            let label: string | null = null;
+                            for (const v of candidates) {
+                              const normalized = normalizeIntervalText(v);
+                              if (normalized) {
+                                label = normalized;
+                                break;
+                              }
+                              if (typeof v === 'string') {
+                                const trimmed = v.trim();
+                                if (trimmed) {
+                                  label = trimmed;
+                                  break;
+                                }
+                              }
+                            }
+
+                            if (!label) {
+                              const minutesCandidates: Array<unknown> = [
+                                metricsRecord?.['bar_minutes'],
+                                summary?.['bar_minutes'],
+                                dataPush?.['bar_minutes'],
+                                subscription?.['bar_minutes'],
+                                fromParametersBarMinutes,
+                                metricsFromItem?.['bar_minutes']
+                              ];
+                              for (const mv of minutesCandidates) {
+                                if (typeof mv === 'number' && Number.isFinite(mv) && mv > 0) {
+                                  label = `${mv}m`;
+                                  break;
+                                }
+                                if (typeof mv === 'string') {
+                                  const trimmed = mv.trim();
+                                  if (!trimmed) continue;
+                                  const asNum = Number(trimmed);
+                                  if (Number.isFinite(asNum) && asNum > 0) {
+                                    label = `${asNum}m`;
+                                    break;
+                                  }
+                                }
+                              }
+                            }
+
+                            if (!label) {
+                              const secondsCandidates: Array<unknown> = [
+                                metricsRecord?.['intervalSeconds'],
+                                summary?.['intervalSeconds'],
+                                dataPush?.['intervalSeconds'],
+                                subscription?.['intervalSeconds'],
+                                fromParametersIntervalSeconds,
+                                metricsFromItem?.['intervalSeconds']
+                              ];
+                              for (const sv of secondsCandidates) {
+                                const toNum = (v: unknown): number | null => {
+                                  if (typeof v === 'number' && Number.isFinite(v)) return v;
+                                  if (typeof v === 'string') {
+                                    const n = Number(v.trim());
+                                    return Number.isFinite(n) ? n : null;
+                                  }
+                                  return null;
+                                };
+                                const val = toNum(sv);
+                                if (val && val > 0) {
+                                  label = val % 60 === 0 ? `${val / 60}m` : `${val}s`;
+                                  break;
+                                }
+                              }
+                            }
+
+                            if (!label) {
+                              const stageCache = (summary?.['stage_cache'] ?? summary?.['stages']) as unknown;
+                              const toStageMinutes = (entry: unknown): number | null => {
+                                if (!entry || typeof entry !== 'object') return null;
+                                const rec = entry as Record<string, unknown>;
+                                const min = rec['minutes'];
+                                if (typeof min === 'number' && Number.isFinite(min) && min > 0) return min;
+                                if (typeof min === 'string') {
+                                  const n = Number(min.trim());
+                                  return Number.isFinite(n) && n > 0 ? n : null;
+                                }
+                                return null;
+                              };
+                              if (stageCache && typeof stageCache === 'object') {
+                                const entries: Array<[string, unknown]> = Object.entries(stageCache as Record<string, unknown>);
+                                let candidateMinutes: number | null = null;
+                                for (const [key, value] of entries) {
+                                  const mv = toStageMinutes(value);
+                                  if (mv && mv > 0) {
+                                    candidateMinutes = mv;
+                                    break;
+                                  }
+                                  if (typeof key === 'string') {
+                                    const m = key.match(/ORB(\d+)/i);
+                                    if (m && m[1]) {
+                                      const num = Number(m[1]);
+                                      if (Number.isFinite(num) && num > 0) {
+                                        candidateMinutes = num;
+                                        break;
+                                      }
+                                    }
+                                  }
+                                }
+                                if (candidateMinutes && candidateMinutes > 0) {
+                                  label = `${candidateMinutes}m`;
+                                }
+                              }
+                            }
+
+                            return label ?? modeLabelMap[strategy.mode];
+                        })()}
+                      </span>
                     </div>
                   </div>
                   <span className={`${styles.statusBadge} ${statusClass}`}>{statusLabel}</span>

@@ -111,6 +111,7 @@ function OrdersPanel({
   return (
     <PanelCard
       title={t('dashboard.orders.title')}
+      subtitle={<span className={styles.count}>{visibleOrders.length}</span>}
       actions={actions}
       className={styles.card}
       headerMeta={

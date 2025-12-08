@@ -2618,6 +2618,13 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     ? payload.parameters.map((entry) => mapParameter(entry as Record<string, unknown>))
     : null;
   const metricsSnapshot = mapMetricsSnapshot(payload);
+  const performancePayload = (payload as unknown as { performance?: { summary?: Record<string, unknown>; period?: string } }).performance;
+  const performanceSnapshot = performancePayload && typeof performancePayload === 'object'
+    ? {
+        period: typeof performancePayload.period === 'string' ? performancePayload.period : 'day',
+        summary: (performancePayload.summary ?? {}) as Record<string, number | string | null>
+      }
+    : null;
   const identifier = toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
   const normalizedName =
     typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : null;
@@ -2643,7 +2650,7 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     schedule,
     parameters,
     metricsSnapshot,
-    performanceSnapshot: null,
+    performanceSnapshot,
     lastUpdatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : null,
     enabled: typeof payload.enabled === 'boolean' ? payload.enabled : undefined,
     active: typeof payload.active === 'boolean' ? payload.active : undefined,
@@ -2876,7 +2883,7 @@ export const fetchStrategyFiles = async (
 
 export const fetchStrategies = async (
   token: string,
-  options?: { compact?: boolean; sections?: string[] }
+  options?: { compact?: boolean; sections?: string[]; period?: string; refresh?: boolean }
 ): Promise<StrategyListResponse> => {
   const searchParams = new URLSearchParams();
   if (options?.compact) {
@@ -2884,6 +2891,12 @@ export const fetchStrategies = async (
   }
   if (options?.sections && options.sections.length) {
     searchParams.set('sections', options.sections.join(','));
+  }
+  if (options?.period) {
+    searchParams.set('period', options.period);
+  }
+  if (options?.refresh) {
+    searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
   const endpoint = `/strategy${query ? `?${query}` : ''}`;
@@ -3618,8 +3631,16 @@ export const deleteStrategyRequest = async (
   });
 };
 
-export const listStrategiesMapped = async (token: string): Promise<StrategyItem[]> => {
-  const response = await fetchStrategies(token, { compact: true, sections: ['summary', 'metrics'] });
+export const listStrategiesMapped = async (
+  token: string,
+  params?: { refresh?: boolean; period?: string }
+): Promise<StrategyItem[]> => {
+  const response = await fetchStrategies(token, {
+    compact: true,
+    sections: ['summary', 'metrics'],
+    period: params?.period ?? 'day',
+    refresh: params?.refresh === true
+  });
   return mapStrategyRecords(response.strategies ?? []);
 };
 

@@ -167,7 +167,7 @@ export class StrategyRealtimeClient {
     this.forceHttpPolling = options.forceHttpPolling ?? false;
     const defaultDependencies: StrategyRealtimeClientDependencies = {
       subscribeWebSocket,
-      listStrategiesMapped,
+      listStrategiesMapped: (token: string) => listStrategiesMapped(token, { refresh: true, period: 'day' }),
       getStrategyMetricsSnapshot,
       getStrategyCandlesSnapshot
     };
@@ -428,8 +428,6 @@ export class StrategyRealtimeClient {
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }
-    
-    this.queueDetailRefresh(targetId);
     const token = this.tokenProvider();
     if (token) {
       const refreshedState = this.stateProvider();
@@ -1220,7 +1218,6 @@ export class StrategyRealtimeClient {
     if (metrics) {
       this.dispatch(setStrategyMetrics({ id, metrics }));
     }
-    this.queueDetailRefresh(id);
   }
 
   private queueMetricsRefresh(id: string, period: string = 'day') {
@@ -1261,8 +1258,7 @@ export class StrategyRealtimeClient {
     }
     this.dispatch(setStrategyFallbackMode('http-polling'));
     const run = async () => {
-      const ok = await this.pollOnce();
-      this.scheduleNextPoll(ok);
+      await this.pollOnce();
     };
     void run();
   }
