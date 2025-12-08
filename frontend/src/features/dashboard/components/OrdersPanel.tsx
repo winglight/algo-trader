@@ -79,7 +79,7 @@ function OrdersPanel({
       : bySymbol.filter((o) => o.strategy === selectedStrategy || o.strategyName === selectedStrategy);
 
     const scoped = scope === 'active'
-      ? filtered.filter((o) => o.status === 'working' || o.status === 'pending')
+      ? filtered.filter((o) => o.status !== 'cancelled' && o.status !== 'inactive' && o.status !== 'rejected')
       : filtered;
 
     const parseOrderTime = (o: OrderItem): number => {

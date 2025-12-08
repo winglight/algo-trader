@@ -673,14 +673,14 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         adaptive_enabled = bool(getattr(self, "adaptive_threshold_enabled", False))
         volatility_scale = self._adaptive_threshold.volatility_scale
         window_ready = False
+        mid_price_value: float | None = None
+        mid_price_raw = event.get("mid_price")
+        if mid_price_raw is not None:
+            try:
+                mid_price_value = float(mid_price_raw)
+            except (TypeError, ValueError):
+                mid_price_value = None
         if adaptive_enabled:
-            mid_price_value: float | None = None
-            mid_price_raw = event.get("mid_price")
-            if mid_price_raw is not None:
-                try:
-                    mid_price_value = float(mid_price_raw)
-                except (TypeError, ValueError):
-                    mid_price_value = None
             if mid_price_value is not None:
                 timestamp_value = event.get("timestamp")
                 timestamp_seconds = self._parse_timestamp_seconds(timestamp_value)

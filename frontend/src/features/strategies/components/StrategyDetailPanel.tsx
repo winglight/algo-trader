@@ -4071,20 +4071,20 @@ function StrategyDetailPanel({
       info: { definition: StrategyParameterConfig | null; currentValue: unknown },
       fallback: KlineOptionSource[]
     ): NormalizedExitOption[] => {
-      const optionSources:
-        | Array<{ label: string; value: unknown }>
-        | null = info.definition?.options?.length
-        ? info.definition.options.map((option) => ({ label: option.label, value: option.value }))
-        : fallback;
-      const normalized: NormalizedExitOption[] = optionSources
-        ? optionSources
-            .map((option) => ({
-              label: option.label,
-              value: toOptionValueString(option.value),
-              rawValue: option.value
-            }))
-            .filter((option) => option.value !== '')
+      const defOptions = Array.isArray(info.definition?.options)
+        ? info.definition!.options.map((option) => ({ label: option.label, value: option.value }))
         : [];
+      const mergedSources: Array<{ label: string; value: unknown }> = [...fallback, ...defOptions];
+      const seen = new Set<string>();
+      const normalized: NormalizedExitOption[] = [];
+      for (const option of mergedSources) {
+        const valueStr = toOptionValueString(option.value);
+        if (!valueStr) continue;
+        const key = valueStr.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        normalized.push({ label: option.label, value: valueStr, rawValue: option.value });
+      }
       const labelMap: Record<string, string> = {
         none: '无',
         fixed_rr: '固定',
@@ -4730,6 +4730,35 @@ function StrategyDetailPanel({
     isSaving: boolean
   ): JSX.Element => {
     const normalizedType = normalizeParameterType(definition);
+
+    const isExitModeParam = (() => {
+      const name = (definition.name ?? '').toLowerCase();
+      return ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'].includes(name);
+    })();
+
+    if (isExitModeParam) {
+      const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, DEFAULT_EXIT_OPTIONS);
+      const value = editingDraftValue || '';
+      return (
+        <select
+          ref={(node) => {
+            parameterEditorRef.current = node;
+          }}
+          className={styles.parameterEditorControl}
+          value={value}
+          onChange={handleParameterInputChange}
+          onBlur={() => handleParameterBlur(definition.name)}
+          onKeyDown={handleParameterInputKeyDown}
+          disabled={isSaving}
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      );
+    }
 
     if (definition.options && definition.options.length) {
       const value = editingDraftValue || '';

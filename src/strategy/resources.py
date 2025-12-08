@@ -3367,7 +3367,7 @@ class StrategyServiceResources:
                                                 strategy_id,
                                                 exc_info=True,
                                             )
-                                        LOGGER.warning(
+                                        LOGGER.debug(
                                             "Updating risk state",
                                             extra={
                                                 "event": "strategy.risk.update",
