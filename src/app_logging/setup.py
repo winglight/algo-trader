@@ -138,6 +138,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
             datefmt=config.formatter_kwargs.get("datefmt"),
         )
     handler.setFormatter(formatter)
+    handler.setLevel(level)
 
     handler._algo_trader_managed = True  # type: ignore[attr-defined]
 
@@ -160,7 +161,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
                 pass
 
     root_logger = logging.getLogger()
-    root_logger.setLevel(min(root_logger.level, level))
+    root_logger.setLevel(level)
 
     for existing in list(root_logger.handlers):
         if getattr(existing, "_algo_trader_managed", False):

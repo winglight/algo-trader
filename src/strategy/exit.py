@@ -28,7 +28,7 @@ class ExitMode(str, Enum):
 class ExitConfig:
     """Configuration describing a strategy's exit logic."""
 
-    mode: ExitMode = ExitMode.FIXED_RR
+    mode: ExitMode = ExitMode.NONE
     rr_ratio: float = 2.0
     risk_amount: float | None = None
     atr_length: int = 14

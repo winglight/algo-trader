@@ -2544,8 +2544,15 @@ async def update_parameters(
 
     response_parameters: dict[str, Any] = dict(applied)
     if exit_updates:
-        for key, value in exit_updates.items():
-            response_parameters[key] = value
+        try:
+            strategy = manager.get(runtime_name)
+            current = strategy.describe_exit_config()
+        except Exception:
+            current = []
+        for item in current:
+            name = item.get("name")
+            if isinstance(name, str):
+                response_parameters[name] = item.get("value")
 
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",
