@@ -1296,6 +1296,14 @@ def create_app(
     app.state.market_data_preferred_symbol = settings.market_data_preferred_symbol
     resources.market_data_catalog = catalog
 
+    async def _warm_market_catalog() -> None:
+        try:
+            await catalog.refresh_catalog()
+        except Exception:
+            LOGGER.warning("Failed to preload market data catalog", exc_info=True)
+
+    app.add_event_handler("startup", _warm_market_catalog)
+
     backfill_publisher = None
     if resources.redis_manager is not None:
         backfill_publisher = PubSubChannel(resources.redis_manager)

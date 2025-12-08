@@ -73,7 +73,7 @@ class AccountLedger:
         side = fill.side.upper()
         quantity = float(fill.quantity)
         price = float(fill.price)
-        fee = float(fill.fee)
+        fee = abs(float(fill.fee))
 
         signed_qty = quantity if side == "BUY" else -quantity
         cash_delta = -price * quantity if side == "BUY" else price * quantity

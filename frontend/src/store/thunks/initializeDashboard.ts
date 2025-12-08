@@ -19,7 +19,7 @@ import {
 } from '@services/accountApi';
 import { listOrders } from '@services/ordersApi';
 import { listNotifications } from '@services/notificationsApi';
-import { fetchMarketDirectory } from '@services/marketDirectoryApi';
+// 行情目录改为按需加载：移除初始化阶段的目录请求
 import {
   loadMarketSnapshot,
   MarketApiError,
@@ -289,17 +289,10 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       thunkAPI.dispatch(setRiskEvents([]));
     }
 
+    // 初始化阶段不再请求行情目录，避免页面加载阻塞和后端目录扫描开销
     let symbols: SymbolInfo[] = [];
     let timeframes: TimeframeOption[] = [];
-    let directoryPreferredSymbol: string | null = null;
-    try {
-      const directory = await fetchMarketDirectory(token);
-      symbols = directory.symbols;
-      timeframes = ensureAllowedTimeframes(directory.timeframes);
-      directoryPreferredSymbol = directory.preferredSymbol ?? null;
-    } catch (error) {
-      console.warn('加载行情目录失败，将使用默认周期选项：', error);
-    }
+    const directoryPreferredSymbol: string | null = null;
 
     if (!timeframes.length) {
       timeframes = ensureAllowedTimeframes(fallbackTimeframes);

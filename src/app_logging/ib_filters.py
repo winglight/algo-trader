@@ -8,6 +8,7 @@ __all__ = [
     "IBError300Filter",
     "IBCancelMktDepthFilter",
     "IBHistoricalCancelFilter",
+    "IBWrapperInfoFilter",
 ]
 
 
@@ -136,3 +137,57 @@ class IBHistoricalCancelFilter(logging.Filter):
 
         # Match either "Error 162" + message or direct message text
         return ("Error " + cls.error_code) in text and cls.error_message in text
+
+
+class IBWrapperInfoFilter(logging.Filter):
+    """Filter out high-volume INFO messages from ``ib_async.wrapper``.
+
+    Suppresses routine portfolio/position/execution chatter that is noisy at
+    INFO level, while allowing WARNING/ERROR through.
+    """
+
+    target_logger = "ib_async.wrapper"
+    suppressed_prefixes = (
+        "position:",
+        "execDetails",
+        "orderStatus:",
+        "commissionReport:",
+        "updatePortfolio:",
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401 - inherited
+        if record.name != self.target_logger:
+            return True
+        # Only suppress INFO-level noise
+        if getattr(record, "levelno", logging.INFO) != logging.INFO:
+            return True
+
+        message = record.getMessage()
+        if self._matches(message):
+            return False
+
+        # Also inspect other attributes for structured logs
+        for key, value in record.__dict__.items():
+            if key in {"msg", "args"}:
+                continue
+            if self._matches(value):
+                return False
+
+        return True
+
+    @classmethod
+    def _matches(cls, value: object) -> bool:
+        if value is None:
+            return False
+        if isinstance(value, str):
+            text = value
+        else:
+            try:
+                text = str(value)
+            except Exception:
+                return False
+        # Fast check by prefix
+        for prefix in cls.suppressed_prefixes:
+            if text.startswith(prefix):
+                return True
+        return False

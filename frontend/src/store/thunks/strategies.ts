@@ -470,7 +470,7 @@ export const loadStrategyCandles = createAsyncThunk<
 });
 
 export const updateStrategyParameters = createAsyncThunk<
-  { id: string; parameters: Record<string, unknown> },
+  { id: string; parameters: Record<string, unknown>; exitConfig: Array<Record<string, unknown>> | null },
   StrategyParameterUpdateParams,
   { state: RootState }
 >('strategies/updateParameters', async (params, thunkAPI) => {
@@ -494,9 +494,9 @@ export const updateStrategyParameters = createAsyncThunk<
       }
     : params;
 
-  const parameters = await updateStrategyParametersRequest(token, filteredParams);
+  const response = await updateStrategyParametersRequest(token, filteredParams);
   const id = strategyKey;
-  return { id, parameters };
+  return { id, parameters: response.parameters ?? {}, exitConfig: response.exit_config ?? null };
 });
 
 export const loadScannerChildren = createAsyncThunk<

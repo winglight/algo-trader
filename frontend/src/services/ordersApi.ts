@@ -439,7 +439,10 @@ export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => {
     account: toNullableString(accountCandidate),
     exchange: toNullableString(exchangeCandidate),
     secType: toNullableString(secTypeCandidate),
-    commission: toNullableNumber(commissionCandidate),
+    commission: (() => {
+      const v = toNullableNumber(commissionCandidate);
+      return v === null || v === undefined ? v : -Math.abs(v);
+    })(),
     pnl: toNullableNumber(pnlCandidate),
     realizedPnl: toNullableNumber(realizedCandidate),
     unrealizedPnl: toNullableNumber(unrealizedCandidate),
@@ -595,7 +598,8 @@ export const mapOrderEventToChanges = (
       typeof recordMap.executed_at === 'string' ? (recordMap.executed_at as string) : null;
   }
   if (payload.commission !== undefined) {
-    changes.commission = toNullableNumber(payload.commission);
+    const v = toNullableNumber(payload.commission);
+    changes.commission = v === null || v === undefined ? v : -Math.abs(v);
   }
   if (payload.pnl !== undefined || recordMap.realized_pnl !== undefined) {
     const pnlCandidate = payload.pnl ?? recordMap.realized_pnl;
