@@ -210,7 +210,8 @@ class OrderRepository(BaseRepository):
 
     @staticmethod
     def _is_duplicate_fill_error(exc: IntegrityError) -> bool:
-        message = str(getattr(exc, "orig", exc)).lower()
+        origin = getattr(exc, "orig", None) or exc
+        message = str(origin).lower()
         if "uq_order_fills_exec" in message:
             return True
         return "exec_id" in message and ("duplicate" in message or "unique" in message)
@@ -343,6 +344,12 @@ class OrderRepository(BaseRepository):
             return None
         return OrderFillRecord.from_row(row)
 
+    async def get_fill_by_source_hash(self, source_hash: str) -> OrderFillRecord | None:
+        row = await self.fetch_one("SELECT * FROM order_fills WHERE source_hash = ?", (source_hash,))
+        if row is None:
+            return None
+        return OrderFillRecord.from_row(row)
+
     async def list_fills_for_order(self, order_id: int) -> list[OrderFillRecord]:
         rows = await self.fetch_all(
             "SELECT * FROM order_fills WHERE order_id = ? ORDER BY fill_time ASC, id ASC",
@@ -355,8 +362,14 @@ class OrderRepository(BaseRepository):
             raise ValueError("exec_id is required for order fill persistence")
         if fill.order_id is None:
             raise ValueError("order_id is required for order fill persistence")
+        # Idempotency by source_hash when available
+        if getattr(fill, "source_hash", None):
+            existing = await self.get_fill_by_source_hash(fill.source_hash)  # type: ignore[arg-type]
+            if existing is not None:
+                return existing, False
         columns: list[str] = []
         values: list[Any] = []
+        available_fill_columns = await self._get_fill_table_columns()
         for field_name in (
             "order_id",
             "exec_id",
@@ -366,6 +379,10 @@ class OrderRepository(BaseRepository):
             "commission",
             "realized_pnl",
             "currency",
+            "commission_currency",
+            "pnl_currency",
+            "price_multiplier",
+            "source_hash",
         ):
             value = getattr(fill, field_name)
             if value is None:
@@ -374,8 +391,9 @@ class OrderRepository(BaseRepository):
                 value = self._format_datetime(value)
             elif field_name in {"commission", "realized_pnl"}:
                 value = self._round_currency(value)
-            columns.append(field_name)
-            values.append(value)
+            if field_name in available_fill_columns:
+                columns.append(field_name)
+                values.append(value)
         if "fill_time" not in columns:
             columns.append("fill_time")
             values.append(self._format_datetime(datetime.now(timezone.utc)))
@@ -384,7 +402,7 @@ class OrderRepository(BaseRepository):
         try:
             await self.execute(sql, values)
             inserted = True
-        except IntegrityError as exc:
+        except Exception as exc:
             if not self._is_duplicate_fill_error(exc):
                 raise
         row = await self.fetch_one("SELECT * FROM order_fills WHERE exec_id = ?", (fill.exec_id,))
@@ -393,47 +411,47 @@ class OrderRepository(BaseRepository):
         return OrderFillRecord.from_row(row), inserted
 
     async def aggregate_fill_metrics(self, order_id: int) -> dict[str, Any] | None:
-        row = await self.fetch_one(
-            (
-                "SELECT "
-                "COUNT(*) AS fill_count, "
-                "SUM(quantity) AS filled_quantity, "
-                "SUM(quantity * price) AS notional, "
-                "SUM(commission) AS commission_total, "
-                "SUM(realized_pnl) AS realized_total, "
-                "MAX(fill_time) AS last_fill_time "
-                "FROM order_fills WHERE order_id = ?"
-            ),
+        rows = await self.fetch_all(
+            "SELECT * FROM order_fills WHERE order_id = ? ORDER BY fill_time ASC, id ASC",
             (order_id,),
         )
-        if not row:
-            return None
-        fill_count = int(row.get("fill_count") or 0)
-        if fill_count == 0:
+        if not rows:
             return None
 
-        def _coerce_float(value: Any) -> float | None:
-            if value is None:
-                return None
+        def _f(value: Any) -> float:
             try:
                 return float(value)
-            except (TypeError, ValueError):
-                return None
+            except Exception:
+                return 0.0
 
-        filled_quantity = _coerce_float(row.get("filled_quantity")) or 0.0
-        notional = _coerce_float(row.get("notional"))
-        avg_price = None
-        if filled_quantity and notional is not None:
-            avg_price = notional / filled_quantity if filled_quantity else None
+        fills = [OrderFillRecord.from_row(r) for r in rows]
+        filled_qty = 0.0
+        notional = 0.0
+        commission_total = 0.0
+        realized_total = 0.0
+        last_fill: datetime | None = None
 
-        last_fill_raw = row.get("last_fill_time")
-        last_fill = self._parse_datetime(last_fill_raw)
+        for f in fills:
+            qty = _f(f.quantity)
+            price = _f(f.price)
+            mul = _f(f.price_multiplier) if getattr(f, "price_multiplier", None) is not None else 1.0
+            filled_qty += qty
+            notional += qty * price * (mul or 1.0)
+            if f.commission is not None:
+                commission_total += _f(f.commission)
+            if f.realized_pnl is not None:
+                realized_total += _f(f.realized_pnl) * (mul or 1.0)
+            if f.fill_time is not None:
+                last_fill = f.fill_time
 
-        commission_total = _coerce_float(row.get("commission_total"))
-        realized_total = _coerce_float(row.get("realized_total"))
+        avg_price = (notional / filled_qty) if filled_qty else None
+        # Ensure commissions are rounded and treated as costs (negative or zero)
+        commission_total = _f(self._round_currency(commission_total))
+        # Round realized total to currency precision
+        realized_total = _f(self._round_currency(realized_total))
 
         return {
-            "filled_quantity": filled_quantity,
+            "filled_quantity": filled_qty,
             "avg_price": avg_price,
             "commission": commission_total,
             "realized_pnl": realized_total,
@@ -702,6 +720,27 @@ class OrderRepository(BaseRepository):
             self._orders_columns = columns
             return columns
 
+    async def _get_fill_table_columns(self) -> set[str]:
+        columns: set[str] = set()
+        try:
+            pragma_rows = await self.fetch_all("PRAGMA table_info(order_fills)")
+        except Exception:
+            pragma_rows = []
+        for row in pragma_rows or []:
+            name = row.get("name")
+            if isinstance(name, str) and name:
+                columns.add(name)
+        if not columns:
+            try:
+                describe_rows = await self.fetch_all("SHOW COLUMNS FROM order_fills")
+            except Exception:
+                describe_rows = []
+            for row in describe_rows or []:
+                field = row.get("Field") or row.get("field")
+                if isinstance(field, str) and field:
+                    columns.add(field)
+        return columns or {col for col in OrderFillRecord._COLUMN_MAP.values()}
+
     async def update_fill_fields(self, exec_id: str, **fields: Any) -> OrderFillRecord | None:
         """Update mutable fields on an existing fill identified by ``exec_id``."""
 
@@ -711,10 +750,23 @@ class OrderRepository(BaseRepository):
         assignments: list[str] = []
         values: list[Any] = []
 
+        available_fill_columns = await self._get_fill_table_columns()
         for column, value in fields.items():
             if value is None:
                 continue
-            if column not in {"fill_time", "quantity", "price", "commission", "realized_pnl", "currency"}:
+            if column not in {
+                "fill_time",
+                "quantity",
+                "price",
+                "commission",
+                "realized_pnl",
+                "currency",
+                "commission_currency",
+                "pnl_currency",
+                "price_multiplier",
+            }:
+                continue
+            if column not in available_fill_columns:
                 continue
             if column == "fill_time" and isinstance(value, datetime):
                 value = self._format_datetime(value)

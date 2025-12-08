@@ -93,7 +93,9 @@ const buildCandidates = (value: string): string[] => {
   if (!base) {
     return [];
   }
-  return [base];
+  // If no explicit timezone suffix present, treat as UTC by appending 'Z'
+  const hasZone = ISO_TIMEZONE_SUFFIX.test(base);
+  return [hasZone ? base : `${base}Z`];
 };
 
 export const normalizeTimestampToUtc = (value: string | null | undefined): string | null => {
@@ -161,4 +163,3 @@ export const __timezoneTestUtils = {
     runtimeResolvedTimeZone = undefined;
   }
 };
-

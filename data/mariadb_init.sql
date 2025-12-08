@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS orders (
     notes TEXT NULL,
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
+    realized_pnl DOUBLE NULL,
+    unrealized_pnl DOUBLE NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
@@ -111,6 +113,10 @@ CREATE TABLE IF NOT EXISTS order_fills (
     commission DOUBLE NULL,
     realized_pnl DOUBLE NULL,
     currency VARCHAR(16) NULL,
+    commission_currency VARCHAR(16) NULL,
+    pnl_currency VARCHAR(16) NULL,
+    price_multiplier DOUBLE NULL,
+    source_hash VARCHAR(64) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_order_fills_exec (exec_id),
     KEY idx_order_fills_order_id (order_id),
@@ -119,6 +125,15 @@ CREATE TABLE IF NOT EXISTS order_fills (
         ON DELETE CASCADE
         ON UPDATE CASCADE
 );
+
+-- Ensure columns exist when upgrading an existing database
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS realized_pnl DOUBLE NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS unrealized_pnl DOUBLE NULL;
+ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS commission_currency VARCHAR(16) NULL;
+ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS pnl_currency VARCHAR(16) NULL;
+ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS price_multiplier DOUBLE NULL;
+ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS source_hash VARCHAR(64) NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_order_fills_source_hash ON order_fills(source_hash);
 
 CREATE TABLE IF NOT EXISTS risk_rules (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

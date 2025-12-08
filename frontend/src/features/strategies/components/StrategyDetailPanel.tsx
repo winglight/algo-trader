@@ -81,6 +81,7 @@ import type {
   ScannerProfileUpdatePayload,
   ScannerChildConfigUpdatePayload
 } from '@services/strategyApi';
+import StrategyPerformanceModal from './StrategyPerformanceModal';
 
 type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar' | 'children';
 
@@ -1754,6 +1755,7 @@ function StrategyDetailPanel({
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
   const [headerExpanded, setHeaderExpanded] = useState<boolean>(false);
+  const [performanceModalOpen, setPerformanceModalOpen] = useState<boolean>(false);
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
   const [resubscribeConId, setResubscribeConId] = useState<string>('');
@@ -4025,12 +4027,21 @@ function StrategyDetailPanel({
   }
   const DEFAULT_EXIT_OPTIONS: KlineOptionSource[] = [
     { label: '无', value: 'none' },
-    { label: '固定', value: 'fixed' },
-    { label: '价格跟踪', value: 'trailing' },
-    { label: 'ATR 跟踪', value: 'atr_trailing' }
+    { label: '固定RR', value: 'fixed_rr' },
+    { label: 'ATR', value: 'atr' },
+    { label: 'Trail ATR', value: 'trailing_atr' }
   ];
   const findExitModeInfo = useCallback(
     (): KlineParameterInfo => {
+      if (exitParameterDefinitions.length) {
+        const alias = new Set(EXIT_MODE_PARAMETER_NAMES.map((n) => n.toLowerCase()));
+        const byExitDef = exitParameterDefinitions.find((def) => alias.has(String(def.name ?? '').toLowerCase()));
+        if (byExitDef && byExitDef.name) {
+          const name = byExitDef.name;
+          const currentValue = byExitDef.value ?? byExitDef.defaultValue ?? null;
+          return { name, definition: byExitDef, currentValue };
+        }
+      }
       const primary = findKlineParameterInfo(EXIT_MODE_PARAMETER_NAMES);
       if (primary.name) {
         return primary;
@@ -4066,6 +4077,8 @@ function StrategyDetailPanel({
     },
     [findKlineParameterInfo, EXIT_MODE_PARAMETER_NAMES, exitParameterDefinitions, parameterDefinitions, detailParameters]
   );
+  const isDomStrategy = summaryMode === 'dom';
+
   const buildExitOptions = useCallback(
     (
       info: { definition: StrategyParameterConfig | null; currentValue: unknown },
@@ -4085,16 +4098,16 @@ function StrategyDetailPanel({
         seen.add(key);
         normalized.push({ label: option.label, value: valueStr, rawValue: option.value });
       }
+      const allowed = new Set(['none', 'fixed_rr', 'atr', 'trailing_atr']);
+      const filtered = normalized.filter((opt) => allowed.has(opt.value.toLowerCase()));
+      const final = isDomStrategy ? filtered.filter((opt) => opt.value.toLowerCase() === 'fixed_rr') : filtered;
       const labelMap: Record<string, string> = {
         none: '无',
-        fixed_rr: '固定',
+        fixed_rr: '固定RR',
         atr: 'ATR',
-        trailing_atr: 'ATR 跟踪',
-        fixed: '固定',
-        trailing: '价格跟踪',
-        atr_trailing: 'ATR 跟踪'
+        trailing_atr: 'Trail ATR'
       };
-      for (const option of normalized) {
+      for (const option of final) {
         const key = option.value.toLowerCase();
         if (labelMap[key]) {
           option.label = labelMap[key];
@@ -4102,18 +4115,21 @@ function StrategyDetailPanel({
       }
       const currentValueString = toOptionValueString(info.currentValue);
       if (currentValueString) {
-        const exists = normalized.some((option) => option.value === currentValueString);
-        if (!exists) {
-          normalized.push({
-            label: currentValueString,
+        const exists = final.some((option) => option.value === currentValueString);
+        if (!exists && allowed.has(currentValueString.toLowerCase())) {
+          const candidate = {
+            label: labelMap[currentValueString.toLowerCase()] ?? currentValueString,
             value: currentValueString,
             rawValue: info.currentValue
-          });
+          };
+          if (!isDomStrategy || candidate.value.toLowerCase() === 'fixed_rr') {
+            final.push(candidate);
+          }
         }
       }
-      return normalized.length ? normalized : [];
+      return final.length ? final : [];
     },
-    []
+    [isDomStrategy]
   );
   const exitModeInfo = useMemo(() => findExitModeInfo(), [findExitModeInfo]);
   const exitModeOptions = useMemo(
@@ -4157,6 +4173,12 @@ function StrategyDetailPanel({
       return;
     }
     const resolved = exitModeOptionMap.get(exitModeDraft) ?? exitModeDraft;
+    if (isDomStrategy && String(resolved).toLowerCase() !== 'fixed_rr') {
+      dispatch(
+        addToast({ message: 'DOM 策略仅支持固定RR退出方式', variant: 'error', preventDuplicates: true })
+      );
+      return;
+    }
     if (parameterValuesAreEquivalent(exitModeInfo.currentValue, resolved)) {
       setIsExitModeEditing(false);
       return;
@@ -4175,7 +4197,7 @@ function StrategyDetailPanel({
     } finally {
       setExitModePending(false);
     }
-  }, [dispatch, exitModeInfo.name, exitModeInfo.currentValue, exitModeOptionMap, exitModeDraft, strategy?.id]);
+  }, [dispatch, exitModeInfo.name, exitModeInfo.currentValue, exitModeOptionMap, exitModeDraft, strategy?.id, isDomStrategy]);
 
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),
@@ -4537,7 +4559,25 @@ function StrategyDetailPanel({
       return;
     }
     try {
-      const parsed = parseParameterInputValue(definition, editingDraftValue);
+      const isExitModeParam = (() => {
+        const name = (definition.name ?? '').toLowerCase();
+        return ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'].includes(name);
+      })();
+      const parsed = (() => {
+        if (isExitModeParam) {
+          const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, DEFAULT_EXIT_OPTIONS);
+          const draft = editingDraftValue.trim().toLowerCase();
+          if (isDomStrategy && draft !== 'fixed_rr') {
+            throw new Error('DOM 策略仅支持固定RR退出方式');
+          }
+          const match = options.find((opt) => opt.value === draft);
+          if (!match) {
+            throw new Error('请选择列表中的有效值');
+          }
+          return match.rawValue;
+        }
+        return parseParameterInputValue(definition, editingDraftValue);
+      })();
       // Percent-aware submission: convert percent to ratio for pressure thresholds when relative mode is enabled
       const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
         .trim()
@@ -4888,6 +4928,13 @@ function StrategyDetailPanel({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                className={styles.headerToggleButton}
+                onClick={() => setPerformanceModalOpen(true)}
+              >
+                绩效
+              </button>
               <button
                 type="button"
                 className={styles.headerToggleButton}
@@ -5425,6 +5472,14 @@ function StrategyDetailPanel({
                                                     definition.value <= 1
                                                   ) {
                                                     return formatPercent(definition.value);
+                                                  }
+                                                  const nameLower = (definition.name ?? '').toLowerCase();
+                                                  const isExitModeParam = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'].includes(nameLower);
+                                                  if (isExitModeParam) {
+                                                    const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, DEFAULT_EXIT_OPTIONS);
+                                                    const valueStr = toOptionValueString(definition.value);
+                                                    const match = options.find((opt) => opt.value === valueStr);
+                                                    return match?.label ?? formatParameterValueDisplay(definition.value);
                                                   }
                                                   return formatParameterValueDisplay(definition.value);
                                                 })()}
@@ -6546,6 +6601,12 @@ function StrategyDetailPanel({
           onSubmit={handleDisabledRegimesModalSubmit}
         />
       </section>
+
+      <StrategyPerformanceModal
+        open={performanceModalOpen}
+        onClose={() => setPerformanceModalOpen(false)}
+        anchorStrategy={strategy}
+      />
     </div>
   );
 }

@@ -13,7 +13,12 @@ from typing import Any
 
 from .config import LoggingConfig
 from .context import ContextRequestIdManager, RequestIdFilter
-from .ib_filters import IBError300Filter, IBCancelMktDepthFilter, IBHistoricalCancelFilter
+from .ib_filters import (
+    IBError300Filter,
+    IBCancelMktDepthFilter,
+    IBHistoricalCancelFilter,
+    IBWrapperInfoFilter,
+)
 
 __all__ = ["setup_logging"]
 
@@ -118,11 +123,13 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     ib_filter = IBError300Filter()
     ib_cancel_filter = IBCancelMktDepthFilter()
     ib_hist_cancel_filter = IBHistoricalCancelFilter()
+    ib_info_filter = IBWrapperInfoFilter()
     static_field_filter = StaticFieldFilter(config.elk_extra_fields)
     handler.addFilter(request_id_filter)
     handler.addFilter(ib_filter)
     handler.addFilter(ib_cancel_filter)
     handler.addFilter(ib_hist_cancel_filter)
+    handler.addFilter(ib_info_filter)
     handler.addFilter(static_field_filter)
 
     formatter: logging.Formatter
@@ -181,6 +188,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         stream_handler.addFilter(ib_filter)
         stream_handler.addFilter(ib_cancel_filter)
         stream_handler.addFilter(ib_hist_cancel_filter)
+        stream_handler.addFilter(ib_info_filter)
         stream_handler.addFilter(static_field_filter)
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
@@ -197,6 +205,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         elk_handler.addFilter(ib_filter)
         elk_handler.addFilter(ib_cancel_filter)
         elk_handler.addFilter(ib_hist_cancel_filter)
+        elk_handler.addFilter(ib_info_filter)
         elk_handler.addFilter(static_field_filter)
         elk_handler.setFormatter(formatter)
         elk_handler._algo_trader_managed = True  # type: ignore[attr-defined]

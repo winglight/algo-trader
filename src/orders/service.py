@@ -10,6 +10,7 @@ import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
@@ -19,6 +20,7 @@ from ..ib.supervisor import IBClientSupervisor
 from ..ib.exceptions import IBOrderError
 from ..ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from ..redis_client.pubsub import PubSubChannel
+from ..market_data.pricing import PriceNormalizer
 from .config import OrdersServiceSettings
 from .models import (
     OrderFillRecord,
@@ -625,7 +627,7 @@ class OrderExecutionService:
             try:
                 updates.extend(await poll_open())
             except Exception:  # pragma: no cover - network failure
-                LOGGER.exception("Failed to poll open orders from IB")
+                LOGGER.warning("Failed to poll open orders from IB")
 
         poll_exec = getattr(client, "request_executions", None)
         if callable(poll_exec):
@@ -644,7 +646,7 @@ class OrderExecutionService:
                             client_settings.account = target_account  # type: ignore[attr-defined]
                         updates.extend(await poll_exec(since=since_time))
                     except Exception:  # pragma: no cover - network failure
-                        LOGGER.exception("Failed to poll executions from IB")
+                        LOGGER.warning("Failed to poll executions from IB")
                     finally:
                         if (
                             client_settings is not None
@@ -655,14 +657,14 @@ class OrderExecutionService:
                 try:
                     updates.extend(await poll_exec())
                 except Exception:  # pragma: no cover - network failure
-                    LOGGER.exception("Failed to poll executions from IB")
+                    LOGGER.warning("Failed to poll executions from IB")
 
         processed: dict[int, OrderRecord] = {}
         for update in updates:
             try:
                 record = await self.handle_trade_update(update)
             except OrderExecutionError:
-                LOGGER.exception("Failed to process trade update from IB poll")
+                LOGGER.warning("Failed to process trade update from IB poll")
                 continue
             if record is None or record.id is None:
                 exec_keys = self._extract_execution_identifiers(update)
@@ -1582,6 +1584,15 @@ class OrderExecutionService:
                 updates["realized_pnl"] = fill.realized_pnl
             if fill.currency and (existing.currency or "").strip().upper() != (fill.currency or "").strip().upper():
                 updates["currency"] = fill.currency.strip().upper()
+                updates["commission_currency"] = fill.currency.strip().upper()
+            # Propagate multiplier when absent
+            try:
+                normalizer = PriceNormalizer()
+                ctx = normalizer.resolve(order.symbol, order.sec_type or "", update.message.get("contract") if isinstance(update.message, Mapping) else None)
+                if getattr(existing, "price_multiplier", None) in (None, 0) and ctx.scale:
+                    updates["price_multiplier"] = ctx.scale
+            except Exception:
+                pass
             if fill.fill_time and existing.fill_time is None:
                 updates["fill_time"] = fill.fill_time
 
@@ -1604,6 +1615,44 @@ class OrderExecutionService:
                 )
                 return False, None
             order = alternate
+        # Resolve price multiplier from contract metadata when available
+        price_multiplier: float | None = None
+        metadata = update.message.get("contract") if isinstance(update.message, Mapping) else None
+        try:
+            normalizer = PriceNormalizer()
+            ctx = normalizer.resolve(order.symbol, order.sec_type or "", metadata if isinstance(metadata, Mapping) else None)
+            price_multiplier = ctx.scale
+        except Exception:
+            price_multiplier = None
+
+        # Compute a deterministic source hash for idempotency
+        def _hash_token(value: Any) -> str:
+            if value is None:
+                return "_"
+            return str(value)
+
+        def _format_dt(value: Any) -> str:
+            if not isinstance(value, datetime):
+                return _hash_token(value)
+            dt = value
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            else:
+                dt = dt.astimezone(timezone.utc)
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+        source_basis = "|".join(
+            [
+                "exec", fill.exec_id,
+                "t", _format_dt(fill.fill_time),
+                "q", _hash_token(fill.quantity),
+                "p", _hash_token(fill.price),
+                "c", _hash_token(fill.commission),
+                "r", _hash_token(fill.realized_pnl),
+            ]
+        )
+        source_hash = hashlib.sha1(source_basis.encode("utf-8")).hexdigest()
+
         record = OrderFillRecord(
             order_id=order.id,
             exec_id=fill.exec_id,
@@ -1613,6 +1662,10 @@ class OrderExecutionService:
             commission=self._round_currency(fill.commission),
             realized_pnl=self._round_currency(fill.realized_pnl),
             currency=fill.currency,
+            commission_currency=fill.currency,
+            pnl_currency=None,
+            price_multiplier=price_multiplier,
+            source_hash=source_hash,
         )
         try:
             stored, created = await self._repository.insert_fill(record)
@@ -1673,6 +1726,15 @@ class OrderExecutionService:
                 "orders.fill.realized": fill.realized_pnl,
             },
         )
+        # Immediately refresh aggregated metrics to update commission/PnL promptly
+        if order.id is not None:
+            try:
+                await self._refresh_order_metrics(order.id)
+            except Exception:
+                LOGGER.warning(
+                    "Failed to refresh order metrics after fill",
+                    extra={"orders.id": order.id, "exec_id": fill.exec_id},
+                )
         return True, stored_timestamp
 
     async def _refresh_order_metrics(self, order_id: int) -> None:
@@ -2678,7 +2740,7 @@ class OrderExecutionService:
             try:
                 fill_recorded, last_fill_time = await self._record_order_fill(order, update)
             except Exception:  # pragma: no cover - defensive logging
-                LOGGER.exception(
+                LOGGER.warning(
                     "Failed to record execution fill",
                     extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
                 )
@@ -2686,7 +2748,7 @@ class OrderExecutionService:
                 aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
             except Exception:  # pragma: no cover - defensive logging
                 aggregated_metrics = None
-                LOGGER.exception(
+                LOGGER.warning(
                     "Failed to aggregate fills for order",
                     extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
                 )
@@ -2920,11 +2982,13 @@ class OrderExecutionService:
                         ):
                             allow_update = False
                     if allow_update:
+                        if commission_float is not None:
+                            commission_float = -abs(commission_float)
                         if accumulate_metrics and commission_float is not None:
                             base = existing_commission if existing_commission is not None else 0.0
                             updates["commission"] = base + commission_float
                         else:
-                            updates["commission"] = commission_value
+                            updates["commission"] = commission_float if commission_float is not None else commission_value
 
         if update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()

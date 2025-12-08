@@ -2468,3 +2468,44 @@ async def legacy_get_candles(
 
 compat_router.include_router(router)
 compat_router.include_router(legacy_router)
+@router.get(
+    "/performance/evaluate",
+    summary="Evaluate performance across strategies within date range (compatibility endpoint)",
+)
+async def evaluate_performance_range(
+    request: Request,
+    start_date: datetime | None = Query(None, description="Start date (ISO-8601 UTC)"),
+    end_date: datetime | None = Query(None, description="End date (ISO-8601 UTC)"),
+    strategy_ids: list[int] = Query(default_factory=list, description="Target strategy ids; empty means all"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        params: dict[str, Any] = {}
+        if start_date is not None:
+            params["start_date"] = start_date
+        if end_date is not None:
+            params["end_date"] = end_date
+        if strategy_ids:
+            params["strategy_ids"] = strategy_ids
+        response = await client._request(
+            "GET",
+            "/strategies/performance/evaluate",
+            params=params,
+        )
+        return response
+    except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=performance.evaluate path=%s error=%s",
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc

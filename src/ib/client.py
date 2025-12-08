@@ -2302,6 +2302,11 @@ def _trade_to_update(
     update.unrealized_pnl = _add_optional_numbers(
         update.unrealized_pnl, _optional_float(_get_pnl_value(commission_report_data, "unrealized"))
     )
+    if update.commission is not None:
+        try:
+            update.commission = -abs(float(update.commission))
+        except Exception:
+            pass
 
     if fill is not None:
         update = _fill_to_update(
@@ -2368,6 +2373,11 @@ def _fill_to_update(
         update.unrealized_pnl = _add_optional_numbers(
             update.unrealized_pnl, _optional_float(_get_pnl_value(fill_report, "unrealized"))
         )
+    if update.commission is not None:
+        try:
+            update.commission = -abs(float(update.commission))
+        except Exception:
+            pass
 
     payload["fill"] = {
         "time": timestamp,

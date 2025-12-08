@@ -82,7 +82,8 @@ def _format_datetime(value: datetime | None) -> str | None:
         value = value.replace(tzinfo=timezone.utc)
     else:
         value = value.astimezone(timezone.utc)
-    return value.isoformat(timespec="seconds").replace("+00:00", "Z")
+    naive = value.replace(tzinfo=None)
+    return naive.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _load_json(value: Any) -> Any:
@@ -291,6 +292,10 @@ class OrderFillRecord(BaseModel):
     commission: float | None = None
     realized_pnl: float | None = None
     currency: str | None = None
+    commission_currency: str | None = None
+    pnl_currency: str | None = None
+    price_multiplier: float | None = None
+    source_hash: str | None = None
     created_at: datetime | None = None
 
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
@@ -302,6 +307,10 @@ class OrderFillRecord(BaseModel):
         "commission": "commission",
         "realized_pnl": "realized_pnl",
         "currency": "currency",
+        "commission_currency": "commission_currency",
+        "pnl_currency": "pnl_currency",
+        "price_multiplier": "price_multiplier",
+        "source_hash": "source_hash",
         "created_at": "created_at",
     }
 

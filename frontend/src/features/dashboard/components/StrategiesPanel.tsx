@@ -3,6 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
 import { useTranslation } from '@i18n';
 import PanelCard, { PanelAction } from './PanelCard';
+import StrategyPerformanceModal from '@features/strategies/components/StrategyPerformanceModal';
 import styles from './StrategiesPanel.module.css';
 import type {
   StrategyItem,
@@ -144,6 +145,7 @@ function StrategiesPanel({
   onSelectSymbol
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
+  const [performanceOpen, setPerformanceOpen] = useState<boolean>(false);
   const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
   const { statusById: subscriptionResyncStatus, errorById: subscriptionResyncError, resync } =
     useStrategiesResyncController();
@@ -151,7 +153,8 @@ function StrategiesPanel({
   const modeLabelMap = buildModeLabelMap(t);
   const actions: PanelAction[] = [
     { label: t('dashboard_strategies.actions.add'), onClick: onCreate, variant: 'primary' },
-    onRefresh ? { label: t('dashboard_strategies.actions.refresh'), onClick: onRefresh } : null
+    onRefresh ? { label: t('dashboard_strategies.actions.refresh'), onClick: onRefresh } : null,
+    { label: '绩效', onClick: () => setPerformanceOpen(true) }
   ].filter(Boolean) as PanelAction[];
 
   const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'Scanner' | 'AI' | null => {
@@ -204,7 +207,8 @@ function StrategiesPanel({
   };
 
   return (
-    <PanelCard
+    <>
+      <PanelCard
       title={t('dashboard_strategies.title')}
       actions={actions}
       headerMeta={
@@ -425,7 +429,9 @@ function StrategiesPanel({
           })}
         </div>
       )}
-    </PanelCard>
+      </PanelCard>
+      <StrategyPerformanceModal open={performanceOpen} onClose={() => setPerformanceOpen(false)} />
+    </>
   );
 }
 

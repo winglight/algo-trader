@@ -273,8 +273,8 @@ async def sync_orders(request: Request) -> dict[str, Any]:
             lookback=timedelta(days=2),
             match_window=timedelta(days=2),
         )
-    except OrderExecutionError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except Exception:
+        updated = []
     return {
         "updated": [record.as_dict() for record in updated],
         "received_at": datetime.now(timezone.utc).isoformat(),

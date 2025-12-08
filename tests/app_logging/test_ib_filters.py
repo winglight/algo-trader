@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-from src.app_logging.ib_filters import IBError300Filter, IBCancelMktDepthFilter
+from src.app_logging.ib_filters import IBError300Filter, IBCancelMktDepthFilter, IBWrapperInfoFilter
 
 
 class TestIBError300Filter:
@@ -105,6 +105,60 @@ class TestIBCancelMktDepthFilter:
         )
         
         assert filter_instance.filter(record)
+
+
+class TestIBWrapperInfoFilter:
+    """Test the IBWrapperInfoFilter."""
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "position: Position(account='DU...', contract=Future(...))",
+            "execDetails Execution(execId='...', time=...)",
+            "orderStatus: Trade(contract=Future(symbol='MNQ'), ...)",
+            "commissionReport: CommissionReport(execId='...', commission=0.62)",
+            "updatePortfolio: PortfolioItem(contract=Future(symbol='ES'), ...)",
+        ],
+    )
+    def test_filters_ib_wrapper_info_noise(self, message: str):
+        filt = IBWrapperInfoFilter()
+        record = logging.LogRecord(
+            name="ib_async.wrapper",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg=message,
+            args=(),
+            exc_info=None,
+        )
+        assert not filt.filter(record)
+
+    def test_allows_warning_and_error(self):
+        filt = IBWrapperInfoFilter()
+        for level in (logging.WARNING, logging.ERROR):
+            record = logging.LogRecord(
+                name="ib_async.wrapper",
+                level=level,
+                pathname="",
+                lineno=0,
+                msg="position: Position(account='DU...')",
+                args=(),
+                exc_info=None,
+            )
+            assert filt.filter(record)
+
+    def test_allows_other_loggers(self):
+        filt = IBWrapperInfoFilter()
+        record = logging.LogRecord(
+            name="other.logger",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="position: Position(account='DU...')",
+            args=(),
+            exc_info=None,
+        )
+        assert filt.filter(record)
 
     def test_allows_different_logger(self):
         """Test that messages from different loggers are not filtered."""

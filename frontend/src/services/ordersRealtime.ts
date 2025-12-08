@@ -399,18 +399,20 @@ export class OrdersRealtimeClient {
           const statusText =
             typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : '';
           const normalizedStatus = statusText.replace(/\s+/g, ' ');
-          if (
-            [
-              'filled',
-              'cancelled',
-              'canceled',
-              'api cancelled',
-              'apicancelled',
-              'rejected',
-              'inactive'
-            ].some((token) => normalizedStatus.includes(token))
-          ) {
-            this.triggerAccountRefresh();
+          if (payload.status_changed !== false) {
+            if (
+              [
+                'filled',
+                'cancelled',
+                'canceled',
+                'api cancelled',
+                'apicancelled',
+                'rejected',
+                'inactive'
+              ].some((token) => normalizedStatus.includes(token))
+            ) {
+              this.triggerAccountRefresh();
+            }
           }
           if (payload.status_changed !== false) {
             this.emitOrderNotification(payload, envelope.timestamp);

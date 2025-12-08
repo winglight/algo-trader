@@ -436,6 +436,7 @@ export interface StrategyRiskLogsResponsePayload {
 
 export interface StrategyParameterUpdateResponse {
   parameters?: Record<string, unknown> | null;
+  exit_config?: Array<Record<string, unknown>> | null;
 }
 
 export interface StrategyRuntimeParams {
@@ -2972,6 +2973,42 @@ export const fetchStrategyPerformanceCalendar = async (
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
+export interface StrategiesPerformanceEvaluateParams {
+  startDate?: string | null;
+  endDate?: string | null;
+  strategyIds?: Array<number | string> | null;
+}
+
+export interface StrategiesPerformanceEvaluateResponse {
+  strategies: Array<{
+    strategy_id?: number | string;
+    id?: number | string;
+    name?: string | null;
+    symbol?: string | null;
+    summary?: Record<string, number | string | null>;
+  }>;
+  start_date?: string | null;
+  end_date?: string | null;
+  market_timezone?: string | null;
+}
+
+export const fetchStrategiesPerformanceEvaluate = async (
+  token: string,
+  params: StrategiesPerformanceEvaluateParams
+): Promise<StrategiesPerformanceEvaluateResponse> => {
+  const searchParams = new URLSearchParams();
+  if (params.startDate) searchParams.set('start_date', params.startDate);
+  if (params.endDate) searchParams.set('end_date', params.endDate);
+  if (params.strategyIds && params.strategyIds.length) {
+    for (const id of params.strategyIds) {
+      searchParams.append('strategy_ids', String(id));
+    }
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/performance/evaluate${query ? `?${query}` : ''}`;
+  return requestJson<StrategiesPerformanceEvaluateResponse>(endpoint, token);
+};
+
 export const fetchStrategyCandles = async (
   token: string,
   params: StrategyCandlesParams
@@ -3368,16 +3405,17 @@ export const postStrategyParameterUpdate = async (
 export const updateStrategyParametersRequest = async (
   token: string,
   params: StrategyParameterUpdateParams
-): Promise<Record<string, unknown>> => {
+): Promise<StrategyParameterUpdateResponse> => {
   const response = await postStrategyParameterUpdate(token, params);
   const applied = response.parameters ?? {};
-  return Object.entries(applied).reduce<Record<string, unknown>>((accumulator, [key, value]) => {
+  const normalized = Object.entries(applied).reduce<Record<string, unknown>>((accumulator, [key, value]) => {
     if (!key) {
       return accumulator;
     }
     accumulator[key] = value;
     return accumulator;
   }, {});
+  return { parameters: normalized, exit_config: response.exit_config ?? null };
 };
 
 export const postStrategyRiskSettings = async (

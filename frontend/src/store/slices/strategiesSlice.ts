@@ -1385,7 +1385,11 @@ const strategiesSlice = createSlice({
         state.parameterError[id] = undefined;
       })
       .addCase(updateStrategyParameters.fulfilled, (state, action) => {
-        const { id, parameters } = action.payload;
+        const { id, parameters, exitConfig } = action.payload as {
+          id: string;
+          parameters: Record<string, unknown>;
+          exitConfig: Array<Record<string, unknown>> | null;
+        };
         state.parameterStatus[id] = 'succeeded';
         state.parameterError[id] = undefined;
         const detail = state.details[id];
@@ -1394,7 +1398,40 @@ const strategiesSlice = createSlice({
           for (const [key, value] of Object.entries(parameters)) {
             nextParameters[key] = value;
           }
-          state.details[id] = { ...detail, parameters: nextParameters };
+          const exitAliases = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'];
+          for (const alias of exitAliases) {
+            for (const [key, value] of Object.entries(parameters)) {
+              if (exitAliases.includes(key) && alias !== key) {
+                nextParameters[alias] = value as unknown;
+              }
+            }
+          }
+          const nextDefinitions = Array.isArray(detail.parameterDefinitions)
+            ? detail.parameterDefinitions.map((def) => {
+                if (def && typeof def.name === 'string' && parameters.hasOwnProperty(def.name)) {
+                  return { ...def, value: (parameters as Record<string, unknown>)[def.name] };
+                }
+                if (def && typeof def.name === 'string') {
+                  const nameLower = def.name.toLowerCase();
+                  const aliasHit = exitAliases.find((a) => a === nameLower);
+                  if (aliasHit) {
+                    for (const a of exitAliases) {
+                      if (parameters.hasOwnProperty(a)) {
+                        return { ...def, value: (parameters as Record<string, unknown>)[a] };
+                      }
+                    }
+                  }
+                }
+                return def;
+              })
+            : detail.parameterDefinitions ?? null;
+          const nextExitConfig = Array.isArray(exitConfig) ? exitConfig : detail.exit_config ?? null;
+          state.details[id] = {
+            ...detail,
+            parameters: nextParameters,
+            parameterDefinitions: nextDefinitions,
+            exit_config: nextExitConfig
+          };
         }
       })
       .addCase(updateStrategyParameters.rejected, (state, action) => {

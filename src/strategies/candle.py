@@ -351,6 +351,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if isinstance(value, str):
                 return value.strip().upper()
             return str(value).upper()
+        if name == "interval":
+            try:
+                token = _normalize_interval_token(str(value))
+            except Exception:
+                token = None
+            return token or self.interval or "1m"
         if name == "cooldown_seconds":
             return max(0.0, float(value))
         if name == "signal_frequency_seconds":

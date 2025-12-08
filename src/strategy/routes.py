@@ -2509,7 +2509,21 @@ async def update_parameters(
     for k in exit_updates:
         params.pop(k, None)
 
+    try:
+        strategy = manager.get(runtime_name)
+    except StrategyRegistrationError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    try:
+        definitions = strategy.get_parameter_definitions()
+    except Exception:
+        definitions = {}
+    if "interval" in definitions:
+        for alt_key in ("bar_interval", "timeframe", "bar_timeframe"):
+            if alt_key in params and "interval" not in params:
+                params["interval"] = params.pop(alt_key)
+
     applied = manager.apply_parameters(runtime_name, params)
+    current: list[dict[str, Any]] = []
 
     if exit_updates:
         strategy = manager.get(runtime_name)
@@ -2557,6 +2571,7 @@ async def update_parameters(
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",
         "parameters": response_parameters,
+        "exit_config": current,
     }
 
 
@@ -3630,6 +3645,66 @@ async def get_performance_calendar(
         "name": record.name,
         "calendar": calendar,
         "period": period,
+        "market_timezone": performance.market_timezone_name(),
+    }
+
+
+@router.get("/performance/evaluate", summary="Evaluate performance across strategies within date range")
+async def evaluate_performance_range(
+    request: Request,
+    start_date: Optional[datetime] = Query(None, description="Start date (ISO-8601 UTC)"),
+    end_date: Optional[datetime] = Query(None, description="End date (ISO-8601 UTC)"),
+    strategy_ids: list[int] = Query(default_factory=list, description="Target strategy ids; empty means all"),
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    if repository is None:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy repository unavailable")
+
+    records = await repository.list()
+    if not records:
+        return {
+            "strategies": [],
+            "start_date": start_date.isoformat() if start_date else None,
+            "end_date": end_date.isoformat() if end_date else None,
+            "market_timezone": performance.market_timezone_name(),
+        }
+
+    target_ids: set[int] = set(strategy_ids or [])
+    selected = [r for r in records if not target_ids or r.id in target_ids]
+
+    def _tz(v: Optional[datetime]) -> Optional[datetime]:
+        if v is None:
+            return None
+        return v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
+
+    start_dt = _tz(start_date)
+    end_dt = _tz(end_date)
+
+    results: list[dict[str, Any]] = []
+    for record in selected:
+        fills_result = await performance._repository.fetch_fills(record.id, start=start_dt)  # noqa: SLF001
+        fills = (
+            [f for f in fills_result.fills if end_dt is None or f.timestamp <= end_dt]
+            if end_dt is not None
+            else fills_result.fills
+        )
+        summary = StrategyPerformanceService._compute_summary(fills)
+        results.append(
+            {
+                "strategy_id": record.id,
+                "id": record.id,
+                "name": record.name,
+                "symbol": getattr(record, "primary_symbol", None),
+                "summary": summary,
+            }
+        )
+
+    return {
+        "strategies": results,
+        "start_date": start_dt.isoformat() if start_dt else None,
+        "end_date": end_dt.isoformat() if end_dt else None,
         "market_timezone": performance.market_timezone_name(),
     }
 
