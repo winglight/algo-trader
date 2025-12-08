@@ -900,6 +900,7 @@ class StrategyRiskManager:
                         handler is not None
                         and symbol
                         and not state.duration_stop_requested
+                        and not state.loss_stop_requested
                     ):
                         state.duration_stop_requested = True
                         triggers.append((handler, key, symbol, "loss_duration_breach"))

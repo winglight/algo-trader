@@ -1125,6 +1125,7 @@ async def list_strategies(
     compact: bool = Query(False, description="Return compact strategy records"),
     sections: str = Query("", description="Optional comma-separated sections to include (e.g. 'summary,metrics')"),
     period: str = Query("day", description="Performance period for summary and metrics"),
+    refresh: bool = Query(False, description="Force realtime recomputation for summary/metrics (bypass caches)"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
@@ -1196,7 +1197,7 @@ async def list_strategies(
             if strategy_id:
                 index_id_pairs.append((len(strategies) - 1, str(strategy_id)))
 
-        if include_metrics and index_id_pairs:
+        if include_metrics and index_id_pairs and not refresh:
             tasks = [client.get_realtime_metrics(i, period=period) for _, i in index_id_pairs]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for (idx, _), res in zip(index_id_pairs, results):
@@ -1214,18 +1215,51 @@ async def list_strategies(
                         strategies[idx]["metrics_updated_at"] = updated
 
         if include_summary and index_id_pairs:
-            tasks = [client.get_performance(i, period=period, page=1, page_size=1) for _, i in index_id_pairs]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for (idx, _), res in zip(index_id_pairs, results):
-                if isinstance(res, Exception):
-                    continue
-                data = res.model_dump() if hasattr(res, "model_dump") else (
-                    res.dict() if hasattr(res, "dict") else res
-                )
-                if isinstance(data, Mapping):
-                    summary = data.get("summary") if isinstance(data.get("summary"), Mapping) else None
-                    if summary is not None:
-                        strategies[idx]["performance"] = {"summary": summary, "period": period}
+            if refresh:
+                try:
+                    now = datetime.now(timezone.utc)
+                    start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+                    params: dict[str, Any] = {
+                        "start_date": start,
+                        "end_date": now,
+                        "strategy_ids": [int(i) if str(i).isdigit() else i for _, i in index_id_pairs],
+                    }
+                    eval_response = await client._request(
+                        "GET",
+                        "/strategies/performance/evaluate",
+                        params=params,
+                    )
+                    if isinstance(eval_response, Mapping):
+                        entries = eval_response.get("strategies")
+                        if isinstance(entries, list):
+                            id_to_index: dict[str, int] = {str(i): idx for (idx, i) in index_id_pairs}
+                            for entry in entries:
+                                if not isinstance(entry, Mapping):
+                                    continue
+                                sid = entry.get("strategy_id") or entry.get("id")
+                                if sid is None:
+                                    continue
+                                idx = id_to_index.get(str(sid))
+                                if idx is None:
+                                    continue
+                                summary = entry.get("summary") if isinstance(entry.get("summary"), Mapping) else None
+                                if summary is not None:
+                                    strategies[idx]["performance"] = {"summary": summary, "period": period}
+                except Exception:
+                    pass
+            else:
+                tasks = [client.get_performance(i, period=period, page=1, page_size=1) for _, i in index_id_pairs]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                for (idx, _), res in zip(index_id_pairs, results):
+                    if isinstance(res, Exception):
+                        continue
+                    data = res.model_dump() if hasattr(res, "model_dump") else (
+                        res.dict() if hasattr(res, "dict") else res
+                    )
+                    if isinstance(data, Mapping):
+                        summary = data.get("summary") if isinstance(data.get("summary"), Mapping) else None
+                        if summary is not None:
+                            strategies[idx]["performance"] = {"summary": summary, "period": period}
         return {"strategies": strategies}
     except StrategyServiceUnavailable as exc:
         raise HTTPException(

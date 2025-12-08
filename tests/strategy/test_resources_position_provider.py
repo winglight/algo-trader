@@ -295,6 +295,105 @@ async def test_position_subscriber_updates_cache_and_risk_manager() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_unrealized_pnl_sign_correction_and_risk_update() -> None:
+    message = {
+        "positions": [
+            {
+                "symbol": "NQZ5",
+                "sec_type": "FUT",
+                "position": 1,
+                "avg_cost": 18000,
+                "mark_price": 17900,
+                "unrealized_pnl": 200,
+            }
+        ]
+    }
+    pubsub = _StubPubSubChannel(message)
+    from src.strategy_service.config import StrategyServiceSettings
+
+    strategy_id = "s-nq"
+    resources = StrategyServiceResources(pubsub_channel=pubsub)
+    settings = StrategyServiceSettings(account_channel_prefix="acct.")
+    resources.initialise(settings)
+    resources._strategies_by_symbol = {"NQ": {strategy_id}}
+
+    risk_manager = _RecordingRiskManager()
+    resources.risk_manager = risk_manager
+    resources.position_subscriber = resources._create_position_subscriber()
+
+    await resources.start_position_subscriber()
+    listener_task = resources.position_subscriber._listener_task
+    assert listener_task is not None
+    await asyncio.wait_for(listener_task, timeout=0.1)
+
+    entry = resources._position_cache.get("NQ")
+    assert entry is not None
+    assert getattr(entry, "position") == pytest.approx(1.0)
+    assert getattr(entry, "unrealized_pnl") < 0.0
+
+    assert risk_manager.calls
+    _, payload = risk_manager.calls[-1]
+    assert payload["symbol"] == "NQ"
+    assert payload["net_position"] == pytest.approx(1.0)
+    assert payload["unrealized_pnl"] < 0.0
+
+
+@pytest.mark.asyncio
+async def test_equivalent_root_mapping_micro_and_standard() -> None:
+    message = {
+        "positions": [
+            {
+                "symbol": "MNQZ5",
+                "sec_type": "FUT",
+                "position": 2,
+                "avg_cost": 18000,
+                "mark_price": 17900,
+            }
+        ]
+    }
+    pubsub = _StubPubSubChannel(message)
+    from src.strategy_service.config import StrategyServiceSettings
+
+    strategy_id = "s-nq"
+    resources = StrategyServiceResources(pubsub_channel=pubsub)
+    settings = StrategyServiceSettings(account_channel_prefix="acct.")
+    resources.initialise(settings)
+    resources._strategies_by_symbol = {"NQ": {strategy_id}}
+
+    risk_manager = _RecordingRiskManager()
+    resources.risk_manager = risk_manager
+    resources.position_subscriber = resources._create_position_subscriber()
+
+    await resources.start_position_subscriber()
+    listener_task = resources.position_subscriber._listener_task
+    assert listener_task is not None
+    await asyncio.wait_for(listener_task, timeout=0.1)
+
+    assert risk_manager.calls
+    sid, payload = risk_manager.calls[-1]
+    assert sid == strategy_id
+    assert payload["symbol"] == "MNQ"
+    assert payload["net_position"] == pytest.approx(2.0)
+
+
+@pytest.mark.asyncio
+async def test_warn_when_stop_handler_unavailable(caplog: pytest.LogCaptureFixture) -> None:
+    from src.strategy_service.config import StrategyServiceSettings
+
+    caplog.set_level(logging.WARNING, logger="src.strategy.resources")
+
+    resources = StrategyServiceResources()
+    settings = StrategyServiceSettings()
+    resources.initialise(settings)
+    resources.position_subscriber = resources._create_position_subscriber()
+
+    await resources.start_position_subscriber()
+    records = [
+        r for r in caplog.records if getattr(r, "event", None) == "strategy.risk.stop_handler_unavailable"
+    ]
+    assert records, "expected stop handler unavailable warning"
+
 def test_initialise_creates_account_client_and_subscriber(monkeypatch) -> None:
     from src.strategy_service.config import StrategyServiceSettings
 

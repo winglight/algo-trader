@@ -86,14 +86,24 @@ const ensureAuthToken = (thunkAPI: { getState: () => RootState }, message: strin
   return token;
 };
 
-export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
+export const loadStrategies = createAsyncThunk<
+  StrategyItem[],
+  { refresh?: boolean; period?: string } | void,
+  { state: RootState }
+>(
   'strategies/loadList',
-  async (_, thunkAPI) => {
+  async (params, thunkAPI) => {
     const token = thunkAPI.getState().auth.token;
     if (!token) {
       throw new Error('缺少访问令牌，无法加载策略列表');
     }
-    return listStrategiesMapped(token);
+    const refresh = typeof (params as { refresh?: boolean } | void)?.refresh === 'boolean'
+      ? (params as { refresh?: boolean }).refresh
+      : undefined;
+    const period = typeof (params as { period?: string } | void)?.period === 'string'
+      ? (params as { period?: string }).period
+      : undefined;
+    return listStrategiesMapped(token, { refresh, period });
   }
 );
 

@@ -951,12 +951,25 @@ def create_app(
                     "Failed to initialise account observers", exc_info=True
                 )
 
+        if risk_repository is not None:
+            try:
+                await resources.refresh_risk_settings()
+            except Exception:
+                LOGGER.exception("Failed to refresh risk settings before subscriber start")
+
         if resources.position_subscriber is not None:
             try:
                 await resources.start_position_subscriber()
                 LOGGER.info("Position subscriber started successfully")
             except Exception:
                 LOGGER.exception("Failed to start position subscriber")
+
+        if resources.account_snapshot_listener is not None:
+            try:
+                await resources.start_account_snapshot_listener()
+                LOGGER.info("Account snapshot listener started successfully")
+            except Exception:
+                LOGGER.exception("Failed to start account snapshot listener")
 
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)

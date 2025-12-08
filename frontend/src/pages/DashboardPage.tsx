@@ -930,7 +930,7 @@ function DashboardPage() {
   );
 
   const handleRefreshStrategies = useCallback(() => {
-    void dispatch(loadStrategies());
+    void dispatch(loadStrategies({ refresh: true }));
   }, [dispatch, strategies]);
 
   const handleDeleteStrategy = useCallback(
