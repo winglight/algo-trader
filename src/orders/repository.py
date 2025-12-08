@@ -7,6 +7,7 @@ from typing import Any, Mapping, Sequence
 import asyncio
 import logging
 from decimal import Decimal, ROUND_HALF_UP
+from src.common.accounting.rounding import MoneyRoundingPolicy
 from enum import Enum
 
 from sqlalchemy.exc import IntegrityError
@@ -362,14 +363,13 @@ class OrderRepository(BaseRepository):
             raise ValueError("exec_id is required for order fill persistence")
         if fill.order_id is None:
             raise ValueError("order_id is required for order fill persistence")
-        # Idempotency by source_hash when available
-        if getattr(fill, "source_hash", None):
-            existing = await self.get_fill_by_source_hash(fill.source_hash)  # type: ignore[arg-type]
-            if existing is not None:
-                return existing, False
         columns: list[str] = []
         values: list[Any] = []
         available_fill_columns = await self._get_fill_table_columns()
+        if getattr(fill, "source_hash", None) and "source_hash" in available_fill_columns:
+            existing = await self.get_fill_by_source_hash(fill.source_hash)  # type: ignore[arg-type]
+            if existing is not None:
+                return existing, False
         for field_name in (
             "order_id",
             "exec_id",
@@ -454,6 +454,7 @@ class OrderRepository(BaseRepository):
             "filled_quantity": filled_qty,
             "avg_price": avg_price,
             "commission": commission_total,
+            "costs_total": commission_total,
             "realized_pnl": realized_total,
             "last_fill_time": last_fill,
         }
@@ -549,8 +550,8 @@ class OrderRepository(BaseRepository):
     def _round_currency(value: float | None) -> float | None:
         if value is None:
             return None
-        quantized = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        return float(quantized)
+        policy = MoneyRoundingPolicy(places=2)
+        return policy.round(value)
 
     async def find_candidates_for_trade_match(
         self,
