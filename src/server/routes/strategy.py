@@ -1169,6 +1169,8 @@ async def list_strategies(
                 "strategy_type": item.get("strategy_type") or item.get("template"),
                 "last_signal": item.get("last_signal"),
                 "updated_at": item.get("updated_at"),
+                "is_kline_strategy": item.get("is_kline_strategy"),
+                "data_feed_mode": item.get("data_feed_mode"),
                 **({
                     "metrics": item.get("metrics"),
                     "metrics_updated_at": item.get("metrics_updated_at")

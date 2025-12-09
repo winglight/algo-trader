@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, Request
+
+from ..global_state import GlobalRiskSettings, GlobalRiskCache
+
+router = APIRouter(tags=["risk-global"])
+
+
+def _get_cache(request: Request) -> GlobalRiskCache:
+    manager = getattr(request.app.state, "redis_manager", None)
+    if manager is None:
+        raise RuntimeError("Redis manager unavailable in risk service")
+    return GlobalRiskCache(manager)
+
+
+@router.get("/risk/global-settings", summary="Get global risk settings")
+async def get_global_settings(request: Request) -> dict[str, Any]:
+    cache = _get_cache(request)
+    settings = await cache.load_settings()
+    if settings is None:
+        settings = GlobalRiskSettings(0.05, 3, 2, 1)
+    return {"settings": asdict(settings)}
+
+
+@router.post("/risk/global-settings", summary="Update global risk settings")
+async def update_global_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    cache = _get_cache(request)
+    try:
+        settings = GlobalRiskSettings(
+            max_drawdown_ratio=float(payload.get("max_drawdown_ratio", 0.05)),
+            max_loss_streak_trades=int(payload.get("max_loss_streak_trades", 3)),
+            consecutive_loss_days_threshold=int(payload.get("consecutive_loss_days_threshold", 2)),
+            halt_duration_days=int(payload.get("halt_duration_days", 1)),
+        )
+    except Exception:
+        settings = GlobalRiskSettings(0.05, 3, 2, 1)
+    await cache.save_settings(settings)
+    return {"settings": asdict(settings)}
+
+
+@router.get("/risk/global-status", summary="Get global risk runtime status")
+async def get_global_status(request: Request) -> dict[str, Any]:
+    cache = _get_cache(request)
+    return {
+        "daily_halt": await cache.is_daily_halt(),
+        "halt_until": await cache.get_halt_until(),
+        "loss_streak_trades": await cache.get_loss_streak_trades(),
+        "loss_streak_days": await cache.get_loss_streak_days(),
+        "today_drawdown_ratio": await cache.get_drawdown_ratio(),
+        "day_date": await cache.get_day_date(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.post("/risk/global-halt/clear", summary="Clear global halt state")
+async def clear_global_halt(request: Request) -> dict[str, Any]:
+    cache = _get_cache(request)
+    await cache.set_halt_until(None)
+    await cache.set_daily_halt(False)
+    return {"cleared": True}
+

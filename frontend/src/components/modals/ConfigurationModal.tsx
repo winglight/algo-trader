@@ -1,9 +1,11 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Modal from './Modal';
 import styles from './ConfigurationModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadServiceStatuses, loadSystemInfo } from '@store/thunks/system';
 import { useTranslation } from '@i18n';
+import type { GlobalRiskSettingsPayload } from '@services/riskApi';
+import { fetchGlobalRiskSettings, saveGlobalRiskSettings } from '@services/riskApi';
 
 interface ConfigurationModalProps {
   open: boolean;
@@ -27,7 +29,17 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
   const dispatch = useAppDispatch();
   const systemState = useAppSelector((state) => state.system);
   const { info, infoStatus, servicesStatus, infoUpdatedAt, servicesUpdatedAt } = systemState;
+  const token = useAppSelector((s) => s.auth.token);
   const { t } = useTranslation();
+
+  const [globalRiskLoading, setGlobalRiskLoading] = useState(false);
+  const [globalRiskSaving, setGlobalRiskSaving] = useState(false);
+  const [globalRiskForm, setGlobalRiskForm] = useState<GlobalRiskSettingsPayload>({
+    max_drawdown_ratio: 0.05,
+    max_loss_streak_trades: 3,
+    consecutive_loss_days_threshold: 2,
+    halt_duration_days: 1
+  });
 
   useEffect(() => {
     if (!open) {
@@ -38,6 +50,13 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
     }
     if (servicesStatus === 'idle') {
       void dispatch(loadServiceStatuses());
+    }
+    if (token) {
+      setGlobalRiskLoading(true);
+      fetchGlobalRiskSettings(token)
+        .then((settings) => setGlobalRiskForm(settings))
+        .catch(() => {})
+        .finally(() => setGlobalRiskLoading(false));
     }
   }, [dispatch, infoStatus, servicesStatus, open]);
 
@@ -118,6 +137,21 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
     ];
   }, [riskDefaults]);
 
+  const updateGlobalRisk = (patch: Partial<GlobalRiskSettingsPayload>) => {
+    setGlobalRiskForm((prev) => ({ ...prev, ...patch }));
+  };
+
+  const saveGlobalRisk = async () => {
+    if (!token) return;
+    setGlobalRiskSaving(true);
+    try {
+      const saved = await saveGlobalRiskSettings(token, globalRiskForm);
+      setGlobalRiskForm(saved);
+    } finally {
+      setGlobalRiskSaving(false);
+    }
+  };
+
   return (
     <Modal
       open={open}
@@ -156,6 +190,59 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
           ) : (
             <div className={styles.empty}>{t('settings.risk.empty')}</div>
           )}
+        </div>
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>全局风控设置</div>
+          <div className={styles.sectionSubtitle}>账户级交易熔断配置（当日停止与全局暂停）</div>
+          <div className={styles.infoGrid}>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>账户最大回撤比例 (%)</span>
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                disabled={globalRiskLoading || globalRiskSaving}
+                value={globalRiskForm.max_drawdown_ratio * 100}
+                onChange={(e) => updateGlobalRisk({ max_drawdown_ratio: Math.max(0, Number(e.target.value)) / 100 })}
+              />
+            </div>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>连续亏损数量 (笔)</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                disabled={globalRiskLoading || globalRiskSaving}
+                value={globalRiskForm.max_loss_streak_trades}
+                onChange={(e) => updateGlobalRisk({ max_loss_streak_trades: Math.max(1, Math.floor(Number(e.target.value))) })}
+              />
+            </div>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>连续亏损天数 (天)</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                disabled={globalRiskLoading || globalRiskSaving}
+                value={globalRiskForm.consecutive_loss_days_threshold}
+                onChange={(e) => updateGlobalRisk({ consecutive_loss_days_threshold: Math.max(1, Math.floor(Number(e.target.value))) })}
+              />
+            </div>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>停止交易时长 (天)</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                disabled={globalRiskLoading || globalRiskSaving}
+                value={globalRiskForm.halt_duration_days}
+                onChange={(e) => updateGlobalRisk({ halt_duration_days: Math.max(1, Math.floor(Number(e.target.value))) })}
+              />
+            </div>
+          </div>
+          <div className={styles.actions}>
+            <button className={styles.actionButton} disabled={globalRiskSaving} onClick={saveGlobalRisk}>保存</button>
+          </div>
         </div>
       </div>
     </Modal>

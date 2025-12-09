@@ -601,3 +601,46 @@ export const fetchRiskRuleEvents = async (
     : `/risk/rules/${encodeURIComponent(ruleId)}/events`;
   return fetchJson<RiskRuleEventsResponse>(endpoint, token, { method: 'GET' });
 };
+
+export interface GlobalRiskSettingsPayload {
+  max_drawdown_ratio: number;
+  max_loss_streak_trades: number;
+  consecutive_loss_days_threshold: number;
+  halt_duration_days: number;
+}
+
+export interface GlobalRiskSettingsResponse {
+  settings: GlobalRiskSettingsPayload;
+}
+
+export interface GlobalRiskStatusResponse {
+  daily_halt: boolean;
+  halt_until: string | null;
+  loss_streak_trades: number;
+  loss_streak_days: number;
+  today_drawdown_ratio: number;
+  day_date: string | null;
+  timestamp: string;
+}
+
+export const fetchGlobalRiskSettings = async (
+  token: string
+): Promise<GlobalRiskSettingsPayload> => {
+  const result = await fetchJson<GlobalRiskSettingsResponse>('/risk/global-settings', token, { method: 'GET' });
+  return result.settings;
+};
+
+export const saveGlobalRiskSettings = async (
+  token: string,
+  input: GlobalRiskSettingsPayload
+): Promise<GlobalRiskSettingsPayload> => {
+  const body = JSON.stringify(input);
+  const result = await fetchJson<GlobalRiskSettingsResponse>('/risk/global-settings', token, { method: 'POST', body });
+  return result.settings;
+};
+
+export const fetchGlobalRiskStatus = async (
+  token: string
+): Promise<GlobalRiskStatusResponse> => {
+  return fetchJson<GlobalRiskStatusResponse>('/risk/global-status', token, { method: 'GET' });
+};

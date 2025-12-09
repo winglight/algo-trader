@@ -35,7 +35,7 @@ import type { RootState } from '@store/index';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 import { setSelectedSymbol, updateDepthSnapshot } from '@store/slices/marketSlice';
-import { fetchNotifications } from '@store/thunks/notifications';
+import { fetchNotifications, acknowledgeNotificationById } from '@store/thunks/notifications';
 import { refreshAccountSummary, refreshAccountPositions } from '@store/thunks/account';
 import {
   cancelOrderById,
@@ -1046,6 +1046,20 @@ function DashboardPage() {
   return (
     <div className={styles.page}>
       <DashboardOverview token={token} />
+      {(() => {
+        const item = notificationsState.items.find((n) => !n.read && (n.event === 'GLOBAL_TRADING_HALTED'));
+        if (!item) return null;
+        return (
+          <div className={styles.accountWarningBanner} role="alert">
+            {item.title || '全局风控暂停'}：{item.message}
+            <button
+              className={styles.secondaryButton}
+              style={{ marginLeft: '0.75rem' }}
+              onClick={() => void dispatch(acknowledgeNotificationById(item.id))}
+            >我知道了</button>
+          </div>
+        );
+      })()}
       {accountWarning ? (
         <div className={styles.accountWarningBanner} role="status">
           {t('dashboard.account_warning_prefix')}{accountWarning}

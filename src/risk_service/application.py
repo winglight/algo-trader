@@ -52,6 +52,8 @@ from .resources import RiskServiceResources
 from .routes import include_routes
 from .service import RiskService
 from .state import RiskStateStore
+from .global_state import GlobalRiskRuntime
+from ..server.orders import OrderServiceClient
 from .subscribers import RiskDataMonitor
 
 __all__ = ["create_app"]
@@ -339,6 +341,7 @@ def create_app(
         helper_created = False
         ensured_subscriptions: list[tuple[str, str | None]] = []
         background_tasks: list[asyncio.Task[None]] = []
+        global_runtime: GlobalRiskRuntime | None = None
         discovery_helper = resources.service_discovery
         orders_config_resolver = resources.orders_config_resolver
         market_data_config_resolver = resources.market_data_config_resolver
@@ -356,6 +359,7 @@ def create_app(
                 )
                 redis_client = None
             app.state.redis_client = redis_client
+            app.state.redis_manager = resources.redis_manager
             if pubsub_channel is None:
                 pubsub_channel = PubSubChannel(resources.redis_manager)
                 resources.publisher = pubsub_channel
@@ -680,6 +684,25 @@ def create_app(
 
         await risk_service.startup()
 
+        if resources.redis_manager is not None and pubsub_channel is not None:
+            orders_http_client: OrderServiceClient | None = None
+            if orders_base_url:
+                orders_http_client = OrderServiceClient(
+                    orders_base_url,
+                    timeout=settings.orders_rest_timeout,
+                )
+            global_runtime = GlobalRiskRuntime(
+                settings,
+                resources.redis_manager,
+                pubsub_channel,
+                orders_http_client,
+            )
+            resources.global_runtime = global_runtime  # type: ignore[attr-defined]
+            app.state.global_runtime = global_runtime
+            background_tasks.append(
+                asyncio.create_task(global_runtime.start(), name="risk-global-runtime")
+            )
+
         async def _retry_rule_subscriptions() -> None:
             retry_interval = (
                 settings.market_data_retry_interval_seconds
@@ -765,6 +788,11 @@ def create_app(
                     await monitor.stop()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to stop risk data monitor during shutdown")
+            if global_runtime is not None:
+                try:
+                    await global_runtime.stop()
+                except Exception:
+                    LOGGER.exception("Failed to stop global risk runtime during shutdown")
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:

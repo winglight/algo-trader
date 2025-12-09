@@ -349,6 +349,7 @@ def create_app(
             ib_client_factory=resources.ib_client_factory,
             publisher=publisher_obj,
             ib_client_supervisor=resources.ib_client_supervisor,
+            redis_manager=resources.redis_manager,
         )
 
         app.state.order_service = service
