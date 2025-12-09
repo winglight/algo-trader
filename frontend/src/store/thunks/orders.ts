@@ -16,6 +16,7 @@ import {
   type SyncOrdersResult
 } from '@services/ordersApi';
 import { addToast } from '@store/slices/toastSlice';
+import { ORDERS_DEFAULT_PAGE_SIZE } from '@utils/constants';
 
 const requireToken = (state: RootState): string => {
   const token = state.auth.token;
@@ -54,7 +55,7 @@ export const fetchOrders = createAsyncThunk<FetchOrdersResult, FetchOrdersArgs |
     const ordersState = state.orders;
 
     const page = args?.page ?? ordersState.page ?? 1;
-    const pageSize = args?.pageSize ?? ordersState.pageSize ?? 100;
+    const pageSize = args?.pageSize ?? ordersState.pageSize ?? ORDERS_DEFAULT_PAGE_SIZE;
 
     try {
       const response = await listOrders(token, {
