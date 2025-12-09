@@ -386,9 +386,65 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         for state in self._pattern_state.values():
             desired_bias = state.direction
             if desired_bias == "long" and bias != "long":
+                details = {
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "timeframe": timeframe,
+                    "bias_timeframe": bias_timeframe,
+                    "desired": desired_bias,
+                    "current_bias": bias or "neutral",
+                }
+                try:
+                    self._telemetry_log_phase_detail(
+                        phase=self._PHASE_SIGNALS,
+                        message="趋势偏向与入场方向不一致，重置状态",
+                        level="WARN",
+                        tone="warning",
+                        details=details,
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.logger.warning(
+                        "BRR signal gated by trend bias",
+                        extra={
+                            "event": "strategy.signal.waiting",
+                            "strategy": self.name,
+                            **details,
+                        },
+                    )
+                except Exception:
+                    pass
                 state.reset()
                 continue
             if desired_bias == "short" and bias != "short":
+                details = {
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "timeframe": timeframe,
+                    "bias_timeframe": bias_timeframe,
+                    "desired": desired_bias,
+                    "current_bias": bias or "neutral",
+                }
+                try:
+                    self._telemetry_log_phase_detail(
+                        phase=self._PHASE_SIGNALS,
+                        message="趋势偏向与入场方向不一致，重置状态",
+                        level="WARN",
+                        tone="warning",
+                        details=details,
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.logger.warning(
+                        "BRR signal gated by trend bias",
+                        extra={
+                            "event": "strategy.signal.waiting",
+                            "strategy": self.name,
+                            **details,
+                        },
+                    )
+                except Exception:
+                    pass
                 state.reset()
                 continue
             self._update_pattern(state, timeframe, candle)
@@ -417,10 +473,72 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if state.stage == "await_retest":
             state.bars_since_breakout += 1
             if state.bars_since_breakout > self.retest_window:
+                try:
+                    self._telemetry_log_phase_detail(
+                        phase=self._PHASE_SIGNALS,
+                        message="回测窗口超时，重置BRR状态",
+                        level="WARN",
+                        tone="warning",
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "timeframe": timeframe,
+                            "window": int(self.retest_window),
+                            "bars_since_breakout": int(state.bars_since_breakout),
+                            "direction": state.direction,
+                        },
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.logger.warning(
+                        "BRR retest window timed out",
+                        extra={
+                            "event": "strategy.signal.waiting",
+                            "strategy": self.name,
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "timeframe": timeframe,
+                            "window": int(self.retest_window),
+                            "bars_since_breakout": int(state.bars_since_breakout),
+                            "direction": state.direction,
+                        },
+                    )
+                except Exception:
+                    pass
                 state.reset()
                 return
             if self._is_retest(state, candle):
                 if self.use_fibonacci_confirmation and not self._passes_fibonacci(state, candle):
+                    try:
+                        self._telemetry_log_phase_detail(
+                            phase=self._PHASE_SIGNALS,
+                            message="斐波那契汇合未满足，重置BRR状态",
+                            level="WARN",
+                            tone="warning",
+                            details={
+                                "symbol": getattr(self, "symbol", "") or "",
+                                "timeframe": timeframe,
+                                "direction": state.direction,
+                                "fib50": state.fib50 if state.fib50 is not None else None,
+                                "fib618": state.fib618 if state.fib618 is not None else None,
+                            },
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        self.logger.warning(
+                            "BRR fibonacci confirmation failed",
+                            extra={
+                                "event": "strategy.signal.waiting",
+                                "strategy": self.name,
+                                "symbol": getattr(self, "symbol", "") or "",
+                                "timeframe": timeframe,
+                                "direction": state.direction,
+                                "fib50": state.fib50 if state.fib50 is not None else None,
+                                "fib618": state.fib618 if state.fib618 is not None else None,
+                            },
+                        )
+                    except Exception:
+                        pass
                     state.reset()
                     return
                 if self._is_rejection(state, candle):
@@ -434,6 +552,37 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if state.stage == "await_rejection":
             state.bars_since_retest += 1
             if state.bars_since_retest > self.rejection_window:
+                try:
+                    self._telemetry_log_phase_detail(
+                        phase=self._PHASE_SIGNALS,
+                        message="拒绝窗口超时，重置BRR状态",
+                        level="WARN",
+                        tone="warning",
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "timeframe": timeframe,
+                            "window": int(self.rejection_window),
+                            "bars_since_retest": int(state.bars_since_retest),
+                            "direction": state.direction,
+                        },
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.logger.warning(
+                        "BRR rejection window timed out",
+                        extra={
+                            "event": "strategy.signal.waiting",
+                            "strategy": self.name,
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "timeframe": timeframe,
+                            "window": int(self.rejection_window),
+                            "bars_since_retest": int(state.bars_since_retest),
+                            "direction": state.direction,
+                        },
+                    )
+                except Exception:
+                    pass
                 state.reset()
                 return
             if self._is_rejection(state, candle):
@@ -516,6 +665,37 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "symbol": self.symbol,
                 },
             )
+            try:
+                self._telemetry_log_phase_detail(
+                    phase=self._PHASE_SIGNALS,
+                    message="历史K线不足，等待回放/更多数据",
+                    level="WARN",
+                    tone="warning",
+                    details={
+                        "direction": direction,
+                        "have_bars": len(history),
+                        "need_bars": required,
+                        "symbol": self.symbol,
+                        "timeframe": timeframe,
+                    },
+                )
+            except Exception:
+                pass
+            try:
+                self.logger.warning(
+                    "BRR waiting for sufficient candle history",
+                    extra={
+                        "event": "strategy.signal.waiting",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "timeframe": timeframe,
+                        "direction": direction,
+                        "have_bars": len(history),
+                        "need_bars": required,
+                    },
+                )
+            except Exception:
+                pass
             return None
         previous = list(history)[-required:-1]
         if direction == "long":

@@ -1848,6 +1848,32 @@ class CandleSubscriptionStrategy(BaseStrategy):
     ) -> None:
         symbol = (payload.get("symbol") or symbol_hint or "").upper()
         if symbol and symbol != self.symbol:
+            try:
+                self._telemetry_log(
+                    "Incoming bar symbol mismatch; skipping",
+                    level="WARN",
+                    tone="warning",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=True,
+                    details={
+                        "incoming_symbol": symbol,
+                        "strategy_symbol": self.symbol,
+                    },
+                )
+            except Exception:
+                pass
+            try:
+                self.logger.warning(
+                    "Incoming bar symbol mismatch; skipping",
+                    extra={
+                        "event": "strategy.subscription.symbol_mismatch",
+                        "strategy": self.name,
+                        "incoming_symbol": symbol,
+                        "strategy_symbol": self.symbol,
+                    },
+                )
+            except Exception:
+                pass
             return
 
         candidates: list[Mapping[str, Any]] = []
@@ -1945,6 +1971,34 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if interval_hint is not None and target_interval is not None:
             hint_token = _normalize_interval_token(str(interval_hint))
             if hint_token is not None and hint_token != target_interval:
+                try:
+                    self._telemetry_log(
+                        "Incoming bar interval mismatch; skipping",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=True,
+                        details={
+                            "incoming_interval": str(interval_hint),
+                            "normalized_incoming": hint_token,
+                            "strategy_interval": target_interval,
+                        },
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.logger.warning(
+                        "Incoming bar interval mismatch; skipping",
+                        extra={
+                            "event": "strategy.subscription.interval_mismatch",
+                            "strategy": self.name,
+                            "incoming_interval": str(interval_hint),
+                            "normalized_incoming": hint_token,
+                            "strategy_interval": target_interval,
+                        },
+                    )
+                except Exception:
+                    pass
                 return
 
         if event.get("is_closed") is False:
