@@ -248,6 +248,10 @@ class StrategyParametersResponse(BaseModel):
         default_factory=dict,
         description="Parameter values applied to the strategy",
     )
+    exit_config: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Exit configuration parameter definitions and current values",
+    )
 
 
 class StrategyPerformancePayload(BaseModel):

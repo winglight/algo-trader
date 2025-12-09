@@ -1269,18 +1269,23 @@ class StrategyMarketDataCoordinator:
                             if strategy_id is not None and sid == strategy_id:
                                 subscriber_metadata = dict(info.metadata)
                         subscriber_entries.append(entry)
-                # Build full payload using common helper to align shape
+                source = self._resolve_strategy_source(
+                    strategy_id, subscriber_metadata, self._owner_id
+                )
+                _extra: Mapping[str, Any] | None = (
+                    {"subscribers": subscriber_entries} if subscriber_entries else None
+                )
                 metadata_payload = _compose_metadata_payload(
                     self._owner_id,
                     timeframe,
                     desired_streams,
-                    {"subscribers": subscriber_entries} if subscriber_entries else None,
+                    _extra,
                 )
         except Exception:
             # Defensive: if composing payload fails, continue without metadata
             metadata_payload = None
 
-        source = self._resolve_strategy_source(strategy_id, subscriber_metadata, self._owner_id)
+        
 
         request = MarketDataSubscriptionBootstrapper._build_start_request(
             subscription_id=subscription_id,
@@ -1727,23 +1732,6 @@ class StrategyMarketDataCoordinator:
         source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
 
         metadata_payload: Mapping[str, Any] | None = None
-        try:
-            subscriber_entries: list[dict[str, Any]] = []
-            for sid, info in subscribers_snapshot.items():
-                entry: dict[str, Any] = {"strategy_id": str(sid)}
-                if info.streams:
-                    entry["streams"] = list(info.streams)
-                if info.metadata:
-                    entry["metadata"] = dict(info.metadata)
-                subscriber_entries.append(entry)
-            metadata_payload = _compose_metadata_payload(
-                self._owner_id,
-                timeframe,
-                desired_streams,
-                {"subscribers": subscriber_entries} if subscriber_entries else None,
-            )
-        except Exception:
-            metadata_payload = None
 
         try:
             result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
@@ -3444,7 +3432,7 @@ class StrategyServiceResources:
                                                 strategy_id,
                                                 exc_info=True,
                                             )
-                                        LOGGER.warning(
+                                        LOGGER.debug(
                                             "Updating risk state",
                                             extra={
                                                 "event": "strategy.risk.update",
