@@ -89,6 +89,12 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "step": 1,
             "description": "Base order quantity per signal.",
         },
+        "signal_frequency_seconds": {
+            "type": "float",
+            "default": 0.0,
+            "min": 0.0,
+            "description": "Minimum wall-clock spacing between signals.",
+        },
         "cooldown_seconds": {
             "type": "int",
             "default": 5,
@@ -145,6 +151,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         "disabled_regimes": (),
         "volatility_smoothing": 0.2,
         "order_quantity": 1,
+        "signal_frequency_seconds": 0.0,
         "cooldown_seconds": 5,
         "use_relative_imbalance": False,
         "min_total_depth": 0.0,
@@ -302,6 +309,10 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         return target
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        if updates and "cooldown" in updates and "cooldown_seconds" not in updates:
+            mutable = dict(updates)
+            mutable["cooldown_seconds"] = mutable.pop("cooldown")
+            updates = mutable
         # Pre-normalise percentage-style inputs like "65%" before base type coercion
         if updates and "pressure_threshold" in updates:
             value = updates.get("pressure_threshold")
@@ -650,6 +661,19 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                     },
                 )
                 return
+            frequency_seconds = float(getattr(self, "signal_frequency_seconds", 0.0))
+            if frequency_seconds > 0.0:
+                elapsed = (now - self._last_signal_time).total_seconds()
+                if elapsed < frequency_seconds:
+                    self._log_skip_reason(
+                        "DOM momentum skip: frequency active",
+                        tone="neutral",
+                        details={
+                            "signal_frequency_seconds": float(frequency_seconds),
+                            "seconds_remaining": float(max(0.0, frequency_seconds - elapsed)),
+                        },
+                    )
+                    return
 
         # Normalise threshold: if relative mode is enabled and value looks like a percent,
         # convert to fractional; otherwise keep absolute value.

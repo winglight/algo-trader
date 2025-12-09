@@ -511,14 +511,20 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 self._safe_float(candles[2].get("low")),
             ]
             levels = [value for value in candidates if value is not None]
-            return min(levels) if levels else None
+            if not levels:
+                return None
+            base = min(levels)
+            return base - float(self.fvg_tolerance_points)
         candidates = [
             self._safe_float(candles[0].get("low")),
             self._safe_float(candles[1].get("high")),
             self._safe_float(candles[2].get("high")),
         ]
         levels = [value for value in candidates if value is not None]
-        return max(levels) if levels else None
+        if not levels:
+            return None
+        base = max(levels)
+        return base + float(self.fvg_tolerance_points)
 
     # ------------------------------------------------------------------
     def _compute_target(self, side: str, entry: float, risk: float) -> float:
