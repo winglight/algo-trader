@@ -508,6 +508,56 @@ const normalizeExitConfigDefinitions = (
     .filter(Boolean) as StrategyParameterConfig[];
 };
 
+const extractExitConfigFromParameters = (
+  parameters: Record<string, unknown> | null | undefined
+): StrategyParameterConfig[] => {
+  if (!parameters || typeof parameters !== 'object') {
+    return [];
+  }
+  const candidates: StrategyParameterConfig[] = [];
+  const keys = ['exit_config', 'ExitConfig', 'exitConfig'];
+  for (const k of keys) {
+    const raw = (parameters as Record<string, unknown>)[k];
+    if (!raw) continue;
+    if (Array.isArray(raw)) {
+      const normalized = normalizeExitConfigDefinitions(raw as Array<Record<string, unknown>>);
+      if (normalized.length) return normalized;
+    } else if (typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      const allowed = new Set(['mode', 'risk_amount', 'rr_ratio', 'atr_length', 'atr_multiplier', 'trailing_multiplier']);
+      for (const [name, value] of Object.entries(obj)) {
+        const lower = name.toLowerCase();
+        if (!allowed.has(lower)) {
+          continue;
+        }
+        const type = lower === 'atr_length' ? 'int' : lower === 'mode' ? 'select' : 'float';
+        let options: StrategyParameterConfig['options'] = null;
+        if (lower === 'mode') {
+          options = [
+            { label: '无', value: 'none' },
+            { label: '固定RR', value: 'fixed_rr' },
+            { label: 'ATR', value: 'atr' },
+            { label: 'Trail ATR', value: 'trailing_atr' }
+          ];
+        }
+        candidates.push({
+          name,
+          label: name,
+          type,
+          value,
+          defaultValue: value,
+          description: null,
+          options,
+          min: null,
+          max: null,
+          step: null
+        });
+      }
+    }
+  }
+  return candidates;
+};
+
 const findValueInSources = (sources: unknown[], keys: readonly string[]): unknown => {
   if (!keys.length) {
     return undefined;
@@ -2172,13 +2222,20 @@ function StrategyDetailPanel({
     lastSubmittedParameterRef.current = null;
     previousParameterStatusRef.current = 'idle';
   }, [strategy?.id]);
-  const exitParameterDefinitions = useMemo(
-    () =>
-      normalizeExitConfigDefinitions(
-        (detail?.exit_config as Array<Record<string, unknown>> | null | undefined) ?? null
-      ),
-    [detail?.exit_config]
-  );
+  const exitParameterDefinitions = useMemo(() => {
+    const fromDetailArray = normalizeExitConfigDefinitions(
+      (detail?.exit_config as Array<Record<string, unknown>> | null | undefined) ?? null
+    );
+    if (fromDetailArray.length) return fromDetailArray;
+    const fromDetailParams = extractExitConfigFromParameters(
+      (detail?.parameters as Record<string, unknown> | null | undefined) ?? null
+    );
+    if (fromDetailParams.length) return fromDetailParams;
+    const fromStrategyParams = extractExitConfigFromParameters(
+      (strategy?.parameters as unknown as Record<string, unknown> | null | undefined) ?? null
+    );
+    return fromStrategyParams;
+  }, [detail?.exit_config, detail?.parameters, strategy?.parameters]);
   useEffect(() => {
     try {
       if (exitParameterDefinitions.length) {
@@ -4296,6 +4353,163 @@ function StrategyDetailPanel({
     }
   }, [dispatch, exitModeInfo.name, exitModeInfo.currentValue, exitModeOptionMap, exitModeDraft, strategy?.id, isDomStrategy]);
 
+  const exitModeString = exitModeValueString?.toLowerCase() ?? '';
+  const exitRiskAmountDef = exitParameterDefinitions.find((d) => d.name === 'risk_amount');
+  const exitRrRatioDef = exitParameterDefinitions.find((d) => d.name === 'rr_ratio');
+  const resolvedRiskAmount = (() => {
+    const v = exitRiskAmountDef ? (exitRiskAmountDef.value ?? exitRiskAmountDef.defaultValue ?? null) : null;
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  })();
+  const resolvedRrRatio = (() => {
+    const v = exitRrRatioDef ? (exitRrRatioDef.value ?? exitRrRatioDef.defaultValue ?? null) : null;
+    if (v === null || v === undefined || v === '') return 2;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 2;
+  })();
+  const latestOrder = useMemo(() => {
+    const list = ordersSnapshot?.orders ?? performance?.orders ?? [];
+    return list.length ? list[0] : null;
+  }, [ordersSnapshot?.orders, performance?.orders]);
+  const latestEntryPrice = useMemo(() => {
+    if (!latestOrder) return null;
+    const p = latestOrder.averagePrice ?? latestOrder.price ?? null;
+    return typeof p === 'number' && Number.isFinite(p) ? p : null;
+  }, [latestOrder]);
+  const latestOrderQty = useMemo(() => {
+    if (!latestOrder) return null;
+    const q = latestOrder.filledQuantity ?? latestOrder.quantity ?? null;
+    return typeof q === 'number' && Number.isFinite(q) ? Math.abs(q) : null;
+  }, [latestOrder]);
+  const latestSide = useMemo<'BUY' | 'SELL' | null>(() => {
+    if (!latestOrder) return null;
+    const s = latestOrder.side?.toString().toUpperCase();
+    return s === 'BUY' || s === 'SELL' ? (s as 'BUY' | 'SELL') : null;
+  }, [latestOrder]);
+  const lastClose = useMemo(() => {
+    const last = candlestickBars.length ? candlestickBars[candlestickBars.length - 1] : null;
+    const c = last?.close ?? null;
+    return typeof c === 'number' && Number.isFinite(c) ? c : null;
+  }, [candlestickBars]);
+  const computedFixedRrTargets = useMemo(() => {
+    if (exitModeString !== 'fixed_rr') return { sl: null, tp: null };
+    if (!latestEntryPrice || !latestSide) return { sl: null, tp: null };
+    const direction = latestSide === 'BUY' ? 1 : -1;
+    const qty = latestOrderQty && latestOrderQty > 0 ? latestOrderQty : 1;
+    let perUnitRisk: number | null = null;
+    if (resolvedRiskAmount !== null) {
+      perUnitRisk = Math.abs(resolvedRiskAmount) / Math.abs(qty);
+    }
+    if (perUnitRisk === null && lastClose !== null) {
+      perUnitRisk = Math.abs(lastClose - latestEntryPrice) * 0.5;
+    }
+    if (perUnitRisk === null || perUnitRisk <= 0) return { sl: null, tp: null };
+    const sl = latestEntryPrice - direction * perUnitRisk;
+    const tp = latestEntryPrice + direction * perUnitRisk * Math.max(resolvedRrRatio, 0);
+    return { sl, tp };
+  }, [exitModeString, latestEntryPrice, latestSide, latestOrderQty, resolvedRiskAmount, lastClose, resolvedRrRatio]);
+  const exitAtrLengthDef = exitParameterDefinitions.find((d) => d.name === 'atr_length');
+  const exitAtrMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'atr_multiplier');
+  const exitTrailingMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'trailing_multiplier');
+  const resolvedAtrLength = (() => {
+    const v = exitAtrLengthDef ? (exitAtrLengthDef.value ?? exitAtrLengthDef.defaultValue ?? null) : null;
+    const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? 14 : Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 14;
+  })();
+  const resolvedAtrMultiplier = (() => {
+    const v = exitAtrMultiplierDef ? (exitAtrMultiplierDef.value ?? exitAtrMultiplierDef.defaultValue ?? null) : null;
+    const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? 1 : Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  })();
+  const resolvedTrailingMultiplier = (() => {
+    const v = exitTrailingMultiplierDef ? (exitTrailingMultiplierDef.value ?? exitTrailingMultiplierDef.defaultValue ?? null) : null;
+    const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? 1.5 : Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 1.5;
+  })();
+  const computedAtrTargets = useMemo(() => {
+    const mode = exitModeString;
+    if (mode !== 'atr' && mode !== 'trailing_atr') return { sl: null, tp: null };
+    if (!latestEntryPrice || !latestSide) return { sl: null, tp: null };
+    if (!candlestickBars.length) return { sl: null, tp: null };
+    const direction = latestSide === 'BUY' ? 1 : -1;
+    const windows = candlestickBars.slice(-Math.max(resolvedAtrLength, 1));
+    let prevClose: number | null = null;
+    const trueRanges: number[] = [];
+    for (const bar of windows) {
+      const high = bar.high;
+      const low = bar.low;
+      const close = bar.close;
+      const candidates: number[] = [Math.abs(high - low)];
+      if (prevClose !== null) {
+        candidates.push(Math.abs(high - prevClose));
+        candidates.push(Math.abs(low - prevClose));
+      }
+      const tr = Math.max(...candidates);
+      trueRanges.push(tr);
+      prevClose = close;
+    }
+    if (!trueRanges.length) return { sl: null, tp: null };
+    const atr = trueRanges.reduce((a, b) => a + b, 0) / trueRanges.length;
+    const multiplier = mode === 'trailing_atr' ? resolvedTrailingMultiplier : resolvedAtrMultiplier;
+    const anchor = mode === 'trailing_atr' ? lastClose ?? latestEntryPrice : latestEntryPrice;
+    if (anchor === null) return { sl: null, tp: null };
+    let sl = anchor - direction * atr * multiplier;
+    const tp = latestEntryPrice + direction * atr * Math.max(resolvedRrRatio, 0);
+    if (mode === 'trailing_atr' && domRuntimeMetrics.stopLossPrice !== null) {
+      if (direction > 0) sl = Math.max(sl, domRuntimeMetrics.stopLossPrice!);
+      else sl = Math.min(sl, domRuntimeMetrics.stopLossPrice!);
+    }
+    return { sl, tp };
+  }, [exitModeString, latestEntryPrice, latestSide, candlestickBars, resolvedAtrLength, resolvedAtrMultiplier, resolvedTrailingMultiplier, lastClose, domRuntimeMetrics.stopLossPrice, resolvedRrRatio]);
+  const effectiveStopLossPrice = (computedFixedRrTargets.sl ?? computedAtrTargets.sl) ?? domRuntimeMetrics.stopLossPrice;
+  const effectiveTakeProfitPrice = (computedFixedRrTargets.tp ?? computedAtrTargets.tp) ?? domRuntimeMetrics.takeProfitPrice;
+
+  useEffect(() => {
+    if (!strategy?.id) return;
+    if (exitModeString !== 'atr' && exitModeString !== 'trailing_atr') return;
+    if (!authToken) return;
+    const symbol = candlesSymbol ?? detail?.primarySymbol ?? strategy?.symbol ?? null;
+    if (!symbol) return;
+    const payload: MarketSubscriptionStartPayload = { symbol, enableTicker: true, enableBars: true };
+    if (clientId) payload.ownerId = `ws:${clientId}`;
+    void startMarketSubscription(authToken, payload).catch(() => {});
+  }, [strategy?.id, exitModeString, authToken, clientId, candlesSymbol, detail?.primarySymbol, strategy?.symbol]);
+
+  useEffect(() => {
+    if (!strategy?.id) return;
+    if (exitModeString !== 'atr' && exitModeString !== 'trailing_atr') return;
+    if (candlestickBars.length) return;
+    void dispatch(
+      loadStrategyCandles({ strategyId: strategy.id, interval: resolvedCandlesInterval ?? '5m' })
+    );
+  }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval]);
+
+  useEffect(() => {
+    try {
+      console.info('[StrategyDetail][ExitTargets]', {
+        id: strategy?.id,
+        name: strategy?.name,
+        mode: exitModeString,
+        telemetry: {
+          sl: domRuntimeMetrics.stopLossPrice,
+          tp: domRuntimeMetrics.takeProfitPrice
+        },
+        computed: {
+          fixed_rr: computedFixedRrTargets,
+          atr: computedAtrTargets
+        },
+        latestOrder: latestOrder ? {
+          id: latestOrder.id,
+          side: latestOrder.side,
+          price: latestOrder.averagePrice ?? latestOrder.price ?? null,
+          qty: latestOrder.filledQuantity ?? latestOrder.quantity ?? null
+        } : null,
+        lastClose
+      });
+    } catch (e) { void e; }
+  }, [strategy?.id, strategy?.name, exitModeString, domRuntimeMetrics.stopLossPrice, domRuntimeMetrics.takeProfitPrice, computedFixedRrTargets.sl, computedFixedRrTargets.tp, computedAtrTargets.sl, computedAtrTargets.tp, latestOrder, lastClose]);
+
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),
     [buildKlineOptions, klineIntervalInfo]
@@ -5865,18 +6079,15 @@ function StrategyDetailPanel({
                     </div>
                     <div className={styles.runtimeMetric}>
                       <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatStopPrice(domRuntimeMetrics.stopLossEnabled, domRuntimeMetrics.stopLossPrice)}
-                      </div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatStopPrice(domRuntimeMetrics.stopLossEnabled, effectiveStopLossPrice)}
+                          </div>
                     </div>
                     <div className={styles.runtimeMetric}>
                       <div className={styles.runtimeMetricLabel}>Take Profit Price</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatStopPrice(
-                          domRuntimeMetrics.takeProfitEnabled,
-                          domRuntimeMetrics.takeProfitPrice
-                        )}
-                      </div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatStopPrice(domRuntimeMetrics.takeProfitEnabled, effectiveTakeProfitPrice)}
+                          </div>
                     </div>
                   </div>
                   <div className={styles.runtimeLogSection}>
