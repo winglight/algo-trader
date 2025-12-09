@@ -84,6 +84,7 @@ interface KlineSummarySectionProps {
   onExitModeChange?: (value: string) => void;
   onExitModeSave?: () => void;
   onExitModeCancel?: () => void;
+  extraFields?: Array<{ label: string; value: string }>;
 }
 
 const toneClassNameMap: Record<string, string | undefined> = {
@@ -161,7 +162,8 @@ const KlineSummarySection = ({
   onExitModeStartEdit,
   onExitModeChange,
   onExitModeSave,
-  onExitModeCancel
+  onExitModeCancel,
+  extraFields = []
 }: KlineSummarySectionProps) => {
   const { t } = useTranslation();
   const scheduleHint =
@@ -351,6 +353,12 @@ const KlineSummarySection = ({
           testId: 'kline-exit-mode-select',
           displayValue: exitModeLabel ?? undefined
         })}
+        {extraFields.map((field, index) => (
+          <div key={`exit-extra-${index}`} className={styles.field}>
+            <div className={panelStyles.detailLabel}>{field.label}</div>
+            <div className={panelStyles.detailValue}>{field.value || t('common.unconfigured')}</div>
+          </div>
+        ))}
         <div className={styles.field}>
         <div className={panelStyles.detailLabel}>{t('strategies.kline.summary.labels.trading_window')}</div>
         <div className={panelStyles.detailValue}>{scheduleHint}</div>

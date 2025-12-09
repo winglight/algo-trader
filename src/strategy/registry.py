@@ -248,9 +248,23 @@ class StrategyRegistry:
                     )
                     for key in unknown_keys:
                         parameters.pop(key, None)
-            config.parameters = parameters
-            if parameters:
-                strategy.apply_parameter_updates(parameters)
+            original_params = dict(parameters)
+            exit_payload = None
+            value = original_params.get("exit_config")
+            if isinstance(value, dict):
+                exit_payload = value
+            apply_params = dict(original_params)
+            apply_params.pop("exit_config", None)
+            if definitions:
+                unknown_keys = [key for key in list(apply_params) if key not in definitions]
+                for key in unknown_keys:
+                    apply_params.pop(key, None)
+            persisted_params = dict(apply_params)
+            if exit_payload is not None:
+                persisted_params["exit_config"] = exit_payload
+            config.parameters = persisted_params
+            if apply_params:
+                strategy.apply_parameter_updates(apply_params)
 
         try:
             exit_payload = None

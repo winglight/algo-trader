@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
 import { useTranslation } from '@i18n';
 import PanelCard, { PanelAction } from './PanelCard';
@@ -17,7 +17,7 @@ import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/time
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { resyncStrategySubscription } from '@store/thunks/strategies';
 import { addToast } from '@store/slices/toastSlice';
-import { ReactReduxContext } from 'react-redux';
+ 
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 
 interface StrategiesPanelResyncController {
@@ -26,19 +26,7 @@ interface StrategiesPanelResyncController {
   resync: (strategy: StrategyItem) => Promise<void>;
 }
 
-const noopResync: StrategiesPanelResyncController['resync'] = async () => {};
-
 function useStrategiesResyncController(): StrategiesPanelResyncController {
-  const reduxContext = useContext(ReactReduxContext);
-
-  if (!reduxContext) {
-    return {
-      statusById: {},
-      errorById: {},
-      resync: noopResync
-    };
-  }
-
   const dispatch = useAppDispatch();
   const subscriptionResyncStatus = useAppSelector((state) => state.strategies.subscriptionResyncStatus);
   const subscriptionResyncError = useAppSelector((state) => state.strategies.subscriptionResyncError);
@@ -179,8 +167,7 @@ function StrategiesPanel({
   const { t } = useTranslation();
   const [performanceOpen, setPerformanceOpen] = useState<boolean>(false);
   const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
-  const { statusById: subscriptionResyncStatus, errorById: subscriptionResyncError, resync } =
-    useStrategiesResyncController();
+  const { statusById: subscriptionResyncStatus, resync } = useStrategiesResyncController();
   const statusLabelMap = buildStatusLabelMap(t);
   const modeLabelMap = buildModeLabelMap(t);
   const actions: PanelAction[] = [
@@ -341,7 +328,6 @@ function StrategiesPanel({
                 : styles.runtimeStatusLinking;
             const runtimeRefreshedAt = runtime?.snapshot?.refreshedAt ?? null;
             const resyncStatus = subscriptionResyncStatus?.[strategy.id] ?? 'idle';
-            const resyncError = subscriptionResyncError?.[strategy.id];
             const resyncPending = resyncStatus === 'loading';
 
             const handleRuntimeResync = async (event: MouseEvent<HTMLButtonElement>) => {

@@ -448,24 +448,49 @@ const normalizeExitConfigDefinitions = (
   }
   return exitConfig
     .map((item) => {
-      const name = typeof item.name === 'string' ? item.name : null;
+      const name =
+        typeof item.name === 'string' ? item.name :
+        typeof (item as Record<string, unknown>).key === 'string' ? ((item as Record<string, unknown>).key as string) :
+        typeof (item as Record<string, unknown>).field === 'string' ? ((item as Record<string, unknown>).field as string) :
+        typeof (item as Record<string, unknown>).parameter === 'string' ? ((item as Record<string, unknown>).parameter as string) :
+        typeof (item as Record<string, unknown>).id === 'string' ? ((item as Record<string, unknown>).id as string) :
+        null;
       if (!name) {
         return null;
       }
-      const label =
-        typeof item.label === 'string' && item.label.trim() ? item.label : name;
-      const type = typeof item.type === 'string' ? item.type : 'string';
-      const value = item.value ?? item.default;
-      const options = Array.isArray(item.choices)
-        ? item.choices.map((choice) => {
+      const labelSource = (item as Record<string, unknown>).label ?? (item as Record<string, unknown>).title ?? (item as Record<string, unknown>).hint ?? null;
+      const label = typeof labelSource === 'string' && labelSource.trim() ? labelSource : name;
+      const rawType = (item as Record<string, unknown>).type ?? (item as Record<string, unknown>).kind;
+      let type = typeof rawType === 'string' ? rawType : 'string';
+      const rawValue = (item as Record<string, unknown>).value ?? (item as Record<string, unknown>).current ?? (item as Record<string, unknown>).selected ?? (item as Record<string, unknown>).default;
+      const value = rawValue;
+      const rawChoices = (item as Record<string, unknown>).choices ?? (item as Record<string, unknown>).options ?? (item as Record<string, unknown>).values ?? null;
+      const options = Array.isArray(rawChoices)
+        ? rawChoices.map((choice) => {
+            if (choice && typeof choice === 'object') {
+              const c = choice as Record<string, unknown>;
+              const v = c.value ?? c.id ?? c.key ?? c.code ?? c.name ?? null;
+              const l = c.label ?? c.title ?? c.name ?? (v != null ? String(v) : '');
+              let normalizedValue: string | number | boolean;
+              if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                normalizedValue = v;
+              } else {
+                normalizedValue = typeof l === 'string' ? l : String(l ?? '');
+              }
+              const normalizedLabel = typeof l === 'string' ? l : String(normalizedValue);
+              return { value: normalizedValue, label: normalizedLabel };
+            }
             const normalizedLabel = typeof choice === 'string' ? choice : String(choice);
-            const normalizedValue =
+            const normalizedValue: string | number | boolean =
               typeof choice === 'string' || typeof choice === 'number' || typeof choice === 'boolean'
                 ? choice
                 : normalizedLabel;
             return { value: normalizedValue, label: normalizedLabel };
           })
         : null;
+      if (!rawType && Array.isArray(options) && options.length) {
+        type = 'select';
+      }
       return {
         name,
         label,
@@ -473,11 +498,11 @@ const normalizeExitConfigDefinitions = (
         value,
         defaultValue: value,
         description:
-          typeof item.description === 'string' ? item.description : null,
+          typeof (item as Record<string, unknown>).description === 'string' ? ((item as Record<string, unknown>).description as string) : null,
         options,
-        min: typeof item.min === 'number' ? item.min : null,
-        max: typeof item.max === 'number' ? item.max : null,
-        step: typeof item.step === 'number' ? item.step : null
+        min: typeof (item as Record<string, unknown>).min === 'number' ? ((item as Record<string, unknown>).min as number) : null,
+        max: typeof (item as Record<string, unknown>).max === 'number' ? ((item as Record<string, unknown>).max as number) : null,
+        step: typeof (item as Record<string, unknown>).step === 'number' ? ((item as Record<string, unknown>).step as number) : null
       } satisfies StrategyParameterConfig;
     })
     .filter(Boolean) as StrategyParameterConfig[];
@@ -2150,11 +2175,27 @@ function StrategyDetailPanel({
   const exitParameterDefinitions = useMemo(
     () =>
       normalizeExitConfigDefinitions(
-        (detail?.exit_config as Array<Record<string, unknown>> | null | undefined) ??
-          (strategy?.exit_config as Array<Record<string, unknown>> | null | undefined)
+        (detail?.exit_config as Array<Record<string, unknown>> | null | undefined) ?? null
       ),
-    [detail?.exit_config, strategy?.exit_config]
+    [detail?.exit_config]
   );
+  useEffect(() => {
+    try {
+      if (exitParameterDefinitions.length) {
+        const summary = exitParameterDefinitions.map((d) => `${d.name}:${toOptionValueString(d.value ?? d.defaultValue ?? '')}`).join(', ');
+        console.info('[ExitConfig][Panel.def-values] id=', strategy?.id ?? detail?.id, summary);
+      } else {
+        console.info('[ExitConfig][Panel.def-values] id=', strategy?.id ?? detail?.id, 'EMPTY');
+      }
+    } catch (e) { void e; }
+  }, [exitParameterDefinitions, strategy?.id, detail?.id]);
+  useEffect(() => {
+    try {
+      const detLen = Array.isArray(detail?.exit_config) ? (detail!.exit_config as Array<unknown>).length : null;
+      const stratLen = Array.isArray(strategy?.exit_config) ? (strategy!.exit_config as Array<unknown>).length : null;
+      console.info('[ExitConfig][Panel.inputs] id=', strategy?.id ?? detail?.id, 'detail.len=', detLen, 'strategy.len=', stratLen);
+    } catch (e) { void e; }
+  }, [detail?.exit_config, strategy?.exit_config, strategy?.id, detail?.id]);
   const detailParameters: Record<string, unknown> | null = useMemo(() => {
     const parameterRecord = isRecord(detail?.parameters)
       ? (detail?.parameters as Record<string, unknown>)
@@ -2168,6 +2209,16 @@ function StrategyDetailPanel({
       ...(exitRecord ?? {})
     };
   }, [detail?.parameters, detail?.parameterDefinitions, strategy?.parameters, exitParameterDefinitions]);
+  useEffect(() => {
+    try {
+      console.info(
+        '[ExitConfig][Panel.normalized] id=',
+        strategy?.id ?? detail?.id,
+        'defs.len=', exitParameterDefinitions.length,
+        'params.keys=', detailParameters ? Object.keys(detailParameters).length : null
+      );
+    } catch (e) { void e; }
+  }, [exitParameterDefinitions, detailParameters, strategy?.id, detail?.id]);
   const resubscribeInstrument = useMemo(
     () =>
       extractStrategyInstrumentMetadata(
@@ -3914,6 +3965,11 @@ function StrategyDetailPanel({
     getParameterValue,
     exitParameterDefinitions
   ]);
+  useEffect(() => {
+    try {
+      console.info('[ExitConfig][Panel.defs] id=', strategy?.id ?? detail?.id, 'defs.len=', parameterDefinitions.length);
+    } catch (e) { void e; }
+  }, [parameterDefinitions, strategy?.id, detail?.id]);
 
   type KlineParameterField = 'interval' | 'lookback' | 'aggregation';
 
@@ -4019,7 +4075,7 @@ function StrategyDetailPanel({
     [findKlineParameterInfo]
   );
 
-  const EXIT_MODE_PARAMETER_NAMES = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'];
+  
   interface NormalizedExitOption {
     label: string;
     value: string;
@@ -4033,8 +4089,10 @@ function StrategyDetailPanel({
   ];
   const findExitModeInfo = useCallback(
     (): KlineParameterInfo => {
+      const NAMES_ALL = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'];
+      const NAMES_NO_MODE = ['exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'];
       if (exitParameterDefinitions.length) {
-        const alias = new Set(EXIT_MODE_PARAMETER_NAMES.map((n) => n.toLowerCase()));
+        const alias = new Set(NAMES_ALL.map((n) => n.toLowerCase()));
         const byExitDef = exitParameterDefinitions.find((def) => alias.has(String(def.name ?? '').toLowerCase()));
         if (byExitDef && byExitDef.name) {
           const name = byExitDef.name;
@@ -4042,7 +4100,7 @@ function StrategyDetailPanel({
           return { name, definition: byExitDef, currentValue };
         }
       }
-      const primary = findKlineParameterInfo(EXIT_MODE_PARAMETER_NAMES);
+      const primary = findKlineParameterInfo(NAMES_NO_MODE);
       if (primary.name) {
         return primary;
       }
@@ -4053,7 +4111,6 @@ function StrategyDetailPanel({
       if (parameterDefinitions.length) {
         candidates.push(...parameterDefinitions);
       }
-      // Prefer definitions whose name or label hints at exit, or whose options include known values
       const knownValues = new Set(['none', 'fixed_rr', 'atr', 'trailing_atr', 'fixed', 'trailing', 'atr_trailing']);
       const match = candidates.find((def) => {
         const name = (def.name ?? '').toLowerCase();
@@ -4075,9 +4132,15 @@ function StrategyDetailPanel({
       }
       return { name: null, definition: null, currentValue: null };
     },
-    [findKlineParameterInfo, EXIT_MODE_PARAMETER_NAMES, exitParameterDefinitions, parameterDefinitions, detailParameters]
+    [findKlineParameterInfo, exitParameterDefinitions, parameterDefinitions, detailParameters]
   );
-  const isDomStrategy = summaryMode === 'dom';
+  const isDomStrategy = useMemo(() => {
+    const ds = (detail?.dataSource ?? strategy?.dataSource ?? '').toString().toLowerCase();
+    const type = (detail?.strategyType ?? strategy?.templateId ?? '').toString().toLowerCase();
+    const dsFlag = ds.includes('dom');
+    const typeFlag = type.includes('dom');
+    return dsFlag || typeFlag || (!isKlineStrategy && !isScannerStrategy);
+  }, [detail?.dataSource, strategy?.dataSource, detail?.strategyType, strategy?.templateId, isKlineStrategy, isScannerStrategy]);
 
   const buildExitOptions = useCallback(
     (
@@ -4134,14 +4197,48 @@ function StrategyDetailPanel({
   const exitModeInfo = useMemo(() => findExitModeInfo(), [findExitModeInfo]);
   const exitModeOptions = useMemo(
     () => buildExitOptions({ definition: exitModeInfo.definition, currentValue: exitModeInfo.currentValue }, DEFAULT_EXIT_OPTIONS),
-    [buildExitOptions, exitModeInfo.definition, exitModeInfo.currentValue]
+    [buildExitOptions, exitModeInfo.definition, exitModeInfo.currentValue, DEFAULT_EXIT_OPTIONS]
   );
   const exitModeOptionMap = useMemo(() => new Map(exitModeOptions.map((o) => [o.value, o.rawValue])), [exitModeOptions]);
+  const exitModeValueString = useMemo(() => toOptionValueString(exitModeInfo.currentValue), [exitModeInfo.currentValue]);
   const exitModeLabel = useMemo(() => {
-    const currentValueString = toOptionValueString(exitModeInfo.currentValue);
+    let currentValueString = exitModeValueString;
+    if (isDomStrategy && currentValueString.toLowerCase() !== 'fixed_rr') {
+      currentValueString = 'fixed_rr';
+    }
     const match = exitModeOptions.find((o) => o.value === currentValueString);
     return match?.label ?? (currentValueString || '—');
-  }, [exitModeInfo.currentValue, exitModeOptions]);
+  }, [exitModeValueString, exitModeOptions, isDomStrategy]);
+  const exitLogRef = useRef<{ v: string | null; l: string | null; n: number } | null>(null);
+  useEffect(() => {
+    try {
+      const snapshot = { v: exitModeValueString, l: exitModeLabel, n: exitModeOptions.length };
+      const prev = exitLogRef.current;
+      if (prev && prev.v === snapshot.v && prev.l === snapshot.l && prev.n === snapshot.n) {
+        return;
+      }
+      exitLogRef.current = snapshot;
+      console.info('[ExitConfig][Panel.exitMode] id=', strategy?.id ?? detail?.id, 'value=', exitModeValueString, 'label=', exitModeLabel, 'options.len=', exitModeOptions.length);
+    } catch (e) { void e; }
+  }, [exitModeValueString, exitModeOptions.length, exitModeLabel, strategy?.id, detail?.id]);
+
+  const exitSummaryFields = useMemo(() => {
+    const fields: Array<{ label: string; value: string }> = [];
+    const findValue = (name: string) => {
+      const def = exitParameterDefinitions.find((d) => d.name === name);
+      const v = def ? (def.value ?? def.defaultValue ?? null) : null;
+      return toOptionValueString(v);
+    };
+    const pushField = (label: string, name: string) => {
+      fields.push({ label, value: findValue(name) });
+    };
+    pushField('风险金额', 'risk_amount');
+    pushField('RR 比例', 'rr_ratio');
+    pushField('ATR 长度', 'atr_length');
+    pushField('ATR 倍数', 'atr_multiplier');
+    pushField('跟踪 ATR 倍数', 'trailing_multiplier');
+    return fields;
+  }, [exitParameterDefinitions]);
   const [isExitModeEditing, setIsExitModeEditing] = useState<boolean>(false);
   const [exitModeDraft, setExitModeDraft] = useState<string>('');
   const [exitModePending, setExitModePending] = useState<boolean>(false);
@@ -5203,7 +5300,13 @@ function StrategyDetailPanel({
                   placeholder="例如：MNQ"
                   exitModeLabel={exitModeLabel}
                   exitModeOptions={exitModeOptions.map((o) => ({ label: o.label, value: o.value }))}
-                  exitModeValue={isExitModeEditing ? exitModeDraft : toOptionValueString(exitModeInfo.currentValue)}
+                  exitModeValue={(() => {
+                    if (isExitModeEditing) {
+                      return exitModeDraft;
+                    }
+                    const value = toOptionValueString(exitModeInfo.currentValue);
+                    return isDomStrategy && value.toLowerCase() !== 'fixed_rr' ? 'fixed_rr' : value;
+                  })()}
                   isExitModeEditing={isExitModeEditing}
                   exitModeDisabled={exitModePending || summarySaving}
                   canEditExitMode={summaryEditAllowed}
@@ -5211,6 +5314,7 @@ function StrategyDetailPanel({
                   onExitModeChange={(value) => setExitModeDraft(value)}
                   onExitModeSave={() => { void submitExitMode(); }}
                   onExitModeCancel={cancelExitModeEdit}
+                  extraFields={exitSummaryFields}
                 />
               ) : (
                 <div className={styles.sectionCard}>

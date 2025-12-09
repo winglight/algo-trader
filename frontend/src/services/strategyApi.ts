@@ -320,6 +320,7 @@ export interface StrategyConfigResponsePayload {
   enabled?: boolean;
   parameters?: Record<string, unknown> | null;
   parameter_definitions?: Array<Record<string, unknown>> | null;
+  exit_config?: Array<Record<string, unknown>> | null;
   scanner_filter_definitions?: ScannerFilterDefinition[] | Array<Record<string, unknown>> | null;
   schedule?: {
     skip_weekends?: boolean | null;
@@ -1545,8 +1546,84 @@ const mapStrategyDetailSummary = (
     createdAt: typeof payload.created_at === 'string' ? payload.created_at : null,
     updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : null,
     parameters: payload.parameters ?? null,
-    parameterDefinitions: mapParameterDefinitionsFromConfig(payload)
+    parameterDefinitions: mapParameterDefinitionsFromConfig(payload),
+    exit_config: null
   };
+  try {
+    const paramsRecord =
+      payload.parameters && typeof payload.parameters === 'object'
+        ? (payload.parameters as Record<string, unknown>)
+        : null;
+    const modeValue =
+      (paramsRecord?.mode as unknown) ??
+      (paramsRecord?.exit_mode as unknown) ??
+      (paramsRecord?.exit_type as unknown) ??
+      (paramsRecord?.exit_strategy as unknown) ??
+      (paramsRecord?.strategy_exit as unknown) ??
+      (paramsRecord?.exit_method as unknown);
+    const riskValue = paramsRecord?.risk_amount as unknown;
+    const rrValue = paramsRecord?.rr_ratio as unknown;
+    const atrLen = paramsRecord?.atr_length as unknown;
+    const atrMul = paramsRecord?.atr_multiplier as unknown;
+    const trailMul = paramsRecord?.trailing_multiplier as unknown;
+    console.info(
+      '[ExitConfig][mapStrategyDetailSummary] id=',
+      summary.id,
+      'config.exit:', Array.isArray(payload.exit_config) ? (payload.exit_config as Array<unknown>).length : null,
+      'params.exit:', paramsRecord && typeof paramsRecord.exit_config === 'object' ? 'object' : null,
+      'mode=', modeValue,
+      'risk_amount=', riskValue,
+      'rr_ratio=', rrValue,
+      'atr_length=', atrLen,
+      'atr_multiplier=', atrMul,
+      'trailing_multiplier=', trailMul
+    );
+  } catch (e) { void e; }
+  // Do not use payload.exit_config; prefer parameters.exit_config for canonical source
+  if (!summary.exit_config && payload.parameters && typeof payload.parameters === 'object') {
+    const rawExit = (payload.parameters as Record<string, unknown>).exit_config;
+    if (rawExit && typeof rawExit === 'object' && !Array.isArray(rawExit)) {
+      const record = rawExit as Record<string, unknown>;
+      const makeDef = (name: string, type: string, label?: string) => ({
+        name,
+        label: typeof label === 'string' && label.trim() ? label : name,
+        type,
+        value: record[name]
+      });
+      const defs: Array<Record<string, unknown>> = [];
+      if (record.mode !== undefined) defs.push(makeDef('mode', 'select', '退出方式'));
+      if (record.risk_amount !== undefined) defs.push(makeDef('risk_amount', 'float', '风险金额'));
+      if (record.rr_ratio !== undefined) defs.push(makeDef('rr_ratio', 'float', 'RR 比例'));
+      if (record.atr_length !== undefined) defs.push(makeDef('atr_length', 'int', 'ATR 长度'));
+      if (record.atr_multiplier !== undefined) defs.push(makeDef('atr_multiplier', 'float', 'ATR 倍数'));
+      if (record.trailing_multiplier !== undefined)
+        defs.push(makeDef('trailing_multiplier', 'float', '跟踪 ATR 倍数'));
+      summary.exit_config = defs.length ? defs : null;
+    }
+    if (!summary.exit_config) {
+      const p = payload.parameters as Record<string, unknown>;
+      const defs: Array<Record<string, unknown>> = [];
+      const makeDef = (name: string, type: string, label?: string) => ({
+        name,
+        label: typeof label === 'string' && label.trim() ? label : name,
+        type,
+        value: p[name]
+      });
+      if (p.mode !== undefined || p.exit_mode !== undefined || p.exit_type !== undefined || p.exit_strategy !== undefined || p.strategy_exit !== undefined || p.exit_method !== undefined) {
+        const modeValue = p.mode ?? p.exit_mode ?? p.exit_type ?? p.exit_strategy ?? p.strategy_exit ?? p.exit_method;
+        defs.push({ name: 'mode', label: '退出方式', type: 'select', value: modeValue });
+      }
+      if (p.risk_amount !== undefined) defs.push(makeDef('risk_amount', 'float', '风险金额'));
+      if (p.rr_ratio !== undefined) defs.push(makeDef('rr_ratio', 'float', 'RR 比例'));
+      if (p.atr_length !== undefined) defs.push(makeDef('atr_length', 'int', 'ATR 长度'));
+      if (p.atr_multiplier !== undefined) defs.push(makeDef('atr_multiplier', 'float', 'ATR 倍数'));
+      if (p.trailing_multiplier !== undefined) defs.push(makeDef('trailing_multiplier', 'float', '跟踪 ATR 倍数'));
+      summary.exit_config = defs.length ? defs : null;
+    }
+  }
+  try {
+    console.info('[ExitConfig][summary.result] id=', summary.id, 'defs=', Array.isArray(summary.exit_config) ? summary.exit_config.length : null);
+  } catch (e) { void e; }
   if (isKlineStrategyFlag !== null) {
     summary.isKlineStrategy = isKlineStrategyFlag;
   }
@@ -3836,12 +3913,6 @@ export const getStrategyDetailSnapshot = async (
   let detail: StrategyDetailSummary;
   if (configPayload) {
     detail = mapStrategyDetailSummary(configPayload);
-    if (payload.strategy) {
-      const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
-      if (record.exit_config) {
-        detail.exit_config = record.exit_config;
-      }
-    }
   } else if (payload.strategy) {
     const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
     detail = {
@@ -3865,8 +3936,7 @@ export const getStrategyDetailSnapshot = async (
           }, {})
         : null,
       parameterDefinitions: record.parameters ?? null,
-      isKlineStrategy: record.isKlineStrategy,
-      exit_config: record.exit_config ?? null
+      isKlineStrategy: record.isKlineStrategy
     };
   } else {
     const fallbackId = toIdentifier(strategyId) ?? 'unknown-strategy';
@@ -3890,6 +3960,11 @@ export const getStrategyDetailSnapshot = async (
 
   const runtime = mapRuntimeDetailFromPayload(detail.id, payload.runtime ?? null);
   const risk = mapRiskSettingsRecord(detail.id, payload.risk ?? null);
+
+  try {
+    const detLen = Array.isArray(detail.exit_config) ? (detail.exit_config as Array<unknown>).length : null;
+    console.info('[ExitConfig][detailSnapshot] id=', detail.id, 'detail.len=', detLen);
+  } catch (e) { void e; }
 
   return { detail, runtime, risk };
 };
