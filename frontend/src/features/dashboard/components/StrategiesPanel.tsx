@@ -224,6 +224,12 @@ function StrategiesPanel({
     );
     return formatted ?? value;
   };
+  const formatPrice = (value: number | null | undefined): string => {
+    if (value === null || value === undefined || Number.isNaN(value)) return '—';
+    const abs = Math.abs(value);
+    const maximumFractionDigits = abs >= 100 ? 0 : abs >= 10 ? 1 : abs >= 1 ? 2 : 3;
+    return value.toLocaleString(DISPLAY_LOCALE, { minimumFractionDigits: 0, maximumFractionDigits });
+  };
 
   return (
     <>
@@ -283,6 +289,9 @@ function StrategiesPanel({
               strategyKind === 'Bar'
                 ? buildKlineRuntimeMetrics(runtime, normalizedTemplateId)
                 : null;
+            const stopLevels = (runtime?.snapshot?.stop_levels ?? null) as Record<string, unknown> | null;
+            const tpRuntime = typeof stopLevels?.['take_profit_price'] === 'number' ? (stopLevels?.['take_profit_price'] as number) : null;
+            const slRuntime = typeof stopLevels?.['stop_loss_price'] === 'number' ? (stopLevels?.['stop_loss_price'] as number) : null;
             const hasSubscriptionData = !!(domMetrics || klineMetrics);
             const receivingInfo = (() => {
               // Desired format: "Dom/Bar: On/Off/Linking"
@@ -748,6 +757,28 @@ function StrategiesPanel({
                   <span className={styles.runtimeTime}>@ {formatTimestamp(runtimeRefreshedAt)}</span>
                 </div>
                 <div className={styles.actionsRow}>
+                  <div style={{ display: 'flex', flexDirection: 'column', marginRight: 'auto' }}>
+                    {(() => {
+                      const tp = (domMetrics?.takeProfitPrice ?? tpRuntime) ?? null;
+                      const sl = (domMetrics?.stopLossPrice ?? slRuntime) ?? null;
+                      console.info('[StrategyCard][SLTP]', {
+                        id: strategy.id,
+                        name: strategy.name,
+                        tp,
+                        sl
+                      });
+                      return (
+                        <>
+                          <span>
+                            TP：<span className={`${styles.metricValue} ${styles.valuePositive}`}>{formatPrice(tp)}</span>
+                          </span>
+                          <span>
+                            SL：<span className={`${styles.metricValue} ${styles.valueNegative}`}>{formatPrice(sl)}</span>
+                          </span>
+                        </>
+                      );
+                    })()}
+                  </div>
                   <button
                     type="button"
                     className={`${styles.actionButton} ${styles.subtleButton}`}

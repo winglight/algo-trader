@@ -65,6 +65,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         super().__post_init__()
         self._history: Deque[float] = deque(maxlen=int(getattr(self, "lookback", 20)))
         self._position: int = 0
+        self._entry_price: float | None = None
         self._last_closed_candle_id: Any | None = None
         self._initial_backfill_requested: bool = False
 
@@ -328,6 +329,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             metadata = {
                 "zscore": zscore,
                 "price": price_value,
+                "entry_price": price_value,
                 "symbol": getattr(self, "symbol", "") or "",
             }
             if raw_quantity_float is not None and fractional_quantity > 0.0:
@@ -386,6 +388,36 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 return
 
             self._position = new_position
+            try:
+                if event == "entry":
+                    self._entry_price = price_value
+                    qty = int(getattr(self, "order_quantity", 1))
+                    pos = float(qty if new_position > 0 else -qty)
+                    exit_targets = self.evaluate_exit_signal(
+                        position=pos,
+                        entry_price=self._entry_price,
+                        account_equity=getattr(self, "account_equity", None),
+                        bar=candle,
+                        is_dom=False,
+                    )
+                    if exit_targets is not None:
+                        self._telemetry_log(
+                            "Mean reversion exit targets computed",
+                            level="INFO",
+                            tone="neutral",
+                            details={
+                                "mode": exit_targets.mode.value,
+                                "stop_loss": exit_targets.stop_loss,
+                                "take_profit": exit_targets.take_profit,
+                                "position": pos,
+                                "entry_price": self._entry_price,
+                            },
+                            deduplicate=False,
+                        )
+                elif event == "exit":
+                    self._entry_price = None
+            except Exception:
+                self.logger.debug("Failed to evaluate exit targets for mean reversion", exc_info=True)
             # Track signal-generation phase telemetry for kline UI
             try:
                 if not hasattr(self, "_signals_generated"):
@@ -529,6 +561,21 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
                 deduplicate=False,
             )
+
+        # Update exit targets on each closed candle while in position
+        try:
+            if self._position != 0 and self._entry_price is not None:
+                qty = int(getattr(self, "order_quantity", 1))
+                pos = float(qty if self._position > 0 else -qty)
+                self.evaluate_exit_signal(
+                    position=pos,
+                    entry_price=self._entry_price,
+                    account_equity=getattr(self, "account_equity", None),
+                    bar=candle,
+                    is_dom=False,
+                )
+        except Exception:
+            self.logger.debug("Failed to refresh exit targets for mean reversion", exc_info=True)
 
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         self._process_candle_event(candle)
