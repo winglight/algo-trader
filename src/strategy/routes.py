@@ -987,18 +987,6 @@ def _serialize_strategy_config(
         "last_triggered_at": _isoformat(config.last_triggered_at),
     }
 
-    try:
-        from .exit import ExitConfig
-    except Exception:
-        ExitConfig = None  # type: ignore[assignment]
-    if isinstance(config.parameters, dict):
-        raw_exit = config.parameters.get("exit_config")
-        if ExitConfig is not None and isinstance(raw_exit, dict):
-            try:
-                payload["exit_config"] = ExitConfig.from_mapping(raw_exit).describe()
-            except Exception:
-                payload["exit_config"] = None
-
     _inject_template_metadata(payload, config.strategy_type, registry)
     return payload
 
@@ -2540,9 +2528,21 @@ async def update_parameters(
         "atr_multiplier",
         "trailing_multiplier",
     }
-    exit_updates = {k: v for k, v in list(params.items()) if k in exit_keys}
-    for k in exit_updates:
-        params.pop(k, None)
+    exit_aliases = {
+        "exit_mode": "mode",
+        "exit_type": "mode",
+        "exit_strategy": "mode",
+        "strategy_exit": "mode",
+        "exit_method": "mode",
+    }
+    exit_updates: dict[str, Any] = {}
+    for k, v in list(params.items()):
+        if k in exit_keys:
+            exit_updates[k] = v
+            params.pop(k, None)
+        elif k in exit_aliases:
+            exit_updates[exit_aliases[k]] = v
+            params.pop(k, None)
 
     try:
         strategy = manager.get(runtime_name)
@@ -2602,6 +2602,12 @@ async def update_parameters(
             name = item.get("name")
             if isinstance(name, str):
                 response_parameters[name] = item.get("value")
+        # Ensure canonical 'mode' appears in response even if alias was submitted
+        if "mode" not in response_parameters:
+            for item in current:
+                if item.get("name") == "mode":
+                    response_parameters["mode"] = item.get("value")
+                    break
 
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",

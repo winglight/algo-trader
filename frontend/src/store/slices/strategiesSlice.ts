@@ -1385,10 +1385,9 @@ const strategiesSlice = createSlice({
         state.parameterError[id] = undefined;
       })
       .addCase(updateStrategyParameters.fulfilled, (state, action) => {
-        const { id, parameters, exitConfig } = action.payload as {
+        const { id, parameters } = action.payload as {
           id: string;
           parameters: Record<string, unknown>;
-          exitConfig: Array<Record<string, unknown>> | null;
         };
         state.parameterStatus[id] = 'succeeded';
         state.parameterError[id] = undefined;
@@ -1408,7 +1407,11 @@ const strategiesSlice = createSlice({
           }
           const nextDefinitions = Array.isArray(detail.parameterDefinitions)
             ? detail.parameterDefinitions.map((def) => {
-                if (def && typeof def.name === 'string' && parameters.hasOwnProperty(def.name)) {
+                if (
+                  def &&
+                  typeof def.name === 'string' &&
+                  Object.prototype.hasOwnProperty.call(parameters, def.name)
+                ) {
                   return { ...def, value: (parameters as Record<string, unknown>)[def.name] };
                 }
                 if (def && typeof def.name === 'string') {
@@ -1416,7 +1419,7 @@ const strategiesSlice = createSlice({
                   const aliasHit = exitAliases.find((a) => a === nameLower);
                   if (aliasHit) {
                     for (const a of exitAliases) {
-                      if (parameters.hasOwnProperty(a)) {
+                      if (Object.prototype.hasOwnProperty.call(parameters, a)) {
                         return { ...def, value: (parameters as Record<string, unknown>)[a] };
                       }
                     }
@@ -1425,7 +1428,26 @@ const strategiesSlice = createSlice({
                 return def;
               })
             : detail.parameterDefinitions ?? null;
-          const nextExitConfig = Array.isArray(exitConfig) ? exitConfig : detail.exit_config ?? null;
+          let nextExitConfig = detail.exit_config ?? null;
+          const rawExit = (parameters as Record<string, unknown>)?.exit_config;
+          if (rawExit && typeof rawExit === 'object' && !Array.isArray(rawExit)) {
+            const record = rawExit as Record<string, unknown>;
+            const makeDef = (name: string, type: string, label?: string) => ({
+              name,
+              label: typeof label === 'string' && label.trim() ? label : name,
+              type,
+              value: (record as Record<string, unknown>)[name]
+            });
+            const defs: Array<Record<string, unknown>> = [];
+            if (record.mode !== undefined) defs.push(makeDef('mode', 'select', '退出方式'));
+            if (record.risk_amount !== undefined) defs.push(makeDef('risk_amount', 'float', '风险金额'));
+            if (record.rr_ratio !== undefined) defs.push(makeDef('rr_ratio', 'float', 'RR 比例'));
+            if (record.atr_length !== undefined) defs.push(makeDef('atr_length', 'int', 'ATR 长度'));
+            if (record.atr_multiplier !== undefined) defs.push(makeDef('atr_multiplier', 'float', 'ATR 倍数'));
+            if ((record as Record<string, unknown>).trailing_multiplier !== undefined)
+              defs.push(makeDef('trailing_multiplier', 'float', '跟踪 ATR 倍数'));
+            nextExitConfig = defs.length ? defs : null;
+          }
           state.details[id] = {
             ...detail,
             parameters: nextParameters,
