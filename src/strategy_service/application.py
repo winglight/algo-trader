@@ -46,7 +46,7 @@ from ..redis_client.service_registry import (
 from ..server.discovery import RedisServiceDiscovery
 from ..server.market_data import MarketDataServiceUnavailable
 from ..data_layer import reset_data_source_manager
-from ..strategy.resources import StrategyServiceResources
+from ..strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from ..strategy.scanner.events import ScannerEventPublisher
 from ..strategy.runner import StrategyRunner
 from ..strategy.orders_client import AsyncOrdersClient, OrdersEventBridge
@@ -834,6 +834,23 @@ def create_app(
             app.state.orders_client = orders_client
             if resources.order_executor is not None:
                 resources.order_executor._client = orders_client
+        rm = resources.risk_manager
+        if (
+            rm is not None
+            and getattr(rm, "_stop_handler", None) is None
+            and resources.stop_handler is None
+            and resources.orders_client is not None
+        ):
+            try:
+                resources.stop_handler = ProtectiveStopHandler(
+                    rm,
+                    resources.orders_client,
+                    metadata_provider=resources._strategy_metadata_payload,
+                    redis_manager=resources.redis_manager,
+                )
+                rm.set_stop_handler(resources.stop_handler)
+            except Exception:
+                LOGGER.debug("Failed to initialise protective stop handler", exc_info=True)
 
         if market_data_endpoint is not None:
             await market_data_endpoint.refresh(force=True)

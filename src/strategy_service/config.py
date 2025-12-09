@@ -560,9 +560,21 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_MARKET_DATA_RETRY_INTERVAL"),
         default=defaults.market_data_retry_interval_seconds,
     )
-    orders_service_base_url = env_map.get(
-        "STRATEGY_ORDERS_BASE_URL", defaults.orders_service_base_url or ""
-    ) or None
+    orders_service_base_url_raw = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ORDERS_BASE_URL",
+            "ORDERS_BASE_URL",
+            "ORDERS_SERVICE_URL",
+        )
+    )
+    if orders_service_base_url_raw is None:
+        orders_service_base_url_raw = (
+            defaults.orders_service_base_url or "http://127.0.0.1:8103"
+        )
+    orders_service_base_url = (
+        orders_service_base_url_raw.rstrip("/") if orders_service_base_url_raw else None
+    )
     orders_service_timeout = _coerce_optional_float(
         env_map.get("STRATEGY_ORDERS_TIMEOUT"),
         default=defaults.orders_service_timeout,

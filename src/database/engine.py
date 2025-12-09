@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -212,7 +213,33 @@ if SQLALCHEMY_AVAILABLE:
             return _session_factory
             
         async def dispose(self):
-            await self._engine.dispose()
+            class _PoolCloseErrorFilter(logging.Filter):
+                def filter(self, record: logging.LogRecord) -> bool:
+                    try:
+                        msg = record.getMessage()
+                    except Exception:
+                        return True
+                    if "Exception closing connection" in msg:
+                        return False
+                    if "unable to perform operation" in msg and "handler is closed" in msg:
+                        return False
+                    return True
+
+            filter_ = _PoolCloseErrorFilter()
+            loggers = (
+                logging.getLogger("sqlalchemy.pool"),
+                logging.getLogger("sqlalchemy.pool.impl.AsyncAdaptedQueuePool"),
+            )
+            for lg in loggers:
+                lg.addFilter(filter_)
+            try:
+                await self._engine.dispose()
+            finally:
+                for lg in loggers:
+                    try:
+                        lg.removeFilter(filter_)
+                    except Exception:
+                        pass
 
 
 def _create_sqlite_connection(dsn: str) -> sqlite3.Connection:
@@ -254,10 +281,7 @@ def create_async_engine(settings: DatabaseSettings) -> AsyncEngine:
         # Create SQLAlchemy async engine
         sqlalchemy_engine = sqlalchemy_create_async_engine(
             sqlalchemy_dsn,
-            pool_size=getattr(settings, 'pool_size', 10),
-            max_overflow=getattr(settings, 'max_overflow', 5),
-            pool_recycle=getattr(settings, 'pool_recycle', 1800),
-            echo=getattr(settings, 'echo', False)
+            **settings.engine_options(),
         )
         
         return SQLAlchemyAsyncEngineWrapper(sqlalchemy_engine)

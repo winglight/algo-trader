@@ -831,7 +831,6 @@ class StrategyRiskManager:
             if state.suspended:
                 self._reset_loss_state(state)
                 self._reset_tier_state(state)
-                return None
 
             # Temporarily disable auto close requests when the max position limit is breached.
             state.position_stop_requested = False
@@ -886,6 +885,21 @@ class StrategyRiskManager:
                 else:
                     self._reset_loss_state(state)
             else:
+                try:
+                    _LOGGER.warning(
+                        "Protective loss stop disabled: threshold unset",
+                        extra={
+                            "event": "strategy.risk.loss_threshold_unset",
+                            "payload": {
+                                "strategy_id": key,
+                                "symbol": symbol,
+                                "net_position": state.net_position,
+                                "unrealized_pnl": state.unrealized_pnl,
+                            },
+                        },
+                    )
+                except Exception:
+                    pass
                 state.cancel_stop()
                 state.loss_stop_requested = False
                 state.loss_breach_started_at = None
@@ -910,6 +924,20 @@ class StrategyRiskManager:
                 state.duration_stop_requested = False
 
         for handler, strategy_key, stop_symbol, reason in triggers:
+            try:
+                _LOGGER.warning(
+                    "Dispatching protective stop",
+                    extra={
+                        "event": "strategy.risk.stop_dispatch",
+                        "payload": {
+                            "strategy_id": strategy_key,
+                            "symbol": stop_symbol,
+                            "reason": reason,
+                        },
+                    },
+                )
+            except Exception:
+                pass
             await self._trigger_stop_safely(handler, strategy_key, stop_symbol, reason)
 
     def _request_loss_stop_from_assessment(
@@ -1092,9 +1120,7 @@ class StrategyRiskManager:
     ) -> tuple[StopHandler, StrategyIdentifier, str, str] | None:
         handler = self._stop_handler
 
-        if state.suspended:
-            self._reset_loss_state(state)
-            return None
+        # Allow protective loss stop even if strategy is suspended
 
         if loss_duration_hint is not None:
             try:
@@ -1106,6 +1132,27 @@ class StrategyRiskManager:
             state.loss_breach_started_at = now
 
         if abs(state.net_position) < 1e-9 or handler is None or not symbol:
+            try:
+                reason = (
+                    "stop_handler_unavailable" if handler is None else (
+                        "flat_position" if abs(state.net_position) < 1e-9 else "symbol_unset"
+                    )
+                )
+                _LOGGER.warning(
+                    "Skipping protective stop",
+                    extra={
+                        "event": "strategy.risk.stop_skip",
+                        "payload": {
+                            "strategy_id": strategy_id,
+                            "symbol": symbol,
+                            "net_position": state.net_position,
+                            "unrealized_pnl": state.unrealized_pnl,
+                            "reason": reason,
+                        },
+                    },
+                )
+            except Exception:
+                pass
             state.cancel_stop()
             state.loss_stop_requested = False
             return None
