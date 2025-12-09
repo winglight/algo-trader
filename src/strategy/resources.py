@@ -2639,6 +2639,83 @@ class StrategyServiceResources:
             return None
         return copy.deepcopy(snapshot)
 
+    async def seed_brr_strategy_if_missing(self) -> str | None:
+        repository = self.repository
+        registry = self.registry
+        if repository is None or registry is None:
+            return None
+        settings = getattr(self, "_settings", None)
+        default_symbol = "BTCUSDT"
+        default_interval = "1m"
+        try:
+            instruments = (
+                getattr(settings, "market_data_rest_instruments", tuple()) if settings is not None else tuple()
+            )
+            first = instruments[0] if instruments else None
+            if isinstance(first, tuple) and first:
+                candidate_symbol = (first[0] or "").strip().upper()
+                candidate_interval = (first[1] or "").strip().lower() if len(first) > 1 else None
+                if candidate_symbol:
+                    default_symbol = candidate_symbol
+                if candidate_interval:
+                    default_interval = candidate_interval
+        except Exception:
+            pass
+        try:
+            records = await repository.list()
+        except Exception:
+            return None
+        for record in records:
+            try:
+                strategy_type = getattr(record, "strategy_type", None)
+            except Exception:
+                strategy_type = None
+            if strategy_type == "brr_strategy":
+                params = dict(getattr(record, "parameters", {}) or {})
+                existing_symbol = (params.get("symbol") or record.primary_symbol or "").strip().upper()
+                existing_interval = (params.get("interval") or params.get("timeframe") or "").strip().lower()
+                if not existing_interval and isinstance(getattr(record, "schedule", None), dict):
+                    existing_interval = ""
+                # If a BRR already exists, reuse it regardless of symbol/interval to avoid duplicates
+                return getattr(record, "name", None)
+        try:
+            template = registry.create_instance(
+                StrategyConfigModel(
+                    strategy_type="brr_strategy",
+                    title="BRR Breakout Strategy",
+                    description="BRR breakout strategy",
+                    enabled=True,
+                    parameters={
+                        "symbol": default_symbol,
+                        "interval": default_interval,
+                        "entry_timeframe": default_interval,
+                    },
+                    primary_symbol=default_symbol,
+                )
+            )
+        except StrategyRegistrationError:
+            return None
+        config = StrategyConfigModel(
+            strategy_type="brr_strategy",
+            title=getattr(template, "title", "BRR Breakout Strategy"),
+            description=getattr(template, "description", None),
+            enabled=True,
+            parameters=dict(getattr(template, "parameters", {}) or {
+                "symbol": default_symbol,
+                "interval": default_interval,
+                "entry_timeframe": default_interval,
+            }),
+            primary_symbol=getattr(template, "symbol", default_symbol),
+        )
+        try:
+            record = await repository.save(config)
+        except Exception:
+            return None
+        self._strategy_configs[str(config.title)] = config
+        self._index_strategy_config(config)
+        self._record_strategy_identity(config.title, record.id)
+        return config.title
+
     def _index_strategy_config(self, config: StrategyConfigModel | None) -> None:
         if config is None:
             return
