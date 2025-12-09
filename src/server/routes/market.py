@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -339,11 +339,17 @@ async def list_active_market_subscriptions(
 
         stream_summaries: list[ActiveMarketSubscriptionStreamSummary] = []
         for stream_type in ("dom", "ticker", "bars"):
+            config_field = (
+                "bar_subscribers" if stream_type == "bars" else f"{stream_type}_subscribers"
+            )
+            record_field = (
+                "bar_subscribers" if stream_type == "bars" else f"{stream_type}_subscribers"
+            )
             config_collection = _normalize_subscribers(
-                getattr(config, f"{stream_type}_subscribers", [])
+                getattr(config, config_field, [])
             )
             record_collection = _normalize_record_subscribers(
-                getattr(record, f"{stream_type}_subscribers", None) if record else None
+                getattr(record, record_field, None) if record else None
             )
             stream_subscribers = _merge_unique_subscribers(
                 config_collection,
@@ -376,8 +382,11 @@ async def list_active_market_subscriptions(
                     if subscriber.owner_id
                 }
                 owner_count = len(owner_ids)
+            enabled_field = (
+                "bar_stream_enabled" if stream_type == "bars" else f"{stream_type}_stream_enabled"
+            )
             stream_enabled = (
-                getattr(record, f"{stream_type}_stream_enabled")
+                getattr(record, enabled_field)
                 if record is not None
                 else getattr(config, f"enable_{stream_type}")
             )
