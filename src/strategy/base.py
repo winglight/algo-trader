@@ -338,7 +338,47 @@ class BaseStrategy:
         elif isinstance(config, ExitConfig):
             self.exit_config = config
         elif isinstance(config, Mapping):
-            self.exit_config = ExitConfig.from_mapping(config)
+            current = self.exit_config if isinstance(self.exit_config, ExitConfig) else ExitConfig()
+            values = dict(config)
+            if "mode" in values:
+                mv = values.get("mode")
+                if isinstance(mv, ExitMode):
+                    current.mode = mv
+                elif isinstance(mv, str):
+                    for m in ExitMode:
+                        if m.value == mv:
+                            current.mode = m
+                            break
+            if "rr_ratio" in values:
+                try:
+                    current.rr_ratio = float(values.get("rr_ratio"))
+                except Exception:
+                    pass
+            if "risk_amount" in values:
+                rv = values.get("risk_amount")
+                if rv is None:
+                    current.risk_amount = None
+                else:
+                    try:
+                        current.risk_amount = float(rv)
+                    except Exception:
+                        pass
+            if "atr_length" in values:
+                try:
+                    current.atr_length = int(values.get("atr_length"))
+                except Exception:
+                    pass
+            if "atr_multiplier" in values:
+                try:
+                    current.atr_multiplier = float(values.get("atr_multiplier"))
+                except Exception:
+                    pass
+            if "trailing_multiplier" in values:
+                try:
+                    current.trailing_multiplier = float(values.get("trailing_multiplier"))
+                except Exception:
+                    pass
+            self.exit_config = current
         else:  # pragma: no cover - defensive
             raise StrategyError("Invalid exit configuration payload")
         data_mode = getattr(self, "data_feed_mode", None)
