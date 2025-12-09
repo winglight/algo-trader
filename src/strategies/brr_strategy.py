@@ -81,6 +81,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
     _entry_backfill_requested: Dict[str, bool] = field(default_factory=lambda: {"1m": False, "5m": False}, init=False, repr=False)
+    waiting_log_min_interval: float = 10.0
+    suppress_waiting_during_replay: bool = True
+    _waiting_log_last_ts: Dict[str, float] = field(default_factory=dict, init=False, repr=False)
+    _waiting_log_last_bar: Dict[str, Optional[datetime]] = field(default_factory=dict, init=False, repr=False)
     summary_points: List[str] = field(default_factory=list, init=False)
     file_path: str = field(default="src/strategies/brr_strategy.py", init=False)
 
@@ -404,14 +408,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 except Exception:
                     pass
                 try:
-                    self.logger.warning(
-                        "BRR signal gated by trend bias",
-                        extra={
-                            "event": "strategy.signal.waiting",
-                            "strategy": self.name,
-                            **details,
-                        },
-                    )
+                    tag = f"trend_bias_mismatch.{timeframe}.long"
+                    if self._should_log_waiting(tag, candle):
+                        self.logger.debug(
+                            "BRR signal gated by trend bias",
+                            extra={
+                                "event": "strategy.signal.waiting",
+                                "strategy": self.name,
+                                **details,
+                            },
+                        )
                 except Exception:
                     pass
                 state.reset()
@@ -435,14 +441,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 except Exception:
                     pass
                 try:
-                    self.logger.warning(
-                        "BRR signal gated by trend bias",
-                        extra={
-                            "event": "strategy.signal.waiting",
-                            "strategy": self.name,
-                            **details,
-                        },
-                    )
+                    tag = f"trend_bias_mismatch.{timeframe}.short"
+                    if self._should_log_waiting(tag, candle):
+                        self.logger.debug(
+                            "BRR signal gated by trend bias",
+                            extra={
+                                "event": "strategy.signal.waiting",
+                                "strategy": self.name,
+                                **details,
+                            },
+                        )
                 except Exception:
                     pass
                 state.reset()
@@ -490,18 +498,20 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 except Exception:
                     pass
                 try:
-                    self.logger.warning(
-                        "BRR retest window timed out",
-                        extra={
-                            "event": "strategy.signal.waiting",
-                            "strategy": self.name,
-                            "symbol": getattr(self, "symbol", "") or "",
-                            "timeframe": timeframe,
-                            "window": int(self.retest_window),
-                            "bars_since_breakout": int(state.bars_since_breakout),
-                            "direction": state.direction,
-                        },
-                    )
+                    tag = f"retest_timeout.{timeframe}.{state.direction}"
+                    if self._should_log_waiting(tag, candle):
+                        self.logger.debug(
+                            "BRR retest window timed out",
+                            extra={
+                                "event": "strategy.signal.waiting",
+                                "strategy": self.name,
+                                "symbol": getattr(self, "symbol", "") or "",
+                                "timeframe": timeframe,
+                                "window": int(self.retest_window),
+                                "bars_since_breakout": int(state.bars_since_breakout),
+                                "direction": state.direction,
+                            },
+                        )
                 except Exception:
                     pass
                 state.reset()
@@ -524,8 +534,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         )
                     except Exception:
                         pass
-                    try:
-                        self.logger.warning(
+                try:
+                    tag = f"fib_failed.{timeframe}.{state.direction}"
+                    if self._should_log_waiting(tag, candle):
+                        self.logger.debug(
                             "BRR fibonacci confirmation failed",
                             extra={
                                 "event": "strategy.signal.waiting",
@@ -537,10 +549,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 "fib618": state.fib618 if state.fib618 is not None else None,
                             },
                         )
-                    except Exception:
-                        pass
-                    state.reset()
-                    return
+                except Exception:
+                    pass
+                state.reset()
+                return
                 if self._is_rejection(state, candle):
                     self._execute_entry(state, timeframe, candle)
                     state.reset()
@@ -569,18 +581,20 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 except Exception:
                     pass
                 try:
-                    self.logger.warning(
-                        "BRR rejection window timed out",
-                        extra={
-                            "event": "strategy.signal.waiting",
-                            "strategy": self.name,
-                            "symbol": getattr(self, "symbol", "") or "",
-                            "timeframe": timeframe,
-                            "window": int(self.rejection_window),
-                            "bars_since_retest": int(state.bars_since_retest),
-                            "direction": state.direction,
-                        },
-                    )
+                    tag = f"rejection_timeout.{timeframe}.{state.direction}"
+                    if self._should_log_waiting(tag, candle):
+                        self.logger.debug(
+                            "BRR rejection window timed out",
+                            extra={
+                                "event": "strategy.signal.waiting",
+                                "strategy": self.name,
+                                "symbol": getattr(self, "symbol", "") or "",
+                                "timeframe": timeframe,
+                                "window": int(self.rejection_window),
+                                "bars_since_retest": int(state.bars_since_retest),
+                                "direction": state.direction,
+                            },
+                        )
                 except Exception:
                     pass
                 state.reset()
@@ -682,18 +696,20 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             except Exception:
                 pass
             try:
-                self.logger.warning(
-                    "BRR waiting for sufficient candle history",
-                    extra={
-                        "event": "strategy.signal.waiting",
-                        "strategy": self.name,
-                        "symbol": self.symbol,
-                        "timeframe": timeframe,
-                        "direction": direction,
-                        "have_bars": len(history),
-                        "need_bars": required,
-                    },
-                )
+                tag = f"history_wait.{timeframe}.{direction}"
+                if self._should_log_waiting(tag, candle):
+                    self.logger.debug(
+                        "BRR waiting for sufficient candle history",
+                        extra={
+                            "event": "strategy.signal.waiting",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "timeframe": timeframe,
+                            "direction": direction,
+                            "have_bars": len(history),
+                            "need_bars": required,
+                        },
+                    )
             except Exception:
                 pass
             return None
@@ -1036,12 +1052,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             return
-        self._last_signal_monotonic = time.monotonic()
         try:
             self._last_signal_bar = candle.get("end")
         except Exception:
-            pass
-        self._last_signal_bar = candle["end"]
+            self._last_signal_bar = None
         log_extra = {
             "event": "strategy.order.signal",
             "strategy": self.name,
@@ -1055,6 +1069,25 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if target is not None and target > 0:
             log_extra["take_profit"] = float(target)
         self.logger.info("BRR order queued", extra=log_extra)
+        self._last_signal_monotonic = time.monotonic()
+
+    def _should_log_waiting(self, tag: str, candle: Mapping[str, Any]) -> bool:
+        if self.suppress_waiting_during_replay and getattr(self, "_history_replay_in_progress", False):
+            return False
+        now = time.monotonic()
+        last_ts = self._waiting_log_last_ts.get(tag, 0.0)
+        if now - last_ts < max(0.0, float(self.waiting_log_min_interval)):
+            return False
+        try:
+            end = candle.get("end")
+        except Exception:
+            end = None
+        last_bar = self._waiting_log_last_bar.get(tag)
+        if last_bar is not None and end is not None and last_bar == end:
+            return False
+        self._waiting_log_last_ts[tag] = now
+        self._waiting_log_last_bar[tag] = end
+        return True
 
     def _determine_quantity(self, price: float) -> int:
         return max(1, int(self.default_quantity))
