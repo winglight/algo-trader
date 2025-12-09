@@ -42,6 +42,15 @@ class _StrategyStub:
         self.runtime_config = None
 
 
+class _RecordingOrdersClient:
+    def __init__(self) -> None:
+        self.submissions: list[Any] = []
+
+    async def submit_order(self, submission: Any) -> dict[str, Any]:
+        self.submissions.append(submission)
+        return {"id": "ord-1", "status": "submitted"}
+
+
 class _RecordingRiskManager:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, dict[str, Any]]] = []
@@ -419,3 +428,45 @@ def test_initialise_creates_account_client_and_subscriber(monkeypatch) -> None:
     subscriber = resources.position_subscriber
     assert subscriber is not None
     assert getattr(subscriber, "pubsub", None) is pubsub
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_submits_order_on_loss_breach() -> None:
+    from src.strategy_service.config import StrategyServiceSettings
+    from src.strategy.resources import ProtectiveStopHandler
+
+    settings = StrategyServiceSettings(
+        orders_service_base_url="http://127.0.0.1:8103",
+        account_channel_prefix="acct.",
+    )
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+
+    risk_manager = StrategyRiskManager()
+    risk_manager.register_strategy(
+        StrategyRiskConfig(strategy_id="s-nq", max_unrealized_loss=200.0)
+    )
+    resources.risk_manager = risk_manager
+
+    orders_client = _RecordingOrdersClient()
+    resources.orders_client = orders_client
+    handler = ProtectiveStopHandler(
+        risk_manager,
+        orders_client,
+        metadata_provider=resources._strategy_metadata_payload,
+    )
+    risk_manager.set_stop_handler(handler)
+
+    await risk_manager.record_execution(
+        "s-nq",
+        symbol="NQ",
+        net_position=1.0,
+        unrealized_pnl=-1900.0,
+    )
+
+    assert orders_client.submissions, "expected protective stop submission"
+    submission = orders_client.submissions[-1]
+    assert getattr(submission, "order_type").value == "MKT"
+    assert getattr(submission, "side").value == "SELL"
+    assert getattr(submission, "symbol") == "NQ"
+    assert getattr(submission, "quantity") == pytest.approx(1.0)

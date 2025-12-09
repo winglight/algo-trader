@@ -496,11 +496,7 @@ class ProtectiveStopHandler:
                 "Skipping protective stop for %s; no tracked state", strategy_id
             )
             return
-        if bool(state.get("suspended")):
-            self._logger.info(
-                "Skipping protective stop for %s; strategy is suspended", strategy_id
-            )
-            return
+        # Proceed even if strategy is suspended to ensure protective exit
         try:
             net_position = float(state.get("net_position", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -3448,7 +3444,7 @@ class StrategyServiceResources:
                                                 strategy_id,
                                                 exc_info=True,
                                             )
-                                        LOGGER.debug(
+                                        LOGGER.warning(
                                             "Updating risk state",
                                             extra={
                                                 "event": "strategy.risk.update",
@@ -3519,12 +3515,27 @@ class StrategyServiceResources:
             )
             rm = self.risk_manager
             if rm is not None and getattr(rm, "_stop_handler", None) is None:
-                LOGGER.warning(
-                    "Protective stop handler unavailable; orders client not configured",
-                    extra={
-                        "event": "strategy.risk.stop_handler_unavailable",
-                    },
-                )
+                if self.orders_client is not None:
+                    try:
+                        self.stop_handler = ProtectiveStopHandler(
+                            rm,
+                            self.orders_client,
+                            metadata_provider=self._strategy_metadata_payload,
+                            redis_manager=self.redis_manager,
+                        )
+                        rm.set_stop_handler(self.stop_handler)
+                    except Exception:
+                        LOGGER.debug(
+                            "Failed to create protective stop handler during subscriber startup",
+                            exc_info=True,
+                        )
+                else:
+                    LOGGER.warning(
+                        "Protective stop handler unavailable; orders client not configured",
+                        extra={
+                            "event": "strategy.risk.stop_handler_unavailable",
+                        },
+                    )
         except Exception:
             LOGGER.debug("Failed to log risk readiness metrics", exc_info=True)
         if self.position_subscriber is not None and self._settings is not None:
@@ -4553,12 +4564,29 @@ class StrategyServiceResources:
                 active_identifiers.add(normalised)
         records = await self.risk_repository.list()
         configs: list[StrategyRiskConfig] = []
+        configured_ids: set[StrategyIdentifier] = set()
         for record in records:
             if record is None:
                 continue
-            configs.append(_record_to_risk_config(record))
+            cfg = _record_to_risk_config(record)
+            configs.append(cfg)
+            configured_ids.add(normalize_strategy_identifier(cfg.strategy_id) or cfg.strategy_id)
+        default_configs: list[StrategyRiskConfig] = []
+        for identifier in active_identifiers:
+            if identifier not in configured_ids:
+                default_configs.append(
+                    StrategyRiskConfig(
+                        strategy_id=str(identifier),
+                        max_position=None,
+                        max_trade_quantity=None,
+                        max_unrealized_loss=200.0,
+                        allow_add_ons=True,
+                        stop_timeout=None,
+                        stop_reason="strategy_risk_timeout",
+                    )
+                )
         risk_manager = self.risk_manager
-        risk_manager.configure_strategies(configs)
+        risk_manager.configure_strategies(configs + default_configs)
         for config in configs:
             identifier = normalize_strategy_identifier(config.strategy_id)
             target_identifier: StrategyIdentifier = (
