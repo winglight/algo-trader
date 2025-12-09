@@ -1,4 +1,5 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { ORDERS_DEFAULT_PAGE_SIZE } from '@utils/constants';
 import type { OrderItem } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
@@ -58,7 +59,7 @@ const initialState: OrdersState = {
   status: 'idle',
   total: 0,
   page: 1,
-  pageSize: 100,
+  pageSize: ORDERS_DEFAULT_PAGE_SIZE,
   hasNext: false,
   filters: createInitialFilters(),
   cancellingIds: [],

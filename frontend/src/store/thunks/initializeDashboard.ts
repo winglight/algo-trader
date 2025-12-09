@@ -18,6 +18,7 @@ import {
   ACCOUNT_SERVICE_OFFLINE_MESSAGE
 } from '@services/accountApi';
 import { listOrders } from '@services/ordersApi';
+import { ORDERS_DEFAULT_PAGE_SIZE } from '@utils/constants';
 import { listNotifications } from '@services/notificationsApi';
 // 行情目录改为按需加载：移除初始化阶段的目录请求
 import {
@@ -236,7 +237,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
 
     let orders: DashboardData['orders'] = [];
     try {
-      const ordersResult = await listOrders(token, { page: 1, pageSize: 100 });
+      const ordersResult = await listOrders(token, { page: 1, pageSize: ORDERS_DEFAULT_PAGE_SIZE });
       orders = ordersResult.items;
     } catch (error) {
       console.warn('加载订单数据失败，将展示空列表：', error);

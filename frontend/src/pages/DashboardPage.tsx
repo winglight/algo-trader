@@ -45,6 +45,7 @@ import {
   submitOrder,
   syncOrdersWithBroker
 } from '@store/thunks/orders';
+import { ORDERS_DEFAULT_PAGE_SIZE } from '@utils/constants';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
 import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
@@ -676,7 +677,7 @@ function DashboardPage() {
   }, [dispatch]);
 
   const handleRefreshOrders = useCallback(() => {
-    void dispatch(fetchOrders({ page: ordersState.page }));
+    void dispatch(fetchOrders({ page: ordersState.page, pageSize: ORDERS_DEFAULT_PAGE_SIZE }));
   }, [dispatch, ordersState.page]);
 
   const handleSyncOrders = useCallback(() => {
