@@ -30,7 +30,7 @@ from .repository import (
 )
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
-from .resources import StrategyServiceResources, _record_to_risk_config
+from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .scanner.controller import ChildStrategyController
 from .scanner.engine import ScannerMetadataUnavailable
 from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
@@ -1861,6 +1861,23 @@ def _describe_runtime_strategy(
     payload.setdefault("name", name)
     if identifier is not None:
         payload["id"] = identifier
+    try:
+        is_flag_missing = "is_kline_strategy" not in payload or payload.get("is_kline_strategy") is None
+        mode_missing = "data_feed_mode" not in payload or payload.get("data_feed_mode") is None
+        if is_flag_missing or mode_missing:
+            streams = _resolve_strategy_streams(strategy)
+            if "bar" in streams:
+                if mode_missing:
+                    payload.setdefault("data_feed_mode", "kline")
+                if is_flag_missing:
+                    payload.setdefault("is_kline_strategy", True)
+            elif "dom" in streams and "bar" not in streams:
+                if mode_missing:
+                    payload.setdefault("data_feed_mode", "dom")
+                if is_flag_missing:
+                    payload.setdefault("is_kline_strategy", False)
+    except Exception:
+        pass
     return payload
 
 
@@ -2038,6 +2055,24 @@ async def list_strategies(request: Request) -> dict[str, Any]:
 
         payload = _serialize_strategy_record(record, registry)
         payload.update(description)
+        try:
+            strategy = manager.get(name)
+            is_flag_missing = "is_kline_strategy" not in payload or payload.get("is_kline_strategy") is None
+            mode_missing = "data_feed_mode" not in payload or payload.get("data_feed_mode") is None
+            if is_flag_missing or mode_missing:
+                streams = _resolve_strategy_streams(strategy)
+                if "bar" in streams:
+                    if mode_missing:
+                        payload.setdefault("data_feed_mode", "kline")
+                    if is_flag_missing:
+                        payload.setdefault("is_kline_strategy", True)
+                elif "dom" in streams and "bar" not in streams:
+                    if mode_missing:
+                        payload.setdefault("data_feed_mode", "dom")
+                    if is_flag_missing:
+                        payload.setdefault("is_kline_strategy", False)
+        except StrategyRegistrationError:
+            pass
         strategies.append(payload)
         seen_ids.add(record.id)
 

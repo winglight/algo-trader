@@ -187,6 +187,7 @@ class OrderExecutionService:
         publisher: PubSubChannel | None = None,
         flush_interval: float = 2.5,
         ib_client_supervisor: IBClientSupervisor | None = None,
+        redis_manager: object | None = None,
     ) -> None:
         self._repository = repository
         self._settings = settings
@@ -210,6 +211,7 @@ class OrderExecutionService:
         self._exec_match_cache: OrderedDict[str, int] = OrderedDict()
         self._exec_match_capacity = 512
         self._contextual_match_window = timedelta(minutes=20)
+        self._redis_manager = redis_manager  # type: ignore[assignment]
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -247,6 +249,31 @@ class OrderExecutionService:
         """Discard cached fill markers for an order once it reaches a terminal state."""
 
         self._fill_marker_cache.pop(order_id, None)
+
+    async def _enforce_global_risk_gate(self) -> None:
+        manager = getattr(self, "_redis_manager", None)
+        if manager is None:
+            return
+        try:
+            client = await manager.get_client()  # type: ignore[attr-defined]
+        except Exception:
+            return
+        try:
+            daily_raw = await client.get("risk:global:halt:daily_active")
+            until_raw = await client.get("risk:global:halt:until")
+        except Exception:
+            daily_raw = None
+            until_raw = None
+        daily_halt = str(daily_raw).strip() == "1"
+        is_global_halt = False
+        if until_raw:
+            try:
+                until = datetime.fromisoformat(str(until_raw))
+                is_global_halt = datetime.now(timezone.utc) < until.astimezone(timezone.utc)
+            except Exception:
+                is_global_halt = False
+        if daily_halt or is_global_halt:
+            raise OrderExecutionError("risk_global_halt")
 
     @staticmethod
     def _extract_fill_marker(message: Mapping[str, Any] | None) -> str | None:
@@ -393,6 +420,9 @@ class OrderExecutionService:
 
     async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
+
+        # Global risk gate check from Redis
+        await self._enforce_global_risk_gate()
 
         try:
             quantity = float(submission.quantity)

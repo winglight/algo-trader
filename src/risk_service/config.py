@@ -83,6 +83,9 @@ class RiskServiceSettings:
     orders_rest_timeout: float = 10.0
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
+    account_snapshots_channel: str = "account.snapshots"
+    orders_poll_interval_seconds: float = 10.0
+    market_timezone: str = "UTC"
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -412,6 +415,9 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     account_positions_channel = env_map.get(
         "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.account_positions_channel
     )
+    account_snapshots_channel = env_map.get(
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL", defaults.account_snapshots_channel
+    )
     price_normalization_rules = _parse_price_normalization_rules(
         env_map.get("RISK_PRICE_NORMALIZATION_RULES"),
         default=defaults.price_normalization_rules,
@@ -430,6 +436,15 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     market_data_service_name = env_map.get(
         "RISK_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
     )
+
+    orders_poll_interval_raw = env_map.get("RISK_ORDERS_POLL_INTERVAL")
+    orders_poll_interval = _coerce_optional_float(
+        orders_poll_interval_raw, default=defaults.orders_poll_interval_seconds
+    ) or defaults.orders_poll_interval_seconds
+    market_timezone = env_map.get(
+        "STRATEGY_MARKET_TIMEZONE",
+        env_map.get("RISK_MARKET_TIMEZONE", defaults.market_timezone),
+    ) or defaults.market_timezone
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -467,6 +482,9 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         orders_rest_timeout=orders_rest_timeout,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
+        account_snapshots_channel=account_snapshots_channel,
+        orders_poll_interval_seconds=orders_poll_interval,
+        market_timezone=market_timezone,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),

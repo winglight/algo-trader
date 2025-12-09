@@ -41,3 +41,4 @@ class RiskServiceResources:
     orders_config_resolver: ServiceConfigResolver | None = None
     market_data_config_resolver: ServiceConfigResolver | None = None
     account_config_resolver: ServiceConfigResolver | None = None
+    global_runtime: object | None = None
