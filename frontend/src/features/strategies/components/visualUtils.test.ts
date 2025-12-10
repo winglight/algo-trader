@@ -34,6 +34,7 @@ assert(
 const calendarCells = buildMonthCells({
   year: 2024,
   month: 5,
+  timezone: 'UTC',
   days: [
     { date: '2024-05-01', pnl: 1200 },
     { date: '2024-05-03', pnl: -400 }

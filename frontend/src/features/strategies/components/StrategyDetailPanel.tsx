@@ -62,6 +62,7 @@ import ScannerChildrenTab from './scanner/ScannerChildrenTab';
 import DynamicOrbRuntimePanel from './DynamicOrbRuntimePanel';
 import { DEFAULT_TIMEZONE as DEFAULT_SCHEDULE_TIMEZONE } from './scanner/ScannerSummaryFormUtils';
 import { getTimezoneOptions } from '../utils/timezoneOptions';
+import { buildPeriodRange, buildZonedDate, getLocalTimezone, getZonedDateParts } from '../utils/dateAggregation';
 import { useScannerChildren } from '../hooks/useScannerChildren';
 import {
   buildDomRuntimeMetrics,
@@ -1671,10 +1672,11 @@ const WinLossSummary = ({ data }: { data: StrategyDistributionPoint[] }) => {
   
 const deriveReferenceDate = (
   period: string,
-  calendar: StrategyPnLCalendar | null
+  calendar: StrategyPnLCalendar | null,
+  timezone: string | null
 ): Date => {
-  const now = new Date();
-  const fallback = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const nowParts = getZonedDateParts(new Date(), timezone);
+  const fallback = buildZonedDate({ year: nowParts.year, month: nowParts.month - 1, date: 1 }, timezone);
   if (!calendar) {
     return fallback;
   }
@@ -1683,7 +1685,8 @@ const deriveReferenceDate = (
     if (calendar.start) {
       const startDate = new Date(calendar.start);
       if (!Number.isNaN(startDate.getTime())) {
-        return new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), 1));
+        const parts = getZonedDateParts(startDate, timezone);
+        return buildZonedDate({ year: parts.year, month: parts.month - 1, date: 1 }, timezone);
       }
     }
     if (calendar.months?.length) {
@@ -1692,7 +1695,7 @@ const deriveReferenceDate = (
       const firstYear = Number(firstYearRaw);
       const firstMonthIndex = Number(firstMonthRaw) - 1;
       if (Number.isFinite(firstYear) && Number.isFinite(firstMonthIndex)) {
-        return new Date(Date.UTC(firstYear, firstMonthIndex, 1));
+        return buildZonedDate({ year: firstYear, month: firstMonthIndex, date: 1 }, timezone);
       }
     }
   }
@@ -1700,7 +1703,8 @@ const deriveReferenceDate = (
   if (calendar.end) {
     const endDate = new Date(calendar.end);
     if (!Number.isNaN(endDate.getTime())) {
-      return new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), 1));
+      const parts = getZonedDateParts(endDate, timezone);
+      return buildZonedDate({ year: parts.year, month: parts.month - 1, date: 1 }, timezone);
     }
   }
 
@@ -1710,7 +1714,7 @@ const deriveReferenceDate = (
     const lastYear = Number(lastYearRaw);
     const lastMonthIndex = Number(lastMonthRaw) - 1;
     if (Number.isFinite(lastYear) && Number.isFinite(lastMonthIndex)) {
-      return new Date(Date.UTC(lastYear, lastMonthIndex, 1));
+      return buildZonedDate({ year: lastYear, month: lastMonthIndex, date: 1 }, timezone);
     }
   }
 
@@ -1719,16 +1723,19 @@ const deriveReferenceDate = (
 
 const CalendarView = ({
   calendar,
-  selectedPeriod
+  selectedPeriod,
+  timezone
 }: {
   calendar: StrategyPnLCalendar | null;
   selectedPeriod: string;
+  timezone: string | null;
 }) => {
   const target = useMemo(() => {
-    const reference = deriveReferenceDate(selectedPeriod, calendar);
+    const reference = deriveReferenceDate(selectedPeriod, calendar, timezone);
     const safeReference = Number.isNaN(reference.getTime()) ? new Date() : reference;
-    const year = safeReference.getUTCFullYear();
-    const monthIndex = safeReference.getUTCMonth();
+    const referenceParts = getZonedDateParts(safeReference, timezone);
+    const year = referenceParts.year;
+    const monthIndex = referenceParts.month - 1;
     const monthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
     const monthEntry = calendar?.months?.find((item) => item.month === monthKey) ?? null;
     return {
@@ -1744,9 +1751,10 @@ const CalendarView = ({
       buildMonthCells({
         year: target.year,
         month: target.monthIndex + 1,
-        days: target.days
+        days: target.days,
+        timezone
       }),
-    [target.days, target.monthIndex, target.year]
+    [target.days, target.monthIndex, target.year, timezone]
   );
 
   if (!calendar) {
@@ -2549,47 +2557,9 @@ function StrategyDetailPanel({
               endDate = calendarData.end;
             } else {
               // Calculate date range based on selected period to avoid showing all historical orders
-              const now = new Date();
-              
-              
-              switch (selectedPeriod) {
-                case 'day':
-                  // Show orders from today
-                  startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-                  break;
-                case 'week':
-                  // Show orders from start of this week (Monday)
-                  const dayOfWeek = now.getDay();
-                  const startOfWeek = new Date(now);
-                  startOfWeek.setDate(now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1));
-                  startOfWeek.setHours(0, 0, 0, 0);
-                  startDate = startOfWeek.toISOString();
-                  break;
-                case 'month':
-                  // Show orders from start of this month
-                  startDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-                  break;
-                case 'year':
-                case 'ytd':
-                  // Show orders from start of this year
-                  startDate = new Date(now.getFullYear(), 0, 1).toISOString();
-                  break;
-                default:
-                  // For custom periods like '7d', '30d', etc., show recent orders
-                  if (selectedPeriod.endsWith('d')) {
-                    const days = parseInt(selectedPeriod.slice(0, -1));
-                    const startDateObj = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-                    startDate = startDateObj.toISOString();
-                  } else if (selectedPeriod.endsWith('w')) {
-                    const weeks = parseInt(selectedPeriod.slice(0, -1));
-                    const startDateObj = new Date(now.getTime() - weeks * 7 * 24 * 60 * 60 * 1000);
-                    startDate = startDateObj.toISOString();
-                  }
-                  break;
-              }
-              
-              // Set end date to now to avoid showing future orders
-              endDate = now.toISOString();
+              const range = buildPeriodRange(selectedPeriod, { timezone: localTimezone });
+              startDate = range.startDate;
+              endDate = range.endDate;
             }
             
             payload = { 
@@ -3232,6 +3202,10 @@ function StrategyDetailPanel({
     : ordersSnapshot?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
   const hasPreviousOrdersPage = ordersSectionLoading ? ordersPage > 1 : resolvedOrdersPage > 1;
   const performanceMarketTimezone = ordersSnapshot?.marketTimezone ?? null;
+  const localTimezone = useMemo(
+    () => getLocalTimezone(performanceMarketTimezone ?? null),
+    [performanceMarketTimezone]
+  );
   const goToPreviousOrdersPage = useCallback(() => {
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
       return;
@@ -6823,7 +6797,11 @@ function StrategyDetailPanel({
                 加载日历失败：{calendarError}
               </div>
             ) : null}
-            <CalendarView calendar={calendarData} selectedPeriod={selectedPeriod} />
+            <CalendarView
+              calendar={calendarData}
+              selectedPeriod={selectedPeriod}
+              timezone={localTimezone}
+            />
           </div>
         ) : null}
 

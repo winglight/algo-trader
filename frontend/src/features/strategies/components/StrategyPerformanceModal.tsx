@@ -5,6 +5,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadStrategyPerformanceOrders } from '@store/thunks/strategies';
 import { fetchStrategiesPerformanceEvaluate } from '@services/strategyApi';
 import type { StrategyItem, StrategyOrderItem } from '@features/dashboard/types';
+import { buildZonedDate, formatDateKey, getLocalTimezone, getZonedDateParts } from '../utils/dateAggregation';
 
 interface StrategyPerformanceModalProps {
   open: boolean;
@@ -29,19 +30,7 @@ interface AggregatedMetrics {
   avgDurationSeconds: number | null;
 }
 
-const toIsoDate = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-
-const startOfWeek = (d: Date) => {
-  const day = d.getDay();
-  const diff = (day === 0 ? 6 : day - 1); // Monday start
-  const x = new Date(d);
-  x.setDate(d.getDate() - diff);
-  x.setHours(0, 0, 0, 0);
-  return x;
-};
-
-const startOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
-const startOfYear = (d: Date) => new Date(d.getFullYear(), 0, 1);
+const toIsoDate = (d: Date | string, timezone: string) => formatDateKey(d, timezone);
 
 const orderPnl = (o: StrategyOrderItem): number => {
   const v = o.realizedPnl ?? o.pnl ?? null;
@@ -137,8 +126,9 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
   const dispatch = useAppDispatch();
   const strategies = useAppSelector((s) => s.strategies.items);
   const authToken = useAppSelector((s) => s.auth.token);
-  const [startDate, setStartDate] = useState<string>(() => toIsoDate(new Date()));
-  const [endDate, setEndDate] = useState<string>(() => toIsoDate(new Date()));
+  const localTimezone = useMemo(() => getLocalTimezone(), []);
+  const [startDate, setStartDate] = useState<string>(() => toIsoDate(new Date(), localTimezone));
+  const [endDate, setEndDate] = useState<string>(() => toIsoDate(new Date(), localTimezone));
   const [view, setView] = useState<ViewMode>('table');
   const [metrics, setMetrics] = useState<Record<string, AggregatedMetrics>>({});
   const [loading, setLoading] = useState<boolean>(false);
@@ -160,43 +150,55 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
   }, [strategies, anchorId]);
 
   const handleQuick = useCallback((preset: string) => {
-    const now = new Date();
-    let s = new Date(now);
-    let e = new Date(now);
+    const nowParts = getZonedDateParts(new Date(), localTimezone);
+    const now = buildZonedDate(
+      { year: nowParts.year, month: nowParts.month - 1, date: nowParts.day },
+      localTimezone
+    );
+    const addDays = (value: Date, days: number) => new Date(value.getTime() + days * 24 * 60 * 60 * 1000);
+    let s = now;
+    let e = now;
     switch (preset) {
       case 'this-day':
-        s.setHours(0, 0, 0, 0);
-        e.setHours(23, 59, 59, 999);
+        s = now;
+        e = now;
         break;
       case 'this-week':
-        s = startOfWeek(now);
-        e.setHours(23, 59, 59, 999);
+        {
+          const weekday = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day)).getUTCDay();
+          const offset = weekday === 0 ? -6 : 1 - weekday;
+          s = addDays(now, offset);
+          e = now;
+        }
         break;
       case 'this-month':
-        s = startOfMonth(now);
-        e.setHours(23, 59, 59, 999);
+        s = buildZonedDate({ year: nowParts.year, month: nowParts.month - 1, date: 1 }, localTimezone);
+        e = now;
         break;
       case 'this-year':
-        s = startOfYear(now);
-        e.setHours(23, 59, 59, 999);
+        s = buildZonedDate({ year: nowParts.year, month: 0, date: 1 }, localTimezone);
+        e = now;
         break;
       case 'one-week':
-        s = new Date(now.getTime() - 7 * 24 * 3600 * 1000);
+        s = addDays(now, -7);
         break;
       case 'one-month':
-        s = new Date(now);
-        s.setMonth(s.getMonth() - 1);
+        {
+          const temp = new Date(now);
+          temp.setUTCMonth(temp.getUTCMonth() - 1);
+          s = temp;
+        }
         break;
       case 'to-this-day':
-        s = new Date(2000, 0, 1);
-        e.setHours(23, 59, 59, 999);
+        s = buildZonedDate({ year: 2000, month: 0, date: 1 }, localTimezone);
+        e = now;
         break;
       default:
         break;
     }
-    setStartDate(toIsoDate(s));
-    setEndDate(toIsoDate(e));
-  }, []);
+    setStartDate(toIsoDate(s, localTimezone));
+    setEndDate(toIsoDate(e, localTimezone));
+  }, [localTimezone]);
 
   const evaluate = useCallback(async () => {
     setLoading(true);
