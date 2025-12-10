@@ -223,6 +223,8 @@ class _StrategyState:
 
     symbol: str | None = None
     net_position: float = 0.0
+    entry_price: float | None = None
+    avg_entry_price: float | None = None
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
     loss_duration: float = 0.0
@@ -804,6 +806,8 @@ class StrategyRiskManager:
         realized_pnl: float | None = None,
         unrealized_pnl: float | None = None,
         loss_duration: float | None = None,
+        entry_price: float | None = None,
+        avg_entry_price: float | None = None,
     ) -> None:
         """Record the latest strategy position snapshot and manage scheduled stops."""
 
@@ -818,6 +822,16 @@ class StrategyRiskManager:
             state = self._state.setdefault(key, _StrategyState())
             state.symbol = symbol
             state.net_position = float(net_position)
+            price_hint = entry_price if entry_price is not None else avg_entry_price
+            if price_hint is not None:
+                try:
+                    state.entry_price = float(entry_price if entry_price is not None else price_hint)
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    state.avg_entry_price = float(price_hint)
+                except (TypeError, ValueError):
+                    pass
             if realized_pnl is not None:
                 state.realized_pnl = float(realized_pnl)
             if unrealized_pnl is not None:
@@ -848,6 +862,8 @@ class StrategyRiskManager:
             if abs(state.net_position) < 1e-9:
                 state.position_stop_requested = False
                 state.loss_duration = 0.0
+                state.entry_price = None
+                state.avg_entry_price = None
                 self._reset_loss_state(state)
                 self._reset_tier_state(state)
                 return None
@@ -1255,6 +1271,8 @@ class StrategyRiskManager:
             "strategy_id": key,
             "symbol": state.symbol,
             "net_position": state.net_position,
+            "entry_price": state.entry_price,
+            "avg_entry_price": state.avg_entry_price,
             "realized_pnl": state.realized_pnl,
             "unrealized_pnl": state.unrealized_pnl,
             "loss_duration": state.loss_duration,

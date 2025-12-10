@@ -1326,6 +1326,7 @@ class OrdersEventBridge:
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
         self._positions: dict[str, float] = {}
+        self._avg_entry_prices: dict[str, float] = {}
 
     async def start(self) -> None:
         if self._tasks:
@@ -1513,14 +1514,29 @@ class OrdersEventBridge:
             side_norm = str(side).upper()
             signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
             updated_positions: dict[StrategyIdentifier, float] = {}
+            updated_entry_prices: dict[StrategyIdentifier, float | None] = {}
 
             def _update_position(identifier: StrategyIdentifier) -> None:
                 position_key = _strategy_position_key(identifier)
-                net_value = self._positions.get(position_key, 0.0) + signed
+                previous = self._positions.get(position_key, 0.0)
+                net_value = previous + signed
                 if abs(net_value) < 1e-9:
                     self._positions.pop(position_key, None)
+                    self._avg_entry_prices.pop(position_key, None)
                 else:
                     self._positions[position_key] = net_value
+                if price and math.isfinite(float(price)):
+                    updated_avg = _update_average_entry(
+                        previous,
+                        self._avg_entry_prices.get(position_key),
+                        signed,
+                        float(price),
+                    )
+                    if updated_avg is None:
+                        self._avg_entry_prices.pop(position_key, None)
+                    else:
+                        self._avg_entry_prices[position_key] = updated_avg
+                updated_entry_prices[identifier] = self._avg_entry_prices.get(position_key)
                 updated_positions[identifier] = net_value
 
             _update_position(owner_identifier)
@@ -1563,6 +1579,7 @@ class OrdersEventBridge:
                         net_position=net_position,
                         realized_pnl=realized_pnl,
                         unrealized_pnl=unrealized_pnl,
+                        avg_entry_price=updated_entry_prices.get(target_identifier),
                     )
                 except Exception:  # pragma: no cover - defensive logging
                     identifier_label = (
@@ -1707,3 +1724,39 @@ def _strategy_position_key(identifier: StrategyIdentifier | None) -> str:
     if isinstance(identifier, str) and identifier:
         return f"name:{identifier}"
     return "unknown"
+
+
+def _update_average_entry(
+    previous_position: float,
+    previous_average: float | None,
+    fill_delta: float,
+    fill_price: float,
+) -> float | None:
+    try:
+        prev_pos = float(previous_position)
+        delta = float(fill_delta)
+        price = float(fill_price)
+    except (TypeError, ValueError):
+        return previous_average
+
+    new_position = prev_pos + delta
+    if abs(new_position) < 1e-9:
+        return None
+
+    if abs(prev_pos) < 1e-9 or previous_average is None:
+        return price
+
+    if prev_pos > 0 > new_position or prev_pos < 0 < new_position:
+        return price
+
+    weight_prev = abs(prev_pos)
+    weight_fill = abs(delta)
+    if weight_prev + weight_fill < 1e-9:
+        return previous_average
+
+    try:
+        return (float(previous_average) * weight_prev + price * weight_fill) / (
+            weight_prev + weight_fill
+        )
+    except Exception:
+        return previous_average
