@@ -130,3 +130,110 @@
   font-size: 0.9rem;
   color: #334155;
 }
+
+.chartHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.chartControls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chartControlLabel {
+  font-size: 0.88rem;
+  color: #334155;
+}
+
+.chartSelect {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #0f172a;
+}
+
+.chartTypeTabs {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.chartWrapper {
+  width: 100%;
+  overflow: auto;
+}
+
+.chartCanvas {
+  width: 100%;
+  height: auto;
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.legendSwatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.legendLabel {
+  font-size: 0.85rem;
+  color: #334155;
+}
+
+.yAxisLabel {
+  font-size: 12px;
+  fill: #334155;
+}
+
+.gridLine {
+  stroke: #dbeafe;
+  stroke-width: 1;
+}
+
+.axis {
+  stroke: #93c5fd;
+  stroke-width: 1.2;
+}
+
+.tickLabel {
+  font-size: 12px;
+  fill: #64748b;
+}
+
+.labelText {
+  font-size: 13px;
+  fill: #0f172a;
+}
+
+.barRect {
+  fill: #60a5fa;
+  rx: 4px;
+}
+
+.valueText {
+  font-size: 12px;
+  fill: #0f172a;
+}
+
+.linePath {
+  stroke: #2563eb;
+  stroke-width: 2;
+}
+
+.point {
+  fill: #2563eb;
+}
