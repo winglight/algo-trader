@@ -2,6 +2,7 @@ import type {
   StrategyPerformancePoint,
   StrategyPnLCalendarDay
 } from '@features/dashboard/types';
+import { getMonthLayout } from '../utils/dateAggregation';
 
 export type CalendarCell =
   | { type: 'empty' }
@@ -11,6 +12,7 @@ export interface BuildMonthCellsInput {
   year: number;
   month: number; // 1-based month index
   days?: StrategyPnLCalendarDay[];
+  timezone?: string | null;
 }
 
 export const buildSparklinePath = (data: StrategyPerformancePoint[]): string => {
@@ -31,15 +33,13 @@ export const buildSparklinePath = (data: StrategyPerformancePoint[]): string => 
     .join(' ');
 };
 
-export const buildMonthCells = ({ year, month, days = [] }: BuildMonthCellsInput): CalendarCell[] => {
+export const buildMonthCells = ({ year, month, days = [], timezone }: BuildMonthCellsInput): CalendarCell[] => {
   const monthIndex = month - 1;
-  const firstDay = new Date(Date.UTC(year, monthIndex, 1));
-  const totalDays = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const { leadingWeekday, totalDays } = getMonthLayout(year, monthIndex, timezone);
   const formattedMonth = `${year}-${String(month).padStart(2, '0')}`;
   const dayMap = new Map(days.map((day) => [day.date, day.pnl]));
   const cells: CalendarCell[] = [];
-  const leading = firstDay.getUTCDay();
-  for (let index = 0; index < leading; index += 1) {
+  for (let index = 0; index < leadingWeekday; index += 1) {
     cells.push({ type: 'empty' });
   }
   for (let day = 1; day <= totalDays; day += 1) {
