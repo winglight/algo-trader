@@ -26,7 +26,9 @@ const resolveLocalTimezone = (preferred?: string | null): string => {
     return explicit;
   }
 
-  const envTz = normalizeZone(process.env.TZ ?? null);
+  const envTz = normalizeZone(
+    typeof process !== 'undefined' && process.env ? (process.env.TZ ?? null) : null
+  );
   if (envTz) {
     return envTz;
   }
