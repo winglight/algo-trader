@@ -2199,6 +2199,7 @@ class _CachedPositionEntry:
     unrealized_pnl: float | None = None
     loss_duration: float = 0.0
     loss_started_at: datetime | None = None
+    avg_entry_price: float | None = None
 
 
 def _extract_account_snapshot_quantities(
@@ -2960,6 +2961,7 @@ class StrategyServiceResources:
             unrealized: float | None,
             loss_duration: float | None,
             loss_started_at: datetime | None,
+            avg_entry_price: float | None = None,
         ) -> _CachedPositionEntry:
             entry = cache.get(key)
             if entry is None:
@@ -2968,6 +2970,13 @@ class StrategyServiceResources:
             entry.unrealized_pnl = unrealized
             entry.loss_duration = max(float(loss_duration or 0.0), 0.0)
             entry.loss_started_at = loss_started_at
+            if avg_entry_price is not None:
+                try:
+                    entry.avg_entry_price = float(avg_entry_price)
+                except (TypeError, ValueError):
+                    pass
+            elif abs(position) < 1e-9:
+                entry.avg_entry_price = None
             cache[key] = entry
             return entry
 
@@ -3034,6 +3043,13 @@ class StrategyServiceResources:
                     unrealized = getattr(entry, "unrealized_pnl", None)
                     if unrealized is None and payload is not None:
                         unrealized = _coerce_float(payload.get("unrealized_pnl"))
+                    avg_cost = getattr(entry, "avg_entry_price", None)
+                    if avg_cost is None and payload is not None:
+                        avg_cost = (
+                            _coerce_float(payload.get("avg_cost"))
+                            or _coerce_float(payload.get("average_cost"))
+                            or _coerce_float(payload.get("avgPrice"))
+                        )
                     loss_duration = getattr(entry, "loss_duration", None)
                     if loss_duration is None and payload is not None:
                         loss_duration = _coerce_float(payload.get("loss_duration"))
@@ -3054,6 +3070,7 @@ class StrategyServiceResources:
                         else float(unrealized),
                         loss_duration=loss_duration,
                         loss_started_at=raw_started,
+                        avg_entry_price=avg_cost,
                     )
                     seen_symbols.add(normalized_symbol)
                     for cache_key in list(cache.keys()):
@@ -3235,6 +3252,8 @@ class StrategyServiceResources:
                             if entry is None or not isinstance(entry, _CachedPositionEntry):
                                 entry = _CachedPositionEntry()
                             entry.position = pos_value
+                            if abs(entry.position) < 1e-9:
+                                entry.avg_entry_price = None
                             # Support multiple common field aliases for unrealized PnL
                             unrealized = _coerce_float(position.get("unrealized_pnl"))
                             if unrealized is None:
@@ -3330,6 +3349,11 @@ class StrategyServiceResources:
                                                 },
                                             },
                                         )
+                            if avg_cost is not None:
+                                try:
+                                    entry.avg_entry_price = float(avg_cost)
+                                except (TypeError, ValueError):
+                                    pass
                             loss_duration = (
                                 _coerce_float(position.get("loss_duration"))
                                 or _coerce_float(position.get("lossDuration"))
@@ -3519,15 +3543,27 @@ class StrategyServiceResources:
                                                     "net_position": entry.position,
                                                     "unrealized_pnl": entry.unrealized_pnl,
                                                     "loss_duration": entry.loss_duration,
+                                                    "avg_entry_price": entry.avg_entry_price,
                                                 },
                                             },
                                         )
+                                        try:
+                                            strategy_obj = self._resources.manager.get(strategy_id)
+                                        except Exception:
+                                            strategy_obj = None
+                                        if strategy_obj is not None:
+                                            try:
+                                                strategy_obj.avg_entry_price = entry.avg_entry_price
+                                                strategy_obj.entry_price = entry.avg_entry_price
+                                            except Exception:
+                                                pass
                                         await risk_manager.record_execution(
                                             strategy_id,
                                             symbol=root_key,
                                             net_position=entry.position,
                                             unrealized_pnl=entry.unrealized_pnl,
                                             loss_duration=entry.loss_duration,
+                                            avg_entry_price=entry.avg_entry_price,
                                         )
                                     except Exception:
                                         LOGGER.exception(

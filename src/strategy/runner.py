@@ -395,6 +395,9 @@ class StrategyRunner:
                 if entry_hint is not None:
                     entry_price = entry_hint
 
+        if entry_price is None:
+            entry_price = _to_float(getattr(strategy, "avg_entry_price", None))
+
         try:
             evaluator(
                 position=position,
