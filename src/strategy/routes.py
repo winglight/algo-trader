@@ -57,7 +57,11 @@ LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_RISK_LOG_PAGE_SIZE = 20
 _MAX_RISK_LOG_PAGE_SIZE = 100
-_RISK_EVENT_NAMES = {"strategy.order.blocked", "strategy.risk.evaluated"}
+_RISK_EVENT_NAMES = {
+    "strategy.order.blocked",
+    "strategy.risk.evaluated",
+    "strategy.signal.risk_blocked",
+}
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
 SCANNER_METADATA_FALLBACK: dict[str, Any] = load_fallback_metadata()

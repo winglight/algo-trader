@@ -6,7 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
-from typing import Any, Deque, Dict, Mapping, Optional
+from typing import Any, Deque, Dict, Mapping, NamedTuple, Optional
 
 try:  # pragma: no cover - Python 3.8 fallback
     from zoneinfo import ZoneInfo
@@ -28,6 +28,13 @@ DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
     "M2K": {"exchange": "CME", "sec_type": "FUT"},
     "VX": {"exchange": "CFE", "sec_type": "FUT"},
 }
+
+
+class EntryResult(NamedTuple):
+    queued: bool
+    risk_blocked: bool
+    status_code: str | None = None
+    reason: str | None = None
 
 
 @dataclass
@@ -333,15 +340,71 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         ):
             if self._is_bullish_fvg(last_three):
                 entry_price = max(close_price, self._range_high)
-                self._handle_entry(
+                result = self._handle_entry(
                     side="BUY",
                     candles=last_three,
                     entry_price=entry_price,
                     range_boundary=self._range_high,
                     candle_ts=parsed,
                 )
-                self._long_triggered = True
-                self._last_signal_time = now
+                if result.queued:
+                    self.logger.info(
+                        "ORB 多头信号已发单",
+                        extra={
+                            "event": "strategy.signal.dispatched",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": "BUY",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                        },
+                    )
+                    self._telemetry_log(
+                        "ORB 多头信号已发送下单请求",
+                        level="INFO",
+                        tone="positive",
+                        phase=self._PHASE_SIGNALS,
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "side": "BUY",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                        },
+                        deduplicate=False,
+                    )
+                    self._long_triggered = True
+                    self._last_signal_time = now
+                elif result.risk_blocked:
+                    self.logger.warning(
+                        "ORB 多头信号被风控阻断",
+                        extra={
+                            "event": "strategy.signal.risk_blocked",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": "BUY",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                            "risk_log_level": "WARN",
+                            "payload": {
+                                "risk_action": "order_block",
+                                "risk_status": "blocked",
+                                "reason": result.reason,
+                            },
+                        },
+                    )
+                    self._telemetry_log(
+                        "ORB 多头信号被风控阻断",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SIGNALS,
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "side": "BUY",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                        },
+                        deduplicate=False,
+                    )
                 return
             fvg_ok = self._is_bullish_fvg(last_three)
             c2 = last_three[1]
@@ -380,15 +443,71 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         ):
             if self._is_bearish_fvg(last_three):
                 entry_price = min(close_price, self._range_low)
-                self._handle_entry(
+                result = self._handle_entry(
                     side="SELL",
                     candles=last_three,
                     entry_price=entry_price,
                     range_boundary=self._range_low,
                     candle_ts=parsed,
                 )
-                self._short_triggered = True
-                self._last_signal_time = now
+                if result.queued:
+                    self.logger.info(
+                        "ORB 空头信号已发单",
+                        extra={
+                            "event": "strategy.signal.dispatched",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": "SELL",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                        },
+                    )
+                    self._telemetry_log(
+                        "ORB 空头信号已发送下单请求",
+                        level="INFO",
+                        tone="positive",
+                        phase=self._PHASE_SIGNALS,
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "side": "SELL",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                        },
+                        deduplicate=False,
+                    )
+                    self._short_triggered = True
+                    self._last_signal_time = now
+                elif result.risk_blocked:
+                    self.logger.warning(
+                        "ORB 空头信号被风控阻断",
+                        extra={
+                            "event": "strategy.signal.risk_blocked",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": "SELL",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                            "risk_log_level": "WARN",
+                            "payload": {
+                                "risk_action": "order_block",
+                                "risk_status": "blocked",
+                                "reason": result.reason,
+                            },
+                        },
+                    )
+                    self._telemetry_log(
+                        "ORB 空头信号被风控阻断",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SIGNALS,
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "side": "SELL",
+                            "status_code": result.status_code,
+                            "reason": result.reason,
+                        },
+                        deduplicate=False,
+                    )
                 return
             fvg_ok = self._is_bearish_fvg(last_three)
             c2 = last_three[1]
@@ -430,7 +549,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         entry_price: float,
         range_boundary: float,
         candle_ts: datetime,
-    ) -> None:
+    ) -> EntryResult:
         risk_manager = getattr(self, "risk_manager", None)
         if risk_manager is not None:
             checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
@@ -439,22 +558,131 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                     allowed, reason = checker()
                 except Exception:  # pragma: no cover - defensive
                     self.logger.exception("Risk manager check failed")
-                    return
+                    self._telemetry_log(
+                        "风险检查失败，跳过 ORB 入场",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SIGNALS,
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "side": side,
+                            "status_code": "risk_check_failed",
+                            "reason": "risk_check_failed",
+                        },
+                        deduplicate=False,
+                    )
+                    return EntryResult(False, False, "risk_check_failed", "risk_check_failed")
                 if not allowed:
                     message = "Risk manager blocked ORB entry"
                     if reason:
                         message = f"{message}: {reason}"
-                    self.logger.warning(message)
-                    return
+                    status_code = reason or "risk_blocked"
+                    self.logger.warning(
+                        message,
+                        extra={
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": side,
+                            "status_code": status_code,
+                            "reason": reason or status_code,
+                        },
+                    )
+                    self._telemetry_log(
+                        "风险风控阻断 ORB 入场",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SIGNALS,
+                        details={
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "side": side,
+                            "status_code": status_code,
+                            "reason": reason or status_code,
+                        },
+                        deduplicate=False,
+                    )
+                    return EntryResult(False, True, status_code, reason or status_code)
         quantity = self._determine_quantity(entry_price)
         if quantity <= 0:
-            return
+            self.logger.warning(
+                "Skipping ORB entry due to non-positive quantity",
+                extra={
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": side,
+                    "status_code": "quantity_non_positive",
+                    "reason": "quantity_non_positive",
+                    "quantity": quantity,
+                },
+            )
+            self._telemetry_log(
+                "入场数量为 0，跳过下单",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "side": side,
+                    "quantity": float(quantity),
+                    "status_code": "quantity_non_positive",
+                    "reason": "quantity_non_positive",
+                },
+                deduplicate=False,
+            )
+            return EntryResult(False, False, "quantity_non_positive", "quantity_non_positive")
         stop_price = self._compute_stop(side, candles)
         if stop_price is None:
-            return
+            self.logger.warning(
+                "Skipping ORB entry due to invalid stop price",
+                extra={
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": side,
+                    "status_code": "invalid_stop_loss",
+                    "reason": "invalid_stop_loss",
+                },
+            )
+            self._telemetry_log(
+                "未能计算止损价格，跳过 ORB 入场",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "side": side,
+                    "status_code": "invalid_stop_loss",
+                    "reason": "invalid_stop_loss",
+                },
+                deduplicate=False,
+            )
+            return EntryResult(False, False, "invalid_stop_loss", "invalid_stop_loss")
         risk = entry_price - stop_price if side == "BUY" else stop_price - entry_price
         if risk <= 0:
-            return
+            self.logger.warning(
+                "Skipping ORB entry due to non-positive risk distance",
+                extra={
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "side": side,
+                    "status_code": "invalid_risk",
+                    "reason": "invalid_risk",
+                    "risk": float(risk),
+                },
+            )
+            self._telemetry_log(
+                "风险点数无效，跳过 ORB 入场",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "side": side,
+                    "status_code": "invalid_risk",
+                    "reason": "invalid_risk",
+                    "risk_points": float(risk),
+                },
+                deduplicate=False,
+            )
+            return EntryResult(False, False, "invalid_risk", "invalid_risk")
         target = self._compute_target(side, entry_price, risk)
         exchange, sec_type = self._resolve_instrument(self.symbol)
         metadata: Dict[str, Any] = {
@@ -490,9 +718,25 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                     "symbol": self.symbol,
                     "side": side,
                     "quantity": quantity,
+                    "status_code": "queue_failed",
+                    "reason": "queue_failed",
                 },
             )
-            return
+            self._telemetry_log(
+                "下单请求队列失败",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "side": side,
+                    "status_code": "queue_failed",
+                    "reason": "queue_failed",
+                    "quantity": float(quantity),
+                },
+                deduplicate=False,
+            )
+            return EntryResult(False, False, "queue_failed", "queue_failed")
 
         log_extra = {
             "event": "strategy.order.signal",
@@ -507,6 +751,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         }
         self.logger.info("ORB FVG order queued for execution", extra=log_extra)
         self.logger.debug("ORB payload: %s", order_payload)
+        return EntryResult(True, False, "order_queued", "order_queued")
 
     # ------------------------------------------------------------------
     def _compute_stop(self, side: str, candles: list[Mapping[str, float]]) -> Optional[float]:
