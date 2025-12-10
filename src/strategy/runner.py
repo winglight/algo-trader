@@ -322,8 +322,6 @@ class StrategyRunner:
     ) -> None:
         if stream is None:
             stream = self._infer_event_stream(event)
-        if stream != "bar":
-            return
         evaluator = getattr(strategy, "evaluate_exit_signal", None)
         if not callable(evaluator):
             return
@@ -336,6 +334,47 @@ class StrategyRunner:
             except (TypeError, ValueError):
                 return default
             return coerced
+
+        def _first_number(*candidates: Any) -> float | None:
+            for candidate in candidates:
+                coerced = _to_float(candidate)
+                if coerced is not None:
+                    return coerced
+            return None
+
+        bar_payload: Mapping[str, Any] | None = event if isinstance(event, Mapping) else None
+        if isinstance(event, Mapping) and stream in {"dom", "ticker"}:
+            bar_data: Dict[str, Any] = dict(event)
+            mid_price = None
+            best_bid = _to_float(event.get("best_bid"))
+            best_ask = _to_float(event.get("best_ask"))
+            if best_bid is not None and best_ask is not None:
+                mid_price = (best_bid + best_ask) / 2
+            close_price = _first_number(
+                event.get("close"),
+                event.get("last"),
+                event.get("last_price"),
+                event.get("price"),
+                event.get("mid_price"),
+                mid_price,
+                best_bid,
+                best_ask,
+            )
+            high_price = _first_number(event.get("high"), event.get("ask_high"), best_ask)
+            low_price = _first_number(event.get("low"), event.get("bid_low"), best_bid)
+            open_price = _first_number(event.get("open"), close_price)
+            if close_price is not None:
+                high_price = max(high_price, close_price) if high_price is not None else close_price
+                low_price = min(low_price, close_price) if low_price is not None else close_price
+                bar_data.setdefault("close", close_price)
+                bar_data.setdefault("price", close_price)
+            if high_price is not None:
+                bar_data.setdefault("high", high_price)
+            if low_price is not None:
+                bar_data.setdefault("low", low_price)
+            if open_price is not None:
+                bar_data.setdefault("open", open_price)
+            bar_payload = bar_data
 
         position = _to_float(getattr(strategy, "current_position", 0.0), default=0.0) or 0.0
         entry_price = _to_float(getattr(strategy, "entry_price", None))
@@ -361,7 +400,7 @@ class StrategyRunner:
                 position=position,
                 entry_price=entry_price,
                 account_equity=account_equity,
-                bar=event,
+                bar=bar_payload,
                 is_dom=stream == "dom",
             )
         except Exception:  # pragma: no cover - defensive telemetry guard
