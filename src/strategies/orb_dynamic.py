@@ -60,6 +60,12 @@ INPUT_PARAMETER_METADATA = [
     ("extended_pre_market", "session", "Pre-Market Session", {}),
     ("extended_after_hours", "session", "After-Hours Session", {}),
     ("enable_breakout", "bool", "Enable Breakout Detection", {}),
+    (
+        "enable_auto_stage_orders",
+        "bool",
+        "Automatically dispatch ORB breakout orders when ready",
+        {},
+    ),
     ("enable_retest", "bool", "Enable Retest Tracking", {}),
     (
         "breakout_buffer",
@@ -516,6 +522,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     extended_pre_market: str = "0400-0930"
     extended_after_hours: str = "1600-2000"
     enable_breakout: bool = True
+    enable_auto_stage_orders: bool = True
     enable_retest: bool = True
     breakout_buffer: float = 0.2
     retest_buffer: float = 0.0
@@ -535,6 +542,11 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         default_factory=dict, init=False, repr=False
     )
     _base_interval_minutes: int = field(default=5, init=False, repr=False)
+    _stage_signal_events: Dict[str, datetime] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _last_ordered_stage: str | None = field(default=None, init=False, repr=False)
+    _last_ordered_at: datetime | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -591,6 +603,9 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 ),
             )
             stage.reset(enabled, candles_required)
+        self._stage_signal_events.clear()
+        self._last_ordered_stage = None
+        self._last_ordered_at = None
         self._telemetry_log(
             "Reset ORB stage cache",
             phase=self._PHASE_AGGREGATION,
@@ -657,6 +672,58 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         self._current_session = session_date
         self._reset_stage_state(session_date)
+
+    # ------------------------------------------------------------------
+    def _record_stage_signal_event(
+        self, stage: ORBStageState, close_time: datetime
+    ) -> None:
+        self._stage_signal_events[stage.name] = close_time
+
+    # ------------------------------------------------------------------
+    def _stage_order_sequence_valid(self) -> bool:
+        ordered_stage_names = [
+            name
+            for name, _, _ in STAGE_CONFIG
+            if (stage := self._stage_cache.get(name)) is not None and stage.enabled
+        ]
+        if not ordered_stage_names:
+            return False
+        try:
+            sequence = [
+                (name, self._stage_signal_events[name]) for name in ordered_stage_names
+            ]
+        except KeyError:
+            return False
+        if any(timestamp is None for _, timestamp in sequence):
+            return False
+        ordered_by_time = sorted(sequence, key=lambda pair: pair[1])
+        return [name for name, _ in ordered_by_time] == ordered_stage_names
+
+    # ------------------------------------------------------------------
+    def _stage_ready_for_order(
+        self, stage: ORBStageState, close_time: datetime
+    ) -> bool:
+        if not self.enable_auto_stage_orders:
+            return False
+        for cached in self._stage_cache.values():
+            if cached.enabled and not cached.complete:
+                return False
+        if not self._stage_order_sequence_valid():
+            return False
+        if self._last_ordered_at is not None:
+            elapsed = (close_time - self._last_ordered_at).total_seconds()
+            if elapsed < self.cooldown_seconds:
+                return False
+        if self._last_ordered_stage:
+            ordered_stage_names = [name for name, _, _ in STAGE_CONFIG]
+            try:
+                last_index = ordered_stage_names.index(self._last_ordered_stage)
+                current_index = ordered_stage_names.index(stage.name)
+                if current_index <= last_index:
+                    return False
+            except ValueError:
+                pass
+        return True
 
     # ------------------------------------------------------------------
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
@@ -774,6 +841,8 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             details.setdefault("status", stage.pipeline_status())
             details["stage_event"] = True
             details["stage"] = stage.name
+            if status_code:
+                self._record_stage_signal_event(stage, close_time)
             self._telemetry_log(
                 f"{stage.name} stage updated",
                 phase=self._PHASE_SIGNALS,
@@ -787,71 +856,76 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 and not position_open
                 and status_code in {"breakout_up", "breakout_down"}
             ):
-                side = "BUY" if status_code == "breakout_up" else "SELL"
-                quantity = max(1, int(self.default_quantity))
-                order_payload: Dict[str, Any] = {
-                    "side": side,
-                    "quantity": float(quantity),
-                    "order_type": "MARKET",
-                    "symbol": self.symbol,
-                    "reason": f"orb_breakout_{stage.name.lower()}",
-                    "metadata": {
-                        "stage": stage.name,
-                        "range_high": float(stage.range_high or 0.0),
-                        "range_low": float(stage.range_low or 0.0),
-                        "atr_ratio": float(stage.atr_ratio or 0.0) if stage.atr_ratio is not None else None,
-                        "volume_ratio": float(stage.volume_ratio or 0.0) if stage.volume_ratio is not None else None,
-                        "breakout_state": stage.active_breakout,
-                        "status_code": status_code,
-                        "cause_code": cause_code,
-                        "timestamp": close_time.isoformat(),
+                if self._stage_ready_for_order(stage, close_time):
+                    side = "BUY" if status_code == "breakout_up" else "SELL"
+                    quantity = max(1, int(self.default_quantity))
+                    order_payload: Dict[str, Any] = {
+                        "side": side,
                         "quantity": float(quantity),
-                    },
-                }
-                risk_manager = getattr(self, "risk_manager", None)
-                if risk_manager is not None:
-                    checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
-                    if callable(checker):
-                        try:
-                            allowed, reason = checker()
-                        except Exception:
-                            allowed, reason = False, "risk_check_failed"
-                        if not allowed:
-                            self._telemetry_log(
-                                "Risk manager blocked ORB breakout",
-                                level="WARN",
-                                tone="warning",
-                                phase=self._PHASE_DISPATCH,
-                                details={"stage": stage.name, "reason": reason},
-                            )
-                            return
-                queued = self.queue_order(order_payload)
-                if queued:
-                    self._telemetry_log(
-                        "Queued ORB breakout order",
-                        level="INFO",
-                        tone="positive",
-                        phase=self._PHASE_DISPATCH,
-                        details={
+                        "order_type": "MARKET",
+                        "symbol": self.symbol,
+                        "reason": f"orb_breakout_{stage.name.lower()}",
+                        "metadata": {
                             "stage": stage.name,
-                            "side": side,
+                            "range_high": float(stage.range_high or 0.0),
+                            "range_low": float(stage.range_low or 0.0),
+                            "atr_ratio": float(stage.atr_ratio or 0.0) if stage.atr_ratio is not None else None,
+                            "volume_ratio": float(stage.volume_ratio or 0.0) if stage.volume_ratio is not None else None,
+                            "breakout_state": stage.active_breakout,
+                            "status_code": status_code,
+                            "cause_code": cause_code,
+                            "timestamp": close_time.isoformat(),
                             "quantity": float(quantity),
                         },
-                        deduplicate=False,
-                    )
-                else:
-                    self._telemetry_log(
-                        "Failed to queue ORB breakout order",
-                        level="WARN",
-                        tone="warning",
-                        phase=self._PHASE_DISPATCH,
-                        details={
-                            "stage": stage.name,
-                            "side": side,
-                            "quantity": float(quantity),
-                        },
-                        deduplicate=False,
-                    )
+                    }
+                    risk_manager = getattr(self, "risk_manager", None)
+                    if risk_manager is not None:
+                        checker = getattr(
+                            risk_manager, "check_circuit_breaker_before_new_order", None
+                        )
+                        if callable(checker):
+                            try:
+                                allowed, reason = checker()
+                            except Exception:
+                                allowed, reason = False, "risk_check_failed"
+                            if not allowed:
+                                self._telemetry_log(
+                                    "Risk manager blocked ORB breakout",
+                                    level="WARN",
+                                    tone="warning",
+                                    phase=self._PHASE_DISPATCH,
+                                    details={"stage": stage.name, "reason": reason},
+                                )
+                                return
+                    queued = self.queue_order(order_payload)
+                    if queued:
+                        self._last_ordered_stage = stage.name
+                        self._last_ordered_at = close_time
+                        self._telemetry_log(
+                            "Queued ORB breakout order",
+                            level="INFO",
+                            tone="positive",
+                            phase=self._PHASE_DISPATCH,
+                            details={
+                                "stage": stage.name,
+                                "side": side,
+                                "quantity": float(quantity),
+                            },
+                            deduplicate=False,
+                        )
+                    else:
+                        self._telemetry_log(
+                            "Failed to queue ORB breakout order",
+                            level="WARN",
+                            tone="warning",
+                            phase=self._PHASE_DISPATCH,
+                            details={
+                                "stage": stage.name,
+                                "side": side,
+                                "quantity": float(quantity),
+                            },
+                            deduplicate=False,
+                        )
         snapshot = stage.telemetry_payload()
         if snapshot != stage.last_metrics:
             stage_cache_snapshot: list[dict[str, Any]] = []

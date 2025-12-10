@@ -1,6 +1,6 @@
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # Stub optional market data modules to avoid importing the full web stack during tests.
 market_data_module = sys.modules.setdefault(
@@ -28,6 +28,12 @@ class _StubDOMAnalyticsProcessor:  # pragma: no cover - simple stub
 dom_metrics.DOMAnalyticsProcessor = _StubDOMAnalyticsProcessor
 market_data_module.dom_metrics = dom_metrics
 sys.modules["src.market_data.dom_metrics"] = dom_metrics
+storage_module = types.ModuleType("src.market_data.storage")
+storage_module.HistoricalDataProvider = object
+storage_module.LocalDataIndexer = object
+storage_module.DataUnavailableError = type("DataUnavailableError", (Exception,), {})
+market_data_module.storage = storage_module
+sys.modules["src.market_data.storage"] = storage_module
 
 server_module = sys.modules.setdefault("src.server", types.ModuleType("src.server"))
 server_module.__path__ = []  # type: ignore[attr-defined]
@@ -314,3 +320,80 @@ def test_publish_stage_update_logs_on_position_change() -> None:
     )
 
     assert len(log_calls) == 2
+
+
+def test_publish_stage_update_skips_orders_until_stages_ready() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy
+
+    strategy = DynamicORBStrategy()
+    strategy._dispatch_event = object()
+
+    queued_orders: list[dict[str, object]] = []
+
+    def fake_queue_order(payload: dict[str, object]) -> bool:
+        queued_orders.append(payload)
+        return True
+
+    strategy.queue_order = fake_queue_order  # type: ignore[assignment]
+
+    stage = strategy._stage_cache["ORB5"]
+    stage.range_high = 410.0
+    stage.range_low = 405.0
+    stage.candles_processed = stage.candles_required
+    stage.completed_at = datetime(2024, 1, 2, 9, 35, tzinfo=timezone.utc)
+    stage.breakout_up = 1
+
+    strategy._publish_stage_update(
+        stage,
+        datetime(2024, 1, 2, 9, 36, tzinfo=timezone.utc),
+        position_open=False,
+    )
+
+    assert not queued_orders
+    assert strategy._last_ordered_stage is None
+
+
+def test_publish_stage_update_orders_after_all_stages_complete_in_sequence() -> None:
+    from src.strategies.orb_dynamic import DynamicORBStrategy, STAGE_CONFIG
+
+    strategy = DynamicORBStrategy()
+    strategy._dispatch_event = object()
+
+    queued_orders: list[dict[str, object]] = []
+
+    def fake_queue_order(payload: dict[str, object]) -> bool:
+        queued_orders.append(payload)
+        return True
+
+    strategy.queue_order = fake_queue_order  # type: ignore[assignment]
+
+    base_time = datetime(2024, 1, 2, 9, 35, tzinfo=timezone.utc)
+    for idx, (stage_name, _, _) in enumerate(STAGE_CONFIG):
+        stage = strategy._stage_cache[stage_name]
+        stage.range_high = 410.0 + idx
+        stage.range_low = 405.0 - idx
+        stage.candles_processed = stage.candles_required
+        completion_time = base_time + timedelta(minutes=idx * 10)
+        stage.completed_at = completion_time
+
+        strategy._publish_stage_update(
+            stage,
+            completion_time,
+            position_open=False,
+        )
+
+    final_stage = strategy._stage_cache["ORB60"]
+    final_stage.breakout_up += 1
+    breakout_time = base_time + timedelta(minutes=40)
+
+    strategy._publish_stage_update(
+        final_stage,
+        breakout_time,
+        position_open=False,
+    )
+
+    assert len(queued_orders) == 1
+    queued_order = queued_orders[0]
+    assert queued_order["metadata"]["stage"] == "ORB60"
+    assert strategy._last_ordered_stage == "ORB60"
+    assert strategy._last_ordered_at == breakout_time
