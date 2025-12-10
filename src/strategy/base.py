@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Muta
 from .exit import ExitConfig, ExitEvaluationResult, ExitMode, ExitRuntimeState
 
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
-from .types import StrategyIdentifier
+from .types import StrategyIdentifier, normalize_strategy_identifier
 
 __all__ = [
     "StrategyError",
@@ -567,19 +567,43 @@ class BaseStrategy:
         changed: bool,
     ) -> None:
         telemetry = getattr(self, "runtime_telemetry", None)
-        strategy_id = getattr(self, "identifier", None) or self.name
         if telemetry is not None:
-            try:
-                telemetry.record_stop_levels(
-                    strategy_id,
-                    stop_loss_enabled=stop_loss is not None,
-                    stop_loss_price=stop_loss,
-                    take_profit_enabled=take_profit is not None,
-                    take_profit_price=take_profit,
+            candidates: list[StrategyIdentifier] = []
+            ident = normalize_strategy_identifier(getattr(self, "identifier", None))
+            if ident is not None:
+                candidates.append(ident)
+            name_key = normalize_strategy_identifier(self.name)
+            if name_key is not None and name_key not in candidates:
+                candidates.append(name_key)
+            symbol = getattr(self, "symbol", None)
+            interval = getattr(self, "interval", None)
+            symbol_text = symbol.strip().upper() if isinstance(symbol, str) else None
+            interval_text = interval.strip() if isinstance(interval, str) else None
+            if symbol_text and interval_text:
+                composite = normalize_strategy_identifier(
+                    f"{self.name}:{symbol_text}:{interval_text}"
                 )
-                if changed:
+                if composite is not None and composite not in candidates:
+                    candidates.append(composite)
+            last_success: StrategyIdentifier | None = None
+            for key in candidates:
+                try:
+                    telemetry.record_stop_levels(
+                        key,
+                        stop_loss_enabled=stop_loss is not None,
+                        stop_loss_price=stop_loss,
+                        take_profit_enabled=take_profit is not None,
+                        take_profit_price=take_profit,
+                    )
+                except Exception:
+                    continue
+                else:
+                    last_success = key
+                    break
+            if changed and last_success is not None:
+                try:
                     telemetry.log_event(
-                        strategy_id,
+                        last_success,
                         "Exit targets updated",
                         details={
                             "stop_loss": stop_loss,
@@ -587,8 +611,8 @@ class BaseStrategy:
                             "mode": mode.value,
                         },
                     )
-            except Exception:  # pragma: no cover - telemetry errors shouldn't crash strategies
-                self.logger.debug("Failed to record exit telemetry", exc_info=True)
+                except Exception:
+                    pass
         if changed:
             self.logger.info(
                 "Updated exit targets | mode=%s stop_loss=%s take_profit=%s",
