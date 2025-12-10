@@ -34,6 +34,38 @@ export default defineConfig({
       '/api': {
         target: devProxyTarget,
         changeOrigin: true
+      },
+      '/account': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/orders': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/risk': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/strategy': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/system': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/notifications': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/market': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/optimizer': {
+        target: devProxyTarget,
+        changeOrigin: true
       }
     }
   }
