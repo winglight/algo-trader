@@ -204,6 +204,14 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         if not bool(candle.get("is_closed", True)):
             return
         parsed = self._parse_timestamp(candle)
+        if parsed is None:
+            self._telemetry_log_signal_waiting(
+                step="时间戳解析失败",
+                reason="缺少end/start字段或格式无效",
+                details={"symbol": self.symbol},
+                status_code="timestamp_invalid",
+            )
+            return
         local_ts = parsed.astimezone(self._session_tz)
         self._ensure_session_state(local_ts)
         if self._session_open_dt is None or self._range_end_local is None:
@@ -548,8 +556,11 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 return details.get("exchange", "CME"), details.get("sec_type", "FUT")
         return "SMART", "STK"
 
-    def _parse_timestamp(self, candle: Mapping[str, Any]) -> datetime:
+    def _parse_timestamp(self, candle: Mapping[str, Any]) -> Optional[datetime]:
         timestamp = candle.get("end") or candle.get("start")
+        if timestamp is None:
+            self.logger.debug("Skipping candle without timestamp: %s", candle)
+            return None
         if isinstance(timestamp, datetime):
             ts = timestamp
         elif isinstance(timestamp, str):
@@ -559,9 +570,11 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             try:
                 ts = datetime.fromisoformat(text)
             except ValueError:
-                ts = datetime.now(timezone.utc)
+                self.logger.debug("Failed to parse timestamp string '%s'", timestamp)
+                return None
         else:
-            ts = datetime.now(timezone.utc)
+            self.logger.debug("Unsupported timestamp type %s", type(timestamp))
+            return None
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
         return ts.astimezone(timezone.utc)
