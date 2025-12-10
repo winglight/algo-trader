@@ -3463,6 +3463,13 @@ async def get_strategy_runtime(
                 if identifier is not None:
                     telemetry_keys.append(identifier)
             telemetry_keys.append(runtime_name)
+            if strategy is not None:
+                symbol = getattr(strategy, "symbol", None)
+                interval = getattr(strategy, "interval", None)
+                symbol_text = symbol.strip().upper() if isinstance(symbol, str) else None
+                interval_text = interval.strip() if isinstance(interval, str) else None
+                if symbol_text and interval_text:
+                    telemetry_keys.append(f"{runtime_name}:{symbol_text}:{interval_text}")
             telemetry_data = None
             last_error: Exception | None = None
             for key in telemetry_keys:

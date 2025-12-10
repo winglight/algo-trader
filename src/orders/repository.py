@@ -6,7 +6,6 @@ from typing import Any, Mapping, Sequence
 
 import asyncio
 import logging
-from decimal import Decimal, ROUND_HALF_UP
 from src.common.accounting.rounding import MoneyRoundingPolicy
 from enum import Enum
 
@@ -612,9 +611,11 @@ class OrderRepository(BaseRepository):
         params.extend(statuses)
 
         if symbol_values and "symbol" in available:
-            symbol_placeholders = ", ".join(["?"] * len(symbol_values))
-            conditions.append(f"UPPER(symbol) IN ({symbol_placeholders})")
+            in_placeholders = ", ".join(["?"] * len(symbol_values))
+            like_clause = " OR ".join(["UPPER(symbol) LIKE ?"] * len(symbol_values))
+            conditions.append(f"(UPPER(symbol) IN ({in_placeholders}) OR {like_clause})")
             params.extend(symbol_values)
+            params.extend([f"{v}%" for v in symbol_values])
 
         if account and "account" in available:
             conditions.append("account = ?")

@@ -212,6 +212,9 @@ class OrderExecutionService:
         self._exec_match_capacity = 512
         self._contextual_match_window = timedelta(minutes=20)
         self._redis_manager = redis_manager  # type: ignore[assignment]
+        self._unmatched_retry_tasks: dict[str, asyncio.Task] = {}
+        self._unmatched_retry_delay = 5.0
+        self._unmatched_retry_attempts = 10
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -773,6 +776,10 @@ class OrderExecutionService:
                 update.client_order_id,
                 cached,
             )
+            try:
+                await self._schedule_unmatched_retry(update)
+            except Exception:
+                pass
             return None
 
         perm_identifier = self._extract_perm_identifier(update)
@@ -2310,10 +2317,8 @@ class OrderExecutionService:
         text = str(value).strip().upper()
         if not text:
             return None
-        for alias in _INDEX_FUTURE_ALIASES:
-            if text.startswith(alias):
-                return _INDEX_FUTURE_CANONICAL.get(alias, alias)
-        return text
+        letters = "".join(ch for ch in text if ch.isalpha())
+        return letters or text
 
     def _symbol_candidates_for_match(self, context: _TradeMatchContext) -> tuple[str, ...]:
         candidates: list[str] = []
@@ -2385,6 +2390,45 @@ class OrderExecutionService:
                 bucket = self._pending_updates.setdefault(identifier, [])
                 bucket.append(update)
         return True
+
+    async def _schedule_unmatched_retry(self, update: TradeUpdate) -> None:
+        keys: list[str] = []
+        for identifier in (
+            update.ib_order_id,
+            update.client_order_id,
+            self._extract_perm_identifier(update),
+        ):
+            normalised = self._normalise_identifier(identifier)
+            if normalised is not None and normalised not in keys:
+                keys.append(normalised)
+        for key in self._extract_execution_identifiers(update):
+            normalised = self._normalise_identifier(key)
+            if normalised is not None and normalised not in keys:
+                keys.append(normalised)
+        if not keys:
+            return
+        retry_key = f"retry:{keys[0]}"
+        task = self._unmatched_retry_tasks.get(retry_key)
+        if task is not None and not task.done():
+            return
+        self._unmatched_retry_tasks[retry_key] = asyncio.create_task(
+            self._retry_unmatched_update(update, self._unmatched_retry_attempts, self._unmatched_retry_delay)
+        )
+
+    async def _retry_unmatched_update(self, update: TradeUpdate, attempts: int, delay: float) -> None:
+        for _ in range(max(int(attempts), 0)):
+            await asyncio.sleep(max(float(delay), 0.0))
+            try:
+                order = await self._locate_order(update)
+            except Exception:
+                order = None
+            if order is None:
+                continue
+            try:
+                await self._apply_trade_update(order, update)
+            except Exception:
+                pass
+            break
 
     async def _replay_cached_updates(
         self, order: OrderRecord, identifiers: Iterable[str | None]
