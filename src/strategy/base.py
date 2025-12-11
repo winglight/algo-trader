@@ -491,7 +491,17 @@ class BaseStrategy:
                 except Exception:
                     per_unit_risk = None
             if per_unit_risk is None and close_price is not None:
-                per_unit_risk = abs(close_price - entry_price) * 0.5
+                delta = abs(close_price - entry_price) * 0.5
+                per_unit_risk = delta if delta > 1e-9 else None
+            if per_unit_risk is None:
+                if atr_value is None:
+                    atr_value = state.current_atr(max(config.atr_length, 1))
+                if atr_value is not None and atr_value > 0:
+                    per_unit_risk = atr_value
+            if per_unit_risk is None and entry_price is not None:
+                fallback_pct = 0.001
+                candidate = abs(entry_price) * fallback_pct
+                per_unit_risk = candidate if candidate > 1e-9 else None
             if per_unit_risk is not None and per_unit_risk > 0:
                 stop_candidate = entry_price - direction * per_unit_risk
                 take_candidate = entry_price + direction * per_unit_risk * max(
