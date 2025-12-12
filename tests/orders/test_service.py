@@ -178,6 +178,111 @@ async def test_submit_order_rejects_non_positive_quantity(orders_settings_factor
     await engine.dispose()
 
 
+async def test_market_order_auto_cancel_triggers_when_unfilled(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+        market_auto_cancel_delay=0.05,
+    )
+
+    order = await repository.create(
+        OrderRecord(
+            symbol="MES",
+            side=OrderSide.BUY,
+            quantity=1.0,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="88100",
+        )
+    )
+
+    service._maybe_schedule_market_timeout(order)
+    await asyncio.sleep(0.2)
+
+    assert ib_client.cancelled == [88100]
+    refreshed = await repository.get_by_id(order.id)
+    assert refreshed is not None
+    assert refreshed.status is OrderStatus.CANCELLED
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_market_order_auto_cancel_skips_when_fill_arrives(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+        market_auto_cancel_delay=0.2,
+    )
+
+    order = await repository.create(
+        OrderRecord(
+            symbol="MES",
+            side=OrderSide.BUY,
+            quantity=1.0,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="88200",
+        )
+    )
+
+    service._maybe_schedule_market_timeout(order)
+
+    fill_time = datetime.now(timezone.utc)
+    update = TradeUpdate(
+        ib_order_id="88200",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_quantity=1.0,
+        last_fill_price=4300.0,
+        avg_fill_price=4300.0,
+        event_time=fill_time,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "AUTO-COMPLETE",
+                    "permId": "AUTO-COMPLETE",
+                    "time": fill_time.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 4300.0,
+                    "symbol": "MES",
+                },
+                "commissionReport": {
+                    "execId": "AUTO-COMPLETE",
+                    "commission": 0.3,
+                    "realizedPNL": 1.0,
+                    "currency": "USD",
+                },
+            }
+        },
+    )
+
+    await service.handle_trade_update(update)
+    await service._flush_order_updates()
+    await asyncio.sleep(0.25)
+
+    assert ib_client.cancelled == []
+    refreshed = await repository.get_by_id(order.id)
+    assert refreshed is not None
+    assert refreshed.status is OrderStatus.FILLED
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_submit_order_rejects_unsupported_type_without_calling_ib(
     orders_settings_factory,
 ):
