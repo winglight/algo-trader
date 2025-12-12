@@ -565,8 +565,12 @@ async def sync_orders(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_orders_client(request)
+    timeout_base = getattr(request.app.state, "orders_client_timeout", None)
+    timeout_multiplier = 3.0
+    base_timeout = float(timeout_base or 5.0)
+    sync_timeout = max(base_timeout * timeout_multiplier, 15.0)
     try:
-        result: OrderSyncResponse = await client.sync_orders()
+        result: OrderSyncResponse = await client.sync_orders(timeout=sync_timeout)
     except (OrderServiceUnavailable, OrderServiceResponseError) as exc:
         LOGGER.warning("orders.sync.degraded", extra={"error": str(exc)})
         return {

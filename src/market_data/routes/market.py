@@ -52,6 +52,7 @@ async def _fetch_ib_bars(
     timeframe: str,
     start: datetime | None,
     end: datetime | None,
+    timezone: str | None = None,
 ) -> list[dict[str, Any]]:
     market_service = _get_market_service(request)
     if market_service is None:
@@ -60,6 +61,15 @@ async def _fetch_ib_bars(
             detail="Market data service unavailable",
         )
     try:
+        return await market_service.fetch_direct_bars(
+            symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            timezone=timezone,
+            use_rth=False,
+        )
+    except TypeError:
         return await market_service.fetch_direct_bars(
             symbol,
             timeframe=timeframe,
@@ -117,6 +127,7 @@ async def _historical_ib_fallback(
     timeframe: str,
     start: datetime | None,
     end: datetime | None,
+    timezone: str | None = None,
 ) -> dict[str, object]:
     fallback_items = await _fetch_ib_bars(
         request,
@@ -124,6 +135,7 @@ async def _historical_ib_fallback(
         timeframe=timeframe,
         start=start,
         end=end,
+        timezone=timezone,
     )
     return _build_historical_response(
         symbol=symbol,
@@ -162,6 +174,7 @@ async def _kline_ib_fallback(
     interval_seconds: int,
     duration_seconds: int,
     end: datetime | None,
+    timezone: str | None = None,
 ) -> dict[str, object]:
     end_point = ensure_utc_datetime(end) or datetime.now(UTC)
     start_point = end_point - timedelta(seconds=duration_seconds)
@@ -171,6 +184,7 @@ async def _kline_ib_fallback(
         timeframe=timeframe,
         start=start_point,
         end=end_point,
+        timezone=timezone,
     )
     aggregated_items = _aggregate_fallback_records(
         fallback_items,
@@ -250,6 +264,7 @@ async def get_historical(
     start: datetime | None = Query(None, description="Inclusive start timestamp"),
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
     source: str | None = Query(None, description="Preferred data source (e.g. ib)"),
+    timezone: str | None = Query(None, description="Explicit timezone for IB date-time (e.g. America/New_York)"),
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> dict[str, object]:
@@ -268,6 +283,7 @@ async def get_historical(
             timeframe=timeframe_value,
             start=start,
             end=end,
+            timezone=timezone,
         )
         return _build_historical_response(
             symbol=symbol,
@@ -291,6 +307,7 @@ async def get_historical(
                 timeframe=timeframe_value,
                 start=start,
                 end=end,
+                timezone=timezone,
             )
 
         detail: dict[str, object] = {"message": str(exc)}
@@ -306,6 +323,7 @@ async def get_historical(
             timeframe=timeframe_value,
             start=start,
             end=end,
+            timezone=timezone,
         )
     return _build_historical_response(
         symbol=symbol,
@@ -332,6 +350,7 @@ async def get_kline(
     end: datetime | None = Query(
         None, description="End timestamp for aggregation (defaults to now)"
     ),
+    timezone: str | None = Query(None, description="Explicit timezone for IB date-time (e.g. America/New_York)"),
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> dict[str, object]:
@@ -355,6 +374,7 @@ async def get_kline(
                 interval_seconds=interval_seconds,
                 duration_seconds=duration_seconds,
                 end=end,
+                timezone=timezone,
             )
 
         detail: dict[str, object] = {"message": str(exc)}
@@ -372,6 +392,7 @@ async def get_kline(
             interval_seconds=interval_seconds,
             duration_seconds=duration_seconds,
             end=end,
+            timezone=timezone,
         )
 
     return _build_kline_response(
@@ -408,4 +429,3 @@ async def get_availability(
         )
 
     return availability
-

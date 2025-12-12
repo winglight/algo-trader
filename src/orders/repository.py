@@ -662,6 +662,77 @@ class OrderRepository(BaseRepository):
         rows = await self.fetch_all(sql, params)
         return [OrderRecord.from_row(row) for row in rows]
 
+    async def find_commission_backfill_candidates(
+        self,
+        *,
+        symbols: Sequence[str] | None,
+        account: str | None,
+        event_time: datetime | None,
+        window: timedelta,
+        limit: int = 100,
+    ) -> list[OrderRecord]:
+        """Locate filled orders missing commission for manual metric backfill."""
+
+        columns = await self._get_available_columns()
+        required = {"status", "commission"}
+        if not required.issubset(columns):
+            return []
+
+        conditions: list[str] = ["status = ?", "commission IS NULL"]
+        params: list[Any] = [OrderStatus.FILLED.value]
+
+        symbol_values: list[str] = []
+        if symbols and "symbol" in columns:
+            seen: set[str] = set()
+            for symbol in symbols:
+                if symbol is None:
+                    continue
+                text = str(symbol).strip().upper()
+                if not text or text in seen:
+                    continue
+                seen.add(text)
+                symbol_values.append(text)
+            if symbol_values:
+                placeholders = ", ".join(["?"] * len(symbol_values))
+                like_clause = " OR ".join(["UPPER(symbol) LIKE ?"] * len(symbol_values))
+                conditions.append(f"(UPPER(symbol) IN ({placeholders}) OR {like_clause})")
+                params.extend(symbol_values)
+                params.extend([f"{value}%" for value in symbol_values])
+
+        if account and "account" in columns:
+            conditions.append("account = ?")
+            params.append(account)
+
+        if (
+            event_time is not None
+            and window > timedelta(0)
+            and "executed_at" in columns
+        ):
+            center = event_time
+            if center.tzinfo is None:
+                center = center.replace(tzinfo=timezone.utc)
+            else:
+                center = center.astimezone(timezone.utc)
+            start = center - window
+            end = center + window
+            conditions.append("(executed_at BETWEEN ? AND ?)")
+            params.append(self._format_datetime(start))
+            params.append(self._format_datetime(end))
+
+        sql = "SELECT * FROM orders"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        if "executed_at" in columns:
+            sql += " ORDER BY executed_at DESC"
+        elif "created_at" in columns:
+            sql += " ORDER BY created_at DESC"
+        if limit > 0:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+
+        rows = await self.fetch_all(sql, params)
+        return [OrderRecord.from_row(row) for row in rows]
+
     async def _fetch_inserted_row(self, session) -> Mapping[str, Any] | None:
         """Retrieve the most recently inserted order using the provided session."""
 

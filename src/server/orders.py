@@ -222,10 +222,10 @@ class OrderServiceClient:
             )
         return OrderRecordPayload.model_validate(record)
 
-    async def sync_orders(self) -> OrderSyncResponse:
+    async def sync_orders(self, *, timeout: float | None = None) -> OrderSyncResponse:
         """Request synchronisation with the downstream broker service."""
 
-        payload = await self._request("POST", "/orders/sync")
+        payload = await self._request("POST", "/orders/sync", timeout=timeout)
         return OrderSyncResponse.model_validate(payload)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
@@ -244,10 +244,18 @@ class OrderServiceClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         client = await self._ensure_client()
         try:
-            response = await client.request(method, path, params=params, json=json)
+            request_kwargs: dict[str, Any] = {}
+            if params:
+                request_kwargs["params"] = params
+            if json:
+                request_kwargs["json"] = json
+            if timeout is not None:
+                request_kwargs["timeout"] = timeout
+            response = await client.request(method, path, **request_kwargs)
         except httpx.RequestError as exc:
             raise OrderServiceUnavailable("Orders service request failed") from exc
 
