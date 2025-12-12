@@ -359,26 +359,24 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
       parseNumber(position.last_price) ??
       parseNumber(position.lastPrice);
 
-    // 仅对均价做尺度修正：使用 1/multiplier 作为放大因子，使均价与最新价处于同一量级（如 MET 从 376 → 3760）。
-    const normalizedAvg =
-      normalizePriceByTick(avgCost, position.symbol, {
-        reference: markPriceCandidate ?? undefined,
-        tickValue: multiplier > 0 ? 1 / multiplier : undefined,
-        allowDownscale: true
-      }) ?? avgCost;
-    const normalizedMark = markPriceCandidate ?? null;
+    const normalizedAvg = normalizePriceByTick(avgCost, position.symbol, {
+      allowDownscale: false
+    }) ?? avgCost;
+    const normalizedMark = normalizePriceByTick(markPriceCandidate ?? null, position.symbol, {
+      reference: normalizedAvg,
+      allowDownscale: true
+    });
 
     const unrealized =
       parseNumber(position.unrealized_pnl) ?? parseNumber(position.unrealizedPnL);
 
-    const markPrice = normalizedMark;
+    const markPrice = normalizedMark ?? null;
     const effectiveAvg = normalizedAvg;
-    // 只改 PnL：优先使用本地按合约乘数计算的结果；若无法计算（缺少价格），再回退到后端给的 unrealized 值。
     const computedPnl =
       markPrice != null
         ? (markPrice - effectiveAvg) * absQuantity * multiplier * (direction === 'long' ? 1 : -1)
         : null;
-    const pnl = (computedPnl != null ? computedPnl : unrealized) ?? 0;
+    const pnl = (unrealized != null ? unrealized : computedPnl ?? 0);
 
     deduplicated.push({
       id: identity.id,

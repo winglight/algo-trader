@@ -2,9 +2,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import sys
 
 
-@dataclass(slots=True)
+_DATACLASS_KWARGS: dict[str, object] = {}
+if sys.version_info >= (3, 10):
+    _DATACLASS_KWARGS["slots"] = True
+
+
+@dataclass(**_DATACLASS_KWARGS)
 class BaseModel:
     """Lightweight base class for records persisted in MariaDB."""
 

@@ -120,6 +120,8 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
         try:
             response = await call_next(request)
+        except Exception:
+            response = Response(status_code=500)
         finally:
             self._manager.reset(token)
         response.headers.setdefault(self._header_name, request_id)

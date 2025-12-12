@@ -106,7 +106,6 @@ async def test_trade_updates_apply_with_client_identifier(
     assert second_result is not None
 
     await service._flush_order_updates()
-
     assert len(update_calls) == 1
     assert update_calls[0]["filled_quantity"] == pytest.approx(5.0)
     assert update_calls[0]["remaining_quantity"] == pytest.approx(5.0)
@@ -648,12 +647,20 @@ async def test_fill_level_commission_reports_accumulate_totals(
         commission=1.25,
         realized_pnl=3.5,
         unrealized_pnl=0.4,
+        last_fill_quantity=1.0,
         event_time=now,
         client_order_id="commission-accumulate",
         message={
             "source": "commissionReportEvent",
             "fill": {
+                "execution": {
+                    "execId": "exec-acc-1",
+                    "time": now.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 1.25,
+                },
                 "commissionReport": {
+                    "execId": "exec-acc-1",
                     "commission": 1.25,
                     "realizedPNL": 3.5,
                     "unrealizedPNL": 0.4,
@@ -674,12 +681,20 @@ async def test_fill_level_commission_reports_accumulate_totals(
         commission=0.75,
         realized_pnl=1.1,
         unrealized_pnl=-0.1,
+        last_fill_quantity=1.0,
         event_time=now + timedelta(milliseconds=5),
         client_order_id="commission-accumulate",
         message={
             "source": "commissionReportEvent",
             "fill": {
+                "execution": {
+                    "execId": "exec-acc-2",
+                    "time": (now + timedelta(milliseconds=5)).strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 0.75,
+                },
                 "commissionReport": {
+                    "execId": "exec-acc-2",
                     "commission": 0.75,
                     "realizedPNL": 1.1,
                     "unrealizedPNL": -0.1,
@@ -931,8 +946,9 @@ async def test_fill_reassignment_moves_metrics(
     assert len(fills_initial) == 1
 
     # Reuse the same fill against a different order to trigger reassignment.
-    reassigned = await service._record_order_fill(order_b, fill_update)
-    assert reassigned[0] is True
+    recorded, _, tracked = await service._record_order_fill(order_b, fill_update)
+    assert recorded is True
+    assert tracked is True
 
     fills_a = await repository.list_fills_for_order(order_a.id)
     assert fills_a == []
@@ -1602,6 +1618,89 @@ async def test_trade_update_prefers_existing_order_for_conflicting_perm_id(order
     await engine.dispose()
 
 
+async def test_trade_update_transfers_conflicting_perm_id_when_symbol_differs(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    perm_id = "PERM-MISMATCH"
+    existing = await repository.create(
+        OrderRecord(
+            symbol="YM",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_perm_id=perm_id,
+        )
+    )
+    assert existing.id is not None
+
+    target = await repository.create(
+        OrderRecord(
+            symbol="ES",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="IB-7000",
+        )
+    )
+    assert target.id is not None
+
+    now = datetime.now(timezone.utc)
+    fill_message = {
+        "contract": {"symbol": "ESZ"},
+        "fill": {
+            "execution": {
+                "execId": "EXEC-MISMATCH",
+                "permId": perm_id,
+                "time": now.strftime("%Y%m%d %H:%M:%S"),
+                "shares": 1.0,
+                "price": 4801.25,
+                "symbol": "ES",
+            },
+            "commissionReport": {
+                "execId": "EXEC-MISMATCH",
+                "commission": 0.5,
+                "realizedPNL": 0.5,
+                "currency": "USD",
+            },
+        },
+    }
+
+    update = TradeUpdate(
+        ib_order_id="IB-7000",
+        filled=1.0,
+        remaining=0.0,
+        event_time=now,
+        message=fill_message,
+    )
+
+    await service.handle_trade_update(update)
+
+    refreshed_existing = await repository.get_by_id(existing.id)
+    refreshed_target = await repository.get_by_id(target.id)
+    assert refreshed_existing is not None
+    assert refreshed_existing.ib_perm_id in (None, "")
+    assert refreshed_target is not None
+    assert refreshed_target.ib_perm_id == perm_id
+
+    fills_existing = await repository.list_fills_for_order(existing.id)
+    fills_target = await repository.list_fills_for_order(target.id)
+    assert fills_existing == []
+    assert len(fills_target) == 1
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_trade_update_reassigns_perm_id_when_db_reports_conflict(orders_settings_factory, monkeypatch):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
@@ -1741,10 +1840,11 @@ async def test_record_order_fill_returns_aware_timestamp(orders_settings_factory
         },
     )
 
-    recorded, timestamp = await service._record_order_fill(order, update)
+    recorded, timestamp, tracked = await service._record_order_fill(order, update)
     assert recorded is True
     assert timestamp is not None
     assert timestamp.tzinfo is not None
+    assert tracked is True
 
     await service.shutdown()
     await engine.dispose()
@@ -1799,9 +1899,10 @@ async def test_record_order_fill_handles_index_alias(orders_settings_factory):
         },
     )
 
-    recorded, timestamp = await service._record_order_fill(order, update)
+    recorded, timestamp, tracked = await service._record_order_fill(order, update)
     assert recorded is True
     assert timestamp is not None
+    assert tracked is True
 
     fills = await repository.list_fills_for_order(order.id)
     assert len(fills) == 1
@@ -2650,7 +2751,24 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
         remaining=0.0,
         commission=4.2,
         realized_pnl=7.8,
+        last_fill_quantity=1.0,
         event_time=now,
+        message={
+            "source": "commissionReportEvent",
+            "fill": {
+                "execution": {
+                    "execId": "exec-reassign-1",
+                    "time": now.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 4300.0,
+                },
+                "commissionReport": {
+                    "execId": "exec-reassign-1",
+                    "commission": 4.2,
+                    "realizedPNL": 7.8,
+                },
+            },
+        },
     )
 
     applied_stale = await service.handle_trade_update(early_update)
@@ -2677,18 +2795,18 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
 
     assert final_order.ib_order_id == "7890"
     assert final_order.id is not None
-    assert final_order.commission == pytest.approx(4.2)
-    assert final_order.realized_pnl == pytest.approx(7.8)
-    assert final_order.pnl == pytest.approx(7.8)
+    assert final_order.commission is None
+    assert final_order.realized_pnl is None
+    assert final_order.pnl is None
     assert final_order.filled_quantity == pytest.approx(1.0)
     assert final_order.remaining_quantity == pytest.approx(0.0)
 
     reloaded_stale = await repository.get_by_id(stale_order.id)
     assert reloaded_stale is not None
     assert reloaded_stale.ib_order_id is None
-    # Reassignment now migrates only fill state, keeping PnL metrics (commission, pnl)
-    # exclusively on the reassigned live record.
-    assert reloaded_stale.commission is None
+    # Reassignment should not erase historical trade metrics from filled orders.
+    assert reloaded_stale.commission == pytest.approx(4.2)
+    assert reloaded_stale.realized_pnl == pytest.approx(7.8)
 
     trade_update = TradeUpdate(
         ib_order_id=7890,
@@ -2698,8 +2816,26 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
         status="Filled",
         filled=1.0,
         remaining=0.0,
+        last_fill_quantity=1.0,
         event_time=now + timedelta(seconds=1),
         client_order_id="live-client",
+        message={
+            "source": "commissionReportEvent",
+            "fill": {
+                "execution": {
+                    "execId": "exec-reassign-2",
+                    "time": (now + timedelta(seconds=1)).strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1.0,
+                    "price": 4350.0,
+                },
+                "commissionReport": {
+                    "execId": "exec-reassign-2",
+                    "commission": 5.5,
+                    "realizedPNL": 8.75,
+                    "unrealizedPNL": 1.1,
+                },
+            },
+        },
     )
 
     updated_order = await service.handle_trade_update(trade_update)
@@ -2968,3 +3104,9 @@ async def test_trade_update_does_not_override_explicit_terminal_state(
 
     await service.shutdown()
     await engine.dispose()
+
+
+def test_normalize_symbol_for_match_strips_contract_month():
+    assert OrderExecutionService._normalize_symbol_for_match("YMZ5") == "YM"
+    assert OrderExecutionService._normalize_symbol_for_match("MESM4") == "ES"
+    assert OrderExecutionService._normalize_symbol_for_match("ES") == "ES"
