@@ -83,6 +83,9 @@ function OrderSummaryCard({
   );
 
   const quantityValue = Math.abs(order.quantity ?? 0);
+  const remainingValue = order.remaining !== undefined && order.remaining !== null
+    ? order.remaining
+    : Math.max(quantityValue - (order.filled ?? 0), 0);
   const symbolLabel = order.symbol || '—';
   const sideText = order.side === 'buy' ? t('dashboard.orders.card.side.buy') : t('dashboard.orders.card.side.sell');
   const typeLabel = order.type === 'market' ? t('dashboard.orders.card.order_type.market') : order.type.toUpperCase();
@@ -96,7 +99,7 @@ function OrderSummaryCard({
       ? typeLabel
       : `${typeLabel}@${formatNumber(entryPrice, 2)}`;
   const lineOne = buildLineItems([
-    { key: 'summary', text: `${sideText} ${quantityValue} ${symbolLabel}` },
+    { key: 'summary', text: `${sideText} ${quantityValue} / ${order.filled} / ${remainingValue} ${symbolLabel}` },
     { key: 'type', text: typeSummary }
   ]);
 

@@ -945,3 +945,51 @@ async def test_positions_endpoint_uses_default_normalization_rules(
         assert mnq["avg_cost"] == pytest.approx(7900.0)
         assert mnq["price_scale"] == pytest.approx(0.5)
         assert mnq["price_scale_source"].startswith("rule.")
+
+
+@pytest.mark.anyio("asyncio")
+async def test_positions_endpoint_normalizes_mym_with_default_rules(
+    account_settings_factory,
+) -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU888888"
+    ib_client = DummyIBClient(
+        _build_summary(account_id),
+        [
+            PositionItem(
+                account=account_id,
+                contract_id=77,
+                symbol="MYM",
+                sec_type="FUT",
+                exchange="CME",
+                currency="USD",
+                position=1.0,
+                avg_cost=38000.0,
+            )
+        ],
+    )
+
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+    )
+
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+        }
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.get("/positions")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["count"] == 1
+        mym = payload["positions"][0]
+        assert mym["symbol"] == "MYM"
+        assert mym["avg_cost"] == pytest.approx(76000.0)
+        assert mym["price_scale"] == pytest.approx(2.0)
+        assert mym["price_scale_source"].startswith("rule.")

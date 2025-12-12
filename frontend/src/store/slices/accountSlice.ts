@@ -1,6 +1,6 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { AccountSummary, MarketTickerSnapshot, PositionItem } from '@features/dashboard/types';
-import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
+import { extractRootSymbol, normalizePriceByTick, getTickValue } from '@features/dashboard/utils/priceFormatting';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { setTickerSnapshot } from '@store/slices/marketSlice';
 
@@ -9,14 +9,18 @@ const isFiniteNumber = (value: unknown): value is number =>
 
 const normalizeSymbol = (value: string) => value.trim().toUpperCase();
 
-const computeFloatingPnl = (position: PositionItem, markPrice: number) => {
-  const directionFactor = position.direction === 'long' ? 1 : -1;
-  if (!position.quantity) {
+const computeFloatingPnl = (position: PositionItem, rawMarkPrice: number) => {
+  const quantity = position.quantity ?? 0;
+  if (!quantity) {
     return 0;
   }
-  const multiplier = position.multiplier ?? 1;
-  const raw =
-    (markPrice - position.avgPrice) * Math.abs(position.quantity) * multiplier * directionFactor;
+  const markPrice =
+    normalizePriceByTick(rawMarkPrice, position.symbol, {
+      reference: position.avgPrice,
+      allowDownscale: true
+    }) ?? rawMarkPrice;
+  const multiplier = position.multiplier ?? getTickValue(position.symbol) ?? 1;
+  const raw = (markPrice - position.avgPrice) * quantity * multiplier;
   return Number(raw.toFixed(2));
 };
 
