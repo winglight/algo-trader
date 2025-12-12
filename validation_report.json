@@ -3,8 +3,8 @@
   "mode": "table",
   "splits": {
     "train": {
-      "baseline_path": "/private/var/folders/0z/d7_dh77j22n2mntwp3p0jb4r0000gn/T/pytest-of-chenyu/pytest-43/test_validation_script_reports1/baseline/train.json",
-      "candidate_path": "/private/var/folders/0z/d7_dh77j22n2mntwp3p0jb4r0000gn/T/pytest-of-chenyu/pytest-43/test_validation_script_reports1/candidate/train.json",
+      "baseline_path": "/private/var/folders/0z/d7_dh77j22n2mntwp3p0jb4r0000gn/T/pytest-of-chenyu/pytest-46/test_validation_script_reports1/baseline/train.json",
+      "candidate_path": "/private/var/folders/0z/d7_dh77j22n2mntwp3p0jb4r0000gn/T/pytest-of-chenyu/pytest-46/test_validation_script_reports1/candidate/train.json",
       "baseline_statistics": {
         "close": {
           "mean": 106.5,

@@ -1396,6 +1396,14 @@ def create_app(
             )
             resources.orders_client = orders_client
         app.state.orders_client = orders_client
+        if orders_client is not None:
+            app.state.orders_client_timeout = getattr(
+                orders_client,
+                "_timeout",
+                settings.orders_request_timeout,
+            )
+        else:
+            app.state.orders_client_timeout = None
 
         market_data_client = resources.market_data_client
         configured_market_url = settings.market_data_service_url

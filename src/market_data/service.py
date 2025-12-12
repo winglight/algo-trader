@@ -11,12 +11,13 @@ from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from contextlib import suppress, aclosing
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 import math
 import random
 from time import monotonic
 import re
 from typing import Any, Iterable, Mapping
+from zoneinfo import ZoneInfo
 
 import httpx
 from ib_async import Contract
@@ -3162,6 +3163,7 @@ class MarketDataService:
         timeframe: str,
         start: datetime | None = None,
         end: datetime | None = None,
+        timezone: str | tzinfo | None = None,
         sec_type: str | None = None,
         exchange: str | None = None,
         currency: str | None = None,
@@ -3205,7 +3207,7 @@ class MarketDataService:
 
         duration = _duration_from_bounds(fetch_start, end_utc)
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
-        end_stamp = _format_ib_timestamp(end_utc)
+        end_stamp = _format_ib_timestamp(end_utc, tz=timezone)
         use_regular_trading_hours = (
             config.resolved_bar_use_rth(self.settings)
             if use_rth is None
@@ -4551,12 +4553,62 @@ def _timeframe_to_ib_bar_size(timeframe: str) -> str:
     return f"{value} {suffix}"
 
 
-def _format_ib_timestamp(value: datetime) -> str:
+def _ib_timezone_alias(name: str) -> str:
+    key = name.strip()
+    mapping = {
+        "America/New_York": "US/Eastern",
+        "America/Chicago": "US/Central",
+        "America/Denver": "US/Mountain",
+        "America/Los_Angeles": "US/Pacific",
+        "UTC": "UTC",
+        "GMT": "UTC",
+    }
+    return mapping.get(key, key)
+
+
+def _normalize_ib_timezone(value: str | tzinfo | None) -> tuple[str, tzinfo]:
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            try:
+                tz = ZoneInfo(text)
+            except Exception:
+                return ("UTC", UTC)
+            alias = _ib_timezone_alias(text)
+            if alias.startswith("US/") or alias == "UTC":
+                return (alias, tz)
+            return ("UTC", UTC)
+    if isinstance(value, tzinfo):
+        tz = value
+        name = getattr(tz, "key", None)
+        if not isinstance(name, str) or not name:
+            name = tz.tzname(None) or "UTC"
+        alias = _ib_timezone_alias(name)
+        if alias.startswith("US/") or alias == "UTC":
+            return (alias, tz)
+        return ("UTC", UTC)
+    local = datetime.now().astimezone().tzinfo or UTC
+    local_name = getattr(local, "key", None)
+    if not isinstance(local_name, str) or not local_name:
+        local_name = "UTC"
+    alias = _ib_timezone_alias(local_name)
+    if alias.startswith("US/") or alias == "UTC":
+        return (alias, local)
+    return ("UTC", UTC)
+
+
+def _format_ib_timestamp(value: datetime, tz: str | tzinfo | None = None) -> str:
+    if tz is None:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        else:
+            value = value.astimezone(UTC)
+        return value.strftime("%Y%m%d-%H:%M:%S")
+    suffix, target_tz = _normalize_ib_timezone(tz)
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
-    else:
-        value = value.astimezone(UTC)
-    return value.strftime("%Y%m%d-%H:%M:%S")
+    value = value.astimezone(target_tz)
+    return value.strftime("%Y%m%d-%H:%M:%S") + " " + suffix
 
 
 def _to_iso(timestamp: datetime) -> str:

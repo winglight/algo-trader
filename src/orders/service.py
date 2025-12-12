@@ -1507,6 +1507,7 @@ class OrderExecutionService:
             return None
         symbol_candidates = self._symbol_candidates_for_match(context)
         account = context.account
+        metrics_only = bool(getattr(update, "metrics_only", False))
 
         window_options = self._contextual_match_windows(context)
         symbol_filters: list[Sequence[str] | None] = []
@@ -1553,6 +1554,31 @@ class OrderExecutionService:
                         },
                     )
                     return best[0]
+
+        if metrics_only and symbol_filters:
+            fallback_window = max(self._contextual_match_window, timedelta(hours=6))
+            for symbol_filter in symbol_filters:
+                candidates = await self._repository.find_commission_backfill_candidates(
+                    symbols=symbol_filter,
+                    account=account,
+                    event_time=context.event_time,
+                    window=fallback_window,
+                    limit=200,
+                )
+                fallback = self._select_commission_backfill_candidate(candidates, context)
+                if fallback is not None:
+                    LOGGER.info(
+                        "Matched metrics-only trade update to order %s via commission backfill fallback",
+                        fallback.id,
+                        extra={
+                            "orders.match.account": account,
+                            "orders.match.event_time": (
+                                context.event_time.isoformat() if context.event_time else None
+                            ),
+                            "orders.match.symbols": symbol_filter or "ANY",
+                        },
+                    )
+                    return fallback
 
         LOGGER.warning(
             "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
@@ -1704,7 +1730,13 @@ class OrderExecutionService:
             parsed = parsed.astimezone(timezone.utc)
         return parsed
 
-    async def _record_order_fill(self, order: OrderRecord, update: TradeUpdate) -> tuple[bool, datetime | None, bool]:
+    async def _record_order_fill(
+        self,
+        order: OrderRecord,
+        update: TradeUpdate,
+        *,
+        parent_had_prior_fill: bool = False,
+    ) -> tuple[bool, datetime | None, bool]:
         if order.id is None:
             return False, None, False
         fill = self._extract_execution_fill(update)
@@ -2516,6 +2548,26 @@ class OrderExecutionService:
 
         return score + (order.id or 0) * 1e-9
 
+    def _select_commission_backfill_candidate(
+        self,
+        candidates: Sequence[OrderRecord],
+        context: _TradeMatchContext,
+    ) -> OrderRecord | None:
+        best: tuple[OrderRecord, float] | None = None
+        event_time = self._ensure_aware_datetime(context.event_time)
+        for candidate in candidates:
+            order_time = candidate.executed_at or candidate.order_timestamp or candidate.created_at
+            order_time = self._ensure_aware_datetime(order_time)
+            if event_time is not None and order_time is not None:
+                delta = abs((order_time - event_time).total_seconds())
+            elif order_time is not None:
+                delta = abs((datetime.now(timezone.utc) - order_time).total_seconds())
+            else:
+                delta = float("inf")
+            if best is None or delta < best[1]:
+                best = (candidate, delta)
+        return best[0] if best is not None else None
+
     @staticmethod
     def _ensure_aware_datetime(value: datetime | None) -> datetime | None:
         if value is None:
@@ -3215,7 +3267,11 @@ class OrderExecutionService:
         aggregated_metric_fields: set[str] = set()
         if fill_level_update and order_pk is not None and not metrics_only:
             try:
-                fill_recorded, last_fill_time, fill_tracked = await self._record_order_fill(order, update)
+                fill_recorded, last_fill_time, fill_tracked = await self._record_order_fill(
+                    order,
+                    update,
+                    parent_had_prior_fill=parent_had_prior_fill,
+                )
             except Exception:
                 LOGGER.exception(
                     "Failed to record execution fill",
