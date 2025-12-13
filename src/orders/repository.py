@@ -429,6 +429,7 @@ class OrderRepository(BaseRepository):
         commission_total = 0.0
         realized_total = 0.0
         last_fill: datetime | None = None
+        tolerance = 1e-9
 
         for f in fills:
             qty = _f(f.quantity)
@@ -445,16 +446,20 @@ class OrderRepository(BaseRepository):
 
         avg_price = (notional / filled_qty) if filled_qty else None
         # Ensure commissions are rounded and treated as costs (negative or zero)
-        commission_total = _f(self._round_currency(commission_total))
+        commission_total_value = self._round_currency(commission_total)
+        if commission_total_value is not None and abs(float(commission_total_value)) <= tolerance:
+            commission_total_value = None
         # Round realized total to currency precision
-        realized_total = _f(self._round_currency(realized_total))
+        realized_total_value = self._round_currency(realized_total)
+        if realized_total_value is not None and abs(float(realized_total_value)) <= tolerance:
+            realized_total_value = None
 
         return {
             "filled_quantity": filled_qty,
             "avg_price": avg_price,
-            "commission": commission_total,
-            "costs_total": commission_total,
-            "realized_pnl": realized_total,
+            "commission": commission_total_value,
+            "costs_total": commission_total_value,
+            "realized_pnl": realized_total_value,
             "last_fill_time": last_fill,
         }
 
