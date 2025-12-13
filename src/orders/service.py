@@ -3287,7 +3287,16 @@ class OrderExecutionService:
         fill_recorded = False
         fill_tracked = False
         prior_filled_total = self._safe_float(order.filled_quantity)
-        parent_had_prior_fill = bool(prior_filled_total is not None and prior_filled_total > 1e-9)
+        order_total_quantity = self._safe_float(order.quantity)
+        tolerance = 1e-9
+        parent_had_prior_fill = bool(
+            prior_filled_total is not None
+            and prior_filled_total > tolerance
+            and (
+                order_total_quantity is None
+                or prior_filled_total < (order_total_quantity - tolerance)
+            )
+        )
         last_fill_time: datetime | None = None
         aggregated_metrics: dict[str, Any] | None = None
         aggregated_metric_fields: set[str] = set()
