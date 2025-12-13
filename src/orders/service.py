@@ -1346,6 +1346,9 @@ class OrderExecutionService:
             def _set_if_absent(field: str, value: Any) -> None:
                 if value is None:
                     return
+                numeric = _coerce_float(value)
+                if numeric is not None and abs(numeric) <= 1e-9:
+                    return
                 if field not in updates or updates[field] is None:
                     updates[field] = value
 
@@ -2118,8 +2121,27 @@ class OrderExecutionService:
             "executed_at",
         }
         payload: dict[str, Any] = {}
+        tolerance = 1e-9
         for key, value in fields.items():
             if key not in allowed:
+                continue
+            if value is None:
+                payload[key] = None
+                continue
+            if key == "commission":
+                normalised = self._normalise_commission_value(value)
+                if normalised is None:
+                    continue
+                payload[key] = normalised
+                continue
+            if key in {"pnl", "realized_pnl", "unrealized_pnl"}:
+                numeric = self._safe_float(value)
+                if numeric is None:
+                    continue
+                rounded = self._round_currency(numeric)
+                if rounded is None or abs(rounded) <= tolerance:
+                    continue
+                payload[key] = rounded
                 continue
             payload[key] = value
         if not payload:
@@ -2605,6 +2627,10 @@ class OrderExecutionService:
         if amount is None:
             return None
         rounded = self._round_currency(abs(amount))
+        if rounded is None:
+            return None
+        if abs(rounded) <= 1e-9:
+            return None
         return rounded
 
     @staticmethod
@@ -3563,11 +3589,18 @@ class OrderExecutionService:
                         ):
                             allow_update = False
                     if allow_update:
-                        if accumulate_metrics and commission_float is not None:
-                            base = existing_commission if existing_commission is not None else 0.0
-                            updates["commission"] = base + commission_float
-                        else:
-                            updates["commission"] = commission_float if commission_float is not None else commission_value
+                        incoming_value = (
+                            commission_float if commission_float is not None else commission_value
+                        )
+                        normalised_incoming = self._normalise_commission_value(incoming_value)
+                        if normalised_incoming is not None:
+                            if accumulate_metrics:
+                                base = existing_commission if existing_commission is not None else 0.0
+                                total = base + normalised_incoming
+                                combined = self._normalise_commission_value(total) or total
+                                updates["commission"] = combined
+                            else:
+                                updates["commission"] = normalised_incoming
 
         if not metrics_only and update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
