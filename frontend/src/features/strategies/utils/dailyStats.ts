@@ -73,12 +73,25 @@ export const getStrategyDailyStats = (
     'orders',
     'daily_order_count'
   ];
+  const commissionKeys = [
+    'commission_total',
+    'total_commission',
+    'total_commissions',
+    'commissions_total',
+    'commission',
+    'commissions',
+    'total_fees',
+    'fees_total',
+    'total_fee',
+    'fees'
+  ];
 
   const dailySummary = isDailyPerformance?.summary as
     | Record<string, number | string | null | undefined>
     | undefined;
 
   let dailyPnl = isDailyPerformance ? pickNumericValue(dailySummary, pnlKeys) : null;
+  let dailyCommission = isDailyPerformance ? pickNumericValue(dailySummary, commissionKeys) : null;
 
   let dailyTrades = isDailyPerformance ? pickNumericValue(dailySummary, tradesKeys) : null;
 
@@ -94,9 +107,14 @@ export const getStrategyDailyStats = (
     dailyTrades = pickNumericValue(metricsSnapshot.metrics, tradesKeys);
   }
 
+  if (dailyCommission === null && metricsSnapshot) {
+    dailyCommission = pickNumericValue(metricsSnapshot.metrics, commissionKeys);
+  }
+
   return {
     dailyPnl,
-    dailyTrades: dailyTrades !== null ? Math.round(dailyTrades) : null
+    dailyTrades: dailyTrades !== null ? Math.round(dailyTrades) : null,
+    dailyCommission
   };
 };
 
@@ -116,4 +134,15 @@ export const formatDailyTrades = (value: number | null): string => {
     return '—';
   }
   return value.toString();
+};
+
+export const formatDailyCommission = (value: number | null): string => {
+  if (value === null) {
+    return '—';
+  }
+  const formatter = new Intl.NumberFormat('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  return formatter.format(value);
 };

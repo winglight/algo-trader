@@ -1262,6 +1262,34 @@ async def list_strategies(
                         summary = data.get("summary") if isinstance(data.get("summary"), Mapping) else None
                         if summary is not None:
                             strategies[idx]["performance"] = {"summary": summary, "period": period}
+        if index_id_pairs:
+            try:
+                risk_tasks = [client.get_risk_settings(i) for _, i in index_id_pairs]
+                risk_results = await asyncio.gather(*risk_tasks, return_exceptions=True)
+                for (idx, _), res in zip(index_id_pairs, risk_results):
+                    if isinstance(res, Exception):
+                        continue
+                    r = res.model_dump() if hasattr(res, "model_dump") else (
+                        res.dict() if hasattr(res, "dict") else res
+                    )
+                    if not isinstance(r, Mapping):
+                        continue
+                    sl = r.get("stop_loss_price")
+                    tp = r.get("take_profit_price")
+                    metrics_map = strategies[idx].get("metrics")
+                    if not isinstance(metrics_map, Mapping):
+                        metrics_map = {}
+                    if sl is not None:
+                        metrics_map["stop_loss_price"] = sl
+                        if metrics_map.get("sl_price") is None:
+                            metrics_map["sl_price"] = sl
+                    if tp is not None:
+                        metrics_map["take_profit_price"] = tp
+                        if metrics_map.get("tp_price") is None:
+                            metrics_map["tp_price"] = tp
+                    strategies[idx]["metrics"] = metrics_map
+            except Exception:
+                pass
         return {"strategies": strategies}
     except StrategyServiceUnavailable as exc:
         raise HTTPException(

@@ -887,6 +887,93 @@ def create_app(
                                             payloads[i]["metrics"] = metrics_payload
                                         if updated is not None:
                                             payloads[i]["metrics_updated_at"] = updated
+                                try:
+                                    if ids:
+                                        now = datetime.now(timezone.utc)
+                                        start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+                                        params: dict[str, Any] = {
+                                            "start_date": start,
+                                            "end_date": now,
+                                            "strategy_ids": [int(x) if str(x).isdigit() else x for x in ids],
+                                        }
+                                        eval_response = await client._request(
+                                            "GET",
+                                            "/strategies/performance/evaluate",
+                                            params=params,
+                                        )
+                                        if isinstance(eval_response, Mapping):
+                                            entries = eval_response.get("strategies")
+                                            if isinstance(entries, list):
+                                                id_to_index: dict[str, int] = {str(s): idx for idx, s in enumerate(ids)}
+                                                for entry in entries:
+                                                    if not isinstance(entry, Mapping):
+                                                        continue
+                                                    sid = entry.get("strategy_id") or entry.get("id")
+                                                    if sid is None:
+                                                        continue
+                                                    idx = id_to_index.get(str(sid))
+                                                    if idx is None:
+                                                        continue
+                                                    summary = entry.get("summary") if isinstance(entry.get("summary"), Mapping) else None
+                                                    if summary is not None:
+                                                        payloads[idx]["performance"] = {"summary": summary, "period": "day"}
+                                except Exception:
+                                    pass
+                                try:
+                                    if ids:
+                                        risk_tasks = [client.get_risk_settings(i) for i in ids]
+                                        risk_results = await asyncio.gather(*risk_tasks, return_exceptions=True)
+                                        for i, res in enumerate(risk_results):
+                                            if isinstance(res, Exception):
+                                                continue
+                                            r = res.model_dump() if hasattr(res, "model_dump") else (
+                                                res.dict() if hasattr(res, "dict") else res
+                                            )
+                                            if not isinstance(r, Mapping):
+                                                continue
+                                            sl = r.get("stop_loss_price")
+                                            tp = r.get("take_profit_price")
+                                            metrics_map = payloads[i].get("metrics")
+                                            if not isinstance(metrics_map, Mapping):
+                                                metrics_map = {}
+                                            if sl is not None:
+                                                metrics_map["stop_loss_price"] = sl
+                                                if metrics_map.get("sl_price") is None:
+                                                    metrics_map["sl_price"] = sl
+                                            if tp is not None:
+                                                metrics_map["take_profit_price"] = tp
+                                                if metrics_map.get("tp_price") is None:
+                                                    metrics_map["tp_price"] = tp
+                                            payloads[i]["metrics"] = metrics_map
+                                except Exception:
+                                    pass
+                                try:
+                                    snapshot = getattr(app.state, "strategy_market_data_snapshot", None)
+                                    items: list[Mapping[str, Any]] = []
+                                    if isinstance(snapshot, Mapping):
+                                        raw_items = snapshot.get("subscriptions") or snapshot.get("items") or []
+                                        if isinstance(raw_items, list):
+                                            items = [it for it in raw_items if isinstance(it, Mapping)]
+                                    if items:
+                                        for p in payloads:
+                                            symbol = p.get("symbol")
+                                            if not symbol:
+                                                continue
+                                            sym = str(symbol)
+                                            for si in items:
+                                                s = si.get("symbol") or si.get("id")
+                                                if s and str(s) == sym:
+                                                    refreshed = si.get("updatedAt") or si.get("updated_at")
+                                                    timeframe = si.get("timeframe") or si.get("interval")
+                                                    p["subscription_status"] = [{
+                                                        "symbol": sym,
+                                                        "interval": timeframe if isinstance(timeframe, str) else None,
+                                                        "subscribed_at": si.get("startedAt") or si.get("subscribed_at") or si.get("subscribedAt"),
+                                                        "refreshed_at": refreshed,
+                                                    }]
+                                                    break
+                                except Exception:
+                                    pass
                             for p in payloads:
                                 try:
                                     await hub.broadcast("strategy.status", p)

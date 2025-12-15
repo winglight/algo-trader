@@ -292,6 +292,43 @@ function StrategiesPanel({
             const stopLevels = (runtime?.snapshot?.stop_levels ?? null) as Record<string, unknown> | null;
             const tpRuntime = typeof stopLevels?.['take_profit_price'] === 'number' ? (stopLevels?.['take_profit_price'] as number) : null;
             const slRuntime = typeof stopLevels?.['stop_loss_price'] === 'number' ? (stopLevels?.['stop_loss_price'] as number) : null;
+            const metricsRecord = metricsById?.[strategy.id]?.metrics as Record<string, unknown> | undefined;
+            const metricsFromItem = strategy.metricsSnapshot?.metrics as Record<string, unknown> | undefined;
+            const perfSummary = strategy.performanceSnapshot?.summary as Record<string, unknown> | undefined;
+            const toNum = (v: unknown): number | null => {
+              if (typeof v === 'number' && Number.isFinite(v)) return v;
+              if (typeof v === 'string') {
+                const n = Number(v);
+                return Number.isFinite(n) ? n : null;
+              }
+              return null;
+            };
+            const tpCandidates: Array<unknown> = [
+              metricsRecord?.['take_profit_price'],
+              metricsRecord?.['tp_price'],
+              metricsFromItem?.['take_profit_price'],
+              metricsFromItem?.['tp_price'],
+              perfSummary?.['take_profit_price'],
+              perfSummary?.['tp_price']
+            ];
+            let tpFallback: number | null = null;
+            for (const v of tpCandidates) {
+              const num = toNum(v);
+              if (num !== null) { tpFallback = num; break; }
+            }
+            const slCandidates: Array<unknown> = [
+              metricsRecord?.['stop_loss_price'],
+              metricsRecord?.['sl_price'],
+              metricsFromItem?.['stop_loss_price'],
+              metricsFromItem?.['sl_price'],
+              perfSummary?.['stop_loss_price'],
+              perfSummary?.['sl_price']
+            ];
+            let slFallback: number | null = null;
+            for (const v of slCandidates) {
+              const num = toNum(v);
+              if (num !== null) { slFallback = num; break; }
+            }
             const hasSubscriptionData = !!(domMetrics || klineMetrics);
             const receivingInfo = (() => {
               // Desired format: "Dom/Bar: On/Off/Linking"
@@ -759,14 +796,8 @@ function StrategiesPanel({
                 <div className={styles.actionsRow}>
                   <div style={{ display: 'flex', flexDirection: 'column', marginRight: 'auto' }}>
                     {(() => {
-                      const tp = (domMetrics?.takeProfitPrice ?? tpRuntime) ?? null;
-                      const sl = (domMetrics?.stopLossPrice ?? slRuntime) ?? null;
-                      console.info('[StrategyCard][SLTP]', {
-                        id: strategy.id,
-                        name: strategy.name,
-                        tp,
-                        sl
-                      });
+                      const tp = (domMetrics?.takeProfitPrice ?? tpRuntime ?? tpFallback) ?? null;
+                      const sl = (domMetrics?.stopLossPrice ?? slRuntime ?? slFallback) ?? null;
                       return (
                         <>
                           <span>

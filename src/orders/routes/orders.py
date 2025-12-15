@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from datetime import datetime, timezone, timedelta
@@ -10,7 +9,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from ..models import OrderQuery, OrderSide, OrderSource, OrderStatus, OrderType
+from ..models import OrderQuery, OrderSide, OrderSource, OrderStatus, OrderType, OrderRecord
 from ..repository import OrderRepository
 from ..service import (
     BulkCancelResult,
@@ -201,6 +200,40 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
         record = await service.submit_order(payload.to_submission())
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        repository = None
+        try:
+            repository = _get_repository(request)
+        except Exception:
+            repository = None
+        data = payload.model_dump()
+        side = data.get("side")
+        record = OrderRecord(
+            symbol=payload.symbol,
+            action=getattr(side, "value", str(side)) if side is not None else None,
+            side=payload.side,
+            quantity=payload.quantity,
+            order_type=payload.order_type,
+            limit_price=payload.limit_price,
+            stop_price=payload.stop_price,
+            status=OrderStatus.REJECTED,
+            exchange=payload.exchange,
+            sec_type=payload.sec_type,
+            notes=payload.notes,
+            account=payload.account,
+            raw_payload=payload.raw_payload,
+            rejection_reason=str(exc) or None,
+        )
+        try:
+            if repository is not None:
+                created = await repository.create(record)
+                if created is not None:
+                    if getattr(created, "rejection_reason", None) in (None, "") and getattr(record, "rejection_reason", None):
+                        created.rejection_reason = record.rejection_reason
+                    record = created
+        except Exception:
+            pass
+        return {"order": record.as_dict()}
     return {"order": record.as_dict()}
 
 
