@@ -845,6 +845,7 @@ class StrategyRiskManager:
             if state.suspended:
                 self._reset_loss_state(state)
                 self._reset_tier_state(state)
+                return None
 
             # Temporarily disable auto close requests when the max position limit is breached.
             state.position_stop_requested = False
