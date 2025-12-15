@@ -131,17 +131,6 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
     "M2K": {"exchange": "CME", "multiplier": "5", "tradingClass": "M2K"},
 }
 
-EQUIVALENT_FUTURE_ROOTS: Mapping[str, set[str]] = {
-    "NQ": {"MNQ"},
-    "MNQ": {"NQ"},
-    "ES": {"MES"},
-    "MES": {"ES"},
-    "YM": {"MYM"},
-    "MYM": {"YM"},
-    "RTY": {"M2K"},
-    "M2K": {"RTY"},
-}
-
 
 def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> None:
     try:
@@ -150,12 +139,11 @@ def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> No
         LOGGER.exception(context)
 
 
-if TYPE_CHECKING:  # pragma: no cover - import only for typing
-    from src.strategy_service.config import StrategyServiceSettings
-    from src.strategy_service.live_strategy_runner import (
-        PredictiveLiveStrategyRunner,
-    )
-    from ..strategy_service.monitoring import StrategyServiceMonitor
+from src.strategy_service.config import StrategyServiceSettings
+from src.strategy_service.live_strategy_runner import (
+    PredictiveLiveStrategyRunner,
+)
+from ..strategy_service.monitoring import StrategyServiceMonitor
 
 
 class _EmptyPerformanceRepository:
@@ -2767,8 +2755,6 @@ class StrategyServiceResources:
             root = _extract_future_root(symbol)
             if root and root != symbol:
                 reverse.setdefault(root, set()).add(strategy_id)
-                for eq in EQUIVALENT_FUTURE_ROOTS.get(root, set()):
-                    reverse.setdefault(eq, set()).add(strategy_id)
         try:
             strategies: Iterable[BaseStrategy] = self.manager.iter_strategies()
         except Exception:
@@ -2792,8 +2778,6 @@ class StrategyServiceResources:
             runtime_root = _extract_future_root(runtime_symbol)
             if runtime_root and runtime_root != runtime_symbol:
                 reverse.setdefault(runtime_root, set()).add(identifier)
-                for eq in EQUIVALENT_FUTURE_ROOTS.get(runtime_root, set()):
-                    reverse.setdefault(eq, set()).add(identifier)
         self._risk_symbol_index = symbol_index
         self._strategies_by_symbol = reverse
         self._synchronise_snapshot_aliases()
@@ -3377,19 +3361,6 @@ class StrategyServiceResources:
                                 root_key
                             )
                             if not strategies:
-                                eq_roots = {root_key}
-                                eq_roots |= EQUIVALENT_FUTURE_ROOTS.get(root_key, set())
-                                for eq in eq_roots:
-                                    mapped = self._resources._strategies_by_symbol.get(eq)
-                                    if mapped:
-                                        try:
-                                            merged = set(mapped) | set(self._resources._strategies_by_symbol.get(root_key, set()))
-                                        except Exception:
-                                            merged = set(mapped)
-                                        self._resources._strategies_by_symbol[root_key] = merged
-                                        strategies = set(mapped)
-                                        break
-                            if not strategies:
                                 fallback: set[StrategyIdentifier] = set()
                                 try:
                                     configs = getattr(self._resources.risk_manager, "_configs", {})
@@ -3401,10 +3372,8 @@ class StrategyServiceResources:
                                     sym_key = _normalise_symbol(sym)
                                     if not sym_key:
                                         continue
-                                    eq_roots = {root_key}
-                                    eq_roots |= EQUIVALENT_FUTURE_ROOTS.get(root_key, set())
                                     sym_root = _extract_future_root(sym_key)
-                                    if sym_key in eq_roots or sym_root in eq_roots:
+                                    if sym_key == root_key or sym_root == root_key:
                                         fallback.add(sid)
                                 try:
                                     for strategy in self._resources.manager.iter_strategies():
@@ -3416,10 +3385,8 @@ class StrategyServiceResources:
                                             runtime_sym = _normalise_symbol(getattr(strategy, "symbol", None))
                                         if not runtime_sym:
                                             continue
-                                        eq_roots = {root_key}
-                                        eq_roots |= EQUIVALENT_FUTURE_ROOTS.get(root_key, set())
                                         runtime_root = _extract_future_root(runtime_sym)
-                                        if runtime_sym in eq_roots or runtime_root in eq_roots:
+                                        if runtime_sym == root_key or runtime_root == root_key:
                                             fallback.add(identifier)
                                 except Exception:
                                     pass
@@ -3521,6 +3488,15 @@ class StrategyServiceResources:
                                             except Exception:
                                                 LOGGER.debug(
                                                     "Failed to suspend risk manager for strategy %s",
+                                                    strategy_id,
+                                                    exc_info=True,
+                                                )
+                                        else:
+                                            try:
+                                                await risk_manager.resume_strategy(strategy_id)
+                                            except Exception:
+                                                LOGGER.debug(
+                                                    "Failed to resume risk manager for strategy %s",
                                                     strategy_id,
                                                     exc_info=True,
                                                 )
