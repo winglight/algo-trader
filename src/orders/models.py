@@ -72,7 +72,10 @@ def _parse_datetime(value: Any) -> datetime | None:
 def _dump_json(value: Mapping[str, Any] | Sequence[Any] | None) -> str | None:
     if value is None:
         return None
-    return json.dumps(value)
+    try:
+        return json.dumps(value, default=str)
+    except Exception:
+        return None
 
 
 def _format_datetime(value: datetime | None) -> str | None:
@@ -241,7 +244,13 @@ class OrderRecord(BaseModel):
             elif isinstance(value, datetime):
                 payload[column] = _format_datetime(value)
             elif field_name == "raw_payload":
-                payload[column] = json.loads(json.dumps(value)) if value is not None else None
+                if value is None:
+                    payload[column] = None
+                else:
+                    try:
+                        payload[column] = json.loads(json.dumps(value, default=str))
+                    except Exception:
+                        payload[column] = None
             elif field_name == "is_deleted":
                 payload[column] = int(bool(value))
             else:

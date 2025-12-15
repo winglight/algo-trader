@@ -584,7 +584,7 @@
     "card": {
       "status": { "running": "Running", "stopped": "Stopped", "error": "Error", "starting": "Starting" },
       "mode": { "live": "Live", "paper": "Paper", "backtest": "Backtest" },
-      "metrics": { "daily_pnl": "Daily PnL", "daily_trades": "Daily Trades" },
+      "metrics": { "daily_pnl": "Daily PnL", "daily_commission": "Daily Commission", "daily_trades": "Daily Trades" },
       "actions": { "edit": "Edit", "start": "Start", "stop": "Stop" }
     }
   },

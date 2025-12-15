@@ -584,7 +584,7 @@
     "card": {
       "status": { "running": "运行中", "stopped": "已停止", "error": "异常", "starting": "启动中" },
       "mode": { "live": "实盘", "paper": "模拟盘", "backtest": "回测" },
-      "metrics": { "daily_pnl": "日内 PnL", "daily_trades": "日内交易次数" },
+      "metrics": { "daily_pnl": "日内 PnL", "daily_commission": "日内佣金", "daily_trades": "日内交易次数" },
       "actions": { "edit": "编辑", "start": "启动", "stop": "停止" }
     }
   },
