@@ -1,8 +1,0 @@
-{
-  "filters": {
-    "volumeAbove": 750000,
-    "sector": ["TECH", "FIN"],
-    "rating": 4,
-    "marketCapAbove": 1500000000
-  }
-}
