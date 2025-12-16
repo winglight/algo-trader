@@ -808,11 +808,44 @@ class RiskService:
                 )
             await self._handle_events(events)
         else:
-            LOGGER.debug(
-                "Position evaluation complete | symbol=%s 规则未触发 checked_rules=%s",
-                context.symbol,
-                matched_rules,
-            )
+            try:
+                summaries = []
+                for rule_id in matched_rules:
+                    rule = self.engine.get_rule(rule_id)
+                    if rule is None:
+                        continue
+                    summaries.append(
+                        {
+                            "id": rule_id,
+                            "enabled": rule.enabled,
+                            "sl_offset": rule.stop_loss_offset,
+                            "tp_offset": rule.take_profit_offset,
+                            "sl_price": rule.stop_loss_price,
+                            "tp_price": rule.take_profit_price,
+                        }
+                    )
+                spread = None
+                try:
+                    if context.market_price is not None:
+                        spread = float(context.market_price) - float(context.avg_cost)
+                except Exception:
+                    spread = None
+                LOGGER.info(
+                    "Position evaluation complete | symbol=%s price=%s avg_cost=%s quantity=%s spread=%s checked_rules=%s rule_configs=%s",
+                    context.symbol,
+                    context.market_price,
+                    context.avg_cost,
+                    context.quantity,
+                    spread,
+                    matched_rules,
+                    summaries,
+                )
+            except Exception:
+                LOGGER.debug(
+                    "Position evaluation complete | symbol=%s 规则未触发 checked_rules=%s",
+                    context.symbol,
+                    matched_rules,
+                )
 
         return events
 

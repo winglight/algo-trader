@@ -182,11 +182,17 @@ class RiskDataMonitor:
             session_progress=session_progress,
         )
         if market_price is not None:
-            LOGGER.debug(
-                "Position context ready | symbol=%s market_price=%s avg_cost=%s price_scale=%s position_found=%s price_found=%s",
+            spread_value = None
+            try:
+                spread_value = float(market_price) - float(position.avg_cost)
+            except Exception:
+                spread_value = None
+            LOGGER.info(
+                "Position context ready | symbol=%s market_price=%s avg_cost=%s spread=%s price_scale=%s position_found=%s price_found=%s",
                 position.symbol,
                 market_price,
                 position.avg_cost,
+                spread_value,
                 position.price_scale,
                 position is not None,
                 price is not None,

@@ -678,21 +678,32 @@ class RiskEngine:
         price = context.market_price
         if price is None:
             return None
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(
-                "Static exits evaluation | rule=%s symbol=%s price=%s avg_cost=%s quantity=%s",
-                rule.id,
-                context.symbol,
-                price,
-                context.avg_cost,
-                context.quantity,
-            )
+        logger.info(
+            "Static exits evaluation | rule=%s symbol=%s price=%s avg_cost=%s quantity=%s",
+            rule.id,
+            context.symbol,
+            price,
+            context.avg_cost,
+            context.quantity,
+        )
         offset_loss = rule.stop_loss_offset
         offset_profit = rule.take_profit_offset
         stop_loss_price = rule.stop_loss_price
         take_profit_price = rule.take_profit_price
         quantity = context.quantity
         tolerance = 1e-9
+        try:
+            logger.info(
+                "Static exits config | rule=%s symbol=%s sl_offset=%s tp_offset=%s sl_price=%s tp_price=%s",
+                rule.id,
+                context.symbol,
+                offset_loss,
+                offset_profit,
+                stop_loss_price,
+                take_profit_price,
+            )
+        except Exception:
+            pass
         dynamic_take_offset, dynamic_reduce_offset = self._resolve_dynamic_profit_offsets(
             rule, context
         )
@@ -730,7 +741,7 @@ class RiskEngine:
             if stop_candidates:
                 threshold = max(stop_candidates)
                 triggered = price <= threshold + tolerance
-                logger.debug(
+                logger.info(
                     "Static stop-loss check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
                     rule.id,
                     context.symbol,
@@ -772,7 +783,7 @@ class RiskEngine:
             if profit_candidates:
                 threshold = min(profit_candidates)
                 triggered = price >= threshold - tolerance
-                logger.debug(
+                logger.info(
                     "Static take-profit check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
                     rule.id,
                     context.symbol,
@@ -826,7 +837,7 @@ class RiskEngine:
             ):
                 threshold = min(reduction_candidates)
                 triggered = price > threshold + tolerance
-                logger.debug(
+                logger.info(
                     "Static forced-reduction check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
                     rule.id,
                     context.symbol,
@@ -875,7 +886,7 @@ class RiskEngine:
             if stop_candidates:
                 threshold = min(stop_candidates)
                 triggered = price >= threshold - tolerance
-                logger.debug(
+                logger.info(
                     "Static stop-loss check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
                     rule.id,
                     context.symbol,
@@ -917,7 +928,7 @@ class RiskEngine:
             if profit_candidates:
                 threshold = max(profit_candidates)
                 triggered = price <= threshold + tolerance
-                logger.debug(
+                logger.info(
                     "Static take-profit check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
                     rule.id,
                     context.symbol,
@@ -971,7 +982,7 @@ class RiskEngine:
             ):
                 threshold = max(reduction_candidates)
                 triggered = price < threshold - tolerance
-                logger.debug(
+                logger.info(
                     "Static forced-reduction check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
                     rule.id,
                     context.symbol,

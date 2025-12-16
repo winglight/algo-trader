@@ -136,6 +136,23 @@ const startOfDay = (value: DateLike, timezoneValue?: string | null) => {
   return buildZonedDate({ year: parts.year, month: parts.month - 1, date: parts.day }, zone);
 };
 
+const endOfDay = (value: DateLike, timezoneValue?: string | null) => {
+  const zone = resolveLocalTimezone(timezoneValue);
+  const parts = getDateParts(value, zone);
+  return buildZonedDate(
+    {
+      year: parts.year,
+      month: parts.month - 1,
+      date: parts.day,
+      hour: 23,
+      minute: 59,
+      second: 59,
+      millisecond: 999
+    },
+    zone
+  );
+};
+
 const addDays = (value: Date, days: number) => new Date(value.getTime() + days * 24 * 60 * 60 * 1000);
 
 const resolvePeriodStart = (period: string, timezoneValue?: string | null, nowInput?: DateLike) => {
@@ -178,7 +195,7 @@ export const buildPeriodRange = (
   options: { timezone?: string | null; now?: DateLike } = {}
 ): { startDate?: string; endDate?: string; timezone: string } => {
   const timezoneValue = resolveLocalTimezone(options.timezone);
-  const endDate = startOfDay(options.now ?? Date.now(), timezoneValue);
+  const endDate = endOfDay(options.now ?? Date.now(), timezoneValue);
   const start = resolvePeriodStart(period, timezoneValue, options.now);
 
   return {
