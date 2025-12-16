@@ -4613,8 +4613,10 @@ function StrategyDetailPanel({
     const multiplier = mode === 'trailing_atr' ? resolvedTrailingMultiplier : resolvedAtrMultiplier;
     const anchor = mode === 'trailing_atr' ? lastClose ?? latestEntryPrice : latestEntryPrice;
     if (anchor === null) return { sl: null, tp: null };
-    let sl = anchor - direction * atr * multiplier;
-    const tp = latestEntryPrice + direction * atr * Math.max(resolvedRrRatio ?? 0, 0);
+    const atrGap = atr * multiplier;
+    let sl = anchor - direction * atrGap;
+    const tpGapMultiplier = resolvedRrRatio ?? 1;
+    const tp = latestEntryPrice + direction * atrGap * tpGapMultiplier;
     if (mode === 'trailing_atr' && domRuntimeMetrics.stopLossPrice !== null) {
       if (direction > 0) sl = Math.max(sl, domRuntimeMetrics.stopLossPrice!);
       else sl = Math.min(sl, domRuntimeMetrics.stopLossPrice!);
