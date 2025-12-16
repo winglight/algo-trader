@@ -1219,7 +1219,7 @@ class GridSearchBacktestEngine:
                 target_backend,
                 exc,
             )
-        except Exception as exc:  # pragma: no cover - defensive log
+        except Exception:  # pragma: no cover - defensive log
             LOGGER.exception(
                 "Failed to initialise execution backend '%s'. Falling back to synchronous mode.",
                 target_backend,

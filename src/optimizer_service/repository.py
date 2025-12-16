@@ -11,9 +11,7 @@ import math
 from database import BaseRepository
 from .models import (
     OptimizerJobEntity,
-    OptimizerJobRequest,
     OptimizerJobResult,
-    OptimizerJobSnapshot,
     OptimizerJobStatus,
     OptimizerParameterSpace,
 )

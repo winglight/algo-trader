@@ -14,7 +14,7 @@ from .base import BaseStrategy, StrategyRegistrationError
 from .schedule import DEFAULT_TIMEZONE, StrategyRuntimeConfig, StrategySchedule
 
 if TYPE_CHECKING:  # pragma: no cover - import for typing only
-    from .scanner.models import ScannerScheduleConfig, ScannerSubscriptionSpec
+    pass
 
 __all__ = [
     "StrategyTemplateInfo",

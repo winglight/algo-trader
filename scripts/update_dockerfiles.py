@@ -3,7 +3,6 @@
 Script to update all service Dockerfiles to use GHCR base image
 """
 
-import os
 import re
 from pathlib import Path
 

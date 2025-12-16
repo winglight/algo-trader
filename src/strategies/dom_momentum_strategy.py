@@ -3,18 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import logging
 import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from statistics import mean
-from typing import Any, Callable, ClassVar, Deque, Dict, Mapping, Sequence
+from typing import Any, Callable, Deque, Dict, Mapping, Sequence
 
-from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
-from src.data_layer import DataSubscriptionRequest
-from src.market_data.history_chunks import load_history_with_backoff
 from src.orders.models import OrderSide
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import StrategySignal, StrategyTemplate, _extract_contract_metadata
@@ -601,6 +595,95 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     async def on_stop(self) -> None:  # pragma: no cover - logging hook
         self.logger.info("DOM momentum strategy stopped")
 
+    def _check_and_execute_exit_dom(self, price: float) -> None:
+        risk = getattr(self, "risk_manager", None)
+        position = 0.0
+        entry_price: float | None = None
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    position = 0.0
+                try:
+                    entry_price_value = state.get("avg_entry_price") or state.get("entry_price")
+                    entry_price = float(entry_price_value) if entry_price_value is not None else None
+                except Exception:
+                    entry_price = None
+        if abs(position) <= 1e-9:
+            self._exit_dispatched = False
+            return
+        exit_targets = self.evaluate_exit_signal(
+            position=float(position),
+            entry_price=entry_price,
+            account_equity=getattr(self, "account_equity", None),
+            bar=None,
+            is_dom=True,
+        )
+        if exit_targets is None:
+            return
+        stop_price = exit_targets.stop_loss
+        take_profit = exit_targets.take_profit
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        if direction > 0:
+            if stop_price is not None and price <= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price >= take_profit:
+                triggered_tp = True
+        else:
+            if stop_price is not None and price >= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price <= take_profit:
+                triggered_tp = True
+        if not (triggered_sl or triggered_tp):
+            return
+        if getattr(self, "use_risk_service_exit", False):
+            return
+        if getattr(self, "_exit_dispatched", False):
+            return
+        qty = abs(position)
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        side = "SELL" if position > 0 else "BUY"
+        reason = "dom_momentum_exit_tp" if triggered_tp else "dom_momentum_exit_sl"
+        mode_value = getattr(self.exit_config, "mode", None)
+        mode_label = str(getattr(mode_value, "value", mode_value or "")).upper() if mode_value else "FIXED_RR"
+        trigger_label = "止盈" if triggered_tp else "止损"
+        exit_label = f"{('固定RR' if mode_label == 'FIXED_RR' else mode_label)}-{trigger_label}"
+        metadata: Dict[str, Any] = {
+            "symbol": self.symbol,
+            "entry_price": entry_price if entry_price is not None else None,
+            "exit_mode": exit_targets.mode.value,
+            "exit_label": exit_label,
+        }
+        if stop_price is not None:
+            metadata["evaluated_stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            metadata["evaluated_take_profit"] = float(take_profit)
+        order_payload: Dict[str, Any] = {
+            "side": side,
+            "quantity": float(qty),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": reason,
+            "metadata": metadata,
+            "notes": exit_label,
+        }
+        if self.queue_order(order_payload):
+            self._exit_dispatched = True
+            try:
+                self._telemetry_log(exit_label, level="INFO", tone="neutral", deduplicate=False, details={"side": side, "quantity": float(qty)})
+            except Exception:
+                pass
+
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         if event.get("type") not in {None, "dom"}:
             return
@@ -698,20 +781,34 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         volatility_scale = self._adaptive_threshold.volatility_scale
         window_ready = False
         mid_price_value: float | None = None
+        price_value: float | None = None
         mid_price_raw = event.get("mid_price")
         if mid_price_raw is not None:
             try:
                 mid_price_value = float(mid_price_raw)
+                price_value = mid_price_value
             except (TypeError, ValueError):
                 mid_price_value = None
+        if price_value is None:
+            best_bid = self._coerce_float(event.get("best_bid"))
+            best_ask = self._coerce_float(event.get("best_ask"))
+            if best_bid is not None and best_ask is not None:
+                try:
+                    price_value = (best_bid + best_ask) / 2.0
+                except Exception:
+                    price_value = None
+        if price_value is None:
+            price_value = self._coerce_float(event.get("close"))
+        if price_value is not None and price_value > 0.0:
+            self._check_and_execute_exit_dom(price_value)
         if adaptive_enabled:
-            if mid_price_value is not None:
+            if price_value is not None:
                 timestamp_value = event.get("timestamp")
                 timestamp_seconds = self._parse_timestamp_seconds(timestamp_value)
                 if timestamp_seconds is None:
                     timestamp_seconds = time.time()
                 volatility_scale = self._adaptive_threshold.update(
-                    mid_price_value, timestamp_seconds
+                    price_value, timestamp_seconds
                 )
                 differences = getattr(self._adaptive_threshold, "_differences", None)
                 if isinstance(differences, deque) and len(differences) >= 2:
@@ -923,8 +1020,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "quantity_scale": quantity_scale,
             **contract_metadata,
         }
-        if mid_price_value is not None:
-            metadata["entry_price_hint"] = float(mid_price_value)
+        if price_value is not None:
+            metadata["entry_price_hint"] = float(price_value)
         if fractional_quantity > 0.0:
             metadata["quantity_fractional_discarded"] = fractional_quantity
 

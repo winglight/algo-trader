@@ -7,7 +7,7 @@ import contextlib
 import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import (
     Any,
     Callable,

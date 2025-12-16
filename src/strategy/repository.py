@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from asyncio import Lock
-from dataclasses import asdict, dataclass, is_dataclass, field
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 

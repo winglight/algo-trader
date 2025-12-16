@@ -10,7 +10,6 @@ from src.queue_manager.queue import QueueMessage, TaskQueue
 from src.queue_manager.worker import QueueWorker
 
 from .market_data import (
-    BackfillJob,
     BackfillJobNotFound,
     BackfillManager,
     MarketDataCatalog,

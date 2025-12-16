@@ -15,7 +15,6 @@ import argparse
 import asyncio
 import logging
 import re
-from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 

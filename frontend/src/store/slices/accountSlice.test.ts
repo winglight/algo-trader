@@ -89,4 +89,53 @@ assert(
   'Ticker snapshots should compute PnL updates for root symbol positions when month symbol snapshots arrive'
 );
 
+const m2kRootPosition = {
+  id: 'm2k-root-1',
+  symbol: 'M2K',
+  direction: 'long' as const,
+  quantity: 3,
+  avgPrice: 1800.0,
+  markPrice: 1800.0,
+  pnl: 0,
+  multiplier: 5
+};
+
+const m2kRootState = reducer(createBaseState(), setPositions([m2kRootPosition]));
+const m2kPricingUpdated = reducer(
+  m2kRootState,
+  updatePositionPricing({ symbol: 'M2KZ5', price: 1800.1 })
+);
+const m2kPricingPosition = m2kPricingUpdated.positions[0];
+
+assert(
+  m2kPricingPosition.markPrice === 1800.1,
+  'M2K root positions should update with month symbol pricing'
+);
+assert(
+  m2kPricingPosition.pnl === 1.5,
+  'M2K pricing should compute floating PnL correctly for long positions'
+);
+
+const m2kTickerState = reducer(createBaseState(), setPositions([m2kRootPosition]));
+const m2kTickerUpdated = reducer(
+  m2kTickerState,
+  setMarketTickerSnapshot({
+    symbol: 'M2KZ5',
+    last: 1800.2,
+    close: 1800.0,
+    bid: 1800.15,
+    ask: 1800.25
+  } as Parameters<typeof setMarketTickerSnapshot>[0])
+);
+const m2kTickerPosition = m2kTickerUpdated.positions[0];
+
+assert(
+  m2kTickerPosition.markPrice === 1800.2,
+  'Ticker snapshots using month symbols should update M2K root positions'
+);
+assert(
+  m2kTickerPosition.pnl === 3,
+  'Ticker snapshots should compute PnL updates for M2K root positions'
+);
+
 console.log('accountSlice floating PnL tests passed');

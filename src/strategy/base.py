@@ -480,9 +480,9 @@ class BaseStrategy:
         if config.mode == ExitMode.FIXED_RR:
             risk_amount = config.risk_amount
             per_unit_risk: float | None = None
-            if risk_amount is not None and abs(position) > 0:
+            if risk_amount is not None:
                 try:
-                    per_unit_risk = abs(float(risk_amount)) / abs(position)
+                    per_unit_risk = abs(float(risk_amount))
                 except Exception:
                     per_unit_risk = None
             if per_unit_risk is None and account_equity is not None:

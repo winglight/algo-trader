@@ -10,17 +10,18 @@ const isFiniteNumber = (value: unknown): value is number =>
 const normalizeSymbol = (value: string) => value.trim().toUpperCase();
 
 const computeFloatingPnl = (position: PositionItem, rawMarkPrice: number) => {
-  const quantity = position.quantity ?? 0;
-  if (!quantity) {
+  const absQuantity = Math.abs(position.quantity ?? 0);
+  if (!absQuantity) {
     return 0;
   }
+  const directionSign = position.direction === 'short' ? -1 : 1;
   const markPrice =
     normalizePriceByTick(rawMarkPrice, position.symbol, {
-      reference: position.avgPrice,
-      allowDownscale: true
+      // 仅按 tickSize 对齐，不进行基于参考价格的尺度变化，避免 PnL 误差
+      allowDownscale: false
     }) ?? rawMarkPrice;
   const multiplier = position.multiplier ?? getTickValue(position.symbol) ?? 1;
-  const raw = (markPrice - position.avgPrice) * quantity * multiplier;
+  const raw = (markPrice - position.avgPrice) * absQuantity * multiplier * directionSign;
   return Number(raw.toFixed(2));
 };
 
@@ -38,7 +39,8 @@ const deriveTickerPrice = (ticker: MarketTickerSnapshot): number | null => {
     isFiniteNumber(ticker.bid) && isFiniteNumber(ticker.ask)
       ? Number(((ticker.bid + ticker.ask) / 2).toFixed(4))
       : null;
-  return pickFirstFinite(ticker.last, ticker.midPrice, ticker.close, bidAskMid, ticker.bid, ticker.ask);
+  // 优先使用中间价，减少成交价跳动导致的 PnL 抖动
+  return pickFirstFinite(ticker.midPrice, bidAskMid, ticker.last, ticker.close, ticker.bid, ticker.ask);
 };
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';

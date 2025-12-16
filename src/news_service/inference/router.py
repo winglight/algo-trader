@@ -21,7 +21,7 @@ from ..schemas import (
     RecentSignalsResponse,
     SentimentSignalPayload,
 )
-from .cache import PredictionCache, SentimentSignal
+from .cache import PredictionCache
 from .predictor import PredictionItem, SentimentPredictor
 
 
