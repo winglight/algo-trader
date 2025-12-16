@@ -2552,12 +2552,17 @@ function StrategyDetailPanel({
             let endDate: string | undefined;
             
             if (calendarData?.start && calendarData?.end) {
-              // Use calendar dates if available
-              startDate = calendarData.start;
-              endDate = calendarData.end;
+              const tz = ordersTimezoneRef.current;
+              const startParts = getZonedDateParts(calendarData.start, tz);
+              const endParts = getZonedDateParts(calendarData.end, tz);
+              const zonedStart = buildZonedDate({ year: startParts.year, month: startParts.month - 1, date: startParts.day }, tz);
+              const zonedEnd = buildZonedDate({ year: endParts.year, month: endParts.month - 1, date: endParts.day, hour: 23, minute: 59, second: 59, millisecond: 999 }, tz);
+              startDate = zonedStart.toISOString();
+              endDate = zonedEnd.toISOString();
             } else {
               // Calculate date range based on selected period to avoid showing all historical orders
-              const range = buildPeriodRange(selectedPeriod, { timezone: localTimezone });
+              const tz = ordersTimezoneRef.current;
+              const range = buildPeriodRange(selectedPeriod, { timezone: tz });
               startDate = range.startDate;
               endDate = range.endDate;
             }
@@ -2902,7 +2907,7 @@ function StrategyDetailPanel({
       metadata?.interval as unknown as string,
       metadata?.schedule_interval as unknown as string
     );
-    const scheduleTimezone = pickString(
+  const scheduleTimezone = pickString(
       (scannerRuntimeState as { schedule_timezone?: unknown }).schedule_timezone,
       metadata?.timezone as unknown as string,
       metadata?.schedule_timezone as unknown as string
@@ -2983,6 +2988,7 @@ function StrategyDetailPanel({
     }
     setScannerStreaming(false);
   }, [scannerRuntimeState]);
+
   const resubscribeSymbol = useMemo(() => {
     if (isKlineStrategy) {
       return '';
@@ -3206,6 +3212,7 @@ function StrategyDetailPanel({
     () => getLocalTimezone(performanceMarketTimezone ?? null),
     [performanceMarketTimezone]
   );
+  const ordersTimezoneRef = useRef<string>(localTimezone);
   const goToPreviousOrdersPage = useCallback(() => {
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
       return;
@@ -3842,6 +3849,11 @@ function StrategyDetailPanel({
       ? scheduleConfig.timezone.trim()
       : DEFAULT_SCHEDULE_TIMEZONE;
   const scheduleTimezoneNotice = scheduleConfig?.timezoneNotice ?? null;
+
+  useEffect(() => {
+    const tz = getLocalTimezone(performanceMarketTimezone ?? scheduleTimezone ?? localTimezone ?? null);
+    ordersTimezoneRef.current = tz;
+  }, [performanceMarketTimezone, scheduleTimezone, localTimezone]);
   const strategyDescription = detail?.description ?? strategy?.description ?? null;
 
   useEffect(() => {

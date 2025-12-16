@@ -5177,6 +5177,16 @@ class StrategyServiceResources:
                 except Exception:
                     entry_price = None
         if abs(position) <= 1e-9 or entry_price is None:
+            try:
+                LOGGER.info(
+                    "Exit rule disabled | symbol=%s position=%s entry_price=%s reason=%s",
+                    symbol,
+                    position,
+                    entry_price,
+                    "empty_position_or_missing_entry",
+                )
+            except Exception:
+                pass
             await self._disable_exit_rule(symbol, identifier)
             return
         result = strategy.evaluate_exit_signal(
@@ -5187,6 +5197,15 @@ class StrategyServiceResources:
             is_dom=True,
         )
         if result is None:
+            try:
+                LOGGER.info(
+                    "Exit evaluation unavailable | symbol=%s position=%s entry_price=%s",
+                    symbol,
+                    position,
+                    entry_price,
+                )
+            except Exception:
+                pass
             await self._disable_exit_rule(symbol, identifier)
             return
         stop_price = result.stop_loss
@@ -5194,8 +5213,20 @@ class StrategyServiceResources:
 
         normalizer = PriceNormalizer()
         ctx = normalizer.resolve(symbol, None, None)
-        normalised_stop = ctx.apply(stop_price)
-        normalised_take = ctx.apply(take_profit)
+        stop_offset = None
+        take_offset = None
+        if stop_price is not None and entry_price is not None:
+            try:
+                stop_offset = abs(float(entry_price) - float(stop_price))
+            except Exception:
+                stop_offset = None
+        if take_profit is not None and entry_price is not None:
+            try:
+                take_offset = abs(float(take_profit) - float(entry_price))
+            except Exception:
+                take_offset = None
+        normalised_stop_offset = ctx.apply(stop_offset)
+        normalised_take_offset = ctx.apply(take_offset)
         rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
         notes = None
         try:
@@ -5204,12 +5235,28 @@ class StrategyServiceResources:
             notes = "固定RR" if mode_label == "FIXED_RR" else mode_label
         except Exception:
             notes = None
+        try:
+            LOGGER.info(
+                "Syncing fixed RR exit rule | symbol=%s rule_id=%s position=%s entry_price=%s sl_offset=%s tp_offset=%s normalised_sl_offset=%s normalised_tp_offset=%s price_scale=%s",
+                symbol,
+                rule_id,
+                position,
+                entry_price,
+                stop_offset,
+                take_offset,
+                normalised_stop_offset,
+                normalised_take_offset,
+                ctx.scale,
+            )
+        except Exception:
+            pass
+
         payload = RiskRuleCreatePayload(
             id=rule_id,
             symbol=symbol,
             enabled=True,
-            stop_loss_price=float(normalised_stop) if normalised_stop is not None else None,
-            take_profit_price=float(normalised_take) if normalised_take is not None else None,
+            stop_loss_offset=float(normalised_stop_offset) if normalised_stop_offset is not None else None,
+            take_profit_offset=float(normalised_take_offset) if normalised_take_offset is not None else None,
             rule_type="fixed",
             notes=notes,
         )
