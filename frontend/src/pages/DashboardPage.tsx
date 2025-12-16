@@ -120,7 +120,12 @@ const buildSyntheticAccountAnalytics = (account: AccountSummary | null): Account
 
 const buildAccountAnalyticsSeries = (account: AccountSummary | null): AccountAnalyticsSeriesMap => {
   const baseSeries = buildSyntheticAccountAnalytics(account);
-  const sliceLast = (days: number) => baseSeries.slice(-Math.min(days, baseSeries.length));
+  const dailySeries = baseSeries.map((point, index) => {
+    const previous = index > 0 ? baseSeries[index - 1] : null;
+    const dailyPnl = previous ? point.pnl - previous.pnl : point.pnl;
+    return { ...point, pnl: dailyPnl };
+  });
+  const sliceLast = (days: number) => dailySeries.slice(-Math.min(days, dailySeries.length));
   return {
     '1m': sliceLast(ANALYTICS_RANGE_DAYS['1m']),
     '3m': sliceLast(ANALYTICS_RANGE_DAYS['3m']),
