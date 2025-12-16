@@ -504,9 +504,9 @@ class BaseStrategy:
                 per_unit_risk = candidate if candidate > 1e-9 else None
             if per_unit_risk is not None and per_unit_risk > 0:
                 stop_candidate = entry_price - direction * per_unit_risk
-                take_candidate = entry_price + direction * per_unit_risk * max(
-                    config.rr_ratio, 0.0
-                )
+                rr_scale = max(config.rr_ratio, 0.0)
+                take_offset = per_unit_risk * rr_scale
+                take_candidate = entry_price + direction * take_offset
                 _assign_levels(stop_candidate, take_candidate)
         elif config.mode in {ExitMode.ATR, ExitMode.TRAILING_ATR}:
             if atr_value is None and close_price is not None:
