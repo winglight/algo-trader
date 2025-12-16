@@ -2051,8 +2051,10 @@ class OrderExecutionService:
             metrics_owner_id=parent.metrics_owner_id,
         )
         created = await self._repository.create(child)
+        moved_to_child = False
         try:
             await self._repository.move_fill_to_order(fill.exec_id, created.id)
+            moved_to_child = True
         except Exception:
             LOGGER.warning(
                 "Failed to reassign fill %s to child order %s",
@@ -2060,7 +2062,7 @@ class OrderExecutionService:
                 created.id if created else None,
                 exc_info=True,
             )
-        else:
+        if moved_to_child:
             try:
                 await self._refresh_order_metrics(created.id, force_trade_metrics=True)
             except Exception:
@@ -2070,6 +2072,16 @@ class OrderExecutionService:
                     exc_info=True,
                     extra={"orders.child_id": created.id},
                 )
+            if parent.id is not None:
+                try:
+                    await self._refresh_order_metrics(parent.id)
+                except Exception:
+                    LOGGER.warning(
+                        "Failed to refresh metrics for parent order %s after child reassignment",
+                        parent.id,
+                        exc_info=True,
+                        extra={"orders.parent_id": parent.id},
+                    )
         LOGGER.info(
             "orders.child_fill.persisted",
             extra={
@@ -2105,21 +2117,8 @@ class OrderExecutionService:
         last_fill_time: datetime | None = None
         filled_snapshot: float | None = None
         if aggregated:
-            tolerance = 1e-9
-            status_hint: OrderStatus | None = None
-            filled_total = self._safe_float(aggregated.get("filled_quantity"))
-            order_quantity_value = self._safe_float(order.quantity)
-            if (
-                filled_total is not None
-                and order_quantity_value is not None
-                and filled_total >= max(order_quantity_value - tolerance, 0.0)
-                and filled_total > tolerance
-            ):
-                status_hint = OrderStatus.FILLED
-            allow_trade_metrics = force_trade_metrics or self._allow_trade_metric_updates(
-                order,
-                status_hint,
-            )
+            status_hint = self._infer_trade_metric_status(order, {}, aggregated, None)
+            allow_trade_metrics = force_trade_metrics or self._allow_trade_metric_updates(order, status_hint)
             updates, last_fill_time = self._build_fill_metric_updates(
                 order,
                 aggregated,
@@ -2713,6 +2712,68 @@ class OrderExecutionService:
     ) -> bool:
         status = pending_status or (order.status if order is not None else None)
         return status is OrderStatus.FILLED
+
+    def _infer_trade_metric_status(
+        self,
+        order: OrderRecord,
+        updates: Mapping[str, Any],
+        aggregated_metrics: Mapping[str, Any] | None,
+        update: TradeUpdate | None,
+    ) -> OrderStatus | None:
+        status_hint: OrderStatus | None = None
+        raw_status = updates.get("status")
+        if isinstance(raw_status, OrderStatus):
+            status_hint = raw_status
+        elif isinstance(raw_status, str):
+            status_hint = self._coerce_status(raw_status)
+        if status_hint is not None:
+            return status_hint
+        if update is not None:
+            update_status = self._coerce_status(update.status)
+            if update_status is OrderStatus.FILLED:
+                return update_status
+
+        tolerance = 1e-9
+        order_quantity_value = self._safe_float(order.quantity)
+
+        filled_candidates: list[Any] = []
+        if aggregated_metrics is not None:
+            filled_candidates.append(aggregated_metrics.get("filled_quantity"))
+        filled_candidates.append(updates.get("filled_quantity"))
+        if update is not None:
+            filled_candidates.append(update.filled)
+        filled_candidates.append(order.filled_quantity)
+
+        filled_reference: float | None = None
+        for candidate in filled_candidates:
+            filled_value = self._safe_float(candidate)
+            if filled_value is None:
+                continue
+            filled_reference = filled_value
+            if (
+                order_quantity_value is not None
+                and filled_value >= max(order_quantity_value - tolerance, 0.0)
+                and filled_value > tolerance
+            ):
+                return OrderStatus.FILLED
+
+        remaining_candidates: list[Any] = [
+            updates.get("remaining_quantity"),
+            order.remaining_quantity,
+        ]
+        if update is not None:
+            remaining_candidates.insert(1, update.remaining)
+
+        for candidate in remaining_candidates:
+            remaining_value = self._safe_float(candidate)
+            if (
+                remaining_value is not None
+                and remaining_value <= tolerance
+                and filled_reference is not None
+                and filled_reference > tolerance
+            ):
+                return OrderStatus.FILLED
+        return None
 
     @staticmethod
     def _extract_numeric_value(value: Any) -> float | None:
@@ -3436,22 +3497,13 @@ class OrderExecutionService:
                 )
 
         if aggregated_metrics and not metrics_only:
-            tolerance = 1e-9
-            pending_status_hint: OrderStatus | None = updates.get("status")
-            if pending_status_hint is None:
-                filled_total = self._safe_float(aggregated_metrics.get("filled_quantity"))
-                order_quantity_value = self._safe_float(order.quantity)
-                if (
-                    filled_total is not None
-                    and order_quantity_value is not None
-                    and filled_total >= max(order_quantity_value - tolerance, 0.0)
-                    and filled_total > tolerance
-                ):
-                    pending_status_hint = OrderStatus.FILLED
-            allow_trade_metrics_initial = self._allow_trade_metric_updates(
+            pending_status_hint = self._infer_trade_metric_status(
                 order,
-                pending_status_hint,
+                updates,
+                aggregated_metrics,
+                update,
             )
+            allow_trade_metrics_initial = self._allow_trade_metric_updates(order, pending_status_hint)
             metric_updates, last_fill_time = self._build_fill_metric_updates(
                 order,
                 aggregated_metrics,
@@ -3566,10 +3618,8 @@ class OrderExecutionService:
             accumulate_metrics = marker_registered
 
         # Backfill monetary metrics when aggregation did not provide them.
-        allow_trade_metrics_now = self._allow_trade_metric_updates(
-            order,
-            updates.get("status"),
-        )
+        pending_status_hint = self._infer_trade_metric_status(order, updates, aggregated_metrics, update)
+        allow_trade_metrics_now = self._allow_trade_metric_updates(order, pending_status_hint)
         if allow_trade_metrics_now:
             tolerance = 1e-9
             pnl_details_present = _has_pnl_details(update.message)
@@ -3755,17 +3805,36 @@ class OrderExecutionService:
         if not metrics_only and update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
             updates["rejection_reason"] = text or None
-            if text:
+            def _normalize_status(value: Any) -> OrderStatus | None:
+                if isinstance(value, OrderStatus):
+                    return value
+                if isinstance(value, str):
+                    return self._coerce_status(value)
+                return None
+
+            failure_statuses = {
+                OrderStatus.CANCELLED,
+                OrderStatus.API_CANCELLED,
+                OrderStatus.REJECTED,
+                OrderStatus.INACTIVE,
+            }
+            status_hint = _normalize_status(updates.get("status")) or _normalize_status(update.status)
+            if status_hint is None and order.status in failure_statuses:
+                status_hint = order.status
+            if text and status_hint in failure_statuses:
                 current_notes = updates.get("notes", order.notes)
                 merged_notes = self._merge_notes(current_notes, text)
                 if merged_notes is not None and merged_notes != current_notes:
                     updates["notes"] = merged_notes
-                if updates.get("status") is None and order.status not in {
-                    OrderStatus.FILLED,
-                    OrderStatus.CANCELLED,
-                    OrderStatus.API_CANCELLED,
-                }:
-                    updates["status"] = OrderStatus.REJECTED
+                if (
+                    updates.get("status") is None
+                    and order.status not in {
+                        OrderStatus.FILLED,
+                        OrderStatus.CANCELLED,
+                        OrderStatus.API_CANCELLED,
+                    }
+                ):
+                    updates["status"] = status_hint or OrderStatus.REJECTED
 
         if not metrics_only:
             if update.filled is not None:
