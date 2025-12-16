@@ -172,8 +172,8 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
 
     const equityMin = Math.min(...equityValues);
     const equityMax = Math.max(...equityValues);
-    const pnlMin = Math.min(...pnlValues);
-    const pnlMax = Math.max(...pnlValues);
+    const pnlMin = Math.min(...pnlValues, 0);
+    const pnlMax = Math.max(...pnlValues, 0);
 
     const scaleX = (index: number) => {
       if (currentPoints.length <= 1) {
@@ -211,7 +211,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
       ? Array.from({ length: tickCount + 1 }, (_, index) => Math.round((index / tickCount) * (currentPoints.length - 1)))
       : [0];
 
-    const pnlZero = pnlMin < 0 && pnlMax > 0 ? scalePnl(0) : null;
+    const pnlZero = Number.isFinite(pnlMin) && Number.isFinite(pnlMax) ? scalePnl(0) : null;
 
     return {
       equityPath,
@@ -239,8 +239,8 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
     const lastPoint = currentPoints[currentPoints.length - 1];
     const equityChange = lastPoint.equity - firstPoint.equity;
     const equityChangePct = firstPoint.equity !== 0 ? (equityChange / firstPoint.equity) * 100 : 0;
-    const pnlChange = lastPoint.pnl - firstPoint.pnl;
-    const averageDailyPnl = pnlChange / Math.max(currentPoints.length - 1, 1);
+    const totalPnl = currentPoints.reduce((sum, point) => sum + point.pnl, 0);
+    const averageDailyPnl = totalPnl / Math.max(currentPoints.length, 1);
     const maxDrawdown = computeDrawdown(currentPoints);
 
     return {
@@ -248,7 +248,7 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
       lastPoint,
       equityChange,
       equityChangePct,
-      pnlChange,
+      totalPnl,
       averageDailyPnl,
       maxDrawdown
     };
@@ -465,14 +465,14 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
             </div>
             <div className={styles.metricCard}>
               <span className={styles.metricLabel}>{t('modals.account_analytics.metrics.pnl_change')}</span>
-              <span className={styles.metricValue}>{formatCurrency(summaryMetrics.lastPoint.pnl, currencyCode)}</span>
+              <span className={styles.metricValue}>{formatCurrency(summaryMetrics.totalPnl, currencyCode)}</span>
               <span
                 className={clsx(
                   styles.metricDelta,
-                  summaryMetrics.pnlChange < 0 && styles.metricDeltaNegative
+                  summaryMetrics.totalPnl < 0 && styles.metricDeltaNegative
                 )}
               >
-                {`${summaryMetrics.pnlChange < 0 ? '' : '+'}${formatCurrency(summaryMetrics.pnlChange, currencyCode)}`}
+                {`${summaryMetrics.totalPnl < 0 ? '' : '+'}${formatCurrency(summaryMetrics.totalPnl, currencyCode)}`}
               </span>
             </div>
             <div className={styles.metricCard}>
