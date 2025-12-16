@@ -1064,7 +1064,7 @@ class StrategyOrderExecutor:
         stop_price = _coerce_float(
             order.get("stop_price") or _get_metadata_value(order, "stop_price")
         )
-        notes = order.get("reason")
+        notes = order.get("notes") or _get_metadata_value(order, "notes") or order.get("reason")
         metadata = _ensure_mapping(order.get("metadata"))
         rule_id = order.get("rule_id")
         if rule_id is None and metadata is not None:

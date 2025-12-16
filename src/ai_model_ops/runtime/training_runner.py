@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, List, Mapping, MutableMapping, Optional, Sequence
+from typing import Callable, Iterable, Mapping, MutableMapping, Optional, Sequence
 
 from .checkpoint import CheckpointManager
 from .event_publisher import StructuredEventPublisher

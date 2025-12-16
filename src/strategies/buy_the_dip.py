@@ -46,6 +46,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _last_order_payload: Optional[Dict[str, Any]] = field(
         default=None, init=False, repr=False
     )
+    _exit_dispatched: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -298,6 +299,9 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         rsi_ok = rsi_value <= self.rsi_oversold
         cvd_ok = z_cvd >= self.cvd_z_entry
         trend_ok = fast >= slow * (1 - self.trend_tolerance)
+        price = closes[-1]
+        if price > 0:
+            self._check_and_execute_exit(price, candle)
         gates = {
             "dip_ok": bool(dip_ok),
             "rsi_ok": bool(rsi_ok),
@@ -324,7 +328,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 deduplicate=False,
             )
             return
-        price = closes[-1]
         if price <= 0:
             return
         metrics = {
@@ -336,6 +339,106 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "ma_gap": ma_gap,
         }
         self._trigger_entry(price, metrics, candle)
+
+    def _check_and_execute_exit(self, price: float, candle: Mapping[str, Any]) -> None:
+        risk = getattr(self, "risk_manager", None)
+        position = 0.0
+        entry_price: float | None = None
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    position = 0.0
+                try:
+                    entry_price_value = state.get("avg_entry_price") or state.get("entry_price")
+                    entry_price = float(entry_price_value) if entry_price_value is not None else None
+                except Exception:
+                    entry_price = None
+        if abs(position) <= 1e-9:
+            self._exit_dispatched = False
+            return
+        exit_targets = self.evaluate_exit_signal(
+            position=float(position),
+            entry_price=entry_price,
+            account_equity=getattr(self, "account_equity", None),
+            bar=candle,
+            is_dom=False,
+        )
+        if exit_targets is None:
+            return
+        stop_price = exit_targets.stop_loss
+        take_profit = exit_targets.take_profit
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        if direction > 0:
+            if stop_price is not None and price <= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price >= take_profit:
+                triggered_tp = True
+        else:
+            if stop_price is not None and price >= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price <= take_profit:
+                triggered_tp = True
+        if not (triggered_sl or triggered_tp):
+            return
+        if getattr(self, "use_risk_service_exit", False):
+            return
+        if self._exit_dispatched:
+            return
+        qty = abs(position)
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        side = "SELL" if position > 0 else "BUY"
+        reason = "buy_the_dip_exit_tp" if triggered_tp else "buy_the_dip_exit_sl"
+        metadata: Dict[str, Any] = {
+            "symbol": self.symbol,
+            "entry_price": entry_price if entry_price is not None else None,
+            "exit_mode": exit_targets.mode.value,
+        }
+        if stop_price is not None:
+            metadata["evaluated_stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            metadata["evaluated_take_profit"] = float(take_profit)
+        order_payload: Dict[str, Any] = {
+            "side": side,
+            "quantity": float(qty),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": reason,
+            "metadata": metadata,
+        }
+        if self.queue_order(order_payload):
+            self._exit_dispatched = True
+            details = {
+                "side": side,
+                "quantity": float(qty),
+                "trigger": "take_profit" if triggered_tp else "stop_loss",
+            }
+            mode_value = getattr(self.exit_config, "mode", None)
+            mode_label = str(getattr(mode_value, "value", mode_value or "")).upper() if mode_value else "FIXED_RR"
+            trigger_label = "止盈" if triggered_tp else "止损"
+            exit_label = f"{('固定RR' if mode_label == 'FIXED_RR' else mode_label)}-{trigger_label}"
+            try:
+                order_payload["notes"] = exit_label
+                order_payload["metadata"]["exit_label"] = exit_label
+            except Exception:
+                pass
+            self._telemetry_log(
+                exit_label,
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_SIGNALS,
+                details=details,
+            )
 
     # ------------------------------------------------------------------
     def _trigger_entry(

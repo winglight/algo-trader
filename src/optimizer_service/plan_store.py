@@ -18,7 +18,6 @@ from .report_utils import (
     normalise_mapping,
     normalise_summary,
     normalise_top_combinations,
-    sanitize_report_value,
     truncate_text,
 )
 from .streaming_sink import load_streamed_combinations

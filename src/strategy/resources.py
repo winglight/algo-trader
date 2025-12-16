@@ -26,7 +26,6 @@ from typing import (
     Iterable,
     Mapping,
     Sequence,
-    TYPE_CHECKING,
 )
 from concurrent.futures import Future as _ThreadFuture
 
@@ -83,6 +82,8 @@ from ..server.market_data import (
     MarketDataServiceResponseError,
 )
 from ..server.account import AccountServiceClient
+from ..server.risk import RiskServiceClient, RiskRuleCreatePayload, RiskRulePayload
+from ..server.pricing import PriceNormalizer
 from ..orders.models import OrderSide, OrderType
 from ..risk.strategy_manager import (
     StopHandler,
@@ -144,6 +145,7 @@ from src.strategy_service.live_strategy_runner import (
     PredictiveLiveStrategyRunner,
 )
 from ..strategy_service.monitoring import StrategyServiceMonitor
+from ..shared.service_config import ServiceConfigResolver
 
 
 class _EmptyPerformanceRepository:
@@ -2316,6 +2318,8 @@ class StrategyServiceResources:
     account_client: AccountServiceClient | None = None
     position_subscriber: Any | None = None
     account_snapshot_listener: Any | None = None
+    risk_client: RiskServiceClient | None = None
+    risk_config_resolver: ServiceConfigResolver | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -3541,6 +3545,15 @@ class StrategyServiceResources:
                                             loss_duration=entry.loss_duration,
                                             avg_entry_price=entry.avg_entry_price,
                                         )
+                                        try:
+                                            if strategy_obj is not None:
+                                                await self._sync_exit_rules_for_strategy(strategy_obj)
+                                        except Exception:
+                                            LOGGER.debug(
+                                                "Failed to sync exit rules after position update for strategy %s",
+                                                strategy_id,
+                                                exc_info=True,
+                                            )
                                     except Exception:
                                         LOGGER.exception(
                                             "Failed to update risk manager for strategy %s",
@@ -5105,6 +5118,14 @@ class StrategyServiceResources:
                 LOGGER.exception(
                     "Failed to resume risk supervision for strategy %s", strategy.name
                 )
+            try:
+                setattr(strategy, "use_risk_service_exit", True)
+            except Exception:
+                pass
+            try:
+                await self._sync_exit_rules_for_strategy(strategy)
+            except Exception:
+                LOGGER.exception("Failed to sync exit rules for strategy %s", strategy.name)
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
             try:
@@ -5120,9 +5141,109 @@ class StrategyServiceResources:
                 LOGGER.exception(
                     "Failed to suspend risk supervision for strategy %s", strategy.name
                 )
+            try:
+                await self._disable_exit_rule_for_strategy(strategy)
+            except Exception:
+                LOGGER.exception("Failed to disable exit rule for strategy %s", strategy.name)
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._risk_handlers_attached = True
+
+    async def _sync_exit_rules_for_strategy(self, strategy: BaseStrategy) -> None:
+        client = self.risk_client
+        if client is None:
+            return
+        demand = self.derive_subscription_target(strategy)
+        symbol = demand.symbol
+        if not symbol:
+            return
+        identifier = self._resolve_strategy_risk_identifier(strategy)
+        risk = self.risk_manager
+        position = 0.0
+        entry_price: float | None = None
+        if risk is not None:
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    position = 0.0
+                try:
+                    entry_val = state.get("avg_entry_price") or state.get("entry_price")
+                    entry_price = float(entry_val) if entry_val is not None else None
+                except Exception:
+                    entry_price = None
+        if abs(position) <= 1e-9 or entry_price is None:
+            await self._disable_exit_rule(symbol, identifier)
+            return
+        result = strategy.evaluate_exit_signal(
+            position=float(position),
+            entry_price=entry_price,
+            account_equity=getattr(strategy, "account_equity", None),
+            bar=None,
+            is_dom=True,
+        )
+        if result is None:
+            await self._disable_exit_rule(symbol, identifier)
+            return
+        stop_price = result.stop_loss
+        take_profit = result.take_profit
+
+        normalizer = PriceNormalizer()
+        ctx = normalizer.resolve(symbol, None, None)
+        normalised_stop = ctx.apply(stop_price)
+        normalised_take = ctx.apply(take_profit)
+        rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
+        notes = None
+        try:
+            mode_value = getattr(result, "mode", None)
+            mode_label = str(getattr(mode_value, "value", mode_value or "")).upper() if mode_value else "FIXED_RR"
+            notes = "固定RR" if mode_label == "FIXED_RR" else mode_label
+        except Exception:
+            notes = None
+        payload = RiskRuleCreatePayload(
+            id=rule_id,
+            symbol=symbol,
+            enabled=True,
+            stop_loss_price=float(normalised_stop) if normalised_stop is not None else None,
+            take_profit_price=float(normalised_take) if normalised_take is not None else None,
+            rule_type="fixed",
+            notes=notes,
+        )
+        try:
+            rule_dict = payload.model_dump(mode="json", exclude_none=False)
+            rule_dict["price_scale"] = float(ctx.scale)
+            rule_dict["price_scale_source"] = str(ctx.source)
+            payload = RiskRuleCreatePayload.model_validate(rule_dict)
+        except Exception:
+            pass
+        await client.create_rule(payload)
+
+    async def _disable_exit_rule_for_strategy(self, strategy: BaseStrategy) -> None:
+        client = self.risk_client
+        if client is None:
+            return
+        demand = self.derive_subscription_target(strategy)
+        symbol = demand.symbol
+        if not symbol:
+            return
+        identifier = self._resolve_strategy_risk_identifier(strategy)
+        await self._disable_exit_rule(symbol, identifier)
+
+    async def _disable_exit_rule(self, symbol: str, identifier: StrategyIdentifier | str) -> None:
+        client = self.risk_client
+        if client is None:
+            return
+        rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
+        payload = RiskRulePayload(
+            id=rule_id,
+            symbol=symbol,
+            enabled=False,
+        )
+        await client.update_rule(rule_id, payload)
 
     def attach_metrics_scheduler_handlers(self, runner: StrategyRunner) -> None:
         scheduler = self.metrics_scheduler

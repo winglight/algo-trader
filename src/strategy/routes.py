@@ -2602,16 +2602,21 @@ async def update_parameters(
             current = strategy.describe_exit_config()
         except Exception:
             current = []
+        mapping: dict[str, Any] = {}
         for item in current:
             name = item.get("name")
             if isinstance(name, str):
-                response_parameters[name] = item.get("value")
+                value = item.get("value")
+                response_parameters[name] = value
+                mapping[name] = value
         # Ensure canonical 'mode' appears in response even if alias was submitted
         if "mode" not in response_parameters:
             for item in current:
                 if item.get("name") == "mode":
                     response_parameters["mode"] = item.get("value")
                     break
+        if mapping:
+            response_parameters["exit_config"] = mapping
 
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",

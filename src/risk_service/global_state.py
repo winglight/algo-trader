@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from typing import Mapping, Any
+from typing import Mapping
 
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel

@@ -243,6 +243,7 @@ class StrategyPerformanceRepository:
                 "commission": record.commission,
                 "order_source": record.order_source.value if record.order_source else None,
                 "metrics_owner_id": record.metrics_owner_id,
+                "notes": record.notes,
             }
             raw_payload = _load_json(row.get("raw_payload"))
             if raw_payload is not None:

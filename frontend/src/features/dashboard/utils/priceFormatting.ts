@@ -56,12 +56,19 @@ export function extractRootSymbol(symbol: string | null | undefined) {
   if (!symbol) {
     return '';
   }
-  const match = symbol.match(/^[A-Za-z]+/);
-  const letters = (match ? match[0] : symbol).toUpperCase();
-  if (/[0-9]/.test(symbol) && FUTURES_MONTH_CODES.test(letters)) {
-    return letters.slice(0, -1);
+  const trimmed = symbol.trim().toUpperCase();
+  if (!trimmed) {
+    return '';
   }
-  return letters;
+  // Pattern: <root alphanumeric><month letter><year digit...>
+  // Examples: ESM4 -> root ES, M2KZ5 -> root M2K
+  const m = trimmed.match(/^([A-Z0-9]+?)([FGHJKMNQUVXZ])\d/);
+  if (m) {
+    return m[1];
+  }
+  // Fallback: take leading alphanumerics as root
+  const head = trimmed.match(/^([A-Z0-9]+)/);
+  return head ? head[1] : '';
 }
 
 export function getTickValue(symbol: string | null | undefined) {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
-from typing import Any, Awaitable, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +16,7 @@ from ..database.settings import DatabaseSettings
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
-from ..server.middleware import AuthMiddleware, RequestIdMiddleware
+from ..server.middleware import RequestIdMiddleware
 from src.market_data.query import MarketDataQueryService
 from src.market_data.storage import HistoricalDataProvider
 from .metrics import BacktestPerformanceRepository, MetricsEngine

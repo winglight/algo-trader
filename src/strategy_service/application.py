@@ -54,6 +54,7 @@ from ..server.account import AccountServiceClient
 from ..strategy.routes import include_routes
 from ..shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
+from ..server.risk import RiskServiceClient
 
 __all__ = ["create_app"]
 
@@ -664,13 +665,21 @@ def create_app(
             explicit_channels=account_channels,
         )
 
+        risk_config_resolver = ServiceConfigResolver(
+            settings.risk_service_name,
+            discovery=discovery_for_resolvers,
+            metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url"),
+        )
+
         app.state.orders_config_resolver = orders_config_resolver
         app.state.market_data_config_resolver = market_data_config_resolver
         app.state.account_config_resolver = account_config_resolver
+        app.state.risk_config_resolver = risk_config_resolver
 
         orders_config: ResolvedServiceConfig | None = None
         market_data_config: ResolvedServiceConfig | None = None
         account_config: ResolvedServiceConfig | None = None
+        risk_config: ResolvedServiceConfig | None = None
         runner: StrategyRunner | None = None
         attempt = 0
         last_reason: str | None = None
@@ -680,6 +689,7 @@ def create_app(
             orders_config = await orders_config_resolver.resolve(force=force_resolve)
             market_data_config = await market_data_config_resolver.resolve(force=force_resolve)
             account_config = await account_config_resolver.resolve(force=force_resolve)
+            risk_config = await risk_config_resolver.resolve(force=force_resolve)
             if attempt == 1:
                 LOGGER.info(
                     "Resolved dependent service configuration",
@@ -688,6 +698,7 @@ def create_app(
                         "orders_base_url": orders_config.base_url,
                         "market_data_base_url": market_data_config.base_url,
                         "account_base_url": account_config.base_url,
+                        "risk_base_url": risk_config.base_url if risk_config is not None else None,
                         "orders_channels": dict(orders_config.redis.channels),
                         "market_data_channels": dict(market_data_config.redis.channels),
                         "account_channels": dict(account_config.redis.channels),
@@ -814,6 +825,9 @@ def create_app(
             if account_config_resolver is not None
             else None
         )
+        risk_endpoint = (
+            risk_config_resolver.endpoint if risk_config_resolver is not None else None
+        )
 
         if orders_endpoint is not None:
             await orders_endpoint.refresh(force=True)
@@ -856,6 +870,19 @@ def create_app(
             await market_data_endpoint.refresh(force=True)
         if account_endpoint is not None:
             await account_endpoint.refresh(force=True)
+        if risk_endpoint is not None:
+            await risk_endpoint.refresh(force=True)
+        risk_url = risk_config.base_url if risk_config is not None else None
+        risk_client = resources.risk_client
+        if risk_client is None and risk_url:
+            try:
+                risk_client = RiskServiceClient(risk_url)
+                resources.risk_client = risk_client
+                resources.risk_config_resolver = risk_config_resolver
+            except Exception:
+                LOGGER.debug("Failed to initialise risk service client", exc_info=True)
+        if risk_client is not None:
+            app.state.risk_client = risk_client
 
         async def _ensure_market_data_helper() -> bool:
             nonlocal market_data_helper, helper_created
