@@ -1588,6 +1588,66 @@ const resolveMetricValue = (
   return null;
 };
 
+const parseFiniteNumber = (value: unknown): number | null => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const normalized = trimmed.replace(/,/g, '');
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
+const normalizeTradeSide = (value: unknown): 'BUY' | 'SELL' | null => {
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+      return null;
+    }
+    if (
+      normalized === 'buy' ||
+      normalized === 'b' ||
+      normalized === 'long' ||
+      normalized === 'bull' ||
+      normalized === 'bullish' ||
+      normalized === 'open_long'
+    ) {
+      return 'BUY';
+    }
+    if (
+      normalized === 'sell' ||
+      normalized === 's' ||
+      normalized === 'short' ||
+      normalized === 'bear' ||
+      normalized === 'bearish' ||
+      normalized === 'open_short'
+    ) {
+      return 'SELL';
+    }
+    if (normalized.includes('long')) {
+      return 'BUY';
+    }
+    if (normalized.includes('short')) {
+      return 'SELL';
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 0) {
+      return 'BUY';
+    }
+    if (value < 0) {
+      return 'SELL';
+    }
+  }
+  return null;
+};
+
 const parseDataSourceValue = (value: string | null | undefined): string => {
   if (!value) {
     return '';
@@ -4355,25 +4415,145 @@ function StrategyDetailPanel({
     const n = Number(v);
     return Number.isFinite(n) ? n : null;
   })();
+  const POSITION_ENTRY_PRICE_KEYS = useMemo(
+    () => [
+      'entry_price',
+      'avg_entry_price',
+      'average_entry_price',
+      'avgEntryPrice',
+      'averageEntryPrice',
+      'position_entry_price',
+      'positionEntryPrice',
+      'position_avg_price',
+      'positionAvgPrice',
+      'average_price',
+      'avg_price',
+      'position_price',
+      'positionPrice',
+      'cost_basis',
+      'costBasis'
+    ],
+    []
+  );
+  const POSITION_SIZE_KEYS = useMemo(
+    () => [
+      'position_size',
+      'positionSize',
+      'position_qty',
+      'positionQty',
+      'position_quantity',
+      'positionQuantity',
+      'size',
+      'quantity',
+      'qty',
+      'position',
+      'contracts'
+    ],
+    []
+  );
+  const POSITION_SIDE_KEYS = useMemo(
+    () => [
+      'position_side',
+      'positionSide',
+      'pos_side',
+      'posSide',
+      'side',
+      'direction',
+      'position_direction',
+      'positionDirection'
+    ],
+    []
+  );
+  const runtimePositionSnapshots = useMemo(() => {
+    const snapshots: Array<Record<string, unknown>> = [];
+    const snapshot = runtimeDetail?.snapshot as Record<string, unknown> | null | undefined;
+    const summary = snapshot?.summary;
+    if (summary && typeof summary === 'object') {
+      snapshots.push(summary as Record<string, unknown>);
+    }
+    const accountSnapshot = snapshot?.account_snapshot ?? snapshot?.account;
+    if (accountSnapshot && typeof accountSnapshot === 'object') {
+      snapshots.push(accountSnapshot as Record<string, unknown>);
+    }
+    const positionsSnapshot = snapshot?.positions_snapshot ?? snapshot?.positions ?? snapshot?.position;
+    if (Array.isArray(positionsSnapshot)) {
+      positionsSnapshot.forEach((item) => {
+        if (item && typeof item === 'object') {
+          snapshots.push(item as Record<string, unknown>);
+        }
+      });
+    } else if (positionsSnapshot && typeof positionsSnapshot === 'object') {
+      snapshots.push(positionsSnapshot as Record<string, unknown>);
+    }
+    return snapshots;
+  }, [runtimeDetail?.snapshot]);
+  const resolveRuntimePositionNumber = useCallback(
+    (keys: string[]): number | null => {
+      for (const snapshot of runtimePositionSnapshots) {
+        for (const key of keys) {
+          if (key in snapshot) {
+            const parsed = parseFiniteNumber(snapshot[key]);
+            if (parsed !== null) {
+              return parsed;
+            }
+          }
+        }
+      }
+      return null;
+    },
+    [runtimePositionSnapshots]
+  );
+  const resolveRuntimePositionSide = useCallback(
+    (keys: string[]): 'BUY' | 'SELL' | null => {
+      for (const snapshot of runtimePositionSnapshots) {
+        for (const key of keys) {
+          if (key in snapshot) {
+            const normalized = normalizeTradeSide(snapshot[key]);
+            if (normalized) {
+              return normalized;
+            }
+          }
+        }
+      }
+      return null;
+    },
+    [runtimePositionSnapshots]
+  );
   const latestOrder = useMemo(() => {
     const list = ordersSnapshot?.orders ?? performance?.orders ?? [];
     return list.length ? list[0] : null;
   }, [ordersSnapshot?.orders, performance?.orders]);
   const latestEntryPrice = useMemo(() => {
-    if (!latestOrder) return null;
-    const p = latestOrder.averagePrice ?? latestOrder.price ?? null;
-    return typeof p === 'number' && Number.isFinite(p) ? p : null;
-  }, [latestOrder]);
+    const p = latestOrder ? latestOrder.averagePrice ?? latestOrder.price ?? null : null;
+    if (typeof p === 'number' && Number.isFinite(p)) {
+      return p;
+    }
+    const runtimePrice = resolveRuntimePositionNumber(POSITION_ENTRY_PRICE_KEYS);
+    return typeof runtimePrice === 'number' && Number.isFinite(runtimePrice) ? runtimePrice : null;
+  }, [
+    POSITION_ENTRY_PRICE_KEYS,
+    latestOrder,
+    resolveRuntimePositionNumber
+  ]);
   const latestOrderQty = useMemo(() => {
-    if (!latestOrder) return null;
-    const q = latestOrder.filledQuantity ?? latestOrder.quantity ?? null;
-    return typeof q === 'number' && Number.isFinite(q) ? Math.abs(q) : null;
-  }, [latestOrder]);
+    if (latestOrder) {
+      const q = latestOrder.filledQuantity ?? latestOrder.quantity ?? null;
+      if (typeof q === 'number' && Number.isFinite(q)) {
+        return Math.abs(q);
+      }
+    }
+    const runtimeQty = resolveRuntimePositionNumber(POSITION_SIZE_KEYS);
+    return typeof runtimeQty === 'number' && Number.isFinite(runtimeQty) ? Math.abs(runtimeQty) : null;
+  }, [POSITION_SIZE_KEYS, latestOrder, resolveRuntimePositionNumber]);
   const latestSide = useMemo<'BUY' | 'SELL' | null>(() => {
-    if (!latestOrder) return null;
-    const s = latestOrder.side?.toString().toUpperCase();
-    return s === 'BUY' || s === 'SELL' ? (s as 'BUY' | 'SELL') : null;
-  }, [latestOrder]);
+    if (latestOrder) {
+      const s = latestOrder.side?.toString().toUpperCase();
+      if (s === 'BUY' || s === 'SELL') {
+        return s as 'BUY' | 'SELL';
+      }
+    }
+    return resolveRuntimePositionSide(POSITION_SIDE_KEYS);
+  }, [POSITION_SIDE_KEYS, latestOrder, resolveRuntimePositionSide]);
   const lastClose = useMemo(() => {
     const last = candlestickBars.length ? candlestickBars[candlestickBars.length - 1] : null;
     const c = last?.close ?? null;
