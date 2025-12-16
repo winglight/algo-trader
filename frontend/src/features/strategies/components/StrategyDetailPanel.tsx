@@ -54,6 +54,7 @@ import {
 import styles from './StrategyDetailPanel.module.css';
 import { useTranslation } from '@i18n';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
+import { computeFixedRrTargets } from './exitTargets';
 import VolatilityRegimeMultipliersModal from './VolatilityRegimeMultipliersModal';
 import DisabledRegimesModal from './DisabledRegimesModal';
 import KlineSummarySection from './kline/KlineSummarySection';
@@ -4350,9 +4351,9 @@ function StrategyDetailPanel({
   })();
   const resolvedRrRatio = (() => {
     const v = exitRrRatioDef ? (exitRrRatioDef.value ?? exitRrRatioDef.defaultValue ?? null) : null;
-    if (v === null || v === undefined || v === '') return 2;
+    if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
-    return Number.isFinite(n) ? n : 2;
+    return Number.isFinite(n) ? n : null;
   })();
   const latestOrder = useMemo(() => {
     const list = ordersSnapshot?.orders ?? performance?.orders ?? [];
@@ -4380,21 +4381,13 @@ function StrategyDetailPanel({
   }, [candlestickBars]);
   const computedFixedRrTargets = useMemo(() => {
     if (exitModeString !== 'fixed_rr') return { sl: null, tp: null };
-    if (!latestEntryPrice || !latestSide) return { sl: null, tp: null };
-    const direction = latestSide === 'BUY' ? 1 : -1;
-    const qty = latestOrderQty && latestOrderQty > 0 ? latestOrderQty : 1;
-    let perUnitRisk: number | null = null;
-    if (resolvedRiskAmount !== null) {
-      perUnitRisk = Math.abs(resolvedRiskAmount) / Math.abs(qty);
-    }
-    if (perUnitRisk === null && lastClose !== null) {
-      perUnitRisk = Math.abs(lastClose - latestEntryPrice) * 0.5;
-    }
-    if (perUnitRisk === null || perUnitRisk <= 0) return { sl: null, tp: null };
-    const sl = latestEntryPrice - direction * perUnitRisk;
-    const tp = latestEntryPrice + direction * perUnitRisk * Math.max(resolvedRrRatio, 0);
-    return { sl, tp };
-  }, [exitModeString, latestEntryPrice, latestSide, latestOrderQty, resolvedRiskAmount, lastClose, resolvedRrRatio]);
+    return computeFixedRrTargets({
+      entryPrice: latestEntryPrice,
+      side: latestSide,
+      riskAmount: resolvedRiskAmount,
+      rrRatio: resolvedRrRatio
+    });
+  }, [exitModeString, latestEntryPrice, latestSide, resolvedRiskAmount, resolvedRrRatio]);
   const exitAtrLengthDef = exitParameterDefinitions.find((d) => d.name === 'atr_length');
   const exitAtrMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'atr_multiplier');
   const exitTrailingMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'trailing_multiplier');
@@ -4441,7 +4434,7 @@ function StrategyDetailPanel({
     const anchor = mode === 'trailing_atr' ? lastClose ?? latestEntryPrice : latestEntryPrice;
     if (anchor === null) return { sl: null, tp: null };
     let sl = anchor - direction * atr * multiplier;
-    const tp = latestEntryPrice + direction * atr * Math.max(resolvedRrRatio, 0);
+    const tp = latestEntryPrice + direction * atr * Math.max(resolvedRrRatio ?? 0, 0);
     if (mode === 'trailing_atr' && domRuntimeMetrics.stopLossPrice !== null) {
       if (direction > 0) sl = Math.max(sl, domRuntimeMetrics.stopLossPrice!);
       else sl = Math.min(sl, domRuntimeMetrics.stopLossPrice!);
