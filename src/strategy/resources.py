@@ -91,7 +91,11 @@ from ..risk.strategy_manager import (
     StrategyRiskManager,
 )
 
- 
+from src.strategy_service.config import StrategyServiceSettings
+from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
+from ..strategy_service.monitoring import StrategyServiceMonitor
+from ..shared.service_config import ServiceConfigResolver
+
 
 __all__ = [
     "StrategyServiceResources",
@@ -140,12 +144,7 @@ def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> No
         LOGGER.exception(context)
 
 
-from src.strategy_service.config import StrategyServiceSettings
-from src.strategy_service.live_strategy_runner import (
-    PredictiveLiveStrategyRunner,
-)
-from ..strategy_service.monitoring import StrategyServiceMonitor
-from ..shared.service_config import ServiceConfigResolver
+ 
 
 
 class _EmptyPerformanceRepository:
@@ -2665,7 +2664,6 @@ class StrategyServiceResources:
                 strategy_type = None
             if strategy_type == "brr_strategy":
                 params = dict(getattr(record, "parameters", {}) or {})
-                existing_symbol = (params.get("symbol") or record.primary_symbol or "").strip().upper()
                 existing_interval = (params.get("interval") or params.get("timeframe") or "").strip().lower()
                 if not existing_interval and isinstance(getattr(record, "schedule", None), dict):
                     existing_interval = ""
@@ -3547,7 +3545,7 @@ class StrategyServiceResources:
                                         )
                                         try:
                                             if strategy_obj is not None:
-                                                await self._sync_exit_rules_for_strategy(strategy_obj)
+                                                await self._resources._sync_exit_rules_for_strategy(strategy_obj)
                                         except Exception:
                                             LOGGER.debug(
                                                 "Failed to sync exit rules after position update for strategy %s",
@@ -5119,10 +5117,6 @@ class StrategyServiceResources:
                     "Failed to resume risk supervision for strategy %s", strategy.name
                 )
             try:
-                setattr(strategy, "use_risk_service_exit", True)
-            except Exception:
-                pass
-            try:
                 await self._sync_exit_rules_for_strategy(strategy)
             except Exception:
                 LOGGER.exception("Failed to sync exit rules for strategy %s", strategy.name)
@@ -5161,6 +5155,10 @@ class StrategyServiceResources:
         risk = self.risk_manager
         position = 0.0
         entry_price: float | None = None
+        try:
+            setattr(strategy, "use_risk_service_exit", False)
+        except Exception:
+            pass
         if risk is not None:
             try:
                 state = risk.current_state(identifier)
@@ -5188,13 +5186,18 @@ class StrategyServiceResources:
             except Exception:
                 pass
             await self._disable_exit_rule(symbol, identifier)
+            try:
+                setattr(strategy, "use_risk_service_exit", False)
+            except Exception:
+                pass
             return
+        is_dom = bool("dom" in demand.streams)
         result = strategy.evaluate_exit_signal(
             position=float(position),
             entry_price=entry_price,
             account_equity=getattr(strategy, "account_equity", None),
             bar=None,
-            is_dom=True,
+            is_dom=is_dom,
         )
         if result is None:
             try:
@@ -5207,6 +5210,10 @@ class StrategyServiceResources:
             except Exception:
                 pass
             await self._disable_exit_rule(symbol, identifier)
+            try:
+                setattr(strategy, "use_risk_service_exit", False)
+            except Exception:
+                pass
             return
         stop_price = result.stop_loss
         take_profit = result.take_profit
@@ -5225,8 +5232,8 @@ class StrategyServiceResources:
                 take_offset = abs(float(take_profit) - float(entry_price))
             except Exception:
                 take_offset = None
-        normalised_stop_offset = ctx.apply(stop_offset)
-        normalised_take_offset = ctx.apply(take_offset)
+        normalised_stop_offset = stop_offset
+        normalised_take_offset = take_offset
         rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
         notes = None
         try:
@@ -5268,6 +5275,10 @@ class StrategyServiceResources:
         except Exception:
             pass
         await client.create_rule(payload)
+        try:
+            setattr(strategy, "use_risk_service_exit", True)
+        except Exception:
+            pass
 
     async def _disable_exit_rule_for_strategy(self, strategy: BaseStrategy) -> None:
         client = self.risk_client
@@ -5279,6 +5290,10 @@ class StrategyServiceResources:
             return
         identifier = self._resolve_strategy_risk_identifier(strategy)
         await self._disable_exit_rule(symbol, identifier)
+        try:
+            setattr(strategy, "use_risk_service_exit", False)
+        except Exception:
+            pass
 
     async def _disable_exit_rule(self, symbol: str, identifier: StrategyIdentifier | str) -> None:
         client = self.risk_client
