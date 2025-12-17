@@ -101,7 +101,7 @@ class StrategyServiceSettings:
     market_data_dom_refresh_seconds: float | None = 5.0
     market_data_retry_interval_seconds: float | None = 5.0
     orders_service_base_url: str | None = None
-    orders_service_timeout: float = 10.0
+    orders_service_timeout: float = 30.0
     orders_channel_prefix: str | None = None
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
