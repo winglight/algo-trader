@@ -2144,11 +2144,38 @@ function StrategyDetailPanel({
       return null;
     }
 
-    return {
-      start: Math.min(...timestamps),
-      end: Math.max(...timestamps)
-    };
-  }, [candlestickBars]);
+    const sortedTimestamps = [...timestamps].sort((a, b) => a - b);
+    const resolvedIntervalMs = (() => {
+      if (candlesIntervalSeconds && Number.isFinite(candlesIntervalSeconds)) {
+        return candlesIntervalSeconds * 1000;
+      }
+
+      const intervalCounts = new Map<number, number>();
+      for (let index = 1; index < sortedTimestamps.length; index += 1) {
+        const diff = sortedTimestamps[index] - sortedTimestamps[index - 1];
+        if (!Number.isFinite(diff) || diff <= 0) {
+          continue;
+        }
+        intervalCounts.set(diff, (intervalCounts.get(diff) ?? 0) + 1);
+      }
+
+      let mostFrequentDiff: number | null = null;
+      let highestCount = 0;
+      intervalCounts.forEach((count, diff) => {
+        if (count > highestCount) {
+          highestCount = count;
+          mostFrequentDiff = diff;
+        }
+      });
+
+      return mostFrequentDiff;
+    })();
+
+    const start = sortedTimestamps[0];
+    const end = sortedTimestamps[sortedTimestamps.length - 1] + (resolvedIntervalMs ?? 0);
+
+    return { start, end };
+  }, [candlesIntervalSeconds, candlestickBars]);
 
   useEffect(() => {
     if (!strategy?.id) {
