@@ -33,6 +33,8 @@ from ..strategy import (
     StrategyTelemetryResponse,
     StrategyTemplatePayload,
     StrategyTemplateList,
+    merge_stop_levels_into_metrics,
+    extract_stop_levels_from_runtime,
 )
 from src.strategy.scanner.metadata_fallback import load_fallback_metadata
 from ..strategy_files import discover_strategy_files
@@ -118,6 +120,30 @@ def _bool_or_none(value: Any) -> bool | None:
         if lowered in {"false", "fail", "failed", "no"}:
             return False
     return None
+
+
+async def _attach_runtime_stop_levels(
+    client: StrategyServiceClient,
+    strategies: list[dict[str, Any]],
+    index_id_pairs: list[tuple[int, str]],
+) -> None:
+    if not index_id_pairs:
+        return
+    try:
+        tasks = [client.get_runtime_detail(identifier) for _, identifier in index_id_pairs]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    except Exception:
+        return
+    for (idx, _), result in zip(index_id_pairs, results):
+        if isinstance(result, Exception):
+            continue
+        stop_levels = extract_stop_levels_from_runtime(result)
+        if not stop_levels:
+            continue
+        metrics_map = merge_stop_levels_into_metrics(
+            strategies[idx].get("metrics"), stop_levels
+        )
+        strategies[idx]["metrics"] = metrics_map
 
 
 def _map_subscription_entries(
@@ -1290,6 +1316,7 @@ async def list_strategies(
                     strategies[idx]["metrics"] = metrics_map
             except Exception:
                 pass
+            await _attach_runtime_stop_levels(client, strategies, index_id_pairs)
         return {"strategies": strategies}
     except StrategyServiceUnavailable as exc:
         raise HTTPException(

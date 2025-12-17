@@ -3579,14 +3579,32 @@ async def get_performance(
     repository = _get_repository(request)
     performance = _get_performance(request)
 
-    record = await _require_strategy_record(repository, strategy_id)
-    runtime_name = record.name
+    record: StrategyRecord | None = None
+    try:
+        record = await _require_strategy_record(repository, strategy_id)
+        runtime_name = record.name
 
-    # Use the available methods from StrategyPerformanceService
-    summary = await performance.summarize(record.id, period)
-    orders = await performance.list_orders(record.id, period, page=page, page_size=page_size)
-    charts = await performance.get_visual_metrics(record.id, period)
-    calendar = await performance.get_pnl_calendar(record.id, period)
+        # Use the available methods from StrategyPerformanceService
+        summary = await performance.summarize(record.id, period)
+        orders = await performance.list_orders(record.id, period, page=page, page_size=page_size)
+        charts = await performance.get_visual_metrics(record.id, period)
+        calendar = await performance.get_pnl_calendar(record.id, period)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        record_id = getattr(record, "id", strategy_id)
+        LOGGER.exception(
+            "strategy.routes.performance.fetch_failed strategy_id=%s resolved_id=%s period=%s page=%s page_size=%s",
+            strategy_id,
+            record_id,
+            period,
+            page,
+            page_size,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch performance summary: {exc}",
+        ) from exc
 
     return {
         "strategy_id": strategy_id,
@@ -3613,8 +3631,24 @@ async def get_performance_summary(
     repository = _get_repository(request)
     performance = _get_performance(request)
 
-    record = await _require_strategy_record(repository, strategy_id)
-    summary = await performance.summarize(record.id, period)
+    record: StrategyRecord | None = None
+    try:
+        record = await _require_strategy_record(repository, strategy_id)
+        summary = await performance.summarize(record.id, period)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        record_id = getattr(record, "id", strategy_id)
+        LOGGER.exception(
+            "strategy.routes.performance.summary_failed strategy_id=%s resolved_id=%s period=%s",
+            strategy_id,
+            record_id,
+            period,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to compute performance summary: {exc}",
+        ) from exc
 
     return {
         "strategy_id": strategy_id,

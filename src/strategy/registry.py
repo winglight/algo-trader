@@ -211,6 +211,11 @@ class StrategyRegistry:
         if config.parameters:
             parameters = dict(config.parameters)
             definitions = strategy.get_parameter_definitions()
+            reserved_parameter_keys = {"exit_config"}
+            exit_payload = None
+            raw_exit_config = parameters.get("exit_config")
+            if isinstance(raw_exit_config, dict):
+                exit_payload = raw_exit_config
             if definitions:
                 # If the strategy defines a configurable 'symbol' but the config didn't
                 # provide one, default it from primary_symbol for smoother bootstrap
@@ -238,7 +243,10 @@ class StrategyRegistry:
                 ):
                     parameters.pop(key, None)
 
-                unknown_keys = [key for key in list(parameters) if key not in definitions]
+                allowed_keys = set(definitions) | reserved_parameter_keys
+                unknown_keys = [
+                    key for key in list(parameters) if key not in allowed_keys
+                ]
                 if unknown_keys:
                     # Reduce log noise: only log at INFO level to avoid warning spam
                     LOGGER.info(
@@ -249,10 +257,10 @@ class StrategyRegistry:
                     for key in unknown_keys:
                         parameters.pop(key, None)
             original_params = dict(parameters)
-            exit_payload = None
-            value = original_params.get("exit_config")
-            if isinstance(value, dict):
-                exit_payload = value
+            if exit_payload is None:
+                value = original_params.get("exit_config")
+                if isinstance(value, dict):
+                    exit_payload = value
             apply_params = dict(original_params)
             apply_params.pop("exit_config", None)
             if definitions:

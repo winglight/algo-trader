@@ -5264,7 +5264,7 @@ class StrategyServiceResources:
             enabled=True,
             stop_loss_offset=float(normalised_stop_offset) if normalised_stop_offset is not None else None,
             take_profit_offset=float(normalised_take_offset) if normalised_take_offset is not None else None,
-            rule_type="fixed",
+            rule_type="strategy_exit",
             notes=notes,
         )
         try:
