@@ -27,6 +27,8 @@ from typing import (
 
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from src.server.market_data import (
     MarketDataKlineResponse,
     MarketDataServiceClient,
@@ -261,6 +263,7 @@ class StrategyPerformanceService:
     DEFAULT_MARKET_INTERVAL: str = "5m"
     DEFAULT_MARKET_DURATION_SECONDS: int = 24 * 60 * 60
     MARKET_DATA_TIMEOUT: float = 20.0
+    MARKET_DATA_VISUAL_TIMEOUT: float = 8.0
 
     def __init__(
         self,
@@ -762,8 +765,9 @@ class StrategyPerformanceService:
         requested_duration = max(requested_duration, interval_seconds)
         market_source: Dict[str, Any] | None = None
         candles: List[Dict[str, Any]] = []
+        market_warning: Dict[str, Any] | None = None
         if symbol:
-            market_response = await self._load_market_candles(
+            market_response, warning = await self._load_market_candles(
                 symbol,
                 interval_seconds=interval_seconds,
                 duration_seconds=requested_duration,
@@ -778,6 +782,9 @@ class StrategyPerformanceService:
                     "duration_seconds": market_response.duration_seconds,
                     "count": market_response.count,
                 }
+            elif warning is not None:
+                candles = self._build_candles(fills, interval)
+                market_warning = warning
         payload: Dict[str, Any] = {
             "symbol": symbol,
             "interval": interval,
@@ -788,6 +795,8 @@ class StrategyPerformanceService:
         }
         if market_source is not None:
             payload["source"] = market_source
+        if market_warning is not None:
+            payload["market_data_error"] = market_warning
         return payload
 
     @staticmethod
@@ -905,19 +914,57 @@ class StrategyPerformanceService:
         interval_seconds: int,
         duration_seconds: int,
         endpoint: Any | None,
-    ) -> MarketDataKlineResponse | None:
+    ) -> tuple[MarketDataKlineResponse | None, Dict[str, Any] | None]:
         client, should_close = await self._build_market_data_client(endpoint)
         if client is None:
-            return None
+            return None, None
+
+        request_timeout = self._resolve_request_timeout(client)
+        availability: Dict[str, Any] | None = None
+        warning: Dict[str, Any] | None = None
+        response: MarketDataKlineResponse | None = None
         try:
-            return await client.fetch_kline(
+            market_task = client.fetch_kline(
                 symbol=symbol,
                 interval_seconds=interval_seconds,
                 duration_seconds=duration_seconds,
             )
+            response = await asyncio.wait_for(market_task, timeout=request_timeout)
+        except asyncio.TimeoutError:
+            warning = {
+                "reason": f"Timed out after {request_timeout:.1f}s while loading market candles",
+                "source": "market_data",
+            }
+        except httpx.HTTPError as exc:
+            warning = {
+                "reason": str(exc),
+                "source": "market_data",
+            }
+        except Exception as exc:
+            warning = {
+                "reason": str(exc),
+                "source": "market_data",
+            }
+        if response is not None:
+            if should_close:
+                await client.aclose()
+            return response, None
+
+        try:
+            availability = await self._probe_market_availability(
+                client, symbol=symbol, timeout_seconds=request_timeout
+            )
+        except Exception:
+            availability = None
         finally:
             if should_close:
                 await client.aclose()
+
+        if warning is not None:
+            if availability is not None:
+                warning["availability"] = availability
+            warning["fallback_source"] = "fills"
+        return None, warning
 
     async def _build_market_data_client(
         self, endpoint: Any | None
@@ -945,6 +992,55 @@ class StrategyPerformanceService:
             base_url_resolver=resolver if callable(resolver) else None,
         )
         return client, True
+
+    def _resolve_request_timeout(self, client: MarketDataServiceClient) -> float:
+        client_timeout = getattr(client, "_timeout", None)
+        resolved = self.MARKET_DATA_VISUAL_TIMEOUT
+        extracted = self._extract_timeout_seconds(client_timeout)
+        if extracted is not None:
+            resolved = min(resolved, extracted)
+        return resolved
+
+    @staticmethod
+    def _extract_timeout_seconds(value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, httpx.Timeout):
+            candidates = [
+                value.read,
+                value.connect,
+                value.write,
+                value.pool,
+            ]
+            defined = [candidate for candidate in candidates if candidate is not None]
+            if defined:
+                return float(min(defined))
+        return None
+
+    async def _probe_market_availability(
+        self,
+        client: MarketDataServiceClient,
+        *,
+        symbol: str,
+        timeout_seconds: float,
+    ) -> Dict[str, Any] | None:
+        check_timeout = max(1.0, min(timeout_seconds / 2, 5.0))
+        try:
+            availability = await asyncio.wait_for(
+                client.fetch_availability(symbol=symbol),
+                timeout=check_timeout,
+            )
+        except Exception as exc:
+            LOGGER.debug("Market availability probe failed for %s: %s", symbol, exc)
+            return {"status": "unavailable", "detail": str(exc)}
+
+        return {
+            "status": "available",
+            "symbol": getattr(availability, "symbol", symbol),
+            "timeframe": getattr(availability, "timeframe", None),
+        }
 
     @staticmethod
     def _map_market_candles(response: MarketDataKlineResponse) -> List[Dict[str, Any]]:
