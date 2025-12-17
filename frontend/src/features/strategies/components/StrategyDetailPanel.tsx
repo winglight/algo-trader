@@ -18,7 +18,8 @@ import type {
   StrategyPnLCalendar,
   StrategyCandlesSnapshot,
   ScannerRuntimeState,
-  MarketBar
+  MarketBar,
+  TradeMarker
 } from '@features/dashboard/types';
 import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -2131,6 +2132,24 @@ function StrategyDetailPanel({
   }, [candlesSnapshot?.refreshedAt]);
   const resolvedCandlesInterval = candlesSnapshot?.interval ?? candlesInterval;
 
+  const candleTimeBounds = useMemo(() => {
+    if (!candlestickBars.length) {
+      return null;
+    }
+    const timestamps = candlestickBars
+      .map((bar) => new Date(bar.timestamp).getTime())
+      .filter((value) => Number.isFinite(value));
+
+    if (!timestamps.length) {
+      return null;
+    }
+
+    return {
+      start: Math.min(...timestamps),
+      end: Math.max(...timestamps)
+    };
+  }, [candlestickBars]);
+
   useEffect(() => {
     if (!strategy?.id) {
       setCandlesInterval('5m');
@@ -3273,6 +3292,46 @@ function StrategyDetailPanel({
     () => getLocalTimezone(performanceMarketTimezone ?? null),
     [performanceMarketTimezone]
   );
+  const candleTradeMarkers = useMemo<TradeMarker[]>(() => {
+    if (!candleTimeBounds) {
+      return [];
+    }
+    const orders = ordersSnapshot?.orders ?? performance?.orders ?? [];
+    if (!orders.length) {
+      return [];
+    }
+
+    return orders
+      .map((order) => {
+        const rawTimestamp = order.executedAt ?? order.timestamp ?? null;
+        const parsedTimestamp = rawTimestamp ? new Date(rawTimestamp).getTime() : NaN;
+        if (!Number.isFinite(parsedTimestamp)) {
+          return null;
+        }
+
+        if (parsedTimestamp < candleTimeBounds.start || parsedTimestamp > candleTimeBounds.end) {
+          return null;
+        }
+
+        const side = order.side?.toString().toLowerCase();
+        if (side !== 'buy' && side !== 'sell') {
+          return null;
+        }
+
+        const rawPrice = order.averagePrice ?? order.price ?? null;
+        const resolvedPrice =
+          typeof rawPrice === 'number' && Number.isFinite(rawPrice) ? rawPrice : undefined;
+
+        return {
+          id: order.id ?? `${parsedTimestamp}-${side}`,
+          timestamp: rawTimestamp,
+          side,
+          price: resolvedPrice
+        } as TradeMarker;
+      })
+      .filter((marker): marker is TradeMarker => Boolean(marker))
+      .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  }, [candleTimeBounds, ordersSnapshot?.orders, performance?.orders]);
   const ordersTimezoneRef = useRef<string>(localTimezone);
   const goToPreviousOrdersPage = useCallback(() => {
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
@@ -7060,7 +7119,7 @@ function StrategyDetailPanel({
               <div className={styles.chartPlaceholderLarge}>暂无蜡烛数据。</div>
             ) : (
               <>
-                <CandlestickChart bars={candlestickBars} />
+                <CandlestickChart bars={candlestickBars} tradeMarkers={candleTradeMarkers} />
                 {candlesSnapshot?.signals?.length ? (
                   <div className={styles.candleSignals}>
                     <div className={styles.sectionHeader}>Latest Signals</div>
