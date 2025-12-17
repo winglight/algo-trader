@@ -252,6 +252,13 @@ export interface StrategyDistributionPoint {
   value: number;
 }
 
+export interface TradeMarker {
+  id?: string;
+  timestamp: string | number;
+  side: 'buy' | 'sell';
+  price?: number | null;
+}
+
 export interface StrategyPerformanceCharts {
   cumulativePnl: StrategyPerformancePoint[];
   drawdown: StrategyPerformancePoint[];
