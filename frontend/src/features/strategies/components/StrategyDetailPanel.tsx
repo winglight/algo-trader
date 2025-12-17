@@ -4561,13 +4561,25 @@ function StrategyDetailPanel({
   }, [candlestickBars]);
   const computedFixedRrTargets = useMemo(() => {
     if (exitModeString !== 'fixed_rr') return { sl: null, tp: null };
-    return computeFixedRrTargets({
+    const computed = computeFixedRrTargets({
       entryPrice: latestEntryPrice,
       side: latestSide,
       riskAmount: resolvedRiskAmount,
       rrRatio: resolvedRrRatio
     });
-  }, [exitModeString, latestEntryPrice, latestSide, resolvedRiskAmount, resolvedRrRatio]);
+    return {
+      sl: computed.sl ?? domRuntimeMetrics.stopLossPrice ?? null,
+      tp: computed.tp ?? domRuntimeMetrics.takeProfitPrice ?? null
+    };
+  }, [
+    exitModeString,
+    latestEntryPrice,
+    latestSide,
+    resolvedRiskAmount,
+    resolvedRrRatio,
+    domRuntimeMetrics.stopLossPrice,
+    domRuntimeMetrics.takeProfitPrice
+  ]);
   const exitAtrLengthDef = exitParameterDefinitions.find((d) => d.name === 'atr_length');
   const exitAtrMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'atr_multiplier');
   const exitTrailingMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'trailing_multiplier');
@@ -4588,9 +4600,18 @@ function StrategyDetailPanel({
   })();
   const computedAtrTargets = useMemo(() => {
     const mode = exitModeString;
-    if (mode !== 'atr' && mode !== 'trailing_atr') return { sl: null, tp: null };
-    if (!latestEntryPrice || !latestSide) return { sl: null, tp: null };
-    if (!candlestickBars.length) return { sl: null, tp: null };
+    if (mode !== 'atr' && mode !== 'trailing_atr') {
+      return {
+        sl: domRuntimeMetrics.stopLossPrice ?? null,
+        tp: domRuntimeMetrics.takeProfitPrice ?? null
+      };
+    }
+    if (!latestEntryPrice || !latestSide || !candlestickBars.length) {
+      return {
+        sl: domRuntimeMetrics.stopLossPrice ?? null,
+        tp: domRuntimeMetrics.takeProfitPrice ?? null
+      };
+    }
     const direction = latestSide === 'BUY' ? 1 : -1;
     const windows = candlestickBars.slice(-Math.max(resolvedAtrLength, 1));
     let prevClose: number | null = null;
@@ -4622,7 +4643,19 @@ function StrategyDetailPanel({
       else sl = Math.min(sl, domRuntimeMetrics.stopLossPrice!);
     }
     return { sl, tp };
-  }, [exitModeString, latestEntryPrice, latestSide, candlestickBars, resolvedAtrLength, resolvedAtrMultiplier, resolvedTrailingMultiplier, lastClose, domRuntimeMetrics.stopLossPrice, resolvedRrRatio]);
+  }, [
+    exitModeString,
+    latestEntryPrice,
+    latestSide,
+    candlestickBars,
+    resolvedAtrLength,
+    resolvedAtrMultiplier,
+    resolvedTrailingMultiplier,
+    lastClose,
+    domRuntimeMetrics.stopLossPrice,
+    domRuntimeMetrics.takeProfitPrice,
+    resolvedRrRatio
+  ]);
   const effectiveStopLossPrice = (computedFixedRrTargets.sl ?? computedAtrTargets.sl) ?? domRuntimeMetrics.stopLossPrice;
   const effectiveTakeProfitPrice = (computedFixedRrTargets.tp ?? computedAtrTargets.tp) ?? domRuntimeMetrics.takeProfitPrice;
 
