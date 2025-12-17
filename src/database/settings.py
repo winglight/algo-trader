@@ -59,11 +59,11 @@ class DatabaseSettings:
             "echo": _parse_bool,
         }
         
-        for field, caster in mapping.items():
-            env_key = f"{prefix}{field.upper()}"
+        for cfg_field, caster in mapping.items():
+            env_key = f"{prefix}{cfg_field.upper()}"
             value = source.get(env_key)
             if value is not None and value != "":
-                kwargs[field] = caster(value)
+                kwargs[cfg_field] = caster(value)
         
         return cls(**kwargs)  # type: ignore[arg-type]
 

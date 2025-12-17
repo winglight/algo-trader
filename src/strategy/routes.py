@@ -3599,12 +3599,15 @@ async def get_performance(
     except Exception as exc:  # noqa: BLE001
         record_id = getattr(record, "id", strategy_id)
         LOGGER.exception(
-            "strategy.routes.performance.fetch_failed strategy_id=%s resolved_id=%s period=%s page=%s page_size=%s",
-            strategy_id,
-            record_id,
-            period,
-            page,
-            page_size,
+            "Strategy performance fetch failed",
+            extra={
+                "event": "strategy.routes.performance.fetch_failed",
+                "strategy_id": strategy_id,
+                "resolved_id": record_id,
+                "period": period,
+                "page": page,
+                "page_size": page_size,
+            },
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -3645,10 +3648,13 @@ async def get_performance_summary(
     except Exception as exc:  # noqa: BLE001
         record_id = getattr(record, "id", strategy_id)
         LOGGER.exception(
-            "strategy.routes.performance.summary_failed strategy_id=%s resolved_id=%s period=%s",
-            strategy_id,
-            record_id,
-            period,
+            "Strategy performance summary failed",
+            extra={
+                "event": "strategy.routes.performance.summary_failed",
+                "strategy_id": strategy_id,
+                "resolved_id": record_id,
+                "period": period,
+            },
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

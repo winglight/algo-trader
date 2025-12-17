@@ -34,7 +34,7 @@ class CostAllocator:
         lots_list = list(lots)
         if not lots_list:
             return [[] for _ in costs]
-        total_notional = sum((Decimal(l.get(lot_notional_key, Decimal(0))) for l in lots_list), Decimal(0))
+        total_notional = sum((Decimal(lot.get(lot_notional_key, Decimal(0))) for lot in lots_list), Decimal(0))
         if total_notional <= 0:
             return [[TradeCost(c.type, c.amount, c.currency, c.source, c.execution_id) for _ in lots_list] for c in costs]
         allocations: list[list[TradeCost]] = []
