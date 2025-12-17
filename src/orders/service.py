@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -75,6 +76,16 @@ _INDEX_FUTURE_CANONICAL_TO_ALIASES = {
     for canonical, values in _INDEX_FUTURE_CANONICAL_TO_ALIASES.items()
 }
 
+_TERMINAL_STATUSES: frozenset[OrderStatus] = frozenset(
+    {
+        OrderStatus.FILLED,
+        OrderStatus.CANCELLED,
+        OrderStatus.API_CANCELLED,
+        OrderStatus.REJECTED,
+        OrderStatus.INACTIVE,
+    }
+)
+
 _FUTURE_MONTH_CODES = frozenset("FGHJKMNQUVXZ")
 
 def _matches_index_future(symbol: str | None) -> bool:
@@ -90,6 +101,7 @@ def _matches_index_future(symbol: str | None) -> bool:
 __all__ = [
     "OrderExecutionError",
     "OrderNotFoundError",
+    "OrderIdentifierUnavailableError",
     "OrderSubmission",
     "TradeUpdate",
     "BulkCancelResult",
@@ -103,6 +115,10 @@ class OrderExecutionError(RuntimeError):
 
 class OrderNotFoundError(OrderExecutionError):
     """Raised when an update event cannot be matched to a persisted order."""
+
+
+class OrderIdentifierUnavailableError(OrderExecutionError):
+    """Raised when a broker-side identifier is unavailable for cancellation."""
 
 
 @dataclass(slots=True)
@@ -231,6 +247,8 @@ class OrderExecutionService:
         self._unmatched_retry_attempts = 10
         self._market_cancel_tasks: dict[int, asyncio.Task[None]] = {}
         self._market_auto_cancel_delay = max(float(market_auto_cancel_delay), 0.0)
+        self._market_cancel_identifier_poll_interval = 0.1
+        self._market_cancel_identifier_timeout = max(self._market_auto_cancel_delay * 5.0, 2.0)
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
 
     @staticmethod
@@ -597,10 +615,20 @@ class OrderExecutionService:
 
         return final_order
 
-    async def cancel_order(self, order_id: int, *, reason: str | None = None) -> OrderRecord:
+    async def cancel_order(
+        self,
+        order_id: int,
+        *,
+        reason: str | None = None,
+        wait_for_identifier: bool = True,
+    ) -> OrderRecord:
         """Cancel a persisted order by its identifier."""
 
-        return await self.cancel_order_by_identifier(id=order_id, reason=reason)
+        return await self.cancel_order_by_identifier(
+            id=order_id,
+            reason=reason,
+            wait_for_identifier=wait_for_identifier,
+        )
 
     async def cancel_order_by_identifier(
         self,
@@ -609,6 +637,7 @@ class OrderExecutionService:
         ib_order_id: str | int | None = None,
         client_order_id: str | None = None,
         reason: str | None = None,
+        wait_for_identifier: bool = True,
     ) -> OrderRecord:
         """Cancel an order using any known identifier."""
 
@@ -641,7 +670,7 @@ class OrderExecutionService:
             raise OrderNotFoundError(
                 f"order not found for identifiers: {joined or 'none provided'}"
             )
-        return await self._cancel_record(record, reason)
+        return await self._cancel_record(record, reason, wait_for_identifier=wait_for_identifier)
 
     async def cancel_all_orders(self, *, reason: str | None = None) -> BulkCancelResult:
         """Cancel all active orders and report the outcome."""
@@ -3037,31 +3066,46 @@ class OrderExecutionService:
 
     async def _auto_cancel_market_order(self, order_id: int) -> None:
         delay = self._market_auto_cancel_delay
+        identifier_deadline = time.monotonic() + max(
+            delay + self._market_cancel_identifier_timeout,
+            self._market_cancel_identifier_timeout,
+        )
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
-            record = await self._repository.get_by_id(order_id)
-            if record is None:
-                return
-            terminal_statuses = {
-                OrderStatus.FILLED,
-                OrderStatus.CANCELLED,
-                OrderStatus.API_CANCELLED,
-                OrderStatus.REJECTED,
-                OrderStatus.INACTIVE,
-            }
-            if record.status in terminal_statuses:
-                return
-            if (record.filled_quantity or 0.0) > 0:
-                return
-            try:
-                await self.cancel_order(order_id, reason="market_auto_timeout")
-            except Exception:
-                LOGGER.warning(
-                    "Failed to auto-cancel slow market order",
-                    exc_info=True,
-                    extra={"orders.id": order_id},
-                )
+            while True:
+                record = await self._repository.get_by_id(order_id)
+                if record is None:
+                    return
+                if record.status in _TERMINAL_STATUSES:
+                    return
+                if (record.filled_quantity or 0.0) > 0:
+                    return
+                try:
+                    await self.cancel_order(
+                        order_id,
+                        reason="market_auto_timeout",
+                        wait_for_identifier=False,
+                    )
+                except OrderIdentifierUnavailableError:
+                    if time.monotonic() >= identifier_deadline:
+                        LOGGER.warning(
+                            "Unable to auto-cancel order %s; broker identifier unavailable",
+                            order_id,
+                            extra={"orders.id": order_id},
+                        )
+                        return
+                    await asyncio.sleep(self._market_cancel_identifier_poll_interval)
+                    continue
+                except Exception:
+                    LOGGER.warning(
+                        "Failed to auto-cancel slow market order",
+                        exc_info=True,
+                        extra={"orders.id": order_id},
+                    )
+                    return
+                else:
+                    return
         finally:
             self._market_cancel_tasks.pop(order_id, None)
 
@@ -4018,44 +4062,88 @@ class OrderExecutionService:
         text = str(identifier).strip()
         return text or None
 
+    def _resolve_broker_identifier(self, order: OrderRecord | None) -> int | None:
+        if order is None:
+            return None
+        for candidate in order.identifier_candidates():
+            try:
+                identifier = int(candidate)
+            except (TypeError, ValueError):
+                continue
+            return identifier
+        return None
+
+    async def _await_broker_identifier(
+        self,
+        order: OrderRecord,
+        *,
+        timeout: float,
+        poll_interval: float,
+    ) -> OrderRecord | None:
+        if order.id is None or timeout <= 0:
+            return order
+        deadline = time.monotonic() + timeout
+        interval = max(float(poll_interval), 0.05)
+        current = order
+        while True:
+            identifier = self._resolve_broker_identifier(current)
+            if identifier is not None:
+                return current
+            if current.status in _TERMINAL_STATUSES or (current.filled_quantity or 0.0) > 0:
+                return current
+            if time.monotonic() >= deadline:
+                return current
+            await asyncio.sleep(interval)
+            refreshed = await self._repository.get_by_id(order.id)
+            if refreshed is None:
+                return None
+            current = refreshed
+
     async def _cancel_record(
-        self, order: OrderRecord, reason: str | None = None
+        self,
+        order: OrderRecord,
+        reason: str | None = None,
+        *,
+        wait_for_identifier: bool = True,
     ) -> OrderRecord:
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
-        terminal_statuses = {
-            OrderStatus.FILLED,
-            OrderStatus.CANCELLED,
-            OrderStatus.API_CANCELLED,
-            OrderStatus.REJECTED,
-            OrderStatus.INACTIVE,
-        }
-        if order.status in terminal_statuses:
+        if order.status in _TERMINAL_STATUSES:
             raise OrderExecutionError(
                 f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"
             )
         event_time = datetime.now(timezone.utc)
 
-        identifier = None
-        for candidate in order.identifier_candidates():
-            if order.id is not None and candidate == str(order.id):
-                continue
-            try:
-                ib_order_id = int(candidate)
-            except (TypeError, ValueError):
-                continue
-            identifier = ib_order_id
-            break
-        if identifier is not None:
-            client = await self._ensure_ib_client()
-            try:
-                await client.cancel_order(identifier)
-            except IBOrderError as exc:
-                raise OrderExecutionError(str(exc)) from exc
-        else:
-            LOGGER.warning(
-                "Cancelling order %s without external identifier", order.id
+        identifier = self._resolve_broker_identifier(order)
+        if identifier is None and wait_for_identifier:
+            awaited = await self._await_broker_identifier(
+                order,
+                timeout=self._market_cancel_identifier_timeout,
+                poll_interval=self._market_cancel_identifier_poll_interval,
             )
+            if awaited is None:
+                raise OrderNotFoundError(f"order {order.id} disappeared during cancellation")
+            order = awaited
+            identifier = self._resolve_broker_identifier(order)
+            if identifier is None and (
+                order.status in _TERMINAL_STATUSES or (order.filled_quantity or 0.0) > 0
+            ):
+                return order
+
+        if identifier is None:
+            LOGGER.warning(
+                "Unable to cancel order %s without external identifier; awaiting broker acknowledgement",
+                order.id,
+            )
+            raise OrderIdentifierUnavailableError(
+                f"order {order.id} does not yet have a broker identifier"
+            )
+
+        client = await self._ensure_ib_client()
+        try:
+            await client.cancel_order(identifier)
+        except IBOrderError as exc:
+            raise OrderExecutionError(str(exc)) from exc
 
         updates: dict[str, Any] = {"status": OrderStatus.CANCELLED}
         merged_notes = self._merge_notes(order.notes, reason)
