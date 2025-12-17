@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Mapping
@@ -51,6 +52,8 @@ class StrategyRunner:
         self._on_started: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
         self._on_stopped: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
         self._starting: set[str] = set()
+        self._drop_log_deadline: dict[str, float] = {}
+        self._drop_log_interval: float = 5.0
 
     # ------------------------------------------------------------------
     def add_order_handler(self, handler: OrderHandler) -> None:
@@ -156,11 +159,18 @@ class StrategyRunner:
                 event_type = event_getter("type")
             if not event_type:
                 event_type = type(event).__name__
-            LOGGER.warning(
-                "Dropping market event for strategy %s (event type: %s); no active consumer",
-                strategy_id,
-                event_type,
-            )
+            try:
+                now = asyncio.get_running_loop().time()
+            except RuntimeError:
+                now = time.monotonic()
+            next_allowed = self._drop_log_deadline.get(strategy_id, 0.0)
+            if now >= next_allowed:
+                self._drop_log_deadline[strategy_id] = now + self._drop_log_interval
+                LOGGER.warning(
+                    "Dropping market event for strategy %s (event type: %s); no active consumer",
+                    strategy_id,
+                    event_type,
+                )
             return
         if not strategy.active:
             return

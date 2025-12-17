@@ -144,7 +144,21 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
 
   const labelOpen = i18n.language === 'zh' ? '开仓' : 'Entry';
   const labelClose = i18n.language === 'zh' ? '平仓' : 'Exit';
+  const labelExit = i18n.language === 'zh' ? '退出' : 'Exit';
+  const labelTakeProfit = i18n.language === 'zh' ? '止盈' : 'Take Profit';
+  const labelStopLoss = i18n.language === 'zh' ? '止损' : 'Stop Loss';
+  const labelTimeout = i18n.language === 'zh' ? '超时' : 'Timeout';
   const labelRiskPrefix = i18n.t('dashboard.orders.card.origin.risk_prefix');
+
+  if (notes.includes('strategy_exit_take_profit')) {
+    return `${labelExit}-${labelTakeProfit}`;
+  }
+  if (notes.includes('strategy_exit_stop_loss')) {
+    return `${labelExit}-${labelStopLoss}`;
+  }
+  if (notes.includes('strategy_exit_timeout')) {
+    return `${labelExit}-${labelTimeout}`;
+  }
 
   const isRiskByNotes =
     notes.includes('risk.') ||

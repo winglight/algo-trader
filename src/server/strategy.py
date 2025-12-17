@@ -42,6 +42,8 @@ __all__ = [
     "StrategySignalTimelineEntry",
     "StrategySubscriptionStatus",
     "StrategyTelemetryResponse",
+    "extract_stop_levels_from_runtime",
+    "merge_stop_levels_into_metrics",
 ]
 
 LOGGER = logging.getLogger(__name__)
@@ -890,6 +892,109 @@ class StrategyServiceClient:
             )
         return payload
 
+
+def _coerce_float(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+    return None
+
+
+def extract_stop_levels_from_runtime(
+    runtime_payload: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """Extract stop loss / take profit details from a runtime snapshot payload."""
+
+    if not isinstance(runtime_payload, Mapping):
+        return None
+
+    snapshot: Mapping[str, Any] | None = runtime_payload.get("snapshot")
+    if not isinstance(snapshot, Mapping):
+        runtime_section = runtime_payload.get("runtime")
+        if isinstance(runtime_section, Mapping):
+            telemetry = runtime_section.get("telemetry")
+            if isinstance(telemetry, Mapping):
+                snapshot = telemetry
+            else:
+                snapshot_candidate = runtime_section.get("snapshot")
+                if isinstance(snapshot_candidate, Mapping):
+                    snapshot = snapshot_candidate
+        if snapshot is None:
+            runtime_snapshot = runtime_payload.get("runtime_snapshot")
+            if isinstance(runtime_snapshot, Mapping):
+                snapshot = runtime_snapshot
+    stop_levels = None
+    if isinstance(snapshot, Mapping):
+        stop_levels = snapshot.get("stop_levels") or snapshot.get("stopLevels")
+    if not isinstance(stop_levels, Mapping):
+        return None
+
+    stop_loss_price = _coerce_float(
+        stop_levels.get("stop_loss_price") or stop_levels.get("stopLossPrice")
+    )
+    take_profit_price = _coerce_float(
+        stop_levels.get("take_profit_price") or stop_levels.get("takeProfitPrice")
+    )
+    stop_loss_enabled = _coerce_bool(
+        stop_levels.get("stop_loss_enabled") or stop_levels.get("stopLossEnabled")
+    )
+    take_profit_enabled = _coerce_bool(
+        stop_levels.get("take_profit_enabled") or stop_levels.get("takeProfitEnabled")
+    )
+    if (
+        stop_loss_price is None
+        and take_profit_price is None
+        and stop_loss_enabled is None
+        and take_profit_enabled is None
+    ):
+        return None
+    return {
+        "stop_loss_price": stop_loss_price,
+        "take_profit_price": take_profit_price,
+        "stop_loss_enabled": stop_loss_enabled,
+        "take_profit_enabled": take_profit_enabled,
+    }
+
+
+def merge_stop_levels_into_metrics(
+    existing_metrics: Mapping[str, Any] | None,
+    stop_levels: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge extracted stop level info into a metrics snapshot."""
+
+    metrics_map = dict(existing_metrics) if isinstance(existing_metrics, Mapping) else {}
+    payload = {
+        "stop_loss_price": stop_levels.get("stop_loss_price"),
+        "take_profit_price": stop_levels.get("take_profit_price"),
+        "stop_loss_enabled": stop_levels.get("stop_loss_enabled"),
+        "take_profit_enabled": stop_levels.get("take_profit_enabled"),
+    }
+    metrics_map["stop_levels"] = payload
+    sl_price = stop_levels.get("stop_loss_price")
+    tp_price = stop_levels.get("take_profit_price")
+    if sl_price is not None:
+        metrics_map["stop_loss_price"] = sl_price
+        metrics_map.setdefault("sl_price", sl_price)
+    if tp_price is not None:
+        metrics_map["take_profit_price"] = tp_price
+        metrics_map.setdefault("tp_price", tp_price)
+    return metrics_map
+
+
     async def get_risk_settings(
         self, strategy_id: StrategyIdentifier
     ) -> Mapping[str, Any]:
@@ -1110,7 +1215,11 @@ class StrategyServiceClient:
                 )
             except Exception:
                 pass
-            raise StrategyServiceUnavailable("Strategy service request failed") from exc
+            error_message = (
+                "Strategy service request failed "
+                f"(method={method} path={path} base_url={self._base_url}): {exc}"
+            )
+            raise StrategyServiceUnavailable(error_message) from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)

@@ -52,7 +52,7 @@ from .orders import OrderServiceClient
 from .orders_stream import OrdersSnapshotBroadcaster
 from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
-from .strategy import StrategyServiceClient
+from .strategy import StrategyServiceClient, extract_stop_levels_from_runtime, merge_stop_levels_into_metrics
 from .ai_model_ops import ModelOpsServiceClient
 from .ai_model_ops_store import JobEventStore
 from .news import NewsServiceClient
@@ -944,6 +944,25 @@ def create_app(
                                                 metrics_map["take_profit_price"] = tp
                                                 if metrics_map.get("tp_price") is None:
                                                     metrics_map["tp_price"] = tp
+                                            payloads[i]["metrics"] = metrics_map
+                                except Exception:
+                                    pass
+                                try:
+                                    if ids:
+                                        runtime_tasks = [client.get_runtime_detail(i) for i in ids]
+                                        runtime_results = await asyncio.gather(
+                                            *runtime_tasks, return_exceptions=True
+                                        )
+                                        for i, res in enumerate(runtime_results):
+                                            if isinstance(res, Exception):
+                                                continue
+                                            stop_levels = extract_stop_levels_from_runtime(res)
+                                            if not stop_levels:
+                                                continue
+                                            metrics_map = merge_stop_levels_into_metrics(
+                                                payloads[i].get("metrics"),
+                                                stop_levels,
+                                            )
                                             payloads[i]["metrics"] = metrics_map
                                 except Exception:
                                     pass

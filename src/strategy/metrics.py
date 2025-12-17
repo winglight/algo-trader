@@ -283,6 +283,76 @@ class StrategyPerformanceService:
         self._runtime_observer = runtime_observer
         self._market_timezone = self._resolve_market_timezone(market_timezone)
         self._backfill_triggers: Dict[str, datetime] = {}
+        self._logger = LOGGER
+
+    def _log_repository_error(
+        self,
+        operation: str,
+        strategy_id: int | str,
+        period: str | None,
+        exc: Exception,
+    ) -> None:
+        period_suffix = f" period={period}" if period else ""
+        self._logger.warning(
+            "strategy.performance.repository_failed op=%s strategy=%s%s error=%s",
+            operation,
+            strategy_id,
+            period_suffix,
+            exc,
+            exc_info=exc,
+        )
+
+    def _empty_period_snapshot(self) -> Dict[str, Any]:
+        summary = self._compute_summary([])
+        charts = self._build_visual_payload([])
+        calendar = self._build_calendar_payload([])
+        return {
+            "summary": summary,
+            "charts": charts,
+            "calendar": calendar,
+            "generated_at": self._serialize_timestamp(self._clock()),
+            "last_updated_at": None,
+            "order_pages": {},
+        }
+
+    async def _snapshot_failure_fallback(
+        self,
+        *,
+        operation: str,
+        strategy_id: int | str,
+        period: str,
+        snapshot: Mapping[str, Any] | None,
+        exc: Exception,
+    ) -> Mapping[str, Any]:
+        self._log_repository_error(operation, strategy_id, period, exc)
+        if snapshot is not None:
+            return snapshot
+        fallback = self._empty_period_snapshot()
+        await self._store.set_period_snapshot(strategy_id, period, fallback)
+        return fallback
+
+    async def _order_page_failure_fallback(
+        self,
+        *,
+        strategy_id: int | str,
+        period: str,
+        page: int,
+        page_size: int,
+        cached: Mapping[str, Any] | None,
+        exc: Exception,
+    ) -> Mapping[str, Any]:
+        self._log_repository_error("fetch_orders_page", strategy_id, period, exc)
+        if cached is not None:
+            response = dict(cached)
+            response.pop("last_updated_at", None)
+            return response
+        return {
+            "items": [],
+            "total": 0,
+            "page": page,
+            "page_size": page_size,
+            "has_next": False,
+        }
 
     @staticmethod
     def _resolve_market_timezone(value: str | tzinfo | None) -> tzinfo:
@@ -350,7 +420,17 @@ class StrategyPerformanceService:
     ) -> Dict[str, Mapping[str, Any]]:
         refreshed: Dict[str, Mapping[str, Any]] = {}
         for period in periods or self._periods:
-            snapshot = await self._refresh_period(strategy_id, period)
+            try:
+                snapshot = await self._refresh_period(strategy_id, period)
+            except Exception as exc:  # noqa: BLE001
+                cached_snapshot = await self._store.get_period_snapshot(strategy_id, period)
+                snapshot = await self._snapshot_failure_fallback(
+                    operation="refresh_period",
+                    strategy_id=strategy_id,
+                    period=period,
+                    snapshot=cached_snapshot,
+                    exc=exc,
+                )
             refreshed[period] = dict(snapshot.get("summary", {}))
         return refreshed
 
@@ -384,13 +464,23 @@ class StrategyPerformanceService:
             # For date-based queries, don't use caching as it's more dynamic
             start_dt = self._ensure_timezone(start_date) if start_date else None
             end_dt = self._ensure_timezone(end_date) if end_date else None
-            page_result = await self._repository.fetch_orders_page(
-                strategy_id,
-                start=start_dt,
-                end=end_dt,
-                page=page,
-                page_size=page_size,
-            )
+            try:
+                page_result = await self._repository.fetch_orders_page(
+                    strategy_id,
+                    start=start_dt,
+                    end=end_dt,
+                    page=page,
+                    page_size=page_size,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return await self._order_page_failure_fallback(
+                    strategy_id=strategy_id,
+                    period="custom",
+                    page=page,
+                    page_size=page_size,
+                    cached=None,
+                    exc=exc,
+                )
             payload = {
                 "items": list(page_result.items),
                 "total": int(page_result.total),
@@ -413,12 +503,22 @@ class StrategyPerformanceService:
                 response.pop("last_updated_at", None)
                 return response
         start = self._period_start(period)
-        page_result = await self._repository.fetch_orders_page(
-            strategy_id,
-            start=start,
-            page=page,
-            page_size=page_size,
-        )
+        try:
+            page_result = await self._repository.fetch_orders_page(
+                strategy_id,
+                start=start,
+                page=page,
+                page_size=page_size,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return await self._order_page_failure_fallback(
+                strategy_id=strategy_id,
+                period=period,
+                page=page,
+                page_size=page_size,
+                cached=cached,
+                exc=exc,
+            )
         last_updated = page_result.last_fill_at or latest_marker
         payload = {
             "items": list(page_result.items),
@@ -545,17 +645,38 @@ class StrategyPerformanceService:
             if snapshot is not None
             else None
         )
-        latest = await self._repository.latest_fill_timestamp(
-            strategy_id, start=start
-        )
+        try:
+            latest = await self._repository.latest_fill_timestamp(
+                strategy_id, start=start
+            )
+        except Exception as exc:  # noqa: BLE001
+            return await self._snapshot_failure_fallback(
+                operation="latest_fill_timestamp",
+                strategy_id=strategy_id,
+                period=period,
+                snapshot=snapshot,
+                exc=exc,
+            )
         if snapshot is not None and self._is_cache_fresh(cached_marker, latest):
             return snapshot
-        return await self._refresh_period(
-            strategy_id,
-            period,
-            start=start,
-            latest=latest,
-        )
+        try:
+            return await self._refresh_period(
+                strategy_id,
+                period,
+                start=start,
+                latest=latest,
+            )
+        except Exception as exc:  # noqa: BLE001
+            cached_snapshot = snapshot
+            if cached_snapshot is None:
+                cached_snapshot = await self._store.get_period_snapshot(strategy_id, period)
+            return await self._snapshot_failure_fallback(
+                operation="refresh_period",
+                strategy_id=strategy_id,
+                period=period,
+                snapshot=cached_snapshot,
+                exc=exc,
+            )
 
     async def _refresh_period(
         self,

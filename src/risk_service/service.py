@@ -1048,9 +1048,19 @@ class RiskService:
             if text and text not in note_parts:
                 note_parts.append(text)
 
-        notes = " | ".join(note_parts) if note_parts else None
-
         rule_code = self._derive_risk_order_code(event, action)
+
+        if rule is not None and (rule.rule_type or "").lower() == "strategy_exit":
+            trigger_map = {
+                "TP": "strategy_exit_take_profit",
+                "SL": "strategy_exit_stop_loss",
+                "TIME": "strategy_exit_timeout",
+            }
+            trigger_tag = trigger_map.get((rule_code or "").upper()) or "strategy_exit"
+            if trigger_tag not in note_parts:
+                note_parts.append(trigger_tag)
+
+        notes = " | ".join(note_parts) if note_parts else None
 
         extra_kwargs: dict[str, object] = {}
         if position is not None:
