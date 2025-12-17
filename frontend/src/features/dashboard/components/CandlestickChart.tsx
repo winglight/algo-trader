@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
-import type { MarketBar } from '../types';
+import type { MarketBar, TradeMarker } from '../types';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
 import styles from './ChartArea.module.css';
 
@@ -19,6 +19,7 @@ interface CandlestickChartProps {
   bars: MarketBar[];
   height?: number;
   overlays?: PriceOverlay[];
+  tradeMarkers?: TradeMarker[];
 }
 
 const CHART_TIMEZONE = DEFAULT_MARKET_TIMEZONE;
@@ -32,6 +33,19 @@ const mapRange = (value: number, minValue: number, maxValue: number, size: numbe
 
 const clamp = (value: number, min: number, max: number): number => {
   return Math.max(min, Math.min(max, value));
+};
+
+const parseTimestampMs = (value: string | number | Date | null | undefined): number | null => {
+  if (!value && value !== 0) {
+    return null;
+  }
+  const ms = new Date(value).getTime();
+  return Number.isNaN(ms) ? null : ms;
+};
+
+const normalizeTradeSide = (side?: string | null): 'buy' | 'sell' | null => {
+  const normalized = typeof side === 'string' ? side.toLowerCase() : null;
+  return normalized === 'buy' || normalized === 'sell' ? normalized : null;
 };
 
 // 格式化时间显示（根据当前语言的 locale）
@@ -99,7 +113,12 @@ interface HoverState {
   clientY: number;
 }
 
-function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChartProps) { // 恢复合理的默认高度
+function CandlestickChart({
+  bars,
+  height = 400,
+  overlays = [],
+  tradeMarkers = []
+}: CandlestickChartProps) { // 恢复合理的默认高度
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const { t, i18n } = useTranslation();
@@ -124,6 +143,27 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
 
   const data = useMemo(() => bars || [], [bars]);
 
+  const deriveMarkerPrice = (bar: MarketBar, side: 'buy' | 'sell', markerPrice?: number | null) => {
+    const explicitPrice = typeof markerPrice === 'number' && Number.isFinite(markerPrice)
+      ? markerPrice
+      : null;
+
+    if (explicitPrice !== null) {
+      return explicitPrice;
+    }
+
+    const open = bar.open ?? bar.close ?? null;
+    const close = bar.close ?? bar.open ?? null;
+    const high = bar.high ?? (open !== null && close !== null ? Math.max(open, close) : null);
+    const low = bar.low ?? (open !== null && close !== null ? Math.min(open, close) : null);
+
+    const fallback = side === 'buy'
+      ? low ?? open ?? close
+      : high ?? open ?? close;
+
+    return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : null;
+  };
+
   // 计算可见数据范围
   const { visibleData, maxScrollOffset } = useMemo(() => {
     if (data.length === 0) {
@@ -140,6 +180,50 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
       maxScrollOffset: maxOffset
     };
   }, [data, visibleBars, scrollOffset]);
+
+  const visibleTradeMarkers = useMemo(() => {
+    if (!tradeMarkers?.length || !visibleData.length) {
+      return [] as Array<{ id: string; barIndex: number; price: number; side: 'buy' | 'sell' }>;
+    }
+
+    return tradeMarkers
+      .map((marker, markerIndex) => {
+        const side = normalizeTradeSide(marker.side);
+        if (!side) {
+          return null;
+        }
+
+        const markerTimestamp = parseTimestampMs(marker.timestamp);
+        if (markerTimestamp === null) {
+          return null;
+        }
+
+        const barIndex = visibleData.findIndex((bar) => parseTimestampMs(bar.timestamp) === markerTimestamp);
+        if (barIndex === -1) {
+          return null;
+        }
+
+        const bar = visibleData[barIndex];
+        const price = deriveMarkerPrice(bar, side, marker.price);
+
+        if (price === null) {
+          return null;
+        }
+
+        return {
+          id: marker.id ?? `${markerTimestamp}-${markerIndex}`,
+          barIndex,
+          price,
+          side
+        };
+      })
+      .filter(
+        (
+          entry
+        ): entry is { id: string; barIndex: number; price: number; side: 'buy' | 'sell' } => Boolean(entry)
+      )
+      .sort((a, b) => a.barIndex - b.barIndex);
+  }, [tradeMarkers, visibleData]);
 
   const updateVisibleBars = useCallback(() => {
     if (!containerRef.current) {
@@ -271,7 +355,10 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
   const overlayPrices = overlays
     .map((overlay) => overlay.price)
     .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  const combined = [...prices, ...overlayPrices];
+  const tradeMarkerPrices = visibleTradeMarkers
+    .map((marker) => marker.price)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const combined = [...prices, ...overlayPrices, ...tradeMarkerPrices];
   const maxPrice = combined.length ? Math.max(...combined) : Math.max(...prices);
   const minPrice = combined.length ? Math.min(...combined) : Math.min(...prices);
   const maxVolume = Math.max(...visibleData.map((bar) => bar.volume ?? 0));
@@ -492,6 +579,28 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
                 fill={positive ? 'rgba(59, 130, 246, 0.45)' : 'rgba(236, 72, 153, 0.4)'}
               />
             </g>
+          );
+        })}
+
+        {/* 交易标记 */}
+        {visibleTradeMarkers.map((marker) => {
+          const x = Y_AXIS_WIDTH + marker.barIndex * (candleWidth + gap) + gap + candleWidth / 2;
+          const y = yForPrice(marker.price);
+          const size = clamp(candleWidth * 0.6, 5, 12);
+          const isBuy = marker.side === 'buy';
+          const points = isBuy
+            ? `${x},${y - size} ${x - size},${y + size * 0.85} ${x + size},${y + size * 0.85}`
+            : `${x},${y + size} ${x - size},${y - size * 0.85} ${x + size},${y - size * 0.85}`;
+
+          return (
+            <polygon
+              key={marker.id}
+              points={points}
+              fill={isBuy ? '#16a34a' : '#dc2626'}
+              stroke={isBuy ? '#064e3b' : '#7f1d1d'}
+              strokeWidth={0.8}
+              className={styles.tradeMarker}
+            />
           );
         })}
 
