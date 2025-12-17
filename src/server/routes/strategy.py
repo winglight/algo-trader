@@ -132,11 +132,67 @@ async def _attach_runtime_stop_levels(
     try:
         tasks = [client.get_runtime_detail(identifier) for _, identifier in index_id_pairs]
         results = await asyncio.gather(*tasks, return_exceptions=True)
-    except Exception:
+    except AttributeError:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    results = []
+                    for _, sid in index_id_pairs:
+                        try:
+                            r = await hc.get(f"/strategies/{sid}/runtime")
+                            results.append(r.json())
+                        except Exception as item_exc:
+                            results.append(item_exc)
+            except Exception as exc:
+                results = [exc for _ in index_id_pairs]
+        else:
+            results = [Exception("strategy client unavailable") for _ in index_id_pairs]
+    except Exception as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.runtime_levels.fetch_failed count=%s error=%s",
+                len(index_id_pairs),
+                exc,
+            )
+        except Exception:
+            pass
         return
-    for (idx, _), result in zip(index_id_pairs, results):
+    for (idx, sid), result in zip(index_id_pairs, results):
         if isinstance(result, Exception):
-            continue
+            fallback_attempted = False
+            if isinstance(result, AttributeError) and "_request" in str(result):
+                base_url = getattr(client, "_base_url", None)
+                timeout_val = getattr(client, "_timeout", None)
+                if isinstance(base_url, str) and base_url.strip():
+                    try:
+                        import httpx
+                        async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                            resp = await hc.get(f"/strategies/{sid}/runtime")
+                            result = resp.json()
+                            fallback_attempted = True
+                    except Exception as item_exc:
+                        try:
+                            LOGGER.warning(
+                                "strategy.routes.runtime_levels.item_failed index=%s error=%s",
+                                idx,
+                                item_exc,
+                            )
+                        except Exception:
+                            pass
+                        continue
+            if not fallback_attempted:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.runtime_levels.item_failed index=%s error=%s",
+                        idx,
+                        result,
+                    )
+                except Exception:
+                    pass
+                continue
         stop_levels = extract_stop_levels_from_runtime(result)
         if not stop_levels:
             continue
@@ -867,6 +923,41 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Strategy service client is not configured",
         )
+    # Enforce a unified client interface: ensure `_request` exists
+    missing_request = not callable(getattr(client, "_request", None))
+    if missing_request:
+        base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(
+            client, "_base_url", None
+        )
+        timeout_val = (
+            getattr(request.app.state, "strategy_client_timeout", None)
+            or getattr(client, "_timeout", None)
+            or 5.0
+        )
+        try:
+            rebuilt = StrategyServiceClient(
+                str(base_url or ""), timeout=float(timeout_val)
+            )
+            request.app.state.strategy_client = rebuilt
+            client = rebuilt
+            try:
+                LOGGER.warning(
+                    "strategy.routes.client_rebuilt path=%s base_url=%s",
+                    request.url.path,
+                    base_url,
+                )
+            except Exception:
+                pass
+        except Exception:
+            # If rebuild fails, continue with existing client; call sites include fallbacks
+            try:
+                LOGGER.warning(
+                    "strategy.routes.client_rebuild_failed path=%s base_url=%s",
+                    request.url.path,
+                    base_url,
+                )
+            except Exception:
+                pass
     try:
         base_url = getattr(client, "_base_url", None)
         LOGGER.debug(
@@ -1156,7 +1247,64 @@ async def list_strategies(
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
     try:
-        payload = await client.list_strategies()
+        payload: StrategyListResponse | None = None
+        try:
+            payload = await client.list_strategies()
+        except AttributeError:
+            base_url = (
+                getattr(request.app.state, "strategy_client_url", None)
+                or getattr(client, "_base_url", None)
+            )
+            timeout_val = (
+                getattr(request.app.state, "strategy_client_timeout", None)
+                or getattr(client, "_timeout", None)
+            )
+            if isinstance(base_url, str) and base_url.strip():
+                try:
+                    import httpx
+                    async with httpx.AsyncClient(
+                        base_url=base_url, timeout=timeout_val or 5.0
+                    ) as hc:
+                        resp = await hc.get("/strategies")
+                        if resp.status_code >= 400:
+                            raise StrategyServiceResponseError(resp.status_code, None)
+                        data = resp.json()
+                        try:
+                            payload = StrategyListResponse.model_validate(data)
+                        except Exception:
+                            payload = StrategyListResponse(strategies=[])
+                except Exception as fallback_exc:
+                    try:
+                        LOGGER.warning(
+                            "strategy.routes.list.request_failed path=%s error=%s",
+                            request.url.path,
+                            fallback_exc,
+                        )
+                    except Exception:
+                        pass
+                    return StrategyListResponse(strategies=[])
+            else:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.list.client_unavailable path=%s",
+                        request.url.path,
+                    )
+                except Exception:
+                    pass
+                return StrategyListResponse(strategies=[])
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.routes.list.validation_failed path=%s sections=%s period=%s refresh=%s error=%s",
+                    request.url.path,
+                    sections,
+                    period,
+                    refresh,
+                    exc,
+                )
+            except Exception:
+                pass
+            return StrategyListResponse(strategies=[])
         if not compact:
             return payload
         strategies = []
@@ -1226,10 +1374,37 @@ async def list_strategies(
                 index_id_pairs.append((len(strategies) - 1, str(strategy_id)))
 
         if include_metrics and index_id_pairs and not refresh:
-            tasks = [client.get_realtime_metrics(i, period=period) for _, i in index_id_pairs]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            results: list[Any] = []
+            try:
+                tasks = [client.get_realtime_metrics(i, period=period) for _, i in index_id_pairs]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            except AttributeError:
+                base_url = getattr(client, "_base_url", None)
+                timeout_val = getattr(client, "_timeout", None)
+                if isinstance(base_url, str) and base_url.strip():
+                    try:
+                        import httpx
+                        async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                            for _, sid in index_id_pairs:
+                                try:
+                                    r = await hc.get(f"/strategies/{sid}/metrics", params={"period": period})
+                                    results.append(r.json())
+                                except Exception as item_exc:
+                                    results.append(item_exc)
+                    except Exception as exc:
+                        results = [exc for _ in index_id_pairs]
+                else:
+                    results = [Exception("strategy client unavailable") for _ in index_id_pairs]
             for (idx, _), res in zip(index_id_pairs, results):
                 if isinstance(res, Exception):
+                    try:
+                        LOGGER.warning(
+                            "strategy.routes.metrics.realtime_failed index=%s error=%s",
+                            idx,
+                            res,
+                        )
+                    except Exception:
+                        pass
                     continue
                 data = res.model_dump() if hasattr(res, "model_dump") else (
                     res.dict() if hasattr(res, "dict") else res
@@ -1252,11 +1427,22 @@ async def list_strategies(
                         "end_date": now,
                         "strategy_ids": [int(i) if str(i).isdigit() else i for _, i in index_id_pairs],
                     }
-                    eval_response = await client._request(
-                        "GET",
-                        "/strategies/performance/evaluate",
-                        params=params,
-                    )
+                    eval_response: Any
+                    try:
+                        eval_response = await client._request(
+                            "GET",
+                            "/strategies/performance/evaluate",
+                            params=params,
+                        )
+                    except AttributeError:
+                        base_url = getattr(client, "_base_url", None)
+                        timeout_val = getattr(client, "_timeout", None)
+                        import httpx
+                        async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                            resp = await hc.get("/strategies/performance/evaluate", params=params)
+                            if resp.status_code >= 400:
+                                raise StrategyServiceResponseError(resp.status_code, None)
+                            eval_response = resp.json()
                     if isinstance(eval_response, Mapping):
                         entries = eval_response.get("strategies")
                         if isinstance(entries, list):
@@ -1273,13 +1459,49 @@ async def list_strategies(
                                 summary = entry.get("summary") if isinstance(entry.get("summary"), Mapping) else None
                                 if summary is not None:
                                     strategies[idx]["performance"] = {"summary": summary, "period": period}
-                except Exception:
-                    pass
+                except Exception as exc:
+                    try:
+                        LOGGER.warning(
+                            "strategy.routes.summary.refresh_failed count=%s period=%s error=%s",
+                            len(index_id_pairs),
+                            period,
+                            exc,
+                        )
+                    except Exception:
+                        pass
             else:
-                tasks = [client.get_performance(i, period=period, page=1, page_size=1) for _, i in index_id_pairs]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
+                results: list[Any] = []
+                try:
+                    tasks = [client.get_performance(i, period=period, page=1, page_size=1) for _, i in index_id_pairs]
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                except AttributeError:
+                    base_url = getattr(client, "_base_url", None)
+                    timeout_val = getattr(client, "_timeout", None)
+                    if isinstance(base_url, str) and base_url.strip():
+                        try:
+                            import httpx
+                            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                                for _, sid in index_id_pairs:
+                                    try:
+                                        r = await hc.get(f"/strategies/{sid}/performance", params={"period": period, "page": 1, "page_size": 1})
+                                        results.append(r.json())
+                                    except Exception as item_exc:
+                                        results.append(item_exc)
+                        except Exception as exc:
+                            results = [exc for _ in index_id_pairs]
+                    else:
+                        results = [Exception("strategy client unavailable") for _ in index_id_pairs]
                 for (idx, _), res in zip(index_id_pairs, results):
                     if isinstance(res, Exception):
+                        try:
+                            LOGGER.warning(
+                                "strategy.routes.summary.fetch_failed index=%s period=%s error=%s",
+                                idx,
+                                period,
+                                res,
+                            )
+                        except Exception:
+                            pass
                         continue
                     data = res.model_dump() if hasattr(res, "model_dump") else (
                         res.dict() if hasattr(res, "dict") else res
@@ -1290,10 +1512,34 @@ async def list_strategies(
                             strategies[idx]["performance"] = {"summary": summary, "period": period}
         if index_id_pairs:
             try:
-                risk_tasks = [client.get_risk_settings(i) for _, i in index_id_pairs]
-                risk_results = await asyncio.gather(*risk_tasks, return_exceptions=True)
+                risk_results: list[Any] = []
+                try:
+                    risk_tasks = [client.get_risk_settings(i) for _, i in index_id_pairs]
+                    risk_results = await asyncio.gather(*risk_tasks, return_exceptions=True)
+                except AttributeError:
+                    base_url = getattr(client, "_base_url", None)
+                    timeout_val = getattr(client, "_timeout", None)
+                    if isinstance(base_url, str) and base_url.strip():
+                        import httpx
+                        async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                            for _, sid in index_id_pairs:
+                                try:
+                                    r = await hc.get(f"/strategies/{sid}/risk-settings")
+                                    risk_results.append(r.json())
+                                except Exception as item_exc:
+                                    risk_results.append(item_exc)
+                    else:
+                        risk_results = [Exception("strategy client unavailable") for _ in index_id_pairs]
                 for (idx, _), res in zip(index_id_pairs, risk_results):
                     if isinstance(res, Exception):
+                        try:
+                            LOGGER.warning(
+                                "strategy.routes.risk.fetch_failed index=%s error=%s",
+                                idx,
+                                res,
+                            )
+                        except Exception:
+                            pass
                         continue
                     r = res.model_dump() if hasattr(res, "model_dump") else (
                         res.dict() if hasattr(res, "dict") else res
@@ -1314,16 +1560,48 @@ async def list_strategies(
                         if metrics_map.get("tp_price") is None:
                             metrics_map["tp_price"] = tp
                     strategies[idx]["metrics"] = metrics_map
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.risk.aggregate_failed count=%s error=%s",
+                        len(index_id_pairs),
+                        exc,
+                    )
+                except Exception:
+                    pass
             await _attach_runtime_stop_levels(client, strategies, index_id_pairs)
         return {"strategies": strategies}
     except StrategyServiceUnavailable as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.unavailable endpoint=list_strategies path=%s compact=%s sections=%s period=%s refresh=%s error=%s",
+                request.url.path,
+                compact,
+                sections,
+                period,
+                refresh,
+                exc,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
     except StrategyServiceResponseError as exc:
+        try:
+            LOGGER.warning(
+                "strategy.routes.response_error endpoint=list_strategies path=%s compact=%s sections=%s period=%s refresh=%s status=%s detail=%s",
+                request.url.path,
+                compact,
+                sections,
+                period,
+                refresh,
+                exc.status_code,
+                exc.detail,
+            )
+        except Exception:
+            pass
         raise _handle_response_error(exc) from exc
 
 
@@ -1346,6 +1624,39 @@ async def get_strategy_detail(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    resp = await hc.get(f"/strategies/{strategy_id}")
+                    if resp.status_code >= 400:
+                        raise HTTPException(status_code=resp.status_code, detail=None)
+                    payload = resp.json()
+                    return payload if isinstance(payload, Mapping) else {"strategy": payload}
+            except Exception as req_exc:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.detail.fallback_failed strategy_id=%s path=%s error=%s",
+                        strategy_id,
+                        request.url.path,
+                        req_exc,
+                    )
+                except Exception:
+                    pass
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy service fallback failed") from req_exc
+        try:
+            LOGGER.warning(
+                "strategy.routes.detail.client_unavailable strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.post(
@@ -1733,6 +2044,40 @@ async def get_strategy_runtime(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+                params = {"refresh": "true"} if refresh else None
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    resp = await hc.get(f"/strategies/{strategy_id}/runtime", params=params)
+                    if resp.status_code >= 400:
+                        raise HTTPException(status_code=resp.status_code, detail=None)
+                    payload = resp.json()
+                    return payload if isinstance(payload, Mapping) else {"runtime": payload}
+            except Exception as req_exc:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.runtime.fallback_failed strategy_id=%s path=%s error=%s",
+                        strategy_id,
+                        request.url.path,
+                        req_exc,
+                    )
+                except Exception:
+                    pass
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy runtime fallback failed") from req_exc
+        try:
+            LOGGER.warning(
+                "strategy.routes.runtime.client_unavailable strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
@@ -1861,12 +2206,26 @@ async def get_strategy_performance_summary(
     """Compatibility endpoint that returns performance summary in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        # Call the strategy service's performance/summary endpoint directly
-        response = await client._request(
-            "GET",
-            f"/strategies/{strategy_id}/performance/summary",
-            params={"period": period}
-        )
+        # Call the strategy service's performance/summary endpoint with fallback
+        response: Any
+        try:
+            response = await client._request(
+                "GET",
+                f"/strategies/{strategy_id}/performance/summary",
+                params={"period": period}
+            )
+        except AttributeError:
+            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
+            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(
+                    f"/strategies/{strategy_id}/performance/summary",
+                    params={"period": period}
+                )
+                if resp.status_code >= 400:
+                    raise StrategyServiceResponseError(resp.status_code, None)
+                response = resp.json()
         return response
     except StrategyServiceUnavailable as exc:
         try:
@@ -1901,13 +2260,30 @@ async def get_strategy_performance_orders(
     """Compatibility endpoint that returns performance orders in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        # Call the strategy service's performance/orders endpoint directly
-        response = await client._request(
-            "GET",
-            f"/strategies/{strategy_id}/performance/orders",
-            params={"period": period, "page": page, "page_size": page_size}
+        perf = await client.get_performance(
+            strategy_id,
+            period=period,
+            page=page,
+            page_size=page_size,
         )
-        return response
+        payload = perf.model_dump() if hasattr(perf, "model_dump") else (
+            perf.dict() if hasattr(perf, "dict") else perf
+        )
+        orders = payload.get("orders") if isinstance(payload, Mapping) else None
+        return orders or {}
+    except AttributeError:
+        base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
+        timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(
+                    f"/strategies/{strategy_id}/performance/orders",
+                    params={"period": period, "page": page, "page_size": page_size},
+                )
+                if resp.status_code >= 400:
+                    raise StrategyServiceResponseError(resp.status_code, None)
+                return resp.json()
     except StrategyServiceUnavailable as exc:
         try:
             LOGGER.warning(
@@ -1939,12 +2315,25 @@ async def get_strategy_performance_charts(
     """Compatibility endpoint that returns performance charts in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        # Call the strategy service's performance/charts endpoint directly
-        response = await client._request(
-            "GET",
-            f"/strategies/{strategy_id}/performance/charts",
-            params={"period": period}
-        )
+        response: Any
+        try:
+            response = await client._request(
+                "GET",
+                f"/strategies/{strategy_id}/performance/charts",
+                params={"period": period},
+            )
+        except AttributeError:
+            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
+            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(
+                    f"/strategies/{strategy_id}/performance/charts",
+                    params={"period": period},
+                )
+                if resp.status_code >= 400:
+                    raise StrategyServiceResponseError(resp.status_code, None)
+                response = resp.json()
         return response
     except StrategyServiceUnavailable as exc:
         try:
@@ -1977,12 +2366,25 @@ async def get_strategy_performance_calendar(
     """Compatibility endpoint that returns performance calendar in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        # Call the strategy service's performance/calendar endpoint directly
-        response = await client._request(
-            "GET",
-            f"/strategies/{strategy_id}/performance/calendar",
-            params={"period": period}
-        )
+        response: Any
+        try:
+            response = await client._request(
+                "GET",
+                f"/strategies/{strategy_id}/performance/calendar",
+                params={"period": period},
+            )
+        except AttributeError:
+            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
+            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(
+                    f"/strategies/{strategy_id}/performance/calendar",
+                    params={"period": period},
+                )
+                if resp.status_code >= 400:
+                    raise StrategyServiceResponseError(resp.status_code, None)
+                response = resp.json()
         return response
     except StrategyServiceUnavailable as exc:
         try:
@@ -2035,6 +2437,52 @@ async def get_strategy_metrics(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+                params = {"period": period} if period else None
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    resp = await hc.get(f"/strategies/{strategy_id}/metrics", params=params)
+                    if resp.status_code >= 400:
+                        raise HTTPException(status_code=resp.status_code, detail=None)
+                    payload = resp.json()
+                    try:
+                        return StrategyMetricsPayload.model_validate(payload)
+                    except Exception as val_exc:
+                        try:
+                            LOGGER.warning(
+                                "strategy.routes.metrics.validation_failed strategy_id=%s path=%s error=%s",
+                                strategy_id,
+                                request.url.path,
+                                val_exc,
+                            )
+                        except Exception:
+                            pass
+                        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Invalid metrics payload") from val_exc
+            except Exception as req_exc:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.metrics.fallback_failed strategy_id=%s path=%s error=%s",
+                        strategy_id,
+                        request.url.path,
+                        req_exc,
+                    )
+                except Exception:
+                    pass
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy metrics fallback failed") from req_exc
+        try:
+            LOGGER.warning(
+                "strategy.routes.metrics.client_unavailable strategy_id=%s path=%s error=%s",
+                strategy_id,
+                request.url.path,
+                exc,
+            )
+        except Exception:
+            pass
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.post(
@@ -2579,11 +3027,25 @@ async def evaluate_performance_range(
             params["end_date"] = end_date
         if strategy_ids:
             params["strategy_ids"] = strategy_ids
-        response = await client._request(
-            "GET",
-            "/strategies/performance/evaluate",
-            params=params,
-        )
+        response: Any
+        try:
+            response = await client._request(
+                "GET",
+                "/strategies/performance/evaluate",
+                params=params,
+            )
+        except AttributeError:
+            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
+            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(
+                    "/strategies/performance/evaluate",
+                    params=params,
+                )
+                if resp.status_code >= 400:
+                    raise StrategyServiceResponseError(resp.status_code, None)
+                response = resp.json()
         return response
     except StrategyServiceUnavailable as exc:
         try:

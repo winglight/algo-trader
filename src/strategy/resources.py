@@ -3998,6 +3998,7 @@ class StrategyServiceResources:
                 position_provider=position_provider,
                 position_snapshot_lookup=self.snapshot_position,
                 strategy_hierarchy=self.strategy_hierarchy,
+                event_publisher=self.pubsub_channel,
             )
         if (
             self.stop_handler is None

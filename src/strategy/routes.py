@@ -2040,10 +2040,15 @@ async def list_strategies(request: Request) -> dict[str, Any]:
             if record is None:
                 record = await _get_persisted_record(repository, name)
         if record is None:
-            raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"Persisted record for strategy '{name}' unavailable",
-            )
+            try:
+                LOGGER.warning(
+                    "strategy.service.list.persisted_record_missing name=%s", name
+                )
+            except Exception:
+                pass
+            payload = dict(description)
+            strategies.append(payload)
+            continue
 
         payload = _serialize_strategy_record(record, registry)
         payload.update(description)
