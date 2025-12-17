@@ -28,8 +28,10 @@ import {
   mapScannerChildren,
   mapScannerRuntimeState,
   mapScannerSelections,
+  mapStrategyPerformance,
   type StrategyRecordPayload,
-  type StrategyMetricsResponse
+  type StrategyMetricsResponse,
+  fetchStrategyPerformanceSummary
 } from './strategyApi';
 import type {
   ActiveSubscriptionSummaryPayload,
@@ -169,7 +171,18 @@ export class StrategyRealtimeClient {
       subscribeWebSocket,
       listStrategiesMapped: (token: string) => listStrategiesMapped(token, { refresh: true, period: 'day' }),
       getStrategyMetricsSnapshot,
-      getStrategyCandlesSnapshot
+      getStrategyCandlesSnapshot,
+      getStrategyPerformanceSummary: async (token, params) => {
+        if (!token) {
+          return null;
+        }
+        const response = await fetchStrategyPerformanceSummary(token, {
+          strategyId: params.strategyId,
+          period: params.period ?? 'day'
+        });
+        const period = typeof response.period === 'string' ? response.period : params.period ?? 'day';
+        return mapStrategyPerformance(params.strategyId, response, period);
+      }
     };
     this.dependencies = { ...defaultDependencies, ...options.dependencies };
   }
@@ -457,6 +470,7 @@ export class StrategyRealtimeClient {
           })();
         }
       }
+      this.queueDetailRefresh(targetId);
     }
   }
 
@@ -1283,7 +1297,9 @@ export class StrategyRealtimeClient {
       const strategies = await this.dependencies.listStrategiesMapped(token);
       this.dispatch(setStrategies(strategies));
       const ids = strategies.map((strategy) => strategy.id);
-      void ids;
+      for (const id of ids) {
+        this.queueMetricsRefresh(id, 'day');
+      }
       const state = this.stateProvider();
       const selectedId = state.strategies.selectedId;
       if (selectedId) {
@@ -1309,6 +1325,7 @@ export class StrategyRealtimeClient {
             console.warn('获取策略蜡烛失败：', selectedId, error);
           }
         }
+        this.queueDetailRefresh(selectedId);
       }
       return true;
     } catch (error) {
