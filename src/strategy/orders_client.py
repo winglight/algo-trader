@@ -331,6 +331,7 @@ class StrategyOrderExecutor:
         position_provider: PositionProvider | None = None,
         position_snapshot_lookup: SnapshotPositionLookup | None = None,
         strategy_hierarchy: StrategyHierarchy | None = None,
+        event_publisher: PubSubChannel | None = None,
     ) -> None:
         self._client = client
         self._risk_manager = risk_manager
@@ -340,6 +341,7 @@ class StrategyOrderExecutor:
         self._snapshot_position_lookup = position_snapshot_lookup
         self._hierarchy = strategy_hierarchy
         self._logger = LOGGER.getChild("StrategyOrderExecutor")
+        self._event_publisher = event_publisher
 
     @property
     def logger(self) -> logging.Logger:
@@ -760,7 +762,7 @@ class StrategyOrderExecutor:
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to emit structured risk evaluation event for %s", strategy.name)
         if not permitted:
-            self._log_violation(strategy, reason, order)
+            self._log_violation(strategy, reason, order, current_position)
             return False
         return True
 
@@ -769,6 +771,7 @@ class StrategyOrderExecutor:
         strategy: BaseStrategy,
         reason: str | None,
         order: Mapping[str, Any],
+        current_position: float | None = None,
     ) -> None:
         message = reason or "Order blocked by risk manager"
         identifier = _strategy_identifier(strategy)
@@ -801,6 +804,64 @@ class StrategyOrderExecutor:
                 )
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception("Failed to record telemetry violation for %s", strategy.name)
+
+        publisher = getattr(self, "_event_publisher", None)
+        if publisher is not None:
+            try:
+                symbol = str(order.get("symbol")) if order.get("symbol") is not None else strategy.name
+                side = order.get("side")
+                qty_raw = order.get("quantity")
+                try:
+                    quantity = float(qty_raw) if qty_raw is not None else None
+                except Exception:
+                    quantity = None
+                projected = None
+                try:
+                    if isinstance(current_position, (int, float)) and quantity is not None:
+                        projected = float(current_position)
+                        side_text = str(getattr(side, "value", side or ""))
+                        if side_text.upper() == "BUY":
+                            projected += quantity
+                        elif side_text.upper() == "SELL":
+                            projected -= quantity
+                except Exception:
+                    projected = None
+                payload = {
+                    "id": f"{normalized_strategy_id}:{symbol}:position_limit",
+                    "rule_id": "position_limit",
+                    "symbol": symbol,
+                    "message": message,
+                    "level": "warning",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "metrics": {
+                        "current_position": current_position,
+                        "requested_quantity": quantity,
+                        "projected_position": projected,
+                    },
+                    "actions": [
+                        {
+                            "action": "BLOCK_ORDER",
+                            "symbol": symbol,
+                            "side": str(getattr(side, "value", side or "")) if side is not None else None,
+                            "quantity": quantity,
+                            "description": "Block order to maintain position limits",
+                        }
+                    ],
+                }
+                loop = None
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    loop = None
+                if loop is not None:
+                    loop.create_task(publisher.publish("risk.alert", payload))
+                else:
+                    try:
+                        asyncio.run(publisher.publish("risk.alert", payload))
+                    except Exception:
+                        pass
+            except Exception:
+                LOGGER.debug("Failed to publish risk.alert for %s", strategy.name, exc_info=True)
 
     def _log_risk_evaluation(
         self,

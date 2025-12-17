@@ -250,6 +250,7 @@ class OrderExecutionService:
         self._market_cancel_identifier_poll_interval = 0.1
         self._market_cancel_identifier_timeout = max(self._market_auto_cancel_delay * 5.0, 2.0)
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
+        self._market_cancel_exhausted: set[int] = set()
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -3050,6 +3051,11 @@ class OrderExecutionService:
             return
         if (order.filled_quantity or 0.0) > 0:
             return
+        identifier = self._resolve_broker_identifier(order)
+        if identifier is not None and order.id is not None:
+            self._market_cancel_exhausted.discard(order.id)
+        if order.id in self._market_cancel_exhausted:
+            return
         if order.id in self._market_cancel_tasks:
             return
         self._market_cancel_tasks[order.id] = asyncio.create_task(
@@ -3078,34 +3084,37 @@ class OrderExecutionService:
                 if record is None:
                     return
                 if record.status in _TERMINAL_STATUSES:
+                    self._market_cancel_exhausted.discard(order_id)
                     return
                 if (record.filled_quantity or 0.0) > 0:
+                    self._market_cancel_exhausted.discard(order_id)
                     return
-                try:
-                    await self.cancel_order(
-                        order_id,
-                        reason="market_auto_timeout",
-                        wait_for_identifier=False,
-                    )
-                except OrderIdentifierUnavailableError:
+                identifier = self._resolve_broker_identifier(record)
+                if identifier is None:
                     if time.monotonic() >= identifier_deadline:
                         LOGGER.warning(
                             "Unable to auto-cancel order %s; broker identifier unavailable",
                             order_id,
                             extra={"orders.id": order_id},
                         )
+                        self._market_cancel_exhausted.add(order_id)
                         return
                     await asyncio.sleep(self._market_cancel_identifier_poll_interval)
                     continue
+                try:
+                    await self.cancel_order(
+                        order_id,
+                        reason="market_auto_timeout",
+                        wait_for_identifier=False,
+                    )
                 except Exception:
                     LOGGER.warning(
                         "Failed to auto-cancel slow market order",
                         exc_info=True,
                         extra={"orders.id": order_id},
                     )
-                    return
-                else:
-                    return
+                self._market_cancel_exhausted.discard(order_id)
+                return
         finally:
             self._market_cancel_tasks.pop(order_id, None)
 
@@ -3289,6 +3298,7 @@ class OrderExecutionService:
                     latest_update,
                 )
                 self._cancel_market_timeout(order_id)
+                self._market_cancel_exhausted.discard(order_id)
 
             if updated.status in {
                 OrderStatus.FILLED,
@@ -3299,6 +3309,7 @@ class OrderExecutionService:
             }:
                 self._clear_fill_markers(order_id)
                 self._cancel_market_timeout(order_id)
+                self._market_cancel_exhausted.discard(order_id)
             else:
                 self._maybe_schedule_market_timeout(updated)
 
@@ -3324,10 +3335,18 @@ class OrderExecutionService:
             ts = record.order_timestamp or now
             elapsed = (now - ts).total_seconds()
             if elapsed >= self._market_auto_cancel_delay and record.id is not None:
-                try:
-                    await self.cancel_order(record.id, reason="market_auto_timeout")
-                except Exception:
-                    continue
+                identifier = self._resolve_broker_identifier(record)
+                if identifier is None:
+                    self._maybe_schedule_market_timeout(record)
+                else:
+                    try:
+                        await self.cancel_order(
+                            record.id,
+                            reason="market_auto_timeout",
+                            wait_for_identifier=False,
+                        )
+                    except Exception:
+                        pass
             else:
                 self._maybe_schedule_market_timeout(record)
 

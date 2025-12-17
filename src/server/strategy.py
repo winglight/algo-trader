@@ -572,25 +572,72 @@ class StrategyServiceClient:
 
     async def list_templates(self) -> StrategyTemplateList:
         payload = await self._request("GET", "/strategies/templates")
-        return StrategyTemplateList.model_validate(payload)
+        try:
+            return StrategyTemplateList.model_validate(payload)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/templates payload_type=%s error=%s",
+                    type(payload).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid templates payload") from exc
 
     async def list_strategy_files(self) -> StrategyFileList:
         payload = await self._request("GET", "/strategies/files")
-        return StrategyFileList.model_validate(payload)
+        try:
+            return StrategyFileList.model_validate(payload)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/files payload_type=%s error=%s",
+                    type(payload).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid files payload") from exc
 
     async def list_strategies(self) -> StrategyListResponse:
         payload = await self._request("GET", "/strategies")
-        return StrategyListResponse.model_validate(payload)
+        try:
+            return StrategyListResponse.model_validate(payload)
+        except Exception as exc:
+            try:
+                strategies_field = payload.get("strategies") if isinstance(payload, Mapping) else None
+                count = len(strategies_field) if isinstance(strategies_field, list) else None
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies payload_type=%s strategies_count=%s error=%s",
+                    type(payload).__name__,
+                    count,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise
 
     async def get_strategy_detail(
         self, strategy_id: StrategyIdentifier
-    ) -> Mapping[str, Any]:
+    ) -> StrategyRecordPayload:
         payload = await self._request("GET", f"/strategies/{self._encode_id(strategy_id)}")
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
                 502, "Strategy service returned an unexpected payload"
             )
-        return payload
+        record = self._parse_strategy_record(payload)
+        if record is None:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/{id} payload_type=%s error=%s",
+                    type(payload).__name__,
+                    "missing 'strategy' field",
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid strategy payload")
+        return record
 
     async def create_strategy(self, body: Mapping[str, Any]) -> StrategyRecordPayload:
         payload = await self._request(
@@ -738,7 +785,18 @@ class StrategyServiceClient:
             params=params,
             timeout=self._long_request_timeout,
         )
-        return StrategyPerformancePayload.model_validate(payload)
+        try:
+            return StrategyPerformancePayload.model_validate(payload)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/{id}/performance payload_type=%s error=%s",
+                    type(payload).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid performance payload") from exc
 
     async def get_realtime_metrics(
         self,
@@ -752,7 +810,18 @@ class StrategyServiceClient:
             f"/strategies/{self._encode_id(strategy_id)}/metrics",
             params=params,
         )
-        return StrategyMetricsPayload.model_validate(payload)
+        try:
+            return StrategyMetricsPayload.model_validate(payload)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/{id}/metrics payload_type=%s error=%s",
+                    type(payload).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid metrics payload") from exc
 
     async def reset_metrics_cache(
         self,
@@ -779,7 +848,18 @@ class StrategyServiceClient:
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/children",
         )
-        return ScannerChildrenResponse.model_validate(payload)
+        try:
+            return ScannerChildrenResponse.model_validate(payload)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/{id}/children payload_type=%s error=%s",
+                    type(payload).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid children payload") from exc
 
     async def sync_scanner_children(
         self, strategy_id: StrategyIdentifier, payload: Mapping[str, Any]
@@ -790,7 +870,18 @@ class StrategyServiceClient:
             json=dict(payload),
             timeout=self._long_request_timeout,
         )
-        return ScannerChildrenResponse.model_validate(response)
+        try:
+            return ScannerChildrenResponse.model_validate(response)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/{id}/children(POST) payload_type=%s error=%s",
+                    type(response).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid children payload") from exc
 
     async def get_scanner_summary(
         self, strategy_id: StrategyIdentifier
@@ -799,7 +890,18 @@ class StrategyServiceClient:
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/scanner/summary",
         )
-        return ScannerSummaryResponse.model_validate(payload)
+        try:
+            return ScannerSummaryResponse.model_validate(payload)
+        except Exception as exc:
+            try:
+                LOGGER.warning(
+                    "strategy.client.validation_failed endpoint=/strategies/{id}/scanner/summary payload_type=%s error=%s",
+                    type(payload).__name__,
+                    exc,
+                )
+            except Exception:
+                pass
+            raise StrategyServiceResponseError(502, "Invalid scanner summary payload") from exc
 
     async def get_scanner_metadata(self) -> ScannerMetadataResponse:
         payload = await self._request("GET", "/strategy/scanner/metadata")
