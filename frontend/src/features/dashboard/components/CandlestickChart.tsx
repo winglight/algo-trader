@@ -186,6 +186,62 @@ function CandlestickChart({
       return [] as Array<{ id: string; barIndex: number; price: number; side: 'buy' | 'sell' }>;
     }
 
+    const barTimestamps = visibleData.map((bar) => parseTimestampMs(bar.timestamp));
+    const barIntervals: number[] = [];
+
+    for (let index = 1; index < barTimestamps.length; index++) {
+      const previous = barTimestamps[index - 1];
+      const current = barTimestamps[index];
+
+      if (previous !== null && current !== null && current > previous) {
+        barIntervals.push(current - previous);
+      }
+    }
+
+    const defaultInterval = barIntervals.length
+      ? barIntervals.reduce((min, interval) => Math.min(min, interval), barIntervals[0])
+      : null;
+
+    const barEndTimestamps: Array<number | null> = Array.from({ length: barTimestamps.length }, () => null);
+    let nextValidStart: number | null = null;
+
+    for (let index = barTimestamps.length - 1; index >= 0; index--) {
+      const start = barTimestamps[index];
+      if (start === null) {
+        continue;
+      }
+
+      if (nextValidStart !== null && nextValidStart > start) {
+        barEndTimestamps[index] = nextValidStart;
+      } else if (defaultInterval !== null) {
+        barEndTimestamps[index] = start + defaultInterval;
+      } else {
+        barEndTimestamps[index] = start;
+      }
+
+      nextValidStart = start;
+    }
+
+    const resolveBarIndex = (markerTimestamp: number): number => {
+      for (let index = 0; index < barTimestamps.length; index++) {
+        const start = barTimestamps[index];
+        const end = barEndTimestamps[index];
+
+        if (start === null || end === null) {
+          continue;
+        }
+
+        const isLastBar = index === barTimestamps.length - 1;
+        const withinInterval = markerTimestamp >= start && (isLastBar ? markerTimestamp <= end : markerTimestamp < end);
+
+        if (withinInterval) {
+          return index;
+        }
+      }
+
+      return -1;
+    };
+
     return tradeMarkers
       .map((marker, markerIndex) => {
         const side = normalizeTradeSide(marker.side);
@@ -198,7 +254,7 @@ function CandlestickChart({
           return null;
         }
 
-        const barIndex = visibleData.findIndex((bar) => parseTimestampMs(bar.timestamp) === markerTimestamp);
+        const barIndex = resolveBarIndex(markerTimestamp);
         if (barIndex === -1) {
           return null;
         }
