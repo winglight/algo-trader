@@ -123,15 +123,23 @@ class AsyncOrdersClient:
         self,
         base_url: str,
         *,
-        timeout: float = 10.0,
+        timeout: float | httpx.Timeout = 10.0,
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
-        max_retries: int = 1,
-        retry_backoff: float = 0.1,
+        max_retries: int = 2,
+        retry_backoff: float = 0.2,
     ) -> None:
         self._base_url = self._normalize_base_url(base_url) or ""
-        self._timeout = timeout
+        if isinstance(timeout, (int, float)):
+            self._timeout = httpx.Timeout(
+                connect=3.0,
+                read=float(timeout),
+                write=float(timeout),
+                pool=3.0,
+            )
+        else:
+            self._timeout = timeout
         self._headers = dict(headers or {})
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
