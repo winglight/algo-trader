@@ -20,6 +20,7 @@ interface CandlestickChartProps {
   height?: number;
   overlays?: PriceOverlay[];
   tradeMarkers?: TradeMarker[];
+  intervalSeconds?: number | null;
 }
 
 const CHART_TIMEZONE = DEFAULT_MARKET_TIMEZONE;
@@ -117,7 +118,8 @@ function CandlestickChart({
   bars,
   height = 400,
   overlays = [],
-  tradeMarkers = []
+  tradeMarkers = [],
+  intervalSeconds = null
 }: CandlestickChartProps) { // 恢复合理的默认高度
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -142,6 +144,40 @@ function CandlestickChart({
   const [hoverState, setHoverState] = useState<HoverState | null>(null);
 
   const data = useMemo(() => bars || [], [bars]);
+
+  const resolvedIntervalMs = useMemo(() => {
+    if (intervalSeconds != null && Number.isFinite(intervalSeconds)) {
+      return intervalSeconds * 1000;
+    }
+
+    const timestamps = data
+      .map((bar) => parseTimestampMs(bar.timestamp))
+      .filter((value): value is number => value !== null)
+      .sort((a, b) => a - b);
+
+    const deltas: number[] = [];
+
+    for (let i = 1; i < timestamps.length; i++) {
+      const delta = timestamps[i] - timestamps[i - 1];
+      if (delta > 0) {
+        deltas.push(delta);
+      }
+    }
+
+    if (!deltas.length) {
+      return null;
+    }
+
+    deltas.sort((a, b) => a - b);
+    const middle = Math.floor(deltas.length / 2);
+
+    const medianDelta =
+      deltas.length % 2 === 0
+        ? (deltas[middle - 1] + deltas[middle]) / 2
+        : deltas[middle];
+
+    return medianDelta;
+  }, [data, intervalSeconds]);
 
   const deriveMarkerPrice = (bar: MarketBar, side: 'buy' | 'sell', markerPrice?: number | null) => {
     const explicitPrice = typeof markerPrice === 'number' && Number.isFinite(markerPrice)
@@ -186,6 +222,53 @@ function CandlestickChart({
       return [] as Array<{ id: string; barIndex: number; price: number; side: 'buy' | 'sell' }>;
     }
 
+    const visibleBarsWithTimestamp = visibleData.map((bar, index) => ({
+      bar,
+      index,
+      timestampMs: parseTimestampMs(bar.timestamp)
+    }));
+
+    const findBarIndexForTimestamp = (targetTimestamp: number): number | null => {
+      let fallbackIndex: number | null = null;
+      let smallestDelta = Number.POSITIVE_INFINITY;
+
+      for (let i = 0; i < visibleBarsWithTimestamp.length; i++) {
+        const entry = visibleBarsWithTimestamp[i];
+        if (entry.timestampMs === null) {
+          continue;
+        }
+
+        const previousTs = visibleBarsWithTimestamp[i - 1]?.timestampMs ?? null;
+        const nextTs = visibleBarsWithTimestamp[i + 1]?.timestampMs ?? null;
+
+        let start = entry.timestampMs;
+        let end = entry.timestampMs;
+
+        if (typeof resolvedIntervalMs === 'number' && Number.isFinite(resolvedIntervalMs)) {
+          start = entry.timestampMs;
+          end = entry.timestampMs + resolvedIntervalMs;
+        } else {
+          const inferredStart =
+            previousTs !== null ? entry.timestampMs - (entry.timestampMs - previousTs) / 2 : entry.timestampMs;
+          const inferredEnd = nextTs !== null ? entry.timestampMs + (nextTs - entry.timestampMs) / 2 : entry.timestampMs;
+          start = inferredStart;
+          end = inferredEnd;
+        }
+
+        if (targetTimestamp >= start && targetTimestamp < end) {
+          return entry.index;
+        }
+
+        const delta = Math.abs(targetTimestamp - entry.timestampMs);
+        if (delta < smallestDelta) {
+          smallestDelta = delta;
+          fallbackIndex = entry.index;
+        }
+      }
+
+      return fallbackIndex;
+    };
+
     return tradeMarkers
       .map((marker, markerIndex) => {
         const side = normalizeTradeSide(marker.side);
@@ -198,8 +281,8 @@ function CandlestickChart({
           return null;
         }
 
-        const barIndex = visibleData.findIndex((bar) => parseTimestampMs(bar.timestamp) === markerTimestamp);
-        if (barIndex === -1) {
+        const barIndex = findBarIndexForTimestamp(markerTimestamp);
+        if (barIndex == null || barIndex < 0) {
           return null;
         }
 
@@ -223,7 +306,7 @@ function CandlestickChart({
         ): entry is { id: string; barIndex: number; price: number; side: 'buy' | 'sell' } => Boolean(entry)
       )
       .sort((a, b) => a.barIndex - b.barIndex);
-  }, [tradeMarkers, visibleData]);
+  }, [deriveMarkerPrice, resolvedIntervalMs, tradeMarkers, visibleData]);
 
   const updateVisibleBars = useCallback(() => {
     if (!containerRef.current) {
