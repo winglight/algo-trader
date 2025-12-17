@@ -28,6 +28,7 @@ from typing import (
 from zoneinfo import ZoneInfo
 
 from src.server.market_data import (
+    MarketDataAvailability,
     MarketDataKlineResponse,
     MarketDataServiceClient,
 )
@@ -261,6 +262,7 @@ class StrategyPerformanceService:
     DEFAULT_MARKET_INTERVAL: str = "5m"
     DEFAULT_MARKET_DURATION_SECONDS: int = 24 * 60 * 60
     MARKET_DATA_TIMEOUT: float = 20.0
+    BACKFILL_THROTTLE_SECONDS: int = 900
 
     def __init__(
         self,
@@ -278,6 +280,7 @@ class StrategyPerformanceService:
         self._periods = tuple(periods or self.DEFAULT_PERIODS)
         self._runtime_observer = runtime_observer
         self._market_timezone = self._resolve_market_timezone(market_timezone)
+        self._backfill_triggers: Dict[str, datetime] = {}
 
     @staticmethod
     def _resolve_market_timezone(value: str | tzinfo | None) -> tzinfo:
@@ -762,8 +765,16 @@ class StrategyPerformanceService:
         requested_duration = max(requested_duration, interval_seconds)
         market_source: Dict[str, Any] | None = None
         candles: List[Dict[str, Any]] = []
+        pending_backfill = False
+        backfill_job_id: str | None = None
+        availability_status: str | None = None
         if symbol:
-            market_response = await self._load_market_candles(
+            (
+                market_response,
+                availability,
+                triggered_backfill,
+            ) = await self._load_market_candles_with_backfill(
+                strategy_id,
                 symbol,
                 interval_seconds=interval_seconds,
                 duration_seconds=requested_duration,
@@ -778,6 +789,12 @@ class StrategyPerformanceService:
                     "duration_seconds": market_response.duration_seconds,
                     "count": market_response.count,
                 }
+            if availability is not None:
+                pending_backfill = availability.pending_backfill or pending_backfill
+                backfill_job_id = availability.backfill_job_id or backfill_job_id
+                availability_status = availability.status or availability_status
+            if triggered_backfill:
+                pending_backfill = True
         payload: Dict[str, Any] = {
             "symbol": symbol,
             "interval": interval,
@@ -788,6 +805,11 @@ class StrategyPerformanceService:
         }
         if market_source is not None:
             payload["source"] = market_source
+        payload["pending_backfill"] = pending_backfill
+        if backfill_job_id:
+            payload["backfill_job_id"] = backfill_job_id
+        if availability_status:
+            payload["availability_status"] = availability_status
         return payload
 
     @staticmethod
@@ -897,6 +919,135 @@ class StrategyPerformanceService:
     def _interval_seconds(self, interval: str) -> int:
         delta = self._parse_interval(interval)
         return max(1, int(delta.total_seconds()))
+
+    async def _load_market_candles_with_backfill(
+        self,
+        strategy_id: int | str,
+        symbol: str,
+        *,
+        interval_seconds: int,
+        duration_seconds: int,
+        endpoint: Any | None,
+    ) -> Tuple[MarketDataKlineResponse | None, MarketDataAvailability | None, bool]:
+        client, should_close = await self._build_market_data_client(endpoint)
+        if client is None:
+            return None, None, False
+
+        availability: MarketDataAvailability | None = None
+        response: MarketDataKlineResponse | None = None
+        triggered_backfill = False
+        try:
+            availability = await self._safe_fetch_availability(client, symbol)
+            response = await self._safe_fetch_kline(
+                client,
+                symbol,
+                interval_seconds=interval_seconds,
+                duration_seconds=duration_seconds,
+            )
+
+            if self._should_retry_market_candles(response, availability):
+                triggered_backfill = await self._trigger_market_backfill(
+                    client,
+                    strategy_id,
+                    symbol,
+                    interval_seconds=interval_seconds,
+                )
+                response = await self._safe_fetch_kline(
+                    client,
+                    symbol,
+                    interval_seconds=interval_seconds,
+                    duration_seconds=duration_seconds,
+                )
+
+            availability_after = await self._safe_fetch_availability(
+                client, symbol, refresh=triggered_backfill
+            )
+            if availability_after is not None:
+                availability = availability_after
+        finally:
+            if should_close:
+                await client.aclose()
+
+        return response, availability, triggered_backfill
+
+    async def _safe_fetch_availability(
+        self,
+        client: MarketDataServiceClient,
+        symbol: str,
+        *,
+        refresh: bool = False,
+    ) -> MarketDataAvailability | None:
+        try:
+            return await client.fetch_availability(symbol=symbol, refresh=refresh)
+        except Exception:
+            LOGGER.debug("Market data availability probe failed for %s", symbol, exc_info=True)
+            return None
+
+    async def _safe_fetch_kline(
+        self,
+        client: MarketDataServiceClient,
+        symbol: str,
+        *,
+        interval_seconds: int,
+        duration_seconds: int,
+    ) -> MarketDataKlineResponse | None:
+        try:
+            return await client.fetch_kline(
+                symbol=symbol,
+                interval_seconds=interval_seconds,
+                duration_seconds=duration_seconds,
+            )
+        except Exception:
+            LOGGER.warning(
+                "Market kline fetch failed for %s (interval=%ss, duration=%ss)",
+                symbol,
+                interval_seconds,
+                duration_seconds,
+                exc_info=True,
+            )
+            return None
+
+    @staticmethod
+    def _should_retry_market_candles(
+        response: MarketDataKlineResponse | None,
+        availability: MarketDataAvailability | None,
+    ) -> bool:
+        if availability is not None and availability.status == "missing":
+            return True
+        if response is None:
+            return True
+        if response.count <= 0 or not response.items:
+            return True
+        return False
+
+    async def _trigger_market_backfill(
+        self,
+        client: MarketDataServiceClient,
+        strategy_id: int | str,
+        symbol: str,
+        *,
+        interval_seconds: int,
+    ) -> bool:
+        throttle_key = self._backfill_key(strategy_id, symbol, interval_seconds)
+        now = self.current_time()
+        last_trigger = self._backfill_triggers.get(throttle_key)
+        if last_trigger and (now - last_trigger).total_seconds() < self.BACKFILL_THROTTLE_SECONDS:
+            LOGGER.debug("Skipping backfill trigger for %s due to throttle", throttle_key)
+            return False
+
+        LOGGER.info(
+            "Triggering market data backfill probe for %s (strategy=%s, interval=%ss)",
+            symbol,
+            strategy_id,
+            interval_seconds,
+        )
+        self._backfill_triggers[throttle_key] = now
+        availability = await self._safe_fetch_availability(client, symbol, refresh=True)
+        return availability is not None
+
+    @staticmethod
+    def _backfill_key(strategy_id: int | str, symbol: str, interval_seconds: int) -> str:
+        return f"{_normalise_strategy_key(strategy_id)}::{symbol}::{interval_seconds}"
 
     async def _load_market_candles(
         self,
