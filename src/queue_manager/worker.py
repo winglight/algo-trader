@@ -58,7 +58,6 @@ class QueueWorker:
     async def _run_loop(self) -> None:
         worker_id = id(self)
         queue_name = self._queue.name
-        current_message: QueueMessage | None = None
         current_message_metadata: Dict[str, Any] | None = None
         try:
             while self._running.is_set():
@@ -86,7 +85,6 @@ class QueueWorker:
                     await asyncio.sleep(min(self._poll_interval, 1.0))
                     continue
 
-                current_message = message
                 current_message_metadata = message.to_dict()
                 try:
                     try:
@@ -100,7 +98,6 @@ class QueueWorker:
                         if self._ack_on_success:
                             await self._queue.ack(message.id)
                 finally:
-                    current_message = None
                     if sys.exc_info()[0] is None:
                         current_message_metadata = None
         except Exception:

@@ -477,20 +477,41 @@ class BaseStrategy:
                     take_profit = tp
                     changed = True
 
-        if config.mode == ExitMode.FIXED_RR:
-            risk_amount = config.risk_amount
+        def _positive(value: Any) -> float | None:
+            try:
+                if value is None:
+                    return None
+                candidate = abs(float(value))
+            except (TypeError, ValueError):
+                return None
+            return candidate if candidate > 1e-9 else None
+
+        def _resolve_configured_risk() -> float | None:
+            nonlocal atr_value
+            if config.mode == ExitMode.FIXED_RR:
+                return _positive(config.risk_amount)
+            atr_source = atr_value
+            if atr_source is None:
+                atr_source = state.current_atr(max(config.atr_length, 1))
+                atr_value = atr_source
+            if atr_source is None or atr_source <= 0:
+                return None
+            multiplier: float | None = None
+            if config.mode == ExitMode.ATR:
+                multiplier = _positive(config.atr_multiplier or 0.0)
+            elif config.mode == ExitMode.TRAILING_ATR:
+                multiplier = _positive(config.trailing_multiplier or 0.0)
+            return atr_source * (multiplier or 1.0)
+
+        def _fallback_risk() -> float | None:
+            nonlocal atr_value
             per_unit_risk: float | None = None
-            if risk_amount is not None:
-                try:
-                    per_unit_risk = abs(float(risk_amount))
-                except Exception:
-                    per_unit_risk = None
-            if per_unit_risk is None and account_equity is not None:
+            if account_equity is not None and abs(position) > 0:
                 try:
                     per_unit_risk = (abs(float(account_equity)) * 0.001) / abs(position)
                 except Exception:
                     per_unit_risk = None
-            if per_unit_risk is None and close_price is not None:
+            if per_unit_risk is None and close_price is not None and entry_price is not None:
                 delta = abs(close_price - entry_price) * 0.5
                 per_unit_risk = delta if delta > 1e-9 else None
             if per_unit_risk is None:
@@ -502,38 +523,34 @@ class BaseStrategy:
                 fallback_pct = 0.001
                 candidate = abs(entry_price) * fallback_pct
                 per_unit_risk = candidate if candidate > 1e-9 else None
-            if per_unit_risk is not None and per_unit_risk > 0:
-                stop_candidate = entry_price - direction * per_unit_risk
-                rr_scale = max(config.rr_ratio, 0.0)
-                take_offset = per_unit_risk * rr_scale
-                take_candidate = entry_price + direction * take_offset
-                _assign_levels(stop_candidate, take_candidate)
-        elif config.mode in {ExitMode.ATR, ExitMode.TRAILING_ATR}:
-            if atr_value is None and close_price is not None:
-                atr_value = state.current_atr(max(config.atr_length, 1))
-            if atr_value is not None and atr_value > 0 and close_price is not None:
-                multiplier = (
-                    config.trailing_multiplier
-                    if config.mode == ExitMode.TRAILING_ATR
-                    else config.atr_multiplier
-                )
-                anchor_price = close_price if config.mode == ExitMode.TRAILING_ATR else entry_price
-                if anchor_price is not None:
-                    stop_candidate = anchor_price - direction * atr_value * multiplier
-                    take_candidate = entry_price + direction * atr_value * max(
-                        config.rr_ratio, 0.0
-                    )
-                    if config.mode == ExitMode.TRAILING_ATR and stop_loss is not None:
-                        if direction > 0:
-                            stop_candidate = max(stop_candidate, stop_loss)
-                        else:
-                            stop_candidate = min(stop_candidate, stop_loss)
-                    _assign_levels(stop_candidate, take_candidate)
-        elif config.mode == ExitMode.NONE:
+            return per_unit_risk
+
+        configured_risk = _resolve_configured_risk()
+        per_unit_risk = configured_risk if configured_risk is not None else _fallback_risk()
+
+        if config.mode == ExitMode.NONE:
             if stop_loss is not None or take_profit is not None:
                 stop_loss = None
                 take_profit = None
                 changed = True
+        elif per_unit_risk is not None and per_unit_risk > 0 and entry_price is not None:
+            rr_scale = max(config.rr_ratio, 0.0)
+            take_offset = per_unit_risk * rr_scale
+            anchor_price = entry_price
+            if config.mode == ExitMode.TRAILING_ATR:
+                anchor_price = close_price or entry_price
+            stop_candidate = None
+            if anchor_price is not None:
+                stop_candidate = anchor_price - direction * per_unit_risk
+                if config.mode == ExitMode.TRAILING_ATR and stop_loss is not None:
+                    if direction > 0:
+                        stop_candidate = max(stop_candidate, stop_loss)
+                    else:
+                        stop_candidate = min(stop_candidate, stop_loss)
+            take_candidate = (
+                entry_price + direction * take_offset if take_offset > 0 else take_profit
+            )
+            _assign_levels(stop_candidate, take_candidate)
 
         state.stop_loss = stop_loss
         state.take_profit = take_profit
@@ -552,7 +569,8 @@ class BaseStrategy:
                 "close": close_price,
                 "atr": atr_value,
                 "position": position,
-                "reason": "none" if config.mode == ExitMode.NONE else "computed",
+                 "risk_delta": per_unit_risk,
+                 "reason": "none" if config.mode == ExitMode.NONE else "computed",
             },
         )
 

@@ -21,8 +21,8 @@ if anyio is not None:  # pragma: no cover - behaviour depends on external packag
     def _bridged_run(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         try:
             return _original_run(func, *args, **kwargs)  # type: ignore[misc]
-        except anyio.NoEventLoopError as exc:  # type: ignore[attr-defined]
-            last_error = exc
+        except anyio.NoEventLoopError:  # type: ignore[attr-defined]
+            pass
         else:
             return
 
@@ -58,4 +58,3 @@ if __name__ == "server.anyio_compat":  # pragma: no cover - import hook
     sys.modules.setdefault("src.server.anyio_compat", sys.modules[__name__])
 elif __name__ == "src.server.anyio_compat":  # pragma: no cover - import hook
     sys.modules.setdefault("server.anyio_compat", sys.modules[__name__])
-

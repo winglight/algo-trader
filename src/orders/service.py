@@ -251,6 +251,7 @@ class OrderExecutionService:
         self._market_cancel_identifier_timeout = max(self._market_auto_cancel_delay * 5.0, 2.0)
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
+        self._market_cancel_sync_attempted: set[int] = set()
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -3091,6 +3092,12 @@ class OrderExecutionService:
                     return
                 identifier = self._resolve_broker_identifier(record)
                 if identifier is None:
+                    if order_id not in self._market_cancel_sync_attempted:
+                        try:
+                            await self.sync_with_broker(lookback=timedelta(minutes=5), match_window=timedelta(minutes=10))
+                        except Exception:
+                            pass
+                        self._market_cancel_sync_attempted.add(order_id)
                     if time.monotonic() >= identifier_deadline:
                         LOGGER.warning(
                             "Unable to auto-cancel order %s; broker identifier unavailable",
@@ -3315,6 +3322,10 @@ class OrderExecutionService:
 
     async def _reconcile_market_timeouts_on_startup(self) -> None:
         try:
+            try:
+                await self.sync_with_broker(lookback=timedelta(minutes=5), match_window=timedelta(minutes=10))
+            except Exception:
+                pass
             open_orders = await self._repository.list_open_orders()
         except Exception:
             return
@@ -3383,6 +3394,40 @@ class OrderExecutionService:
             event_time = event_time_raw.replace(tzinfo=timezone.utc)
         else:
             event_time = event_time_raw.astimezone(timezone.utc)
+        incoming_ib = self._normalise_identifier(update.ib_order_id)
+        current_ib = self._normalise_identifier(order.ib_order_id)
+        if incoming_ib and incoming_ib != current_ib:
+            existing_order = await self._repository.get_by_ib_order_id(incoming_ib)
+            if existing_order is None or existing_order.id == order.id:
+                updates["ib_order_id"] = incoming_ib
+            else:
+                if existing_order.id is not None:
+                    try:
+                        await self._repository.update_fields(existing_order.id, {"ib_order_id": None})
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to release conflicting ib_order_id %s from order %s during update",
+                            incoming_ib,
+                            existing_order.id,
+                            extra={
+                                "orders.ib_order_id": incoming_ib,
+                                "orders.existing_order_id": existing_order.id,
+                                "orders.current_order_id": order.id,
+                            },
+                        )
+                    else:
+                        LOGGER.info(
+                            "Reassigned ib_order_id %s from order %s to order %s",
+                            incoming_ib,
+                            existing_order.id,
+                            order.id,
+                            extra={
+                                "orders.ib_order_id": incoming_ib,
+                                "orders.reassigned_from": existing_order.id,
+                                "orders.reassigned_to": order.id,
+                            },
+                        )
+                        updates["ib_order_id"] = incoming_ib
 
         order_pk = order.id
         last_marker = self._last_trade_event.get(order_pk) if order_pk is not None else None

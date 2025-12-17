@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 
 from .repository import OrderRepository
 
@@ -29,7 +28,6 @@ async def commission_sum(repo: OrderRepository, order_id: int) -> float | None:
 
 def _rate_for(sec_type: str | None, exchange: str | None) -> float | None:
     stype = (sec_type or "").strip().upper()
-    exch = (exchange or "").strip().upper()
     env_map = {
         "STK": os.environ.get("COMMISSION_RATE_STOCK"),
         "FUT": os.environ.get("COMMISSION_RATE_FUTURES"),
@@ -47,4 +45,3 @@ def estimate_commission(sec_type: str | None, quantity: float | None, exchange: 
     if rate is None or quantity in (None, 0):
         return None
     return _round2(rate * float(quantity))
-

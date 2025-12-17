@@ -13,7 +13,7 @@ from collections import defaultdict
 from datetime import date, datetime, time as datetime_time, timezone
 from decimal import Decimal
 from importlib.util import find_spec
-from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
 from fastapi import status
 from fastapi.websockets import WebSocket
@@ -1050,11 +1050,7 @@ def _resolve_event_targets(
     targets = [event_type]
     if raw_event_type and raw_event_type != event_type:
         targets.append(raw_event_type)
-    return tuple(targets)
-
-
-# Import placed at end to avoid a hard dependency during type checking.
-from typing import TYPE_CHECKING
+        return tuple(targets)
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
     if find_spec("redis_client") is not None:

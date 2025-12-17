@@ -435,7 +435,15 @@ class StrategyPerformanceService:
         return refreshed
 
     async def summarize(self, strategy_id: int | str, period: str) -> Mapping[str, Any]:
-        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        try:
+            snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        except Exception:
+            self._logger.exception(
+                "strategy.performance.summary_failed strategy=%s period=%s",
+                strategy_id,
+                period,
+            )
+            raise
         return dict(snapshot.get("summary", {}))
 
     async def metrics_snapshot(
@@ -851,7 +859,6 @@ class StrategyPerformanceService:
     async def get_visual_metrics(
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any]:
-        start = self._period_start(period)
         snapshot = await self._ensure_period_snapshot(strategy_id, period)
         charts = snapshot.get("charts")
         return dict(charts or {})

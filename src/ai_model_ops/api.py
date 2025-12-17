@@ -29,6 +29,7 @@ from .dependencies import (
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
+from .dependencies import AiModelOpsSettings
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
 

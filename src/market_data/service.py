@@ -3090,7 +3090,7 @@ class MarketDataService:
                     reason="ib_unavailable",
                 )
                 async with self._state_lock:
-                    history = self._enforce_bar_history_limit(snapshot_config)
+                    self._enforce_bar_history_limit(snapshot_config)
                     self._latest_bar[snapshot_config.subscription_id] = dict(placeholder)
                 if not is_active:
                     await self._store_passive_config(snapshot_config)
@@ -3130,7 +3130,7 @@ class MarketDataService:
                 reason="ib_no_data",
             )
             async with self._state_lock:
-                history = self._enforce_bar_history_limit(snapshot_config)
+                self._enforce_bar_history_limit(snapshot_config)
                 self._latest_bar[snapshot_config.subscription_id] = dict(placeholder)
             if not is_active:
                 await self._store_passive_config(snapshot_config)
@@ -3148,7 +3148,7 @@ class MarketDataService:
             bar_dicts.append(normalised)
         latest = bar_dicts[-1]
         async with self._state_lock:
-            history = self._enforce_bar_history_limit(
+            self._enforce_bar_history_limit(
                 snapshot_config, [dict(record) for record in bar_dicts]
             )
             self._latest_bar[snapshot_config.subscription_id] = dict(latest)

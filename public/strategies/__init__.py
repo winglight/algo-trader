@@ -6,15 +6,23 @@ when mounting `./strategies` into `/app/src/strategies`.
 
 from __future__ import annotations
 
+__all__ = [
+    "StrategyTemplate",
+    "CandleSubscriptionStrategy",
+    "DOMSubscriptionStrategy",
+    "PredictiveModelRepository",
+    "PredictiveModelState",
+]
+
 try:
-    from .templates import StrategyTemplate  # type: ignore[F401]
+    from .templates import StrategyTemplate
 except Exception:
     # Fallback minimal base to keep imports working
     from src.strategy.base import BaseStrategy as StrategyTemplate  # type: ignore[type-var]
 
 # Export CandleSubscriptionStrategy (minimal stub if full module missing)
 try:
-    from .candle import CandleSubscriptionStrategy  # type: ignore[F401]
+    from .candle import CandleSubscriptionStrategy
 except Exception:
     from dataclasses import dataclass
     from src.strategy.base import BaseStrategy
@@ -29,7 +37,7 @@ except Exception:
 
 # Export DOMSubscriptionStrategy (minimal stub if full module missing)
 try:
-    from .dom import DOMSubscriptionStrategy  # type: ignore[F401]
+    from .dom import DOMSubscriptionStrategy
 except Exception:
     from dataclasses import dataclass
     from src.strategy.base import BaseStrategy
@@ -43,11 +51,10 @@ except Exception:
 
 # Export predictive repository/state used by live_strategy_runner
 try:
-    from .predictive_strategy import (  # type: ignore[F401]
+    from .predictive_strategy import (
         PredictiveModelRepository,
         PredictiveModelState,
     )
 except Exception:
     # Leave undefined; runtime will not rely on these if strategy not used
     pass
-

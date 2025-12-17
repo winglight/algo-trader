@@ -5148,6 +5148,23 @@ class StrategyServiceResources:
         client = self.risk_client
         if client is None:
             return
+        try:
+            config_model = self.get_strategy_config(strategy.name)
+        except Exception:
+            config_model = None
+        if config_model is not None:
+            try:
+                params = dict(getattr(config_model, "parameters", {}) or {})
+            except Exception:
+                params = {}
+            exit_payload = params.get("exit_config")
+            if isinstance(exit_payload, Mapping):
+                try:
+                    strategy.configure_exit(exit_payload)
+                except Exception:
+                    LOGGER.debug(
+                        "Failed to synchronise exit configuration for %s", strategy.name, exc_info=True
+                    )
         demand = self.derive_subscription_target(strategy)
         symbol = demand.symbol
         if not symbol:

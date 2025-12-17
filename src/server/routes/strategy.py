@@ -912,52 +912,51 @@ class ScannerChildConfigUpdateRequest(BaseModel):
 
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
     client = getattr(request.app.state, "strategy_client", None)
-    if client is None:
-        try:
-            LOGGER.error(
-                "strategy.routes.client_missing path=%s", request.url.path
-            )
-        except Exception:
-            pass
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Strategy service client is not configured",
-        )
-    # Enforce a unified client interface: ensure `_request` exists
-    missing_request = not callable(getattr(client, "_request", None))
-    if missing_request:
-        base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(
-            client, "_base_url", None
-        )
-        timeout_val = (
-            getattr(request.app.state, "strategy_client_timeout", None)
-            or getattr(client, "_timeout", None)
-            or 5.0
-        )
-        try:
-            rebuilt = StrategyServiceClient(
-                str(base_url or ""), timeout=float(timeout_val)
-            )
-            request.app.state.strategy_client = rebuilt
-            client = rebuilt
+    if client is None or not callable(getattr(client, "_request", None)):
+        base_url = getattr(request.app.state, "strategy_client_url", None)
+        if base_url is None and client is not None:
+            base_url = getattr(client, "_base_url", None)
+        if not (isinstance(base_url, str) and base_url.strip()):
+            settings = getattr(request.app.state, "settings", None)
+            settings_url = None
+            if settings is not None:
+                settings_url = getattr(settings, "strategy_service_url", None)
+            if isinstance(settings_url, str) and settings_url.strip():
+                base_url = settings_url.rstrip("/")
+            else:
+                snapshot = getattr(request.app.state, "service_discovery_snapshot", None)
+                resolved = snapshot.get("resolved") if isinstance(snapshot, Mapping) else None
+                entry = resolved.get("strategy") if isinstance(resolved, Mapping) else None
+                url_value = entry.get("url") if isinstance(entry, Mapping) else None
+                if isinstance(url_value, str) and url_value.strip():
+                    base_url = url_value.rstrip("/")
+        timeout_val = getattr(request.app.state, "strategy_client_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
             try:
-                LOGGER.warning(
-                    "strategy.routes.client_rebuilt path=%s base_url=%s",
+                client = StrategyServiceClient(
+                    base_url,
+                    timeout=timeout_val or 5.0,
+                    long_request_timeout=timeout_val or 5.0,
+                )
+                request.app.state.strategy_client = client
+                request.app.state.strategy_client_url = getattr(client, "_base_url", None)
+                if timeout_val is None:
+                    request.app.state.strategy_client_timeout = getattr(client, "_timeout", None)
+            except Exception:
+                pass
+        if not callable(getattr(client, "_request", None)):
+            try:
+                LOGGER.error(
+                    "strategy.routes.client_invalid path=%s base_url=%s",
                     request.url.path,
                     base_url,
                 )
             except Exception:
                 pass
-        except Exception:
-            # If rebuild fails, continue with existing client; call sites include fallbacks
-            try:
-                LOGGER.warning(
-                    "strategy.routes.client_rebuild_failed path=%s base_url=%s",
-                    request.url.path,
-                    base_url,
-                )
-            except Exception:
-                pass
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Strategy service client is misconfigured",
+            )
     try:
         base_url = getattr(client, "_base_url", None)
         LOGGER.debug(

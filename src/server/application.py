@@ -1642,7 +1642,23 @@ def create_app(
                 if strategy_client is not None
                 else None
             )
-            if strategy_client is None or current_strategy_url != normalized_strategy_url:
+            missing_method = (
+                strategy_client is None
+                or not callable(getattr(strategy_client, "_request", None))
+            )
+            url_changed = current_strategy_url != normalized_strategy_url
+            needs_rebuild = missing_method or url_changed
+            if needs_rebuild:
+                try:
+                    LOGGER.warning(
+                        "strategy.client.rebuild url_changed=%s missing_method=%s current_url=%s target_url=%s",
+                        url_changed,
+                        missing_method,
+                        current_strategy_url,
+                        normalized_strategy_url,
+                    )
+                except Exception:
+                    pass
                 if strategy_client is not None:
                     _close_async_client(strategy_client)
                 strategy_client = StrategyServiceClient(
@@ -1661,6 +1677,14 @@ def create_app(
                 "_timeout",
                 settings.strategy_request_timeout,
             )
+            try:
+                LOGGER.info(
+                    "strategy.client.injected base_url=%s timeout=%s",
+                    app.state.strategy_client_url,
+                    app.state.strategy_client_timeout,
+                )
+            except Exception:
+                pass
         else:
             app.state.strategy_client_url = None
             app.state.strategy_client_timeout = None
