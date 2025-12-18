@@ -125,8 +125,8 @@ test.describe('Strategy detail panel browser flow', () => {
       ]
     };
 
-    await page.route('**/strategy', async (route) => {
-      if (route.request().method() !== 'GET' || !route.request().url().endsWith('/strategy')) {
+    await page.route('**/strategies', async (route) => {
+      if (route.request().method() !== 'GET' || !route.request().url().endsWith('/strategies')) {
         await route.fallback();
         return;
       }
@@ -255,7 +255,7 @@ test.describe('Strategy detail panel browser flow', () => {
       });
     });
 
-    await page.route(`**/strategy/${strategyId}/performance*`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/performance*`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -263,7 +263,7 @@ test.describe('Strategy detail panel browser flow', () => {
       });
     });
 
-    await page.route(`**/strategy/${strategyId}/metrics`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/metrics`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -271,7 +271,7 @@ test.describe('Strategy detail panel browser flow', () => {
       });
     });
 
-    await page.route(`**/strategy/${strategyId}/candles*`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/candles*`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',

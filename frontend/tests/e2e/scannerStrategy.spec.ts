@@ -408,10 +408,10 @@ test.describe('Scanner strategy detail e2e flow', () => {
       };
     };
 
-    await page.route('**/strategy', async (route) => {
+    await page.route('**/strategies', async (route) => {
       if (
         route.request().method() !== 'GET' ||
-        !route.request().url().endsWith('/strategy')
+        !route.request().url().endsWith('/strategies')
       ) {
         await route.fallback();
         return;
@@ -450,7 +450,7 @@ test.describe('Scanner strategy detail e2e flow', () => {
       },
     );
 
-    await page.route(`**/strategy/${strategyId}/runtime*`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/runtime*`, async (route) => {
       if (route.request().method() !== 'GET') {
         await route.fallback();
         return;
@@ -464,7 +464,7 @@ test.describe('Scanner strategy detail e2e flow', () => {
     });
 
     await page.route(
-      `**/strategy/${strategyId}/scanner/summary`,
+      `**/strategies/${strategyId}/scanner/summary`,
       async (route) => {
         if (route.request().method() !== 'GET') {
           await route.fallback();
@@ -487,7 +487,7 @@ test.describe('Scanner strategy detail e2e flow', () => {
       },
     );
 
-    await page.route(`**/strategy/${strategyId}/children`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/children`, async (route) => {
       const method = route.request().method();
       if (method === 'GET') {
         childrenRequestCount += 1;
@@ -544,7 +544,7 @@ test.describe('Scanner strategy detail e2e flow', () => {
     });
 
     await page.route(
-      `**/strategy/${strategyId}/performance*`,
+      `**/strategies/${strategyId}/performance*`,
       async (route) => {
         await route.fulfill({
           status: 200,
@@ -554,7 +554,7 @@ test.describe('Scanner strategy detail e2e flow', () => {
       },
     );
 
-    await page.route(`**/strategy/${strategyId}/metrics`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/metrics`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -562,7 +562,7 @@ test.describe('Scanner strategy detail e2e flow', () => {
       });
     });
 
-    await page.route(`**/strategy/${strategyId}/candles*`, async (route) => {
+    await page.route(`**/strategies/${strategyId}/candles*`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',

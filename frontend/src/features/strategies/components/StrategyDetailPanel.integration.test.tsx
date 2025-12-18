@@ -1073,17 +1073,17 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const requestUrl = typeof input === 'string' || input instanceof URL ? input : input.url;
     const target = new URL(requestUrl);
-    if (target.pathname === `/strategy/${strategyId}/performance`) {
+    if (target.pathname === `/strategies/${strategyId}/performance`) {
       const sections = target.searchParams.get('sections');
       if (sections === 'orders') {
         return jsonResponse(ordersResponse);
       }
       return jsonResponse(summaryResponse);
     }
-    if (target.pathname === `/strategy/${strategyId}/metrics`) {
+    if (target.pathname === `/strategies/${strategyId}/metrics`) {
       return jsonResponse(metricsResponse);
     }
-    if (target.pathname === `/strategy/${strategyId}`) {
+    if (target.pathname === `/strategies/${strategyId}`) {
       return jsonResponse({
         config: latestConfig,
         runtime: detailResponse.runtime,
@@ -1091,7 +1091,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       });
     }
     const method = (init?.method ?? 'GET').toUpperCase();
-    if (method === 'PUT' && target.pathname === `/strategy/${strategyId}/scanner/schedule`) {
+    if (method === 'PUT' && target.pathname === `/strategies/${strategyId}/scanner/schedule`) {
       const attempt = scannerScheduleSaveCount;
       scannerScheduleSaveCount += 1;
       const outcome = scheduleResults[Math.min(attempt, scheduleResults.length - 1)];
@@ -1105,7 +1105,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       latestConfig = JSON.parse(JSON.stringify(summaryPayload));
       return jsonResponse({ summary: summaryPayload });
     }
-    if (method === 'PUT' && target.pathname === `/strategy/${strategyId}/scanner/profile`) {
+    if (method === 'PUT' && target.pathname === `/strategies/${strategyId}/scanner/profile`) {
       scannerProfileSaveCount += 1;
       const outcome = profileResults[Math.min(scannerProfileSaveCount - 1, profileResults.length - 1)];
       if (outcome.type === 'error') {
@@ -1117,7 +1117,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       latestConfig = JSON.parse(JSON.stringify(summaryPayload));
       return jsonResponse({ summary: summaryPayload });
     }
-    if (method === 'PUT' && target.pathname === `/strategy/${strategyId}/scanner/child-config`) {
+    if (method === 'PUT' && target.pathname === `/strategies/${strategyId}/scanner/child-config`) {
       scannerChildSaveCount += 1;
       const outcome = childResults[Math.min(scannerChildSaveCount - 1, childResults.length - 1)];
       if (outcome.type === 'error') {
@@ -1133,7 +1133,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       latestConfig = JSON.parse(JSON.stringify(summaryPayload));
       return jsonResponse({ summary: summaryPayload });
     }
-    if (method === 'POST' && target.pathname === `/strategy/${strategyId}/summary`) {
+    if (method === 'POST' && target.pathname === `/strategies/${strategyId}/summary`) {
       const summaryBody = parseJsonBody(init?.body ?? null);
       summaryUpdatePayloads.push(summaryBody);
       const summaryPayload = JSON.parse(JSON.stringify(latestConfig));
