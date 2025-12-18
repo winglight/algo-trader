@@ -570,7 +570,7 @@ def load_strategy_service_settings(
     )
     if orders_service_base_url_raw is None:
         orders_service_base_url_raw = (
-            defaults.orders_service_base_url or "http://127.0.0.1:8103"
+            defaults.orders_service_base_url or "http://127.0.0.1:8101"
         )
     orders_service_base_url = (
         orders_service_base_url_raw.rstrip("/") if orders_service_base_url_raw else None

@@ -4173,7 +4173,14 @@ class OrderExecutionService:
         if identifier is None:
             return None
         text = str(identifier).strip()
-        return text or None
+        if not text:
+            return None
+        # IB occasionally emits placeholder identifiers such as 0/0000 when
+        # it has not yet assigned a real id. Treat those the same as a missing
+        # identifier so we do not overwrite an existing value with a bogus one.
+        if text in {"0", "0000"}:
+            return None
+        return text
 
     def _resolve_broker_identifier(self, order: OrderRecord | None) -> int | None:
         if order is None:
