@@ -114,7 +114,12 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> FillQueryResult:
-        where_sql, params = await self._build_filters(strategy_id, start=start, end=None)
+        where_sql, params = await self._build_filters(
+            strategy_id,
+            start=start,
+            end=None,
+            filled_only=True,
+        )
         sql = "SELECT * FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -198,7 +203,12 @@ class StrategyPerformanceRepository:
         page: int = 1,
         page_size: int = 50,
     ) -> OrderPageResult:
-        where_sql, params = await self._build_filters(strategy_id, start=start, end=end)
+        where_sql, params = await self._build_filters(
+            strategy_id,
+            start=start,
+            end=end,
+            filled_only=False,
+        )
         
         base_sql = "SELECT * FROM orders"
         if where_sql:
@@ -265,7 +275,12 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> datetime | None:
-        where_sql, params = await self._build_filters(strategy_id, start=start, end=None)
+        where_sql, params = await self._build_filters(
+            strategy_id,
+            start=start,
+            end=None,
+            filled_only=True,
+        )
         sql = "SELECT executed_at, created_at, updated_at FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -290,7 +305,12 @@ class StrategyPerformanceRepository:
         start: datetime | None = None,
         end: datetime | None = None,
     ) -> datetime | None:
-        where_sql, params = await self._build_filters(strategy_id, start=start, end=end)
+        where_sql, params = await self._build_filters(
+            strategy_id,
+            start=start,
+            end=end,
+            filled_only=False,
+        )
         sql = "SELECT updated_at, executed_at, created_at FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -314,12 +334,16 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None,
         end: datetime | None = None,
+        filled_only: bool = True,
     ) -> tuple[str, list[Any]]:
         strategy_value = _normalise_strategy(strategy_id)
+        statuses: list[OrderStatus] | None = None
+        if filled_only:
+            statuses = [OrderStatus.FILLED]
         query = OrderQuery(
             strategy=strategy_value,
             metrics_owner_id=strategy_value,
-            statuses=[OrderStatus.FILLED],
+            statuses=statuses,
             include_deleted=False,
         )
         where_sql, params = await self._orders._build_filters(query)  # type: ignore[attr-defined]
