@@ -1021,6 +1021,34 @@ async def _execute_strategy_command(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                if action == "start":
+                    params = {"ignore_schedule": str(ignore_schedule).lower()} if ignore_schedule else None
+                    resp = await hc.post(f"/strategies/{strategy_id}/start", params=params)
+                else:
+                    resp = await hc.post(f"/strategies/{strategy_id}/stop")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+                if isinstance(payload, Mapping):
+                    record_map = payload.get("strategy")
+                    if isinstance(record_map, Mapping):
+                        return StrategyDetailResponse(strategy=StrategyDetailResponse.model_validate({"strategy": record_map}).strategy)
+                resp_detail = await hc.get(f"/strategies/{strategy_id}")
+                if resp_detail.status_code >= 400:
+                    raise HTTPException(status_code=resp_detail.status_code, detail=None)
+                detail_payload = resp_detail.json()
+                if isinstance(detail_payload, Mapping):
+                    record_map = detail_payload.get("strategy")
+                    if isinstance(record_map, Mapping):
+                        return StrategyDetailResponse(strategy=StrategyDetailResponse.model_validate({"strategy": record_map}).strategy)
+                    return StrategyDetailResponse(strategy=StrategyDetailResponse.model_validate({"strategy": detail_payload}).strategy)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
     return StrategyDetailResponse(strategy=record)
 
 
@@ -1705,6 +1733,21 @@ async def create_strategy(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.post("/strategies", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                data = resp.json()
+                record_map = data.get("strategy") if isinstance(data, Mapping) else None
+                if isinstance(record_map, Mapping):
+                    return StrategyDetailResponse.model_validate({"strategy": record_map})
+                return StrategyDetailResponse.model_validate({"strategy": data})
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
     return StrategyDetailResponse(strategy=record)
 
 
@@ -1729,6 +1772,21 @@ async def update_strategy(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.put(f"/strategies/{strategy_id}", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                data = resp.json()
+                record_map = data.get("strategy") if isinstance(data, Mapping) else None
+                if isinstance(record_map, Mapping):
+                    return StrategyDetailResponse.model_validate({"strategy": record_map})
+                return StrategyDetailResponse.model_validate({"strategy": data})
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
     return StrategyDetailResponse(strategy=record)
 
 
@@ -1758,6 +1816,24 @@ async def update_strategy_summary(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        body = payload.to_payload()
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                schedule_tz = body.pop("schedule_timezone", None)
+                if isinstance(schedule_tz, str) and schedule_tz:
+                    resp_sched = await hc.post(f"/strategies/{strategy_id}/schedule", json={"timezone": schedule_tz})
+                    if resp_sched.status_code >= 400:
+                        raise HTTPException(status_code=resp_sched.status_code, detail=None)
+                resp = await hc.post(f"/strategies/{strategy_id}/summary", json=body)
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                data = resp.json()
+                return data if isinstance(data, Mapping) else {"status": "ok"}
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
@@ -1780,6 +1856,18 @@ async def get_scanner_children(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/children")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+                return ScannerChildrenResponse.model_validate(payload)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.post(
@@ -1805,6 +1893,18 @@ async def sync_scanner_children(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.post(f"/strategies/{strategy_id}/children", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload_data = resp.json()
+                return ScannerChildrenResponse.model_validate(payload_data)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
@@ -1836,6 +1936,18 @@ async def get_scanner_summary(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/scanner/summary")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+                return ScannerSummaryResponse.model_validate(payload)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.api_route(
@@ -1861,6 +1973,17 @@ async def update_scanner_profile(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.patch(f"/strategies/{strategy_id}/scanner/profile", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                return resp.json()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.api_route(
@@ -1886,6 +2009,17 @@ async def update_scanner_schedule(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.patch(f"/strategies/{strategy_id}/scanner/schedule", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                return resp.json()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 @router.post(
     "/{strategy_id}/subscription/resync",
@@ -1906,6 +2040,17 @@ async def resync_strategy_subscription(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.post(f"/strategies/{strategy_id}/subscription/resync")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                return resp.json()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.api_route(
@@ -1935,6 +2080,17 @@ async def update_scanner_template(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.patch(f"/strategies/{strategy_id}/scanner/template", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                return resp.json()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.post(
@@ -1996,6 +2152,18 @@ async def delete_strategy(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.delete(f"/strategies/{strategy_id}")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+        else:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
     status_value = str(payload.get("status", "deleted"))
     return StrategyDeleteResponse(status=status_value)
@@ -2022,6 +2190,18 @@ async def update_strategy_parameters(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.post(f"/strategies/{strategy_id}/parameters", json=payload.model_dump())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload_data = resp.json()
+                return StrategyParametersResponse.model_validate(payload_data)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.post(
@@ -2046,6 +2226,21 @@ async def update_strategy_schedule(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.post(f"/strategies/{strategy_id}/schedule", json=body)
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                data = resp.json()
+                record_map = data.get("strategy") if isinstance(data, Mapping) else None
+                if isinstance(record_map, Mapping):
+                    return StrategyDetailResponse.model_validate({"strategy": record_map})
+                return StrategyDetailResponse.model_validate({"strategy": data})
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
     return StrategyDetailResponse(strategy=record)
 
 
@@ -2126,6 +2321,19 @@ async def get_strategy_telemetry(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            params = {"refresh": "true"} if refresh else None
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/runtime", params=params)
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                runtime_payload = resp.json()
+        else:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
     containers = _collect_telemetry_containers(runtime_payload)
     fallback_interval = _find_interval_from_containers(containers)
@@ -2216,6 +2424,21 @@ async def get_strategy_performance(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(
+                    f"/strategies/{strategy_id}/performance",
+                    params={"period": period, "page": page, "page_size": page_size},
+                )
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+                return StrategyPerformancePayload.model_validate(payload)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
@@ -2542,6 +2765,18 @@ async def reset_strategy_metrics(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                params = {"period": period} if period else None
+                resp = await hc.post(f"/strategies/{strategy_id}/metrics/reset", params=params)
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                return resp.json()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
@@ -2699,6 +2934,17 @@ async def get_strategy_candles(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/candles", params={"interval": interval})
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                return resp.json()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 
