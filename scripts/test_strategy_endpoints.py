@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import json
 import sys
-from urllib import request, parse
+from urllib import request
 
 BASE = "http://127.0.0.1:8000"
 DOWNSTREAM = "http://127.0.0.1:8104"
@@ -29,6 +29,9 @@ def _login(base: str) -> str | None:
     status, payload, err = _http("POST", f"{base}/login", data={"username": "admin", "password": "admin"})
     if status == 200 and isinstance(payload, dict):
         return str(payload.get("access_token") or "") or None
+    status2, payload2, err2 = _http("POST", f"{base}/auth/login", data={"username": "admin", "password": "admin"})
+    if status2 == 200 and isinstance(payload2, dict):
+        return str(payload2.get("access_token") or "") or None
     return None
 
 def _format_result(name: str, status: int, err: str | None) -> str:
