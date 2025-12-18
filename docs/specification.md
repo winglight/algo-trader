@@ -51,9 +51,9 @@
   - 通过 `RedisClientManager` 懒加载并缓存异步客户端，初始化时执行 `PING` 健康检查，`close()` 负责释放；
   - 发布订阅流程建议使用 `PubSubChannel`，其 `publish()` 自动 JSON 序列化消息，`listen()` 提供解码后的异步迭代器并封装清理逻辑；
   - `serialize_message`/`deserialize_message` 负责消息格式统一，确保消息在日志与网络中一致。
-- MariaDB 数据访问采用 `src/database` 模块：
+- MariaDB/MySQL 数据访问采用 `src/database` 模块：
   - `DatabaseSettings`/`RetryPolicy` 统一描述 DSN、连接池与退避策略，可通过 `engine_options()` 生成引擎参数；
-  - 使用 `create_async_engine()` 与 `create_session_factory()` 创建轻量级 `AsyncEngine` 与会话工厂，当前实现基于 `sqlite3` 便于测试，后续可替换为 MariaDB 驱动；
+  - 使用 `create_async_engine()` 与 `create_session_factory()` 创建轻量级异步引擎与会话工厂，当前实现仅支持 `mariadb://`/`mysql://`；
   - 业务模型继承 `BaseModel`，共享 `id`、`created_at`、`updated_at` 字段与通用序列化方法；
   - `BaseRepository` 提供 `execute`、`fetch_all`、`fetch_one` 方法并支持重试机制；
 - 初始化工具 `initialize_database(DatabaseBootstrapConfig)` 负责按顺序执行 `demo/db.sql`、写入缺省配置、应用迁移并准备 `data/db_backups` 目录；
@@ -108,4 +108,3 @@
 - 完成任一开发里程碑后必须更新《开发计划》首部的进度表，记录状态变更与关键备注。
 - 相关模块的详细说明（如日志模块）需在 `docs/` 下维护专题文档，并在本规范中保留引用。
 - 如规范有新增或调整，需同步更新本文件并在提交说明中强调。
-

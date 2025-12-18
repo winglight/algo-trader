@@ -1,10 +1,10 @@
-# MariaDB 数据访问层设计说明
+# 数据访问层设计说明（MariaDB/MySQL）
 
 本文档记录数据库访问层的设计目标、核心组件以及初始化流程，作为后续服务开发时的参考。
 
 ## 1. 设计目标
 - 为各后端服务提供一致的异步数据库访问能力，统一重试、连接池与会话生命周期管理接口。
-- 在当前开发环境中提供基于 `sqlite3` 的轻量实现，便于编写和运行单元测试；部署到 MariaDB 时仅需替换底层连接实现。
+- 统一以 MariaDB/MySQL 为数据库后端，通过 SQLAlchemy 异步引擎实现；不再支持 sqlite。
 - 复用公共的模型基类与仓储工具，减少重复代码并约定时间戳字段与主键结构。
 - 支持从 `demo/db.sql` 初始化基础 schema，并在部署时创建 `data/db_backups` 目录存放备份。
 
@@ -15,7 +15,7 @@
 - `RetryPolicy`：定义重试次数、基础退避时间与最大退避时间，`delays()` 通过指数退避生成等待序列。
 
 ### 2.2 引擎与会话工厂
-- `create_async_engine(settings)`：根据 `DatabaseSettings` 创建异步引擎。当前实现使用 `sqlite3`，支持 `sqlite+memory://` 与 `sqlite:///path` 形式的 DSN。
+- `create_async_engine(settings)`：根据 `DatabaseSettings` 创建异步引擎。当前实现仅支持 `mariadb://` 与 `mysql://` 形式的 DSN。
 - `AsyncEngine.begin()`：返回异步上下文管理器，封装事务开启、提交与失败时的回滚。
 - `create_session_factory(engine)`：返回一个可调用对象，每次调用生成新的 `AsyncSession`，统一关闭 `expire_on_commit` 等 SQLAlchemy 语义后续可透明接入。
 
@@ -59,7 +59,7 @@ from src.database import (
     seed_default_config,
 )
 
-settings = DatabaseSettings(dsn="sqlite:///data/dev.sqlite")
+settings = DatabaseSettings(dsn="mariadb://user:password@localhost:3306/algo_trader")
 engine = create_async_engine(settings)
 session_factory = create_session_factory(engine)
 
@@ -91,12 +91,11 @@ await manager.apply_migrations()
 ```
 
 ## 4. 测试策略
-- 单元测试使用 `sqlite+memory://` 驱动验证仓储读写，确保重试逻辑和提交行为正确。
+- 测试环境与生产保持一致，使用 MariaDB/MySQL；可通过 docker-compose 启动本地数据库。
 - 初始化测试通过临时 SQL 文件验证脚本解析和执行效果。
 - 迁移测试验证迁移脚本的生成与执行流程，确保重复执行时不会二次写入。
-- 后续接入 MariaDB 时可替换 `create_async_engine` 底层实现或引入 SQLAlchemy 驱动，并复用相同的仓储接口与测试用例。
+- 统一复用同一套仓储接口与测试用例。
 
 ## 5. 手动 MariaDB 连接性检查
 - 需要验证实际 MariaDB 实例连通性时，可运行 `scripts/check_mariadb_connection.py`。
 - 脚本会加载 `.env` 中的 `MARIADB_URL` 并执行一次 `SELECT 1`，将结果打印到控制台，适合在部署前或排障时手动执行。
-

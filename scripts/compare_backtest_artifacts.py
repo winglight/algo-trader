@@ -27,8 +27,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--dsn",
-        default="sqlite:///backtest.sqlite",
-        help="Database DSN containing the backtest fills table.",
+        default=None,
+        help="MariaDB/MySQL DSN containing the backtest fills table.",
     )
     parser.add_argument(
         "--tolerance",
@@ -40,7 +40,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def main_async(args: argparse.Namespace) -> int:
-    settings = DatabaseSettings(dsn=args.dsn)
+    import os
+    dsn = args.dsn or os.environ.get("MARIADB_URL") or os.environ.get("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("Database DSN is required and must be MariaDB/MySQL.")
+    settings = DatabaseSettings(dsn=dsn)
     engine = create_async_engine(settings)
     session_factory = engine.session_factory()
 

@@ -82,7 +82,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--dsn",
-        help="Database DSN (e.g. sqlite:///strategy.db or mariadb://user:pass@host/db)",
+        help="Database DSN (e.g. mariadb://user:pass@host:3306/db)",
     )
     parser.add_argument(
         "--timezone",

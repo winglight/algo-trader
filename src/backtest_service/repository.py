@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 from datetime import datetime, timezone
 from typing import Mapping
 
@@ -34,13 +33,9 @@ def _parse_datetime(value: str | None) -> datetime:
 
 
 def _is_integrity_error(exc: Exception) -> bool:
-    if isinstance(exc, sqlite3.IntegrityError):
-        return True
-    if SQLAlchemyIntegrityError is not None and isinstance(
-        exc, SQLAlchemyIntegrityError
-    ):
-        return True
-    return False
+	if SQLAlchemyIntegrityError is not None and isinstance(exc, SQLAlchemyIntegrityError):
+		return True
+	return False
 
 
 class RunRepository(BaseRepository):
@@ -181,4 +176,3 @@ class RunRepository(BaseRepository):
             updated_at=_parse_datetime(str(row.get("updated_at"))),
             config=config,
         )
-

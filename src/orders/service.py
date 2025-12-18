@@ -4356,12 +4356,23 @@ class OrderExecutionService:
 
         if identifier is None:
             LOGGER.warning(
-                "Unable to cancel order %s without external identifier; awaiting broker acknowledgement",
+                "Unable to cancel order %s without external identifier; marking as API cancelled",
                 order.id,
             )
-            raise OrderIdentifierUnavailableError(
-                f"order {order.id} does not yet have a broker identifier"
-            )
+            fallback_reason = reason or "Cancelled before broker acknowledgement"
+            updates: dict[str, Any] = {"status": OrderStatus.API_CANCELLED}
+            merged_notes = self._merge_notes(order.notes, fallback_reason)
+            if merged_notes is not None and merged_notes != (order.notes or "").strip():
+                updates["notes"] = merged_notes
+            elif fallback_reason:
+                updates["notes"] = merged_notes
+            updated = await self._repository.update_fields(order.id, updates)
+            if updated is None:
+                raise OrderNotFoundError(f"failed to update order {order.id} after local cancellation")
+            await self._maybe_publish_status(updated, event_time, True, None)
+            self._clear_fill_markers(order.id)
+            self._cancel_market_timeout(order.id)
+            return updated
 
         client = await self._ensure_ib_client()
         try:

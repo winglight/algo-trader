@@ -149,56 +149,60 @@ async def _initialise_schema(session_factory) -> None:
         await session.execute(
             """
             CREATE TABLE IF NOT EXISTS runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT UNIQUE NOT NULL,
-                status TEXT NOT NULL,
-                strategy_id TEXT NOT NULL,
-                strategy_version TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(255) NOT NULL,
+                status VARCHAR(64) NOT NULL,
+                strategy_id VARCHAR(255) NOT NULL,
+                strategy_version VARCHAR(255),
+                created_at VARCHAR(64) NOT NULL,
+                updated_at VARCHAR(64) NOT NULL,
+                UNIQUE KEY uq_runs_run_id (run_id)
             )
             """
         )
         await session.execute(
             """
             CREATE TABLE IF NOT EXISTS run_configs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT UNIQUE NOT NULL,
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(255) NOT NULL,
                 payload TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                created_at VARCHAR(64) NOT NULL,
+                updated_at VARCHAR(64) NOT NULL,
+                UNIQUE KEY uq_run_configs_run_id (run_id)
             )
             """
         )
         await session.execute(
             """
             CREATE TABLE IF NOT EXISTS fills (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                order_id TEXT NOT NULL,
-                symbol TEXT NOT NULL,
-                side TEXT NOT NULL,
-                quantity REAL NOT NULL,
-                price REAL NOT NULL,
-                fee REAL NOT NULL,
-                slippage REAL NOT NULL,
-                timestamp TEXT NOT NULL
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(255) NOT NULL,
+                order_id VARCHAR(255) NOT NULL,
+                symbol VARCHAR(64) NOT NULL,
+                side VARCHAR(8) NOT NULL,
+                quantity DOUBLE NOT NULL,
+                price DOUBLE NOT NULL,
+                fee DOUBLE NOT NULL,
+                slippage DOUBLE NOT NULL,
+                timestamp VARCHAR(64) NOT NULL,
+                KEY idx_fills_run_id (run_id)
             )
             """
         )
         await session.execute(
             """
             CREATE TABLE IF NOT EXISTS strategy_runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT UNIQUE NOT NULL,
-                strategy_id TEXT NOT NULL,
-                mode TEXT NOT NULL,
-                status TEXT NOT NULL,
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(255) NOT NULL,
+                strategy_id VARCHAR(255) NOT NULL,
+                mode VARCHAR(32) NOT NULL,
+                status VARCHAR(64) NOT NULL,
                 parameters TEXT NOT NULL,
                 error TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                completed_at TEXT
+                created_at VARCHAR(64) NOT NULL,
+                updated_at VARCHAR(64) NOT NULL,
+                completed_at VARCHAR(64),
+                UNIQUE KEY uq_strategy_runs_run_id (run_id)
             )
             """
         )
@@ -294,7 +298,7 @@ async def _run_executor(record: RunRecord, context: DemoContext) -> None:
             "FROM fills WHERE run_id = ? ORDER BY timestamp ASC, order_id ASC",
             (run_id,),
         )
-        fill_rows = result.fetchall()
+        fill_rows = result.mappings().all()
 
     performance = await performance_repository.fetch_fills(run_id)
     periodic = await metrics_engine.compute_periodic(run_id)
@@ -410,6 +414,12 @@ def _parse_datetime(value: str | None, *, fallback: datetime) -> datetime:
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--dsn",
+        type=str,
+        default=None,
+        help="MariaDB/MySQL DSN，例如 mariadb://user:pass@host:3306/db",
+    )
+    parser.add_argument(
         "--output-dir",
         default="data/backtest/demo",
         help="Directory used to store artefacts and the acceptance package.",
@@ -454,8 +464,15 @@ async def main_async(args: argparse.Namespace) -> dict[str, object]:
     output_root.mkdir(parents=True, exist_ok=True)
     artifacts_root.mkdir(parents=True, exist_ok=True)
 
-    db_path = output_root / "backtest_demo.sqlite"
-    settings = DatabaseSettings(dsn=f"sqlite:///{db_path}")
+    dsn = args.dsn or (
+        Path(".env").exists() and None
+    )
+    if args.dsn is None:
+        import os
+        dsn = os.environ.get("MARIADB_URL") or os.environ.get("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("Database DSN is required and must be MariaDB/MySQL.")
+    settings = DatabaseSettings(dsn=str(dsn))
     engine = create_async_engine(settings)
     session_factory = engine.session_factory()
 

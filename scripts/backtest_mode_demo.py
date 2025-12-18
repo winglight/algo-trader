@@ -40,24 +40,29 @@ class DemoStrategy(BaseStrategy):
 
 
 async def main() -> None:
-    settings = DatabaseSettings(dsn="sqlite+memory://")
+    import os
+    dsn = os.environ.get("MARIADB_URL") or os.environ.get("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("Database DSN is required and must be MariaDB/MySQL.")
+    settings = DatabaseSettings(dsn=dsn)
     engine = create_async_engine(settings)
     session_factory = engine.session_factory()
 
     async with session_factory() as session:
         await session.execute(
             """
-            CREATE TABLE strategy_runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT UNIQUE NOT NULL,
-                strategy_id TEXT NOT NULL,
-                mode TEXT NOT NULL,
-                status TEXT NOT NULL,
+            CREATE TABLE IF NOT EXISTS strategy_runs (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(255) NOT NULL,
+                strategy_id VARCHAR(255) NOT NULL,
+                mode VARCHAR(32) NOT NULL,
+                status VARCHAR(64) NOT NULL,
                 parameters TEXT NOT NULL,
                 error TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                completed_at TEXT
+                created_at VARCHAR(64) NOT NULL,
+                updated_at VARCHAR(64) NOT NULL,
+                completed_at VARCHAR(64),
+                UNIQUE KEY uq_strategy_runs_run_id (run_id)
             )
             """
         )
@@ -105,7 +110,7 @@ async def main() -> None:
 
     async with session_factory() as session:
         result = await session.execute("SELECT status, parameters FROM strategy_runs")
-        rows = result.fetchall()
+        rows = result.mappings().all()
     print("\nRecorded strategy runs:")
     for row in rows:
         params = json.loads(row["parameters"])
