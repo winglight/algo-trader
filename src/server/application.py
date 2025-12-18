@@ -1632,20 +1632,17 @@ def create_app(
         configured_strategy_url = settings.strategy_service_url
         normalized_strategy_url = configured_strategy_url.rstrip("/") if configured_strategy_url else ""
         if not normalized_strategy_url:
-            if strategy_client is not None:
+            if isinstance(strategy_client, StrategyServiceClient):
                 _close_async_client(strategy_client)
             strategy_client = None
             resources.strategy_client = None
         else:
             current_strategy_url = (
                 getattr(strategy_client, "_base_url", None)
-                if strategy_client is not None
+                if isinstance(strategy_client, StrategyServiceClient)
                 else None
             )
-            missing_method = (
-                strategy_client is None
-                or not callable(getattr(strategy_client, "_request", None))
-            )
+            missing_method = not isinstance(strategy_client, StrategyServiceClient)
             url_changed = current_strategy_url != normalized_strategy_url
             needs_rebuild = missing_method or url_changed
             if needs_rebuild:
@@ -1659,7 +1656,7 @@ def create_app(
                     )
                 except Exception:
                     pass
-                if strategy_client is not None:
+                if isinstance(strategy_client, StrategyServiceClient):
                     _close_async_client(strategy_client)
                 strategy_client = StrategyServiceClient(
                     normalized_strategy_url,
