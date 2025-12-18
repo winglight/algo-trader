@@ -940,17 +940,34 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 request.app.state.strategy_client_url = getattr(client, "_base_url", None)
                 if timeout_val is None:
                     request.app.state.strategy_client_timeout = getattr(client, "_timeout", None)
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    LOGGER.exception(
+                        "strategy.routes.client_init_failed path=%s base_url=%s error=%s",
+                        request.url.path,
+                        base_url,
+                        exc,
+                    )
+                except Exception:
+                    pass
         if not callable(getattr(client, "_request", None)):
             try:
-                LOGGER.error(
-                    "strategy.routes.client_invalid path=%s base_url=%s",
-                    request.url.path,
-                    base_url,
-                )
+                already_logged = bool(getattr(request.app.state, "strategy_client_stub_logged", False))
             except Exception:
-                pass
+                already_logged = False
+            if not already_logged:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.client_stub_configured path=%s base_url=%s",
+                        request.url.path,
+                        base_url,
+                    )
+                except Exception:
+                    pass
+                try:
+                    request.app.state.strategy_client_stub_logged = True
+                except Exception:
+                    pass
             if isinstance(base_url, str) and base_url.strip():
                 try:
                     stub = SimpleNamespace(
