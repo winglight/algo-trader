@@ -19,6 +19,7 @@ from .models import (
     RiskEvent,
     RiskRule,
     RiskEventLevel,
+    extract_root_symbol,
 )
 
 __all__ = [
@@ -171,10 +172,45 @@ class RiskEngine:
             events.extend(self._check_position_rule(rule, context))
         return tuple(events)
 
+    def iter_rules_for_symbol(self, symbol: str) -> Iterable[RiskRule]:
+        return self._iter_rules(symbol)
+
     def _iter_rules(self, symbol: str) -> Iterable[RiskRule]:
+        settings = self.settings
+        match_by_root = getattr(settings, "match_by_root_symbol", True)
+        support_wildcard = getattr(settings, "support_wildcard", True)
+        target = (symbol or "").upper()
         for rule in self._rules.values():
-            if rule.enabled and rule.matches(symbol):
+            if not rule.enabled:
+                continue
+            rule_sym = (rule.symbol or "").upper()
+            if not rule_sym:
                 yield rule
+                continue
+            if support_wildcard and rule_sym.endswith("*"):
+                prefix = rule_sym[:-1]
+                if target.startswith(prefix):
+                    logger.debug(
+                        "Rule matched by wildcard | rule_id=%s symbol=%s pattern=%s",
+                        rule.id,
+                        symbol,
+                        rule_sym,
+                    )
+                    yield rule
+                    continue
+            if target == rule_sym:
+                yield rule
+                continue
+            if match_by_root:
+                root = extract_root_symbol(target)
+                if root and root == rule_sym:
+                    logger.debug(
+                        "Rule matched by root | rule_id=%s symbol=%s root=%s",
+                        rule.id,
+                        symbol,
+                        root,
+                    )
+                    yield rule
 
     def _check_order_rule(
         self, rule: RiskRule, context: OrderEvaluationContext

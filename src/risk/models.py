@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping, Sequence
@@ -19,6 +20,7 @@ __all__ = [
     "RiskActionType",
     "RiskAction",
     "RiskEvent",
+    "extract_root_symbol",
 ]
 
 
@@ -146,3 +148,12 @@ class RiskEvent:
         """Stable identifier derived from the rule and creation time."""
 
         return f"{self.rule_id}:{self.created_at.isoformat()}"
+def extract_root_symbol(symbol: str) -> str:
+    base = (symbol or "").strip().upper()
+    if not base:
+        return base
+    if re.fullmatch(r"[A-Z]+", base):
+        return base
+    root = re.sub(r"[FGHJKMNQUVXZ]\d{2}$", "", base)
+    root = re.sub(r"\d+.*$", "", root)
+    return root or base
