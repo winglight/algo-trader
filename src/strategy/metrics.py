@@ -501,6 +501,20 @@ class StrategyPerformanceService:
         # Original period-based logic with caching
         snapshot = await self._ensure_period_snapshot(strategy_id, period)
         latest_marker = self._parse_cached_timestamp(snapshot.get("last_updated_at"))
+        start = self._period_start(period)
+        try:
+            latest_activity = await self._repository.latest_order_activity(
+                strategy_id,
+                start=start,
+            )
+        except Exception:
+            latest_activity = None
+        if latest_activity is not None:
+            activity_marker = self._ensure_timezone(latest_activity)
+            if latest_marker is None or (
+                activity_marker is not None and activity_marker > latest_marker
+            ):
+                latest_marker = activity_marker
         cached = await self._store.get_order_page(strategy_id, period, page, page_size)
         if cached is not None:
             cached_marker = self._parse_cached_timestamp(cached.get("last_updated_at"))
@@ -510,7 +524,6 @@ class StrategyPerformanceService:
                 response = dict(cached)
                 response.pop("last_updated_at", None)
                 return response
-        start = self._period_start(period)
         try:
             page_result = await self._repository.fetch_orders_page(
                 strategy_id,

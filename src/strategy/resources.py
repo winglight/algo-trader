@@ -1237,13 +1237,16 @@ class StrategyMarketDataCoordinator:
         client = self._reconciliation_client
         if client is None:
             client = getattr(self._bootstrapper, "_client", None)
-        if not isinstance(client, MarketDataServiceClient):
+        # Accept any client that exposes a compatible start_subscription coroutine
+        if client is None or not hasattr(client, "start_subscription"):
             return False
         symbol, timeframe = key
 
         # Compose a metadata payload that includes current subscribers snapshot
         metadata_payload: Mapping[str, Any] | None = None
         subscriber_metadata: Mapping[str, Any] | None = None
+        # Provide safe defaults so request building never fails if metadata composition errors
+        source: str = self._owner_id
         try:
             self._capture_event_loop()
             async with self._lock:
@@ -1274,6 +1277,9 @@ class StrategyMarketDataCoordinator:
         except Exception:
             # Defensive: if composing payload fails, continue without metadata
             metadata_payload = None
+            source = self._resolve_strategy_source(
+                strategy_id, subscriber_metadata, self._owner_id
+            )
 
         
 
@@ -3209,14 +3215,6 @@ class StrategyServiceResources:
                     self._listener_task = None
                     
             async def _listen_to_positions(self, channel: str) -> None:
-                """Listen to position updates and update cache."""
-
-                def _coerce_float(value: Any) -> float | None:
-                    try:
-                        return float(value)
-                    except (TypeError, ValueError):
-                        return None
-
                 try:
                     listener = await self.pubsub.listen(channel)
                     async for payload in listener:
@@ -3231,7 +3229,6 @@ class StrategyServiceResources:
                                 },
                             )
                             continue
-
                         positions = payload.get("positions", [])
                         if not isinstance(positions, list):
                             LOGGER.debug(
@@ -3255,8 +3252,6 @@ class StrategyServiceResources:
                                 "payload": {"count": count},
                             },
                         )
-
-                        # Update position cache
                         for position in positions:
                             if not isinstance(position, Mapping):
                                 LOGGER.debug(
@@ -3294,7 +3289,32 @@ class StrategyServiceResources:
                             entry.position = pos_value
                             if abs(entry.position) < 1e-9:
                                 entry.avg_entry_price = None
-                            # Support multiple common field aliases for unrealized PnL
+                                try:
+                                    coordinator = getattr(self._resources, "subscription_coordinator", None)
+                                except Exception:
+                                    coordinator = None
+                                if coordinator is not None:
+                                    try:
+                                        strategies = self._resources._strategies_for_symbol(root_key)
+                                    except Exception:
+                                        strategies = set()
+                                    for strategy_id in strategies:
+                                        try:
+                                            cfg_model = self._resources.get_strategy_config(strategy_id)
+                                            runtime_name = (
+                                                getattr(cfg_model, "title", None)
+                                                if cfg_model is not None
+                                                else None
+                                            )
+                                            target_id = runtime_name or str(strategy_id)
+                                            await coordinator.release(target_id)
+                                        except Exception:
+                                            pass
+                                self.position_cache[root_key] = entry
+                                for cache_key in list(self.position_cache.keys()):
+                                    if cache_key.endswith(f":{root_key}"):
+                                        self.position_cache[cache_key] = entry
+                                continue
                             unrealized = _coerce_float(position.get("unrealized_pnl"))
                             if unrealized is None:
                                 unrealized = _coerce_float(position.get("unrealizedPnl"))
@@ -3412,7 +3432,6 @@ class StrategyServiceResources:
                             for cache_key in list(self.position_cache.keys()):
                                 if cache_key.endswith(f":{root_key}"):
                                     self.position_cache[cache_key] = entry
-
                             strategies = self._resources._strategies_for_symbol(
                                 root_key
                             )
@@ -3447,7 +3466,6 @@ class StrategyServiceResources:
                                 except Exception:
                                     pass
                                 if fallback:
-                                    # Prefer exact symbol match over root; fall back to lowest id deterministically
                                     exact: list[StrategyIdentifier] = []
                                     for sid in fallback:
                                         cfg_model = self._resources.get_strategy_config(sid)
@@ -3537,7 +3555,6 @@ class StrategyServiceResources:
                                         except Exception:
                                             now_local = datetime.now(timezone.utc)
                                         is_weekend = now_local.weekday() >= 5
-
                                         if not is_active or not is_available or is_weekend:
                                             try:
                                                 await risk_manager.suspend_strategy(strategy_id)
@@ -3618,7 +3635,6 @@ class StrategyServiceResources:
                                         "event": "strategy.risk.unavailable",
                                     },
                                 )
-
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -3689,6 +3705,10 @@ class StrategyServiceResources:
             )
             prefix = getattr(settings, "account_channel_prefix", None) or ""
             channel = f"{prefix}{channel_name}"
+            symbol_map = getattr(self, "_strategies_by_symbol", {})
+            if not symbol_map:
+                LOGGER.info("Position subscriber skipped: no strategy symbols configured")
+                return
             await self.position_subscriber.start(channel)
             LOGGER.info("Position subscriber started on channel: %s", channel)
             client = self.account_client
@@ -4987,6 +5007,20 @@ class StrategyServiceResources:
                 )
 
         symbol_display = symbol or "unknown"
+        if not symbol:
+            return False
+        pos_snapshot = self.snapshot_position(strategy.name, symbol)
+        try:
+            pos_value = float(pos_snapshot) if pos_snapshot is not None else 0.0
+        except Exception:
+            pos_value = 0.0
+        if abs(pos_value) < 1e-9:
+            if coordinator is not None:
+                try:
+                    await coordinator.release(strategy.name)
+                except Exception:
+                    pass
+            return False
         if coordinator is None:
             LOGGER.warning(
                 "Skipping DOM refresh for strategy %s (%s); market data helper unavailable",
@@ -5139,6 +5173,18 @@ class StrategyServiceResources:
 
         async def _on_started(strategy: BaseStrategy) -> None:
             demand = self.derive_subscription_target(strategy)
+            symbol = getattr(demand, "symbol", None)
+            if not symbol:
+                await coordinator.release(strategy.name)
+                return
+            position = self.snapshot_position(strategy.name, symbol)
+            try:
+                pos_value = float(position) if position is not None else 0.0
+            except Exception:
+                pos_value = 0.0
+            if abs(pos_value) < 1e-9:
+                await coordinator.release(strategy.name)
+                return
             metadata = self._strategy_metadata_payload(strategy.name)
             await coordinator.ensure(
                 strategy.name,
@@ -5442,7 +5488,20 @@ class StrategyServiceResources:
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
                 continue
-            desired[strategy.name] = self.derive_subscription_target(strategy)
+            demand = self.derive_subscription_target(strategy)
+            symbol = getattr(demand, "symbol", None)
+            if not symbol:
+                desired[strategy.name] = None
+                continue
+            position = self.snapshot_position(strategy.name, symbol)
+            try:
+                pos_value = float(position) if position is not None else 0.0
+            except Exception:
+                pos_value = 0.0
+            if abs(pos_value) < 1e-9:
+                desired[strategy.name] = None
+            else:
+                desired[strategy.name] = demand
         try:
             current_loop = asyncio.get_running_loop()
         except RuntimeError:

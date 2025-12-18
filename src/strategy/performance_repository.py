@@ -223,9 +223,11 @@ class StrategyPerformanceRepository:
                 or _parse_timestamp(row.get("created_at"))
             )
             timestamp = _ensure_timezone(timestamp)
+            updated_marker = _ensure_timezone(_parse_timestamp(row.get("updated_at")))
             last_fill = _ensure_timezone(last_fill)
-            if timestamp and (last_fill is None or timestamp > last_fill):
-                last_fill = timestamp
+            for marker in (timestamp, updated_marker):
+                if marker and (last_fill is None or marker > last_fill):
+                    last_fill = marker
             payload: dict[str, Any] = {
                 "id": record.id,
                 "symbol": record.symbol,
@@ -264,16 +266,45 @@ class StrategyPerformanceRepository:
         start: datetime | None = None,
     ) -> datetime | None:
         where_sql, params = await self._build_filters(strategy_id, start=start, end=None)
-        sql = "SELECT executed_at, created_at FROM orders"
+        sql = "SELECT executed_at, created_at, updated_at FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
-        sql += " ORDER BY executed_at IS NULL, executed_at DESC, created_at DESC, id DESC LIMIT 1"
+        sql += (
+            " ORDER BY updated_at DESC, executed_at IS NULL, executed_at DESC,"
+            " created_at DESC, id DESC LIMIT 1"
+        )
         rows = await self._orders.fetch_all(sql, params)
         if not rows:
             return None
         row = rows[0]
         return (
-            _parse_timestamp(row.get("executed_at"))
+            _parse_timestamp(row.get("updated_at"))
+            or _parse_timestamp(row.get("executed_at"))
+            or _parse_timestamp(row.get("created_at"))
+        )
+
+    async def latest_order_activity(
+        self,
+        strategy_id: int | str,
+        *,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> datetime | None:
+        where_sql, params = await self._build_filters(strategy_id, start=start, end=end)
+        sql = "SELECT updated_at, executed_at, created_at FROM orders"
+        if where_sql:
+            sql += f" WHERE {where_sql}"
+        sql += (
+            " ORDER BY updated_at DESC, executed_at IS NULL, executed_at DESC,"
+            " created_at DESC, id DESC LIMIT 1"
+        )
+        rows = await self._orders.fetch_all(sql, params)
+        if not rows:
+            return None
+        row = rows[0]
+        return (
+            _parse_timestamp(row.get("updated_at"))
+            or _parse_timestamp(row.get("executed_at"))
             or _parse_timestamp(row.get("created_at"))
         )
 

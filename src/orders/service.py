@@ -255,6 +255,13 @@ class OrderExecutionService:
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
+        max_age_seconds = max(
+            float(getattr(settings, "max_unmatched_update_age_seconds", 0.0) or 0.0),
+            0.0,
+        )
+        self._max_unmatched_update_window = (
+            timedelta(seconds=max_age_seconds) if max_age_seconds > 0 else None
+        )
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -302,6 +309,58 @@ class OrderExecutionService:
         while len(cache) > self._unmatched_warned_capacity:
             cache.popitem(last=False)
         return True
+
+    def _build_unmatched_signature(
+        self,
+        update: TradeUpdate,
+        context: "_TradeMatchContext",
+        symbols: Sequence[str] | None,
+        account: str | None,
+    ) -> str | None:
+        parts: list[str] = []
+        if context.event_time is not None:
+            parts.append(f"t={context.event_time.isoformat()}")
+        if account:
+            parts.append(f"a={account}")
+        if symbols:
+            symbol_token = ",".join(sorted(str(sym) for sym in symbols if sym))
+            if symbol_token:
+                parts.append(f"s={symbol_token}")
+        qty = self._safe_float(getattr(update, "last_fill_quantity", None))
+        if qty is not None and abs(qty) > 1e-9:
+            parts.append(f"q={qty:.6f}")
+        price = self._safe_float(getattr(update, "last_fill_price", None))
+        if price is None:
+            price = self._safe_float(getattr(update, "avg_fill_price", None))
+        if price is not None and abs(price) > 1e-9:
+            parts.append(f"p={price:.6f}")
+        if not parts:
+            return None
+        return "|".join(parts)
+
+    def _trade_update_cutoff_timestamp(self) -> datetime | None:
+        window = getattr(self, "_max_unmatched_update_window", None)
+        if window is None or window <= timedelta(0):
+            return None
+        return datetime.now(timezone.utc) - window
+
+    def _is_trade_update_stale(
+        self,
+        update: TradeUpdate,
+        context: "_TradeMatchContext" | None = None,
+    ) -> tuple[bool, datetime | None, datetime | None]:
+        window = getattr(self, "_max_unmatched_update_window", None)
+        if window is None or window <= timedelta(0):
+            return False, None, None
+        event_time: datetime | None = None
+        if context is not None and context.event_time is not None:
+            event_time = self._ensure_aware_datetime(context.event_time)
+        if event_time is None:
+            event_time = self._ensure_aware_datetime(update.event_time)
+        if event_time is None:
+            return False, None, None
+        cutoff = datetime.now(timezone.utc) - window
+        return event_time < cutoff, event_time, cutoff
 
     def _release_exec_match(self, exec_id: str | None, *, expected_order_id: int | None = None) -> None:
         if not exec_id:
@@ -722,6 +781,9 @@ class OrderExecutionService:
         if buffer <= timedelta(0):
             buffer = timedelta(minutes=5)
         backfill_filters: dict[str | None, datetime] = {}
+        stale_cutoff_time = self._trade_update_cutoff_timestamp()
+        filtered_metrics: list[OrderRecord] = []
+        stale_skipped = 0
         for record in missing_metrics:
             timestamp = record.executed_at or record.created_at
             if timestamp is None:
@@ -731,10 +793,17 @@ class OrderExecutionService:
             else:
                 normalized = timestamp.astimezone(timezone.utc)
             candidate = normalized - buffer
+            if stale_cutoff_time and normalized < stale_cutoff_time:
+                stale_skipped += 1
+                continue
+            if stale_cutoff_time and candidate < stale_cutoff_time:
+                candidate = stale_cutoff_time
             account_key = (record.account or "").strip() or None
             existing = backfill_filters.get(account_key)
             if existing is None or candidate < existing:
                 backfill_filters[account_key] = candidate
+            filtered_metrics.append(record)
+        missing_metrics = filtered_metrics
 
         original_window = self._contextual_match_window
         if match_window is not None and match_window > timedelta(0):
@@ -742,8 +811,9 @@ class OrderExecutionService:
         poll_open = getattr(client, "request_open_orders", None)
 
         LOGGER.info(
-            "Starting manual broker synchronisation (missing_metrics=%s)",
+            "Starting manual broker synchronisation (missing_metrics=%s stale_skipped=%s)",
             len(missing_metrics),
+            stale_skipped,
         )
         if callable(poll_open):
             try:
@@ -872,6 +942,13 @@ class OrderExecutionService:
                     update.realized_pnl,
                     update.unrealized_pnl,
                 )
+            if getattr(update, "suppress_retry", False):
+                LOGGER.debug(
+                    "Discarding suppressed trade update (ib_order_id=%s client_order_id=%s)",
+                    update.ib_order_id,
+                    update.client_order_id,
+                )
+                return None
             if _skip_cache:
                 LOGGER.debug(
                     "Discarding unmatched trade update during replay: ib_order_id=%s client_order_id=%s",
@@ -1581,6 +1658,27 @@ class OrderExecutionService:
         symbol_candidates = self._symbol_candidates_for_match(context)
         account = context.account
         metrics_only = bool(getattr(update, "metrics_only", False))
+        stale_update, event_timestamp, cutoff_ts = self._is_trade_update_stale(update, context)
+        if stale_update:
+            update.suppress_retry = True
+            stale_key = self._build_unmatched_signature(update, context, symbol_candidates, account)
+            if stale_key:
+                stale_key = f"stale|{stale_key}"
+            should_log_stale = True
+            if stale_key:
+                should_log_stale = self._register_unmatched_warning(stale_key)
+            if should_log_stale:
+                LOGGER.info(
+                    "Ignoring stale trade update outside retention window (ib_order_id=%s client_order_id=%s event_time=%s cutoff=%s)",
+                    update.ib_order_id,
+                    update.client_order_id,
+                    event_timestamp.isoformat() if event_timestamp else None,
+                    cutoff_ts.isoformat() if cutoff_ts else None,
+                    extra={
+                        "orders.match.account": account,
+                    },
+                )
+            return None
 
         window_options = self._contextual_match_windows(context)
         symbol_filters: list[Sequence[str] | None] = []
@@ -1669,9 +1767,13 @@ class OrderExecutionService:
                 keys.append(normalised)
         if keys:
             warn_key = keys[0]
+        if warn_key is None:
+            warn_key = self._build_unmatched_signature(update, context, symbol_candidates, account)
         should_warn = True
         if warn_key is not None:
             should_warn = self._register_unmatched_warning(warn_key)
+        if getattr(update, "suppress_retry", False):
+            should_warn = False
         if should_warn:
             LOGGER.warning(
                 "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
@@ -3007,6 +3109,8 @@ class OrderExecutionService:
         return True
 
     async def _schedule_unmatched_retry(self, update: TradeUpdate) -> None:
+        if getattr(update, "suppress_retry", False):
+            return
         keys: list[str] = []
         for identifier in (
             update.ib_order_id,
