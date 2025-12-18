@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Mapping
 
@@ -40,7 +41,7 @@ from src.strategy.scanner.metadata_fallback import load_fallback_metadata
 from ..strategy_files import discover_strategy_files
 from ..strategy_templates import discover_local_strategy_templates
 
-__all__ = ["router", "compat_router", "legacy_router"]
+__all__ = ["router", "compat_router"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -66,11 +67,8 @@ def _build_scanner_metadata_fallback() -> ScannerMetadataResponse:
 
 
 _SCANNER_METADATA_FALLBACK = _build_scanner_metadata_fallback()
-router = APIRouter(prefix="/strategy", tags=["strategy"])
+router = APIRouter(prefix="/strategies", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
-legacy_router = APIRouter(
-    prefix="/strategies", tags=["strategy"], include_in_schema=False
-)
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -953,10 +951,21 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 )
             except Exception:
                 pass
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Strategy service client is misconfigured",
-            )
+            if isinstance(base_url, str) and base_url.strip():
+                try:
+                    stub = SimpleNamespace(
+                        _base_url=base_url,
+                        _timeout=timeout_val or 5.0,
+                    )
+                    request.app.state.strategy_client = stub
+                    client = stub
+                except Exception:
+                    pass
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Strategy service client is misconfigured",
+                )
     try:
         base_url = getattr(client, "_base_url", None)
         LOGGER.debug(
@@ -2633,379 +2642,9 @@ async def get_strategy_candles(
         raise _handle_response_error(exc) from exc
 
 
-@legacy_router.get("/templates")
-async def legacy_list_strategy_templates(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyTemplateList:
-    return await list_strategy_templates(request=request, user=user)
-
-
-@legacy_router.get("/files")
-async def legacy_list_strategy_files(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyFileList:
-    return await list_strategy_files(request=request, user=user)
-
-
-@legacy_router.get("/scanner/metadata")
-async def legacy_get_scanner_metadata(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> ScannerMetadataResponse:
-    return await get_scanner_metadata(request=request, user=user)
-
-
-@legacy_router.get("", response_model=StrategyListResponse)
-async def legacy_list_strategies(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyListResponse:
-    return await list_strategies(
-        request=request, compact=False, sections="", user=user
-    )
-
-
-@legacy_router.post("", status_code=status.HTTP_201_CREATED)
-async def legacy_create_strategy(
-    request: Request,
-    payload: StrategyCreateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyDetailResponse:
-    return await create_strategy(request=request, payload=payload, user=user)
-
-
-@legacy_router.get("/{strategy_id}")
-async def legacy_get_strategy_detail(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await get_strategy_detail(strategy_id=strategy_id, request=request, user=user)
-
-
-@legacy_router.put("/{strategy_id}")
-async def legacy_update_strategy(
-    strategy_id: str,
-    request: Request,
-    payload: StrategyCreateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyDetailResponse:
-    return await update_strategy(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
-    )
-
-
-@legacy_router.delete("/{strategy_id}")
-async def legacy_delete_strategy(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyDeleteResponse:
-    return await delete_strategy(strategy_id=strategy_id, request=request, user=user)
-
-
-@legacy_router.post("/{strategy_id}/summary")
-async def legacy_update_strategy_summary(
-    strategy_id: str,
-    request: Request,
-    payload: StrategySummaryUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await update_strategy_summary(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
-    )
-
-
-@legacy_router.get("/{strategy_id}/children")
-async def legacy_get_scanner_children(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> ScannerChildrenResponse:
-    return await get_scanner_children(
-        strategy_id=strategy_id, request=request, user=user
-    )
-
-
-@legacy_router.post("/{strategy_id}/children")
-async def legacy_sync_scanner_children(
-    strategy_id: str,
-    request: Request,
-    payload: ScannerChildrenUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> ScannerChildrenResponse:
-    return await sync_scanner_children(
-        strategy_id=strategy_id,
-        request=request,
-        payload=payload,
-        user=user,
-    )
-
-
-@legacy_router.get("/{strategy_id}/scanner/summary")
-async def legacy_get_scanner_summary(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> ScannerSummaryResponse:
-    return await get_scanner_summary(
-        strategy_id=strategy_id, request=request, user=user
-    )
-
-
-@legacy_router.api_route(
-    "/{strategy_id}/scanner/profile",
-    methods=["PATCH", "PUT"],
-)
-async def legacy_update_scanner_profile(
-    strategy_id: str,
-    request: Request,
-    payload: ScannerProfileUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await update_scanner_profile(
-        strategy_id=strategy_id,
-        request=request,
-        payload=payload,
-        user=user,
-    )
-
-
-@legacy_router.api_route("/{strategy_id}/scanner/schedule", methods=["PATCH", "PUT"])
-async def legacy_update_scanner_schedule(
-    strategy_id: str,
-    request: Request,
-    payload: ScannerScheduleUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await update_scanner_schedule(
-        strategy_id=strategy_id,
-        request=request,
-        payload=payload,
-        user=user,
-    )
-
-
-@legacy_router.api_route(
-    "/{strategy_id}/scanner/child-config",
-    methods=["PATCH", "PUT"],
-)
-@legacy_router.patch("/{strategy_id}/scanner/template")
-async def legacy_update_scanner_template(
-    strategy_id: str,
-    request: Request,
-    payload: ScannerChildConfigUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await update_scanner_template(
-        strategy_id=strategy_id,
-        request=request,
-        payload=payload,
-        user=user,
-    )
-
-
-@legacy_router.post("/{strategy_id}/start")
-async def legacy_start_strategy(
-    strategy_id: str,
-    request: Request,
-    ignore_schedule: bool = Query(
-        False, description="Ignore the configured schedule when starting",
-    ),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyDetailResponse:
-    return await start_strategy(
-        strategy_id=strategy_id,
-        request=request,
-        ignore_schedule=ignore_schedule,
-        user=user,
-    )
-
-
-@legacy_router.post("/{strategy_id}/stop")
-async def legacy_stop_strategy(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyDetailResponse:
-    return await stop_strategy(strategy_id=strategy_id, request=request, user=user)
-
-@legacy_router.post("/{strategy_id}/subscription/resync")
-async def legacy_resync_strategy_subscription(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await resync_strategy_subscription(
-        strategy_id=strategy_id, request=request, user=user
-    )
-
-
-@legacy_router.post("/{strategy_id}/parameters")
-async def legacy_update_parameters(
-    strategy_id: str,
-    request: Request,
-    payload: StrategyParameterUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyParametersResponse:
-    return await update_strategy_parameters(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
-    )
-
-
-@legacy_router.post("/{strategy_id}/schedule")
-async def legacy_update_schedule(
-    strategy_id: str,
-    request: Request,
-    payload: StrategyScheduleUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyDetailResponse:
-    return await update_strategy_schedule(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
-    )
-
-
-@legacy_router.get("/{strategy_id}/runtime")
-async def legacy_get_runtime(
-    strategy_id: str,
-    request: Request,
-    refresh: bool = Query(False, description="Force refresh the runtime snapshot"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await get_strategy_runtime(
-        strategy_id=strategy_id,
-        request=request,
-        refresh=refresh,
-        user=user,
-    )
-
-
-@legacy_router.get("/{strategy_id}/performance")
-async def legacy_get_performance(
-    strategy_id: str,
-    request: Request,
-    period: str = Query("day", description="Performance period to summarise"),
-    page: int = Query(1, ge=1, description="Page number for order history"),
-    page_size: int = Query(50, ge=1, le=500, description="Page size for order history"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyPerformancePayload:
-    return await get_strategy_performance(
-        strategy_id=strategy_id,
-        request=request,
-        period=period,
-        page=page,
-        page_size=page_size,
-        user=user,
-    )
-
-
-@legacy_router.get("/{strategy_id}/metrics")
-async def legacy_get_metrics(
-    strategy_id: str,
-    request: Request,
-    period: str = Query(
-        "day",
-        description="Aggregation period applied when computing metrics",
-    ),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyMetricsPayload:
-    return await get_strategy_metrics(
-        strategy_id=strategy_id,
-        request=request,
-        period=period,
-        user=user,
-    )
-
-
-@legacy_router.post("/{strategy_id}/metrics/reset")
-async def legacy_reset_metrics(
-    strategy_id: str,
-    request: Request,
-    period: str = Query(
-        "day",
-        description="Aggregation period to clear (day, week, month, year, all)",
-    ),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await reset_strategy_metrics(
-        strategy_id=strategy_id,
-        request=request,
-        period=period,
-        user=user,
-    )
-
-
-@legacy_router.get("/{strategy_id}/risk-settings")
-async def legacy_get_risk_settings(
-    strategy_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await get_strategy_risk_settings(
-        strategy_id=strategy_id, request=request, user=user
-    )
-
-
-@legacy_router.get("/{strategy_id}/risk-logs")
-async def legacy_get_risk_logs(
-    strategy_id: str,
-    request: Request,
-    page: int = Query(1, ge=1, description="Page of results to return"),
-    page_size: int = Query(
-        50,
-        ge=1,
-        le=500,
-        description="Number of entries to include in a single page",
-    ),
-    limit: int | None = Query(
-        None,
-        ge=1,
-        le=500,
-        description="Optional override limiting the number of returned entries",
-    ),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyRiskLogsResponse:
-    return await get_strategy_risk_logs(
-        strategy_id=strategy_id,
-        request=request,
-        page=page,
-        page_size=page_size,
-        limit=limit,
-        user=user,
-    )
-
-
-@legacy_router.post("/{strategy_id}/risk-settings")
-async def legacy_update_risk_settings(
-    strategy_id: str,
-    request: Request,
-    payload: StrategyRiskSettingsRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await update_strategy_risk_settings(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
-    )
-
-
-@legacy_router.get("/{strategy_id}/candles")
-async def legacy_get_candles(
-    strategy_id: str,
-    request: Request,
-    interval: str = Query("5m", description="Requested candle interval"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    return await get_strategy_candles(
-        strategy_id=strategy_id,
-        request=request,
-        interval=interval,
-        user=user,
-    )
 
 
 compat_router.include_router(router)
-compat_router.include_router(legacy_router)
 @router.get(
     "/performance/evaluate",
     summary="Evaluate performance across strategies within date range (compatibility endpoint)",

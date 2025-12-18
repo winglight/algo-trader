@@ -245,6 +245,9 @@ class OrderExecutionService:
         self._unmatched_retry_tasks: dict[str, asyncio.Task] = {}
         self._unmatched_retry_delay = 5.0
         self._unmatched_retry_attempts = 10
+        self._unmatched_warned: OrderedDict[str, float] = OrderedDict()
+        self._unmatched_warned_capacity = 2048
+        self._unmatched_retry_exhausted: set[str] = set()
         self._market_cancel_tasks: dict[int, asyncio.Task[None]] = {}
         self._market_auto_cancel_delay = max(float(market_auto_cancel_delay), 0.0)
         self._market_cancel_identifier_poll_interval = 0.1
@@ -289,6 +292,16 @@ class OrderExecutionService:
         """Discard cached fill markers for an order once it reaches a terminal state."""
 
         self._fill_marker_cache.pop(order_id, None)
+
+    def _register_unmatched_warning(self, key: str) -> bool:
+        cache = self._unmatched_warned
+        if key in cache:
+            cache.move_to_end(key)
+            return False
+        cache[key] = time.monotonic()
+        while len(cache) > self._unmatched_warned_capacity:
+            cache.popitem(last=False)
+        return True
 
     def _release_exec_match(self, exec_id: str | None, *, expected_order_id: int | None = None) -> None:
         if not exec_id:
@@ -1640,14 +1653,43 @@ class OrderExecutionService:
                     )
                     return fallback
 
-        LOGGER.warning(
-            "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+        warn_key: str | None = None
+        keys: list[str] = []
+        for identifier in (
             update.ib_order_id,
             update.client_order_id,
-            context.event_time.isoformat() if context.event_time else None,
-            symbol_candidates or "ANY",
-            account,
-        )
+            self._extract_perm_identifier(update),
+        ):
+            normalised = self._normalise_identifier(identifier)
+            if normalised is not None and normalised not in keys:
+                keys.append(normalised)
+        for key in self._extract_execution_identifiers(update):
+            normalised = self._normalise_identifier(key)
+            if normalised is not None and normalised not in keys:
+                keys.append(normalised)
+        if keys:
+            warn_key = keys[0]
+        should_warn = True
+        if warn_key is not None:
+            should_warn = self._register_unmatched_warning(warn_key)
+        if should_warn:
+            LOGGER.warning(
+                "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+                update.ib_order_id,
+                update.client_order_id,
+                context.event_time.isoformat() if context.event_time else None,
+                symbol_candidates or "ANY",
+                account,
+            )
+        else:
+            LOGGER.debug(
+                "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+                update.ib_order_id,
+                update.client_order_id,
+                context.event_time.isoformat() if context.event_time else None,
+                symbol_candidates or "ANY",
+                account,
+            )
         return None
 
     def _extract_perm_identifier(self, update: TradeUpdate) -> str | None:
@@ -2981,14 +3023,18 @@ class OrderExecutionService:
         if not keys:
             return
         retry_key = f"retry:{keys[0]}"
-        task = self._unmatched_retry_tasks.get(retry_key)
-        if task is not None and not task.done():
+        if retry_key in self._unmatched_retry_exhausted:
             return
+        task = self._unmatched_retry_tasks.get(retry_key)
+        if task is not None:
+            if not task.done():
+                return
+            self._unmatched_retry_tasks.pop(retry_key, None)
         self._unmatched_retry_tasks[retry_key] = asyncio.create_task(
-            self._retry_unmatched_update(update, self._unmatched_retry_attempts, self._unmatched_retry_delay)
+            self._retry_unmatched_update(update, self._unmatched_retry_attempts, self._unmatched_retry_delay, retry_key)
         )
 
-    async def _retry_unmatched_update(self, update: TradeUpdate, attempts: int, delay: float) -> None:
+    async def _retry_unmatched_update(self, update: TradeUpdate, attempts: int, delay: float, tag: str) -> None:
         for _ in range(max(int(attempts), 0)):
             await asyncio.sleep(max(float(delay), 0.0))
             try:
@@ -3002,6 +3048,9 @@ class OrderExecutionService:
             except Exception:
                 pass
             break
+        else:
+            self._unmatched_retry_exhausted.add(tag)
+        self._unmatched_retry_tasks.pop(tag, None)
 
     async def _replay_cached_updates(
         self, order: OrderRecord, identifiers: Iterable[str | None]

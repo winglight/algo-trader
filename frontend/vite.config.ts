@@ -47,7 +47,7 @@ export default defineConfig({
         target: devProxyTarget,
         changeOrigin: true
       },
-      '/strategy': {
+      '/strategies': {
         target: devProxyTarget,
         changeOrigin: true
       },

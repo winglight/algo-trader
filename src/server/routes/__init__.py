@@ -41,7 +41,6 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(risk.router)
     app.include_router(risk.compat_router)
     app.include_router(strategy.router)
-    app.include_router(strategy.legacy_router)
     app.include_router(strategy.compat_router)
     app.include_router(market.router)
     app.include_router(market.compat_router)

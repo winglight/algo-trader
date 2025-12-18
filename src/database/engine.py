@@ -102,7 +102,7 @@ if SQLALCHEMY_AVAILABLE:
     def _prepare_sqlalchemy_statement(
         sql: str, parameters: Sequence | None
     ) -> tuple[str, Mapping[str, object]]:
-        """Convert ``?`` placeholders into named parameters for SQLAlchemy."""
+        """Convert positional placeholders into SQLAlchemy named parameters."""
 
         if parameters is None:
             return sql, {}
@@ -111,8 +111,11 @@ if SQLALCHEMY_AVAILABLE:
         parts: list[str] = []
         param_index = 0
 
-        for char in sql:
-            if char == "?":
+        i = 0
+        n = len(sql)
+        while i < n:
+            ch = sql[i]
+            if ch == "?":
                 key = f"param_{param_index}"
                 parts.append(f":{key}")
                 try:
@@ -120,8 +123,20 @@ if SQLALCHEMY_AVAILABLE:
                 except IndexError as exc:  # pragma: no cover - defensive
                     raise ValueError("parameter count does not match placeholders") from exc
                 param_index += 1
-            else:
-                parts.append(char)
+                i += 1
+                continue
+            if ch == "%" and i + 1 < n and sql[i + 1] == "s":
+                key = f"param_{param_index}"
+                parts.append(f":{key}")
+                try:
+                    bound_params[key] = parameters[param_index]
+                except IndexError as exc:  # pragma: no cover - defensive
+                    raise ValueError("parameter count does not match placeholders") from exc
+                param_index += 1
+                i += 2
+                continue
+            parts.append(ch)
+            i += 1
 
         if param_index != len(parameters):  # pragma: no cover - defensive
             raise ValueError("parameter count does not match placeholders")

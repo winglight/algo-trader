@@ -74,6 +74,7 @@ from ..common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
     _compose_metadata_payload,
+    RetryPolicy,
 )
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import (
@@ -1286,42 +1287,70 @@ class StrategyMarketDataCoordinator:
             channels=channels,
             metadata=metadata_payload,
         )
-        try:
-            await client.start_subscription(request)
-        except MarketDataServiceUnavailable as exc:
-            timestamp = datetime.now(timezone.utc)
-            self._last_failure_at = timestamp
-            self._notify_state_change_from_sync()
-            LOGGER.warning(
-                "Market data service unavailable when refreshing subscription for %s (%s): %s",
-                symbol,
-                timeframe,
-                exc,
-                extra={
-                    "event": "strategy.market_data.subscription_refresh_failure",
-                    "symbol": symbol,
-                    "timeframe": timeframe or "",
-                    "streams": sorted(desired_streams),
-                },
-            )
-            return False
-        except Exception:
-            timestamp = datetime.now(timezone.utc)
-            self._last_failure_at = timestamp
-            self._notify_state_change_from_sync()
-            LOGGER.exception(
-                "Failed to refresh market data subscription for %s (%s)",
-                symbol,
-                timeframe,
-                extra={
-                    "event": "strategy.market_data.subscription_refresh_failure",
-                    "symbol": symbol,
-                    "timeframe": timeframe or "",
-                    "streams": sorted(desired_streams),
-                },
-            )
-            return False
-        return True
+
+        policy = RetryPolicy()
+        attempt = 0
+        while attempt < policy.max_attempts:
+            try:
+                await client.start_subscription(request)
+                return True
+            except MarketDataServiceUnavailable as exc:
+                retryable = getattr(exc, "retryable", True)
+                attempt += 1
+                if not retryable or attempt >= policy.max_attempts:
+                    timestamp = datetime.now(timezone.utc)
+                    self._last_failure_at = timestamp
+                    self._notify_state_change_from_sync()
+                    LOGGER.warning(
+                        "Market data service unavailable when refreshing subscription for %s (%s): %s",
+                        symbol,
+                        timeframe,
+                        exc,
+                        extra={
+                            "event": "strategy.market_data.subscription_refresh_failure",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "streams": sorted(desired_streams),
+                            "retry_attempt": attempt,
+                            "retryable": bool(retryable),
+                        },
+                    )
+                    return False
+                delay = policy.delay_for_attempt(attempt)
+                if delay:
+                    LOGGER.info(
+                        "Retrying market data subscription refresh for %s (%s) in %.2fs [attempt=%d]",
+                        symbol,
+                        timeframe,
+                        delay,
+                        attempt,
+                        extra={
+                            "event": "strategy.market_data.subscription_refresh_retry",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "streams": sorted(desired_streams),
+                            "retry_attempt": attempt,
+                        },
+                    )
+                    await asyncio.sleep(delay)
+                continue
+            except Exception:
+                timestamp = datetime.now(timezone.utc)
+                self._last_failure_at = timestamp
+                self._notify_state_change_from_sync()
+                LOGGER.exception(
+                    "Failed to refresh market data subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                    extra={
+                        "event": "strategy.market_data.subscription_refresh_failure",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "streams": sorted(desired_streams),
+                    },
+                )
+                return False
+        return False
 
     async def _reconcile_once(self) -> None:
         client = self._reconciliation_client
@@ -1331,17 +1360,42 @@ class StrategyMarketDataCoordinator:
             return
         self._capture_event_loop()
         try:
-            configs = await client.list_subscriptions()
-        except MarketDataServiceUnavailable as exc:
-            timestamp = datetime.now(timezone.utc)
-            self._last_failure_at = timestamp
-            self._notify_state_change_from_sync()
-            LOGGER.warning(
-                "Market data service unavailable when listing subscriptions: %s",
-                exc,
-                extra={"event": "strategy.market_data.subscription_list_failure"},
-            )
-            return
+            policy = RetryPolicy()
+            attempt = 0
+            while True:
+                try:
+                    configs = await client.list_subscriptions()
+                    break
+                except MarketDataServiceUnavailable as exc:
+                    retryable = getattr(exc, "retryable", True)
+                    attempt += 1
+                    if not retryable or attempt >= policy.max_attempts:
+                        timestamp = datetime.now(timezone.utc)
+                        self._last_failure_at = timestamp
+                        self._notify_state_change_from_sync()
+                        LOGGER.warning(
+                            "Market data service unavailable when listing subscriptions: %s",
+                            exc,
+                            extra={
+                                "event": "strategy.market_data.subscription_list_failure",
+                                "retry_attempt": attempt,
+                                "retryable": bool(retryable),
+                            },
+                        )
+                        return
+                    delay = policy.delay_for_attempt(attempt)
+                    if delay:
+                        LOGGER.info(
+                            "Retrying market data subscription listing in %.2fs [attempt=%d]",
+                            delay,
+                            attempt,
+                            extra={
+                                "event": "strategy.market_data.subscription_list_retry",
+                                "retry_attempt": attempt,
+                            },
+                        )
+                        await asyncio.sleep(delay)
+                    continue
         except Exception:
             timestamp = datetime.now(timezone.utc)
             self._last_failure_at = timestamp

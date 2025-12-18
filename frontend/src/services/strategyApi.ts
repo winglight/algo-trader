@@ -2949,13 +2949,13 @@ export const mapStrategyMetrics = (
 export const fetchStrategyTemplates = async (
   token: string
 ): Promise<StrategyTemplateListResponse> => {
-  return requestJson<StrategyTemplateListResponse>('/strategy/templates', token);
+  return requestJson<StrategyTemplateListResponse>('/strategies/templates', token);
 };
 
 export const fetchStrategyFiles = async (
   token: string
 ): Promise<StrategyFileListResponse> => {
-  return requestJson<StrategyFileListResponse>('/strategy/files', token);
+  return requestJson<StrategyFileListResponse>('/strategies/files', token);
 };
 
 export const fetchStrategies = async (
@@ -2976,7 +2976,7 @@ export const fetchStrategies = async (
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies${query ? `?${query}` : ''}`;
   return requestJson<StrategyListResponse>(endpoint, token);
 };
 
@@ -3015,7 +3015,7 @@ export const fetchStrategyPerformanceSummary = async (
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/performance/summary${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/performance/summary${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
@@ -3035,7 +3035,7 @@ export const fetchStrategyPerformanceOrders = async (
     searchParams.set('end_date', params.endDate);
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/performance/orders${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/performance/orders${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
@@ -3047,7 +3047,7 @@ export const fetchStrategyPerformanceCharts = async (
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/performance/charts${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/performance/charts${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
@@ -3059,7 +3059,7 @@ export const fetchStrategyPerformanceCalendar = async (
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/performance/calendar${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/performance/calendar${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
@@ -3095,7 +3095,7 @@ export const fetchStrategiesPerformanceEvaluate = async (
     }
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/performance/evaluate${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/performance/evaluate${query ? `?${query}` : ''}`;
   return requestJson<StrategiesPerformanceEvaluateResponse>(endpoint, token);
 };
 
@@ -3109,7 +3109,7 @@ export const fetchStrategyCandles = async (
     searchParams.set('interval', params.interval);
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/candles${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/candles${query ? `?${query}` : ''}`;
   return requestJson<StrategyCandlesResponse>(endpoint, token);
 };
 
@@ -3123,7 +3123,7 @@ export const fetchStrategyMetrics = async (
     searchParams.set('period', params.period);
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/metrics${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/metrics${query ? `?${query}` : ''}`;
   return requestJson<StrategyMetricsResponse>(endpoint, token);
 };
 
@@ -3151,7 +3151,7 @@ export const resetStrategyMetricsCache = async (
     searchParams.set('period', params.period);
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/metrics/reset${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/metrics/reset${query ? `?${query}` : ''}`;
   return requestJson<StrategyMetricsResetResponse>(endpoint, token, { method: 'POST' });
 };
 
@@ -3159,7 +3159,7 @@ export const fetchStrategyDetail = async (
   token: string,
   strategyId: string
 ): Promise<StrategyDetailResponsePayload> => {
-  return requestJson<StrategyDetailResponsePayload>(`/strategy/${strategyId}`, token);
+  return requestJson<StrategyDetailResponsePayload>(`/strategies/${strategyId}`, token);
 };
 
 export const fetchScannerChildren = async (
@@ -3167,7 +3167,7 @@ export const fetchScannerChildren = async (
   strategyId: number | string
 ): Promise<ScannerChildrenResponsePayload> => {
   const strategyKey = ensureStrategyId(strategyId);
-  return requestJson<ScannerChildrenResponsePayload>(`/strategy/${strategyKey}/children`, token);
+  return requestJson<ScannerChildrenResponsePayload>(`/strategies/${strategyKey}/children`, token);
 };
 
 export const fetchScannerSummary = async (
@@ -3176,7 +3176,7 @@ export const fetchScannerSummary = async (
 ): Promise<ScannerSummaryResponsePayload> => {
   const strategyKey = ensureStrategyId(strategyId);
   return requestJson<ScannerSummaryResponsePayload>(
-    `/strategy/${strategyKey}/scanner/summary`,
+    `/strategies/${strategyKey}/scanner/summary`,
     token
   );
 };
@@ -3185,7 +3185,7 @@ export const fetchScannerMetadata = async (
   token: string
 ): Promise<ScannerMetadataPayload> => {
   const payload = await requestJson<ScannerMetadataResponsePayload>(
-    '/strategy/scanner/metadata',
+    '/strategies/scanner/metadata',
     token
   );
   const normalize = (values: string[] | null | undefined) =>
@@ -3304,7 +3304,7 @@ export const updateScannerSchedule = async (
   const strategyKey = ensureStrategyId(params.strategyId);
   const body = toScannerScheduleBody(params.schedule);
   const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${strategyKey}/scanner/schedule`,
+    `/strategies/${strategyKey}/scanner/schedule`,
     token,
     {
       method: 'PUT',
@@ -3329,7 +3329,7 @@ export const updateScannerProfile = async (
   const strategyKey = ensureStrategyId(params.strategyId);
   const body = toScannerProfileBody(params.profile);
   const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${strategyKey}/scanner/profile`,
+    `/strategies/${strategyKey}/scanner/profile`,
     token,
     {
       method: 'PUT',
@@ -3353,7 +3353,7 @@ export const updateScannerChildConfig = async (
   const strategyKey = ensureStrategyId(params.strategyId);
   const body = toScannerChildBody(params.child);
   const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${strategyKey}/scanner/child-config`,
+    `/strategies/${strategyKey}/scanner/child-config`,
     token,
     {
       method: 'PUT',
@@ -3390,7 +3390,7 @@ export const fetchStrategyRuntimeDetail = async (
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/runtime${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/runtime${query ? `?${query}` : ''}`;
   return requestJson<StrategyRuntimeResponsePayload>(endpoint, token);
 };
 
@@ -3398,7 +3398,7 @@ export const fetchStrategyRiskSettingsDetail = async (
   token: string,
   strategyId: string
 ): Promise<StrategyRiskSettingsResponse> => {
-  return requestJson<StrategyRiskSettingsResponse>(`/strategy/${strategyId}/risk-settings`, token);
+  return requestJson<StrategyRiskSettingsResponse>(`/strategies/${strategyId}/risk-settings`, token);
 };
 
 export const fetchStrategyRiskLogs = async (
@@ -3417,7 +3417,7 @@ export const fetchStrategyRiskLogs = async (
     searchParams.set('limit', String(params.limit));
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${strategyKey}/risk-logs${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${strategyKey}/risk-logs${query ? `?${query}` : ''}`;
   const payload = await requestJson<StrategyRiskLogsResponsePayload>(endpoint, token);
   return mapStrategyRiskLogsResponse(payload, params.strategyId);
 };
@@ -3447,7 +3447,7 @@ export const postStrategySummaryUpdate = async (
   }
   const strategyKey = ensureStrategyId(params.strategyId);
   return requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${strategyKey}/summary`,
+    `/strategies/${strategyKey}/summary`,
     token,
     {
       method: 'POST',
@@ -3483,7 +3483,7 @@ export const postStrategyParameterUpdate = async (
     parameters: sanitizeParameterOverrides(filteredOverrides)
   };
   return requestJson<StrategyParameterUpdateResponse>(
-    `/strategy/${params.strategyId}/parameters`,
+    `/strategies/${params.strategyId}/parameters`,
     token,
     {
       method: 'POST',
@@ -3529,7 +3529,7 @@ export const postStrategyRiskSettings = async (
     body.notify_on_breach = params.notifyOnBreach;
   }
   return requestJson<StrategyRiskSettingsResponse>(
-    `/strategy/${params.strategyId}/risk-settings`,
+    `/strategies/${params.strategyId}/risk-settings`,
     token,
     {
       method: 'POST',
@@ -3669,7 +3669,7 @@ export const startStrategyRequest = async (
     searchParams.set('ignore_schedule', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${params.strategyId}/start${query ? `?${query}` : ''}`;
+  const endpoint = `/strategies/${params.strategyId}/start${query ? `?${query}` : ''}`;
   const response = await requestJson<{ strategy: StrategyRecordPayload }>(endpoint, token, {
     method: 'POST'
   });
@@ -3681,7 +3681,7 @@ export const resyncStrategySubscriptionRequest = async (
   strategyId: string
 ): Promise<StrategySubscriptionResyncResponse> => {
   return requestJson<StrategySubscriptionResyncResponse>(
-    `/strategy/${strategyId}/subscription/resync`,
+    `/strategies/${strategyId}/subscription/resync`,
     token,
     { method: 'POST' }
   );
@@ -3692,7 +3692,7 @@ export const stopStrategyRequest = async (
   params: StrategyStopParams
 ): Promise<StrategyRecordPayload> => {
   const response = await requestJson<{ strategy: StrategyRecordPayload }>(
-    `/strategy/${params.strategyId}/stop`,
+    `/strategies/${params.strategyId}/stop`,
     token,
     { method: 'POST' }
   );
@@ -3703,7 +3703,7 @@ export const deleteStrategyRequest = async (
   token: string,
   params: StrategyDeleteParams
 ): Promise<void> => {
-  await requestJson<Record<string, unknown> | null>(`/strategy/${params.strategyId}`, token, {
+  await requestJson<Record<string, unknown> | null>(`/strategies/${params.strategyId}`, token, {
     method: 'DELETE'
   });
 };
@@ -3812,7 +3812,7 @@ export const syncScannerChildrenRequest = async (
     };
   }
   const response = await requestJson<ScannerChildrenResponsePayload>(
-    `/strategy/${strategyKey}/children`,
+    `/strategies/${strategyKey}/children`,
     token,
     {
       method: 'POST',
@@ -3880,7 +3880,7 @@ export const createStrategyRequest = async (
   payload: StrategyMutationPayload
 ): Promise<StrategyMutationResponse> => {
   const body = toStrategyMutationBody(payload);
-  const response = await requestJson<StrategyMutationResponse>('/strategy', token, {
+  const response = await requestJson<StrategyMutationResponse>('/strategies', token, {
     method: 'POST',
     body: JSON.stringify(body)
   });
@@ -3893,7 +3893,7 @@ export const updateStrategyRequest = async (
 ): Promise<StrategyMutationResponse> => {
   const body = toStrategyMutationBody(params.payload);
   const response = await requestJson<StrategyMutationResponse>(
-    `/strategy/${params.strategyId}`,
+    `/strategies/${params.strategyId}`,
     token,
     {
       method: 'PUT',
