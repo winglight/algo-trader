@@ -28,3 +28,4 @@ class TradeUpdate:
     message: Mapping[str, Any] | None = None
     client_order_id: str | None = None
     metrics_only: bool = False
+    suppress_retry: bool = False

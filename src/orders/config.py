@@ -55,6 +55,7 @@ class OrdersServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
+    max_unmatched_update_age_seconds: float = 43200.0
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -107,6 +108,7 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
+        "ORDERS_MAX_UNMATCHED_UPDATE_AGE_SECONDS": defaults.max_unmatched_update_age_seconds,
     }
 
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
@@ -255,5 +257,11 @@ def load_orders_settings(
                 defaults.service_registry_docker_host or "",
             )
             or None
+        ),
+        max_unmatched_update_age_seconds=float(
+            env_map.get(
+                "ORDERS_MAX_UNMATCHED_UPDATE_AGE_SECONDS",
+                str(defaults.max_unmatched_update_age_seconds),
+            )
         ),
     )
