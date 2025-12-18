@@ -2546,6 +2546,18 @@ async def get_strategy_risk_settings(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/risk-settings")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+                return payload if isinstance(payload, Mapping) else {"risk_settings": payload}
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
@@ -2595,6 +2607,24 @@ async def get_strategy_risk_logs(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            params = {"page": page, "page_size": page_size}
+            if isinstance(limit, int):
+                params["limit"] = limit
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/risk-logs", params=params)
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+                try:
+                    return StrategyRiskLogsResponse.model_validate(payload)
+                except Exception:
+                    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Invalid risk logs payload")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.post(
@@ -2618,6 +2648,18 @@ async def update_strategy_risk_settings(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                resp = await hc.post(f"/strategies/{strategy_id}/risk-settings", json=payload.to_payload())
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                data = resp.json()
+                return data if isinstance(data, Mapping) else {"status": "ok"}
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
 
 
 @router.get(
