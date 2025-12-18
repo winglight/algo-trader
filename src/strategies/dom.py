@@ -280,6 +280,32 @@ class DomStreamHealthMixin:
         return getattr(self, "_market_data_subscription_health", None)
 
     async def _verify_dom_stream_health(self) -> None:
+        telemetry = getattr(self, "runtime_telemetry", None)
+        if telemetry is not None:
+            try:
+                key = telemetry._normalise_strategy_id(getattr(self, "identifier", None) or self.name)
+                session = telemetry._require_session(key)
+            except Exception:
+                session = None
+            if session is not None:
+                now = datetime.now(timezone.utc)
+                last_at = getattr(session, "last_dom_at", None)
+                start_time = getattr(session, "start_time", now)
+                threshold = max(float(getattr(self, "dom_stream_health_check_interval", 30.0)), 30.0)
+                inactive_seconds = (now - (last_at or start_time)).total_seconds()
+                if inactive_seconds < threshold:
+                    self._dom_subscription_active = True
+                    if getattr(self, "_dom_stream_missing_logged", False):
+                        self._telemetry_log(
+                            "DOM subscription healthy via recent snapshots",
+                            level="INFO",
+                            tone="positive",
+                            deduplicate=False,
+                        )
+                    self._dom_stream_missing_logged = False
+                    self._dom_stream_refresh_inflight = False
+                    self._dom_subscription_retry_attempts = 0
+                    return
         facade = self._coordinator_facade()
         if facade is None:
             return
