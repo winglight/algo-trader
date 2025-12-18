@@ -21,6 +21,8 @@ class RiskEngineSettings:
     warning_event_level: RiskEventLevel = RiskEventLevel.WARNING
     info_event_level: RiskEventLevel = RiskEventLevel.INFO
     position_epsilon: float = 1e-4
+    match_by_root_symbol: bool = True
+    support_wildcard: bool = True
 
 
 def _coerce_float(value: str | None, default: float) -> float:
@@ -35,6 +37,17 @@ def _coerce_float(value: str | None, default: float) -> float:
 def _coerce_level(value: str | None, default: RiskEventLevel) -> RiskEventLevel:
     if value is None:
         return default
+
+
+def _coerce_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    trimmed = value.strip().lower()
+    if trimmed in ("1", "true", "yes", "on"):  # noqa: PLR1714
+        return True
+    if trimmed in ("0", "false", "no", "off"):
+        return False
+    return default
     try:
         return RiskEventLevel(value.lower())
     except ValueError:
@@ -67,5 +80,11 @@ def load_risk_settings(env: dict[str, str] | None = None) -> RiskEngineSettings:
         ),
         position_epsilon=_coerce_float(
             env.get("RISK_POSITION_EPSILON"), defaults.position_epsilon
+        ),
+        match_by_root_symbol=_coerce_bool(
+            env.get("RISK_MATCH_BY_ROOT_SYMBOL"), defaults.match_by_root_symbol
+        ),
+        support_wildcard=_coerce_bool(
+            env.get("RISK_SUPPORT_WILDCARD"), defaults.support_wildcard
         ),
     )

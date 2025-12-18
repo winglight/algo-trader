@@ -790,9 +790,7 @@ class RiskService:
         events: Sequence[RiskEvent] = ()
         async with self._lock:
             matched_rules = tuple(
-                rule.id
-                for rule in self.engine.list_rules()
-                if rule.enabled and rule.matches(context.symbol)
+                rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
             )
             events = tuple(self.engine.evaluate_position(context))
 
