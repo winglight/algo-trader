@@ -1,6 +1,6 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
 import i18n from '@i18n';
-import { formatWithTimezone, getBrowserResolvedTimeZone } from '@utils/timezone';
+import { formatTimestamp } from './formatTimestamp';
 
 export type RuntimeLogTone = 'info' | 'warning' | 'error' | 'success' | 'debug' | 'neutral';
 
@@ -174,16 +174,6 @@ const toStringOrNull = (value: unknown): string | null => {
   return null;
 };
 
-const LOG_TIMESTAMP_FORMAT: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false
-};
-
 const resolveRuntimeLocale = (): string => {
   const { language } = i18n;
   if (typeof language === 'string') {
@@ -199,17 +189,6 @@ const resolveRuntimeLocale = (): string => {
     }
   }
   return 'zh-CN';
-};
-
-const formatRuntimeTimestamp = (value: Date, fallback: string): string => {
-  const preferredTimeZone = getBrowserResolvedTimeZone();
-  const formatted = formatWithTimezone(
-    value,
-    LOG_TIMESTAMP_FORMAT,
-    resolveRuntimeLocale(),
-    preferredTimeZone ?? null
-  );
-  return formatted ?? fallback;
 };
 
 const pickNumber = (...values: unknown[]): number | null => {
@@ -320,28 +299,33 @@ const hasFailureSignal = (text: string): boolean => includesKeyword(text, FAILUR
 const hasAwaitingSignal = (text: string): boolean => includesKeyword(text, AWAITING_KEYWORDS);
 
 const parseLogTimestamp = (value: unknown): string | null => {
+  const timezoneAwareFormat = (timestamp: string): string | null => {
+    const formatted = formatTimestamp(timestamp, {
+      timezone: null,
+      locale: resolveRuntimeLocale()
+    });
+    if (formatted === '—') {
+      return null;
+    }
+    return formatted;
+  };
+
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) {
       return null;
     }
-    try {
-      const date = new Date(trimmed);
-      if (Number.isNaN(date.getTime())) {
-        return trimmed;
-      }
-      return formatRuntimeTimestamp(date, trimmed);
-    } catch (error) {
-      return trimmed;
-    }
+    return timezoneAwareFormat(trimmed);
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
     const milliseconds = value > 1e12 ? value : value > 1e9 ? value * 1000 : null;
     if (milliseconds !== null) {
-      const date = new Date(milliseconds);
-      return formatRuntimeTimestamp(date, date.toISOString());
+      return timezoneAwareFormat(new Date(milliseconds).toISOString());
     }
-    return value.toString();
+    return timezoneAwareFormat(value.toString());
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return timezoneAwareFormat(value.toISOString());
   }
   return null;
 };
@@ -353,7 +337,10 @@ const parseDomTimestamp = (value: unknown): string | null => {
   }
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     const date = new Date(value * 1000);
-    return formatRuntimeTimestamp(date, date.toISOString());
+    return formatTimestamp(date.toISOString(), {
+      timezone: null,
+      locale: resolveRuntimeLocale()
+    });
   }
   return null;
 };
@@ -1718,9 +1705,9 @@ export const buildKlineRuntimeMetrics = (
       subscriptionMetrics?.['interval_display'],
       subscriptionSummary?.['interval_label'],
       subscriptionCounts?.['interval_label']
-    ) ?? intervalValue;
+    ) ?? null;
 
-  const intervalLabel = normalizeIntervalText(rawLabel) ?? rawLabel;
+  const intervalLabel = rawLabel ?? intervalValue;
 
   const normalizedTemplateKey =
     typeof normalizedTemplate === 'string' ? normalizedTemplate.trim().toLowerCase() : '';

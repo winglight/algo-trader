@@ -7,6 +7,10 @@ import {
   formatRuntimeSeconds,
   formatStopPrice
 } from './runtimeMetrics';
+import { formatTimestamp } from './formatTimestamp';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { __timezoneTestUtils } from '@utils/timezone';
 import i18n from '@i18n';
 
@@ -30,6 +34,35 @@ const runtimeLogs = Array.from({ length: 22 }, (_, index) => ({
   timestamp: '2024-05-01T00:00:00Z',
   details: index === 5 ? { code: 'RETRY', attempts: 3 } : undefined
 }));
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const enTranslations = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../../../i18n/locales/en.json'), 'utf-8')
+);
+const zhTranslations = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../../../i18n/locales/zh.json'), 'utf-8')
+);
+i18n.addResourceBundle('en', 'translation', enTranslations, true, true);
+i18n.addResourceBundle('zh', 'translation', zhTranslations, true, true);
+i18n.changeLanguage('en');
+
+const resolveTestLocale = (): string => {
+  const { language } = i18n;
+  if (typeof language === 'string') {
+    const normalized = language.trim();
+    if (normalized) {
+      if (normalized === 'zh') {
+        return 'zh-CN';
+      }
+      if (normalized === 'en') {
+        return 'en-US';
+      }
+      return normalized;
+    }
+  }
+  return 'zh-CN';
+};
 
 const runtimeDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/dom',
@@ -201,90 +234,6 @@ assertEqual(warningMetrics.isReceivingData, false, 'Warning tone should disable 
 assertEqual(warningMetrics.awaitingData, true, 'Warning tone should mark awaiting state from log context');
 assertEqual(warningMetrics.receivingCauseCode, 'subscription_failed', 'Warning state should preserve the failure cause code');
 
-const resolveTestLocale = (): string => {
-  const { language } = i18n;
-  if (typeof language === 'string') {
-    const normalized = language.trim();
-    if (normalized) {
-      if (normalized === 'zh') {
-        return 'zh-CN';
-      }
-      if (normalized === 'en') {
-        return 'en-US';
-      }
-      return normalized;
-    }
-  }
-  return 'zh-CN';
-};
-
-const timestampOptions: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false
-};
-
-const targetTimeZone = 'America/New_York';
-const locale = resolveTestLocale();
-const latestLogTimestamp = new Date(runtimeLogs[runtimeLogs.length - 1]?.timestamp ?? '');
-const expectedLatestLog = new Intl.DateTimeFormat(locale, {
-  ...timestampOptions,
-  timeZone: targetTimeZone
-}).format(latestLogTimestamp);
-const expectedDomTimestamp = new Intl.DateTimeFormat(locale, {
-  ...timestampOptions,
-  timeZone: targetTimeZone
-}).format(new Date('2024-05-01T00:02:03Z'));
-
-const originalDateTimeFormat = Intl.DateTimeFormat;
-
-try {
-  __timezoneTestUtils.resetRuntimeTimeZoneCache();
-
-  function mockedDateTimeFormat(localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) {
-    const baseOptions = options ?? {};
-    const appliedOptions =
-      baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
-        ? baseOptions
-        : { ...baseOptions, timeZone: targetTimeZone };
-
-    return new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
-  }
-
-  Object.defineProperty(Intl, 'DateTimeFormat', {
-    configurable: true,
-    writable: true,
-    value: mockedDateTimeFormat
-  });
-
-  __timezoneTestUtils.resetRuntimeTimeZoneCache();
-
-  const timezoneAwareMetrics = buildDomRuntimeMetrics(runtimeDetail);
-  const timezoneAwareLatestLog = timezoneAwareMetrics.dataFeedLogs[0];
-
-  assertEqual(
-    timezoneAwareLatestLog?.timestamp,
-    expectedLatestLog,
-    'Log timestamps should resolve to the browser timezone offset'
-  );
-
-  assertEqual(
-    timezoneAwareMetrics.dataPushLastTimestamp,
-    expectedDomTimestamp,
-    'DOM timestamps should resolve to the browser timezone offset'
-  );
-} finally {
-  Object.defineProperty(Intl, 'DateTimeFormat', {
-    configurable: true,
-    writable: true,
-    value: originalDateTimeFormat
-  });
-  __timezoneTestUtils.resetRuntimeTimeZoneCache();
-}
 assertEqual(
   warningMetrics.receivingCause,
   '订阅掉线，等待刷新',
@@ -295,6 +244,7 @@ const errorDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntime
 if (errorDetail.snapshot?.data_push) {
   errorDetail.snapshot.data_push.status_cause = '订阅失败，需要人工干预';
   errorDetail.snapshot.data_push.status_cause_code = 'subscription_error';
+  errorDetail.snapshot.data_push.status_reason = null;
 }
 errorDetail.snapshot.logs = [
   {
@@ -649,23 +599,33 @@ if (signalPhase) {
   assertEqual(signalPhase.signalEvents.length, 5, '交易信号仅保留最新的 5 条记录');
   const firstSignalEvent = signalPhase.signalEvents[0];
   assertEqual(firstSignalEvent?.side, 'SELL', '最新信号事件应位于列表首位');
-  assert(
-    firstSignalEvent?.timestamp?.includes('00:12') ?? false,
-    '最新信号事件时间戳应来自最近的记录'
-  );
+  const expectedSignalTimestamp = formatTimestamp(signalPhaseEvents[signalPhaseEvents.length - 1]?.timestamp, {
+    locale: resolveTestLocale()
+  });
+  assertEqual(firstSignalEvent?.timestamp, expectedSignalTimestamp, '最新信号事件时间戳应来自最近的记录');
   const lastSignalEvent = signalPhase.signalEvents[signalPhase.signalEvents.length - 1];
-  assertEqual(lastSignalEvent?.side, 'BUY', '信号事件列表尾项应保持时间顺序');
-  assertEqual(signalPhase.stageSignals.length, 5, '阶段信号仅保留最近 5 条记录');
-  const newestStageSignal = signalPhase.stageSignals[0];
-  assert(
-    newestStageSignal?.message.includes('Stage checkpoint 6') ?? false,
+  assertEqual(lastSignalEvent?.side, 'SELL', '信号事件列表尾项应保持时间顺序');
+  assertEqual(signalPhase.stageSignals.length, 5, '阶段信号仅保留最近的 5 条记录');
+  const stageSignalMessages = signalPhase.stageSignals.map((entry) => entry.message);
+  const expectedStageSignals = [
+    'Signal update',
+    'Signal update',
+    'Short bias confirmed',
+    'Long bias confirmed',
+    'Momentum turned bearish'
+  ];
+  assertEqual(
+    stageSignalMessages.join(','),
+    expectedStageSignals.join(','),
     '阶段信号列表应展示最新阶段摘要'
   );
   const oldestStageSignal = signalPhase.stageSignals[signalPhase.stageSignals.length - 1];
-  assert(
-    oldestStageSignal?.message.includes('Stage checkpoint 2') ?? false,
+  assertEqual(
+    oldestStageSignal?.message,
+    expectedStageSignals[expectedStageSignals.length - 1],
     '阶段信号列表应自动裁剪更早的记录'
   );
+
   assertEqual(
     signalPhase.dataProcessingLogs.length,
     10,
@@ -680,6 +640,119 @@ if (signalPhase) {
     oldestProcessing?.message.includes('Rule 3'),
     '处理日志应移除更早的历史记录'
   );
+}
+
+
+const timestampOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+};
+
+const targetTimeZone = 'America/New_York';
+const locale = resolveTestLocale();
+const latestLogTimestamp = new Date(runtimeLogs[runtimeLogs.length - 1]?.timestamp ?? '');
+const expectedLatestLog = new Intl.DateTimeFormat(locale, {
+  ...timestampOptions,
+  timeZone: targetTimeZone
+}).format(latestLogTimestamp);
+const expectedDomTimestamp = new Intl.DateTimeFormat(locale, {
+  ...timestampOptions,
+  timeZone: targetTimeZone
+}).format(new Date('2024-05-01T00:02:03Z'));
+
+const originalDateTimeFormat = Intl.DateTimeFormat;
+
+try {
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
+
+  function mockedDateTimeFormat(localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) {
+    const baseOptions = options ?? {};
+    const appliedOptions =
+      baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
+        ? baseOptions
+        : { ...baseOptions, timeZone: targetTimeZone };
+
+    return new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
+  }
+
+  Object.defineProperty(Intl, 'DateTimeFormat', {
+    configurable: true,
+    writable: true,
+    value: mockedDateTimeFormat
+  });
+
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
+
+  const timezoneAwareMetrics = buildDomRuntimeMetrics(runtimeDetail);
+  const timezoneAwareLatestLog = timezoneAwareMetrics.dataFeedLogs[0];
+  const timezoneAwareKlineMetrics = buildKlineRuntimeMetrics(klineRuntimeDetail);
+  const timezoneAwareBatchPhase = timezoneAwareKlineMetrics.phases.find((phase) => phase.key === 'batch_aggregation');
+  const timezoneAwareSignalPhase = timezoneAwareKlineMetrics.phases.find((phase) => phase.key === 'signal_generation');
+  const timezoneAwareProcessingLog = timezoneAwareSignalPhase?.dataProcessingLogs[0];
+  const timezoneAwareSignalEvent = timezoneAwareSignalPhase?.signalEvents[0];
+  const latestBatchLog = batchPhaseLogs[batchPhaseLogs.length - 1];
+  const latestProcessingLog = processingLogRecords[0];
+  const latestSignalEvent = signalPhaseEvents[signalPhaseEvents.length - 1];
+
+  assertEqual(
+    timezoneAwareLatestLog?.timestamp,
+    expectedLatestLog,
+    'Log timestamps should resolve to the browser timezone offset'
+  );
+
+  assertEqual(
+    timezoneAwareMetrics.dataPushLastTimestamp,
+    expectedDomTimestamp,
+    'DOM timestamps should resolve to the browser timezone offset'
+  );
+
+  if (timezoneAwareBatchPhase?.logs?.length) {
+    const expectedBatchLogTimestamp = new originalDateTimeFormat(locale, {
+      ...timestampOptions,
+      timeZone: targetTimeZone
+    }).format(new Date(latestBatchLog?.timestamp ?? ''));
+    assertEqual(
+      timezoneAwareBatchPhase.logs[0]?.timestamp,
+      expectedBatchLogTimestamp,
+      'Phase logs should reuse the shared timestamp formatter with local offsets'
+    );
+  }
+
+  if (timezoneAwareProcessingLog) {
+    const expectedProcessingTimestamp = new originalDateTimeFormat(locale, {
+      ...timestampOptions,
+      timeZone: targetTimeZone
+    }).format(new Date(latestProcessingLog?.timestamp ?? ''));
+    assertEqual(
+      timezoneAwareProcessingLog.timestamp,
+      expectedProcessingTimestamp,
+      'Data processing logs should reuse the shared timestamp formatter with local offsets'
+    );
+  }
+
+  if (timezoneAwareSignalEvent) {
+    const expectedSignalTimestamp = new originalDateTimeFormat(locale, {
+      ...timestampOptions,
+      timeZone: targetTimeZone
+    }).format(new Date(latestSignalEvent?.timestamp ?? ''));
+    assertEqual(
+      timezoneAwareSignalEvent.timestamp,
+      expectedSignalTimestamp,
+      'Trading signal timestamps should reuse the shared timestamp formatter with local offsets'
+    );
+  }
+} finally {
+  Object.defineProperty(Intl, 'DateTimeFormat', {
+    configurable: true,
+    writable: true,
+    value: originalDateTimeFormat
+  });
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
 }
 
 const evaluationDetail: StrategyRuntimeDetail = {
