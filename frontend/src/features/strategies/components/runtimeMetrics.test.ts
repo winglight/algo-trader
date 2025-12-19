@@ -245,7 +245,7 @@ const originalDateTimeFormat = Intl.DateTimeFormat;
 try {
   __timezoneTestUtils.resetRuntimeTimeZoneCache();
 
-  const mockedDateTimeFormat = ((localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) => {
+  function mockedDateTimeFormat(localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) {
     const baseOptions = options ?? {};
     const appliedOptions =
       baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
@@ -253,7 +253,7 @@ try {
         : { ...baseOptions, timeZone: targetTimeZone };
 
     return new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
-  }) as unknown as typeof Intl.DateTimeFormat;
+  }
 
   Object.defineProperty(Intl, 'DateTimeFormat', {
     configurable: true,

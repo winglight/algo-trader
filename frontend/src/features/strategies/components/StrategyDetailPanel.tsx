@@ -49,7 +49,6 @@ import { addToast } from '@store/slices/toastSlice';
 import { startMarketSubscription, type MarketSubscriptionStartPayload } from '@services/marketApi';
 import {
   formatWithTimezone,
-  getBrowserResolvedTimeZone,
   normalizeTimestampToUtc
 } from '@utils/timezone';
 import styles from './StrategyDetailPanel.module.css';
@@ -1325,12 +1324,6 @@ export const formatTimestamp = (
   }
 
   const normalized = normalizeTimestampToUtc(value) ?? value;
-  const preferredTimezone =
-    typeof options?.timezone === 'string' && options.timezone.trim().length > 0
-      ? options.timezone.trim()
-      : null;
-  const tzCandidate = preferredTimezone ?? getBrowserResolvedTimeZone();
-  const effectiveTimezone = tzCandidate && tzCandidate.trim().length > 0 ? tzCandidate.trim() : null;
   const formatted = formatWithTimezone(
     normalized,
     {
@@ -1343,7 +1336,9 @@ export const formatTimestamp = (
       hour12: false
     },
     'zh-CN',
-    effectiveTimezone
+    typeof options?.timezone === 'string' && options.timezone.trim().length > 0
+      ? options.timezone.trim()
+      : null
   );
 
   if (formatted) {
