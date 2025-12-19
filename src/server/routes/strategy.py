@@ -2454,6 +2454,15 @@ async def get_strategy_telemetry(
 
     refreshed_at = _timestamp_or_none(refreshed_at_value)
 
+    try:
+        LOGGER.debug(
+            "strategy.telemetry.refreshed_at normalized input=%r output=%r",
+            refreshed_at_value,
+            refreshed_at,
+        )
+    except Exception:
+        pass
+
     return StrategyTelemetryResponse(
         strategy_id=str(strategy_id),
         refreshed_at=refreshed_at,

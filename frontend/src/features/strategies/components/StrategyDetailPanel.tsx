@@ -1101,7 +1101,9 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
                     <span className={styles.runtimeLogStatus}>{log.status}</span>
                   ) : null}
                   {log.timestamp ? (
-                    <span className={styles.runtimeLogTimestamp}>{formatTimestamp(log.timestamp)}</span>
+                    <span className={styles.runtimeLogTimestamp}>
+                      {log.timestamp}
+                    </span>
                   ) : null}
                 </div>
                 <div className={clsx(styles.runtimeLogMessage, summaryToneClass)}>
@@ -3398,6 +3400,25 @@ function StrategyDetailPanel({
   const riskSaveSucceeded = riskSaveStatus === 'succeeded';
   const riskSaveFailed = riskSaveStatus === 'failed';
   const runtimeRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
+  useEffect(() => {
+    try {
+      const snapshotObj = (runtimeDetail?.snapshot ?? null) as Record<string, unknown> | null;
+      const logsCandidate = snapshotObj && Array.isArray((snapshotObj as Record<string, unknown>).logs)
+        ? ((snapshotObj as Record<string, unknown>).logs as unknown[])
+        : [];
+      const logTimestamps: Array<string | null> = logsCandidate.map((entry) => {
+        const ts = (entry as Record<string, unknown>)?.timestamp;
+        return typeof ts === 'string' ? ts : null;
+      });
+      console.debug('[RuntimeUI][update]', {
+        strategyId: runtimeDetail?.strategyId ?? null,
+        refreshedAt: runtimeRefreshedAt,
+        logTimestamps
+      });
+    } catch (e) {
+      void e;
+    }
+  }, [runtimeDetail, runtimeRefreshedAt]);
   const signalGenerationPhase = useMemo(
     () =>
       runtimeMode === 'kline'
@@ -5507,7 +5528,9 @@ function StrategyDetailPanel({
             </div>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Last Triggered</span>
-              <span className={styles.metaValue}>{formatTimestamp(lastTriggered)}</span>
+              <span className={styles.metaValue}>
+                {formatTimestamp(lastTriggered, { timezone: getLocalTimezone(null), assumeLocalWhenNoZone: true })}
+              </span>
             </div>
           </div>
         </div>
@@ -5519,7 +5542,7 @@ function StrategyDetailPanel({
                 {runtimeLoading
                   ? '刷新中…'
                   : runtimeRefreshedAt
-                    ? `最近更新：${formatTimestamp(runtimeRefreshedAt)}`
+                    ? `最近更新：${formatTimestamp(runtimeRefreshedAt, { timezone: getLocalTimezone(null), assumeLocalWhenNoZone: true })}`
                     : '等待刷新'}
               </div>
             </div>
@@ -5543,7 +5566,7 @@ function StrategyDetailPanel({
                               </span>
                               {log.timestamp ? (
                                 <span className={styles.runtimeLogTimestamp}>
-                                  {formatTimestamp(log.timestamp)}
+                                  {log.timestamp}
                                 </span>
                               ) : null}
                             </div>
@@ -6372,7 +6395,9 @@ function StrategyDetailPanel({
                                   {log.level}
                                 </span>
                                 {log.timestamp ? (
-                                  <span className={styles.runtimeLogTimestamp}>{formatTimestamp(log.timestamp)}</span>
+                                  <span className={styles.runtimeLogTimestamp}>
+                                    {log.timestamp}
+                                  </span>
                                 ) : null}
                               </div>
                               <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
@@ -6423,7 +6448,9 @@ function StrategyDetailPanel({
                                   {log.level}
                                 </span>
                                 {log.timestamp ? (
-                                  <span className={styles.runtimeLogTimestamp}>{formatTimestamp(log.timestamp)}</span>
+                                  <span className={styles.runtimeLogTimestamp}>
+                                    {log.timestamp}
+                                  </span>
                                 ) : null}
                               </div>
                               <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
@@ -6509,7 +6536,7 @@ function StrategyDetailPanel({
                                             </span>
                                             {log.timestamp ? (
                                               <span className={styles.runtimeLogTimestamp}>
-                                            {formatTimestamp(log.timestamp)}
+                                                {log.timestamp}
                                               </span>
                                             ) : null}
                                           </div>
@@ -6594,7 +6621,7 @@ function StrategyDetailPanel({
                                             </span>
                                             {log.timestamp ? (
                                               <span className={styles.runtimeLogTimestamp}>
-                                                {formatTimestamp(log.timestamp)}
+                                                {log.timestamp}
                                               </span>
                                             ) : null}
                                           </div>
@@ -6646,7 +6673,9 @@ function StrategyDetailPanel({
                                             {log.level}
                                           </span>
                                           {log.timestamp ? (
-                                            <span className={styles.runtimeLogTimestamp}>{formatTimestamp(log.timestamp)}</span>
+                                            <span className={styles.runtimeLogTimestamp}>
+                                              {log.timestamp}
+                                            </span>
                                           ) : null}
                                         </div>
                                         <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
@@ -6689,7 +6718,9 @@ function StrategyDetailPanel({
                                           {log.level}
                                         </span>
                                         {log.timestamp ? (
-                                          <span className={styles.runtimeLogTimestamp}>{formatTimestamp(log.timestamp)}</span>
+                                          <span className={styles.runtimeLogTimestamp}>
+                                            {log.timestamp}
+                                          </span>
                                         ) : null}
                                       </div>
                                       <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>

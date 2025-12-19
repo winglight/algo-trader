@@ -21,11 +21,15 @@ LOGGER = logging.getLogger(__name__)
 def _serialise_timestamp(timestamp: datetime | None) -> str | None:
     if timestamp is None:
         return None
-    if timestamp.tzinfo is None:
-        timestamp = timestamp.replace(tzinfo=timezone.utc)
-    else:
-        timestamp = timestamp.astimezone(timezone.utc)
-    return timestamp.isoformat()
+    try:
+        if timestamp.tzinfo is None:
+            local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+            timestamp = timestamp.replace(tzinfo=local_tz).astimezone(timezone.utc)
+        else:
+            timestamp = timestamp.astimezone(timezone.utc)
+        return timestamp.isoformat()
+    except Exception:
+        return timestamp.replace(tzinfo=timezone.utc).isoformat()
 
 
 @dataclass(slots=True)
@@ -691,9 +695,25 @@ class DomRuntimeTelemetryService:
     def _normalise_timestamp(self, timestamp: datetime | None) -> datetime:
         if timestamp is None:
             return self._now()
-        if timestamp.tzinfo is None:
-            return timestamp.replace(tzinfo=timezone.utc)
-        return timestamp.astimezone(timezone.utc)
+        try:
+            if timestamp.tzinfo is None:
+                local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+                result = timestamp.replace(tzinfo=local_tz).astimezone(timezone.utc)
+            else:
+                result = timestamp.astimezone(timezone.utc)
+            try:
+                LOGGER.debug(
+                    "strategy.runtime.ts.normalize input=%r tzinfo=%r local_tz=%r utc=%s",
+                    timestamp,
+                    getattr(timestamp, "tzinfo", None),
+                    datetime.now().astimezone().tzinfo or timezone.utc,
+                    result.isoformat(),
+                )
+            except Exception:
+                pass
+            return result
+        except Exception:
+            return (timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None else timestamp.astimezone(timezone.utc))
 
     def _compute_data_status(
         self, session: _Session, now: datetime
