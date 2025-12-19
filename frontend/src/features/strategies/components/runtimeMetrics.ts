@@ -302,7 +302,8 @@ const parseLogTimestamp = (value: unknown): string | null => {
   const timezoneAwareFormat = (timestamp: string): string | null => {
     const formatted = formatTimestamp(timestamp, {
       timezone: null,
-      locale: resolveRuntimeLocale()
+      locale: resolveRuntimeLocale(),
+      assumeLocalWhenNoZone: true
     });
     if (formatted === '—') {
       return null;

@@ -2001,6 +2001,18 @@ const mapRuntimeDetailFromPayload = (
     typeof payload === 'object' && payload !== null
       ? (payload as Record<string, unknown>).runner_status
       : null;
+  try {
+    console.debug('[RuntimeAPI][raw]', {
+      strategyId: canonicalId,
+      last_triggered_at: typeof payload?.last_triggered_at === 'string' ? payload.last_triggered_at : null,
+      snapshot_refreshed_at:
+        snapshotPayload && typeof snapshotPayload.refreshed_at === 'string' ? snapshotPayload.refreshed_at : null,
+      snapshot_updated_at:
+        snapshotPayload && typeof snapshotPayload.updated_at === 'string' ? snapshotPayload.updated_at : null
+    });
+  } catch (e) {
+    void e;
+  }
   return {
     strategyId: canonicalId,
     status: {
@@ -2578,6 +2590,11 @@ const mapStrategyRiskLogEntry = (
   const timestampRaw = typeof payload.timestamp === 'string' ? payload.timestamp : null;
   const normalizedTimestamp =
     timestampRaw !== null ? normalizeTimestampToUtc(timestampRaw) ?? timestampRaw : null;
+  try {
+    console.debug('[RiskLogsAPI][entry]', { raw: timestampRaw, normalized: normalizedTimestamp });
+  } catch (e) {
+    void e;
+  }
   const level = toStringOrNull(payload.level) ?? 'info';
   const action = toStringOrNull(payload.action) ?? 'unknown';
   const status = toStringOrNull(payload.status);
@@ -2677,6 +2694,11 @@ const mapStrategyRiskLogsResponse = (
   const generatedAtRaw = typeof payload?.generated_at === 'string' ? payload.generated_at : null;
   const generatedAt =
     generatedAtRaw !== null ? normalizeTimestampToUtc(generatedAtRaw) ?? generatedAtRaw : null;
+  try {
+    console.debug('[RiskLogsAPI][response]', { generatedAtRaw, generatedAt });
+  } catch (e) {
+    void e;
+  }
 
   return {
     strategyId,
@@ -3975,6 +3997,16 @@ export const getStrategyRuntimeSnapshot = async (
 ): Promise<StrategyRuntimeDetail> => {
   const payload = await fetchStrategyRuntimeDetail(token, params);
   const strategyKey = ensureStrategyId(params.strategyId);
+  try {
+    const snapshot = (payload?.snapshot ?? null) as Record<string, unknown> | null;
+    console.debug('[RuntimeAPI][fetch]', {
+      strategyId: strategyKey,
+      refreshed_at: snapshot && typeof snapshot.refreshed_at === 'string' ? snapshot.refreshed_at : null,
+      updated_at: snapshot && typeof snapshot.updated_at === 'string' ? snapshot.updated_at : null
+    });
+  } catch (e) {
+    void e;
+  }
   return mapRuntimeDetailFromPayload(strategyKey, payload);
 };
 
