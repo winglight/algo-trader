@@ -71,6 +71,7 @@ class RedisDomService:
         bootstrapper: MarketDataSubscriptionBootstrapper | None = None,
         owner_id: str = "strategy-service",
         dom_throttle: float | None = None,
+        extended_parsing: bool = True,
     ) -> None:
         self._pubsub = pubsub
         resolved_channel = f"{channel_prefix}{channel}" if channel_prefix else channel
@@ -79,6 +80,7 @@ class RedisDomService:
         self._bootstrapper = bootstrapper
         self._owner_id = _normalise_owner(owner_id)
         self._dom_throttle = dom_throttle
+        self._extended_parsing = bool(extended_parsing)
         self._listeners: set[Callable[[DomSnapshot], Awaitable[None] | None]] = set()
         self._lock = asyncio.Lock()
         self._running = False
@@ -287,17 +289,30 @@ class RedisDomService:
             return
 
         raw_symbol = payload.get("symbol")
-        raw_subscription_id = payload.get("subscription_id")
+        raw_subscription_id = payload.get("subscription_id") or payload.get("subscriptionId")
         symbol = str(raw_symbol or "").strip().upper()
         subscription_id = str(raw_subscription_id or "").strip()
 
         metadata_raw = payload.get("metadata")
         if isinstance(metadata_raw, Mapping):
-            metadata_symbol_raw = metadata_raw.get("symbol")
-            metadata_subscription_raw = metadata_raw.get("subscription_id")
+            metadata_symbol_raw = metadata_raw.get("symbol") or (
+                metadata_raw.get("contract_symbol") if self._extended_parsing else None
+            )
+            metadata_subscription_raw = metadata_raw.get("subscription_id") or (
+                metadata_raw.get("subscriptionId") if self._extended_parsing else None
+            )
         else:
             metadata_symbol_raw = None
             metadata_subscription_raw = None
+        contract_symbol_raw = None
+        instrument_symbol_raw = None
+        if self._extended_parsing:
+            contract_raw = payload.get("contract")
+            if isinstance(contract_raw, Mapping):
+                contract_symbol_raw = contract_raw.get("symbol")
+            instrument_raw = payload.get("instrument")
+            if isinstance(instrument_raw, Mapping):
+                instrument_symbol_raw = instrument_raw.get("symbol")
 
         symbol_candidates: list[str] = []
         if symbol:
@@ -306,6 +321,13 @@ class RedisDomService:
         metadata_symbol = str(metadata_symbol_raw or "").strip().upper()
         if metadata_symbol and metadata_symbol not in symbol_candidates:
             symbol_candidates.append(metadata_symbol)
+        if self._extended_parsing:
+            contract_symbol = str(contract_symbol_raw or "").strip().upper()
+            if contract_symbol and contract_symbol not in symbol_candidates:
+                symbol_candidates.append(contract_symbol)
+            instrument_symbol = str(instrument_symbol_raw or "").strip().upper()
+            if instrument_symbol and instrument_symbol not in symbol_candidates:
+                symbol_candidates.append(instrument_symbol)
 
         subscription_candidates: list[str] = []
         if subscription_id:
@@ -336,6 +358,16 @@ class RedisDomService:
                         state = self._symbols.get(symbol_key)
                         if state is not None:
                             break
+        if state is not None:
+            try:
+                LOGGER.debug(
+                    "DOM payload matched symbol=%s candidates=%s subscriptions=%s",
+                    state.config.symbol,
+                    symbol_candidates,
+                    subscription_candidates,
+                )
+            except Exception:
+                pass
         if state is None:
             if symbol_candidates:
                 known_symbols = {symbol_key for symbol_key in symbol_candidates if symbol_key}
@@ -359,19 +391,39 @@ class RedisDomService:
     def _to_snapshot(self, payload: Mapping[str, Any], symbol: str) -> DomSnapshot | None:
         bids_raw = payload.get("bids") or ()
         asks_raw = payload.get("asks") or ()
+        levels_raw = payload.get("levels") or ()
         try:
-            bids = tuple(
-                DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
-                for level in _iter_levels(bids_raw)
-            )
-            asks = tuple(
-                DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
-                for level in _iter_levels(asks_raw)
-            )
-        except Exception:  # pragma: no cover - defensive
+            if levels_raw and self._extended_parsing:
+                bid_levels: list[DomLevel] = []
+                ask_levels: list[DomLevel] = []
+                for level in _iter_levels(levels_raw):
+                    side_token = str(level.get("side") or "").strip().lower()
+                    dom_level = DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
+                    if side_token in ("bid", "b", "buy"):
+                        bid_levels.append(dom_level)
+                    elif side_token in ("ask", "a", "sell"):
+                        ask_levels.append(dom_level)
+                bids = tuple(bid_levels)
+                asks = tuple(ask_levels)
+            else:
+                bids = tuple(
+                    DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
+                    for level in _iter_levels(bids_raw)
+                )
+                asks = tuple(
+                    DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
+                    for level in _iter_levels(asks_raw)
+                )
+        except Exception:
             LOGGER.debug("Failed to normalise DOM levels for %s", symbol, exc_info=True)
             return None
-        timestamp = payload.get("timestamp") or payload.get("received_at")
+        timestamp = payload.get("timestamp") or payload.get("received_at") or (
+            payload.get("ts") if self._extended_parsing else None
+        )
+        if not timestamp and self._extended_parsing:
+            ts_ns = payload.get("timestamp_ns") or payload.get("ts_ns")
+            if isinstance(ts_ns, (int, float)):
+                timestamp = float(ts_ns) / 1_000_000_000.0
         received_at = _parse_timestamp(timestamp)
         metadata = {
             key: value

@@ -19,7 +19,7 @@ from .models import (
     RiskEvent,
     RiskRule,
     RiskEventLevel,
-    extract_root_symbol,
+    _match_rule_symbol,
 )
 
 __all__ = [
@@ -183,34 +183,29 @@ class RiskEngine:
         for rule in self._rules.values():
             if not rule.enabled:
                 continue
-            rule_sym = (rule.symbol or "").upper()
-            if not rule_sym:
-                yield rule
+            matched, reason = _match_rule_symbol(
+                rule.symbol,
+                target,
+                match_by_root_symbol=match_by_root,
+                support_wildcard=support_wildcard,
+            )
+            if not matched:
                 continue
-            if support_wildcard and rule_sym.endswith("*"):
-                prefix = rule_sym[:-1]
-                if target.startswith(prefix):
-                    logger.debug(
-                        "Rule matched by wildcard | rule_id=%s symbol=%s pattern=%s",
-                        rule.id,
-                        symbol,
-                        rule_sym,
-                    )
-                    yield rule
-                    continue
-            if target == rule_sym:
-                yield rule
-                continue
-            if match_by_root:
-                root = extract_root_symbol(target)
-                if root and root == rule_sym:
-                    logger.debug(
-                        "Rule matched by root | rule_id=%s symbol=%s root=%s",
-                        rule.id,
-                        symbol,
-                        root,
-                    )
-                    yield rule
+            if reason == "wildcard":
+                logger.debug(
+                    "Rule matched by wildcard | rule_id=%s symbol=%s pattern=%s",
+                    rule.id,
+                    symbol,
+                    rule.symbol,
+                )
+            elif reason == "root":
+                logger.debug(
+                    "Rule matched by root | rule_id=%s symbol=%s rule_symbol=%s",
+                    rule.id,
+                    symbol,
+                    rule.symbol,
+                )
+            yield rule
 
     def _check_order_rule(
         self, rule: RiskRule, context: OrderEvaluationContext

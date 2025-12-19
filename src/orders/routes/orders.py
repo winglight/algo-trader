@@ -245,10 +245,18 @@ async def cancel_order(
     order_id: int,
     request: Request,
     reason: str | None = Query(None, description="Optional cancellation reason"),
+    wait_for_identifier: bool = Query(
+        False,
+        description="Wait for broker identifier before attempting cancellation",
+    ),
 ) -> dict[str, Any]:
     service = _get_service(request)
     try:
-        record = await service.cancel_order(order_id, reason=reason)
+        record = await service.cancel_order(
+            order_id,
+            reason=reason,
+            wait_for_identifier=wait_for_identifier,
+        )
     except OrderNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except OrderExecutionError as exc:

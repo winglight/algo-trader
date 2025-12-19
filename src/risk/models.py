@@ -93,8 +93,29 @@ class RiskRule:
     max_bearish_fractals: int | None = None
     db_id: int | None = None
 
-    def matches(self, symbol: str) -> bool:
-        return self.symbol in (None, symbol)
+    def matches(
+        self,
+        symbol: str,
+        *,
+        match_by_root_symbol: bool = True,
+        support_wildcard: bool = True,
+    ) -> bool:
+        """Return ``True`` when *symbol* is governed by this rule.
+
+        Matching proceeds in the following order:
+        1. Exact symbol equality (case-insensitive).
+        2. Wildcard prefix matches when ``support_wildcard`` is enabled.
+        3. Contract root comparisons (e.g. ``MNQ`` vs ``MNQZ25``) when
+           ``match_by_root_symbol`` is enabled.
+        """
+
+        matched, _ = _match_rule_symbol(
+            self.symbol,
+            symbol,
+            match_by_root_symbol=match_by_root_symbol,
+            support_wildcard=support_wildcard,
+        )
+        return matched
 
     @property
     def rule_id(self) -> str:
@@ -157,3 +178,39 @@ def extract_root_symbol(symbol: str) -> str:
     root = re.sub(r"[FGHJKMNQUVXZ]\d{2}$", "", base)
     root = re.sub(r"\d+.*$", "", root)
     return root or base
+
+
+def _match_rule_symbol(
+    rule_symbol: str | None,
+    symbol: str,
+    *,
+    match_by_root_symbol: bool,
+    support_wildcard: bool,
+) -> tuple[bool, str | None]:
+    """Utility to determine whether ``rule_symbol`` applies to ``symbol``."""
+
+    if rule_symbol is None:
+        return True, "any"
+
+    rule_token = (rule_symbol or "").strip().upper()
+    target_token = (symbol or "").strip().upper()
+    if not rule_token or not target_token:
+        return False, None
+
+    if rule_token == target_token:
+        return True, "exact"
+
+    if support_wildcard and rule_token.endswith("*"):
+        prefix = rule_token[:-1]
+        if not prefix:
+            return True, "wildcard"
+        if target_token.startswith(prefix):
+            return True, "wildcard"
+
+    if match_by_root_symbol:
+        rule_root = extract_root_symbol(rule_token)
+        target_root = extract_root_symbol(target_token)
+        if rule_root and target_root and rule_root == target_root:
+            return True, "root"
+
+    return False, None
