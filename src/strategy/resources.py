@@ -26,6 +26,7 @@ from typing import (
     Iterable,
     Mapping,
     Sequence,
+    TYPE_CHECKING,
 )
 from concurrent.futures import Future as _ThreadFuture
 
@@ -92,10 +93,12 @@ from ..risk.strategy_manager import (
     StrategyRiskManager,
 )
 
-from src.strategy_service.config import StrategyServiceSettings
 from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
 from ..strategy_service.monitoring import StrategyServiceMonitor
 from ..shared.service_config import ServiceConfigResolver
+
+if TYPE_CHECKING:
+    from src.strategy_service.config import StrategyServiceSettings
 
 
 __all__ = [
@@ -2415,6 +2418,18 @@ class StrategyServiceResources:
     _position_subscriber_last_message_at: datetime | None = field(
         default=None, init=False, repr=False
     )
+    _position_subscriber_needs_retry: bool = field(
+        default=False, init=False, repr=False
+    )
+    _position_subscriber_starting: bool = field(
+        default=False, init=False, repr=False
+    )
+    _position_subscriber_needs_retry: bool = field(
+        default=False, init=False, repr=False
+    )
+    _position_subscriber_starting: bool = field(
+        default=False, init=False, repr=False
+    )
     _account_snapshot_cache: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -3274,6 +3289,25 @@ class StrategyServiceResources:
                     async for payload in listener:
                         now = datetime.now(timezone.utc)
                         self._resources._position_subscriber_last_message_at = now
+                        try:
+                            LOGGER.debug(
+                                "Position subscriber heartbeat",
+                                extra={
+                                    "event": "account.positions.subscriber_heartbeat",
+                                    "payload": {
+                                        "channel": channel,
+                                        "started_at": getattr(
+                                            self._resources, "_position_subscriber_started_at", None
+                                        ),
+                                        "last_message_at": now.isoformat(),
+                                        "mapped_symbols": len(
+                                            getattr(self._resources, "_strategies_by_symbol", {}) or {}
+                                        ),
+                                    },
+                                },
+                            )
+                        except Exception:
+                            pass
                         if not isinstance(payload, Mapping):
                             LOGGER.debug(
                                 "Positions payload ignored due to type",
@@ -3712,117 +3746,138 @@ class StrategyServiceResources:
 
         return PositionSubscriber(self)
 
-    async def start_position_subscriber(self) -> None:
+    async def start_position_subscriber(self, *, refresh: bool = True) -> None:
         """Start the position subscriber if available."""
-        if self.position_subscriber is not None and self._settings is not None:
-            # Ensure risk manager exists and risk settings are loaded before subscribing
-            if self.risk_manager is None:
-                self.risk_manager = StrategyRiskManager()
-            try:
-                if self.risk_manager is not None and self.risk_repository is not None:
-                    await self.refresh_risk_settings()
-            except Exception:
-                LOGGER.debug(
-                    "Failed to refresh risk settings prior to starting position subscriber",
-                    exc_info=True,
-                )
-        try:
-            cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
-            symbol_map = getattr(self, "_strategies_by_symbol", {})
-            LOGGER.warning(
-                "Risk manager ready for subscriber (configs=%d, mappings=%d)",
-                len(cfgs or {}),
-                len(symbol_map or {}),
-                extra={
-                    "event": "strategy.risk.ready",
-                    "payload": {
-                        "configs": len(cfgs or {}),
-                        "mappings": len(symbol_map or {}),
-                    },
-                },
+        if self._position_subscriber_starting:
+            LOGGER.debug(
+                "Position subscriber start already in progress; skipping duplicate call",
+                extra={"event": "account.positions.subscriber_starting"},
             )
-            rm = self.risk_manager
-            if rm is not None and getattr(rm, "_stop_handler", None) is None:
-                if self.orders_client is not None:
+            return
+        self._position_subscriber_starting = True
+        try:
+            if self.position_subscriber is not None and self._settings is not None:
+                # Ensure risk manager exists and risk settings are loaded before subscribing
+                if self.risk_manager is None:
+                    self.risk_manager = StrategyRiskManager()
+                if refresh:
                     try:
-                        self.stop_handler = ProtectiveStopHandler(
-                            rm,
-                            self.orders_client,
-                            metadata_provider=self._strategy_metadata_payload,
-                            redis_manager=self.redis_manager,
-                        )
-                        rm.set_stop_handler(self.stop_handler)
+                        if self.risk_manager is not None and self.risk_repository is not None:
+                            await self.refresh_risk_settings()
                     except Exception:
                         LOGGER.debug(
-                            "Failed to create protective stop handler during subscriber startup",
+                            "Failed to refresh risk settings prior to starting position subscriber",
                             exc_info=True,
                         )
-                else:
-                    LOGGER.warning(
-                        "Protective stop handler unavailable; orders client not configured",
-                        extra={
-                            "event": "strategy.risk.stop_handler_unavailable",
+            try:
+                cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
+                symbol_map = getattr(self, "_strategies_by_symbol", {})
+                symbol_count = len(symbol_map or {})
+                if symbol_count == 0 and not cfgs:
+                    # Defer a retry once mappings/configs are populated to avoid permanent no-op
+                    self._position_subscriber_needs_retry = True
+                LOGGER.warning(
+                    "Risk manager ready for subscriber (configs=%d, mappings=%d)",
+                    len(cfgs or {}),
+                    symbol_count,
+                    extra={
+                        "event": "strategy.risk.ready",
+                        "payload": {
+                            "configs": len(cfgs or {}),
+                            "mappings": symbol_count,
+                            "needs_retry": self._position_subscriber_needs_retry,
                         },
-                    )
-        except Exception:
-            LOGGER.debug("Failed to log risk readiness metrics", exc_info=True)
-        if self.position_subscriber is not None and self._settings is not None:
-            settings = self._settings
-            channel_name = (
-                getattr(settings, "account_positions_channel", None)
-                or getattr(settings, "redis_positions_channel", None)
-                or "account.positions"
-            )
-            prefix = getattr(settings, "account_channel_prefix", None) or ""
-            channel = f"{prefix}{channel_name}"
-            listener_task = getattr(self.position_subscriber, "_listener_task", None)
-            if isinstance(listener_task, asyncio.Task) and not listener_task.done():
-                if self._position_subscriber_channel == channel:
-                    LOGGER.info(
-                        "Position subscriber already running on channel: %s",
-                        channel,
-                        extra={
-                            "event": "account.positions.subscriber_running",
-                            "payload": {
-                                "channel": channel,
-                                "started_at": getattr(self, "_position_subscriber_started_at", None),
-                            },
-                        },
-                    )
-                    return
-                await self.position_subscriber.stop()
-            symbol_map = getattr(self, "_strategies_by_symbol", {})
-            self._position_subscriber_channel = channel
-            if self._position_subscriber_started_at is None:
-                self._position_subscriber_started_at = datetime.now(timezone.utc)
-            await self.position_subscriber.start(channel)
-            LOGGER.info(
-                "Position subscriber started on channel: %s",
-                channel,
-                extra={
-                    "event": "account.positions.subscriber_started",
-                    "payload": {
-                        "channel": channel,
-                        "started_at": getattr(self, "_position_subscriber_started_at", None),
-                        "mapped_symbols": len(symbol_map or {}),
                     },
-                },
-            )
-            client = self.account_client
-            if client is not None:
-                try:
-                    status = await client.subscribe()
-                except Exception:
-                    LOGGER.warning(
-                        "Failed to subscribe to account service updates; positions may be stale",
-                        exc_info=True,
-                    )
-                else:
-                    LOGGER.info(
-                        "Account service subscription status: %s (subscriptions=%s)",
-                        getattr(status, "status", "unknown"),
-                        getattr(status, "subscriptions", "unknown"),
-                    )
+                )
+                rm = self.risk_manager
+                if rm is not None and getattr(rm, "_stop_handler", None) is None:
+                    if self.orders_client is not None:
+                        try:
+                            self.stop_handler = ProtectiveStopHandler(
+                                rm,
+                                self.orders_client,
+                                metadata_provider=self._strategy_metadata_payload,
+                                redis_manager=self.redis_manager,
+                            )
+                            rm.set_stop_handler(self.stop_handler)
+                        except Exception:
+                            LOGGER.debug(
+                                "Failed to create protective stop handler during subscriber startup",
+                                exc_info=True,
+                            )
+                    else:
+                        LOGGER.warning(
+                            "Protective stop handler unavailable; orders client not configured",
+                            extra={
+                                "event": "strategy.risk.stop_handler_unavailable",
+                            },
+                        )
+            except Exception:
+                LOGGER.debug("Failed to log risk readiness metrics", exc_info=True)
+            if self.position_subscriber is not None and self._settings is not None:
+                settings = self._settings
+                channel_name = (
+                    getattr(settings, "account_positions_channel", None)
+                    or getattr(settings, "redis_positions_channel", None)
+                    or "account.positions"
+                )
+                prefix = getattr(settings, "account_channel_prefix", None) or ""
+                channel = f"{prefix}{channel_name}"
+                listener_task = getattr(self.position_subscriber, "_listener_task", None)
+                last_seen = getattr(self, "_position_subscriber_last_message_at", None)
+                if isinstance(listener_task, asyncio.Task) and not listener_task.done():
+                    if self._position_subscriber_channel == channel:
+                        LOGGER.info(
+                            "Position subscriber already running on channel: %s",
+                            channel,
+                            extra={
+                                "event": "account.positions.subscriber_running",
+                                "payload": {
+                                    "channel": channel,
+                                    "started_at": getattr(self, "_position_subscriber_started_at", None),
+                                    "last_message_at": last_seen,
+                                },
+                            },
+                        )
+                        self._position_subscriber_needs_retry = False
+                        return
+                    await self.position_subscriber.stop()
+                symbol_map = getattr(self, "_strategies_by_symbol", {})
+                self._position_subscriber_channel = channel
+                if self._position_subscriber_started_at is None:
+                    self._position_subscriber_started_at = datetime.now(timezone.utc)
+                await self.position_subscriber.start(channel)
+                self._position_subscriber_needs_retry = False
+                LOGGER.info(
+                    "Position subscriber started on channel: %s",
+                    channel,
+                    extra={
+                        "event": "account.positions.subscriber_started",
+                        "payload": {
+                            "channel": channel,
+                            "started_at": getattr(self, "_position_subscriber_started_at", None),
+                            "last_message_at": last_seen,
+                            "mapped_symbols": len(symbol_map or {}),
+                        },
+                    },
+                )
+                client = self.account_client
+                if client is not None:
+                    try:
+                        status = await client.subscribe()
+                    except Exception:
+                        LOGGER.warning(
+                            "Failed to subscribe to account service updates; positions may be stale",
+                            exc_info=True,
+                        )
+                    else:
+                        LOGGER.info(
+                            "Account service subscription status: %s (subscriptions=%s)",
+                            getattr(status, "status", "unknown"),
+                            getattr(status, "subscriptions", "unknown"),
+                        )
+        finally:
+            self._position_subscriber_starting = False
 
     async def stop_position_subscriber(self) -> None:
         """Stop the position subscriber if running."""
@@ -3838,6 +3893,20 @@ class StrategyServiceResources:
                     "Failed to unsubscribe from account service updates",
                     exc_info=True,
                 )
+
+    async def _maybe_retry_position_subscriber(self) -> None:
+        """Retry starting the position subscriber if a retry has been requested."""
+        if not self._position_subscriber_needs_retry:
+            return
+        if self.position_subscriber is None or self._settings is None:
+            return
+        listener_task = getattr(self.position_subscriber, "_listener_task", None)
+        if isinstance(listener_task, asyncio.Task) and not listener_task.done():
+            if self._position_subscriber_channel:
+                # Already active on a channel; clear retry marker
+                self._position_subscriber_needs_retry = False
+                return
+        await self.start_position_subscriber(refresh=False)
 
     async def start_account_snapshot_listener(self) -> None:
         """Start the account snapshot listener if configured."""
@@ -4795,13 +4864,6 @@ class StrategyServiceResources:
             self._record_strategy_identity(strategy.name, config.id)
             loaded.append(strategy.name)
         await self.refresh_risk_settings()
-        try:
-            await self.start_position_subscriber()
-        except Exception:
-            LOGGER.debug(
-                "Position subscriber start skipped after loading persisted strategies",
-                exc_info=True,
-            )
         return loaded
 
     async def refresh_risk_settings(self) -> None:
@@ -4871,6 +4933,15 @@ class StrategyServiceResources:
                         target_identifier,
                     )
         self._refresh_risk_symbol_index()
+        # Mark subscriber for retry to pick up any new symbol mappings
+        self._position_subscriber_needs_retry = True
+        try:
+            await self._maybe_retry_position_subscriber()
+        except Exception:
+            LOGGER.debug(
+                "Deferred position subscriber retry after risk refresh",
+                exc_info=True,
+            )
 
     def get_strategy_config(
         self, strategy_id: StrategyIdentifier | str
