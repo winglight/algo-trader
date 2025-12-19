@@ -610,6 +610,27 @@ def create_app(
             resolved: dict[str, object] = {}
             missing: list[str] = []
             errors: dict[str, str] = {}
+            optional_map = {
+                "account": base_settings.account_service_url,
+                "orders": base_settings.orders_service_url,
+                "market-data": base_settings.market_data_service_url,
+                "risk": base_settings.risk_service_url,
+                "strategy": base_settings.strategy_service_url,
+                "optimizer": base_settings.optimizer_service_url,
+                "ai-model-ops": base_settings.ai_model_ops_service_url,
+                "news-service": base_settings.news_service_url,
+            }
+            optional_env = os.environ.get("OPTIONAL_DISCOVERY_SERVICES")
+            optional_env_names = set()
+            if optional_env:
+                tokens = optional_env.replace(";", ",").split(",")
+                optional_env_names = {t.strip() for t in tokens if t.strip()}
+            default_optional = {"optimizer", "ai-model-ops", "news-service"}
+            optional_names = {
+                k
+                for k, v in optional_map.items()
+                if not (isinstance(v, str) and v.strip())
+            } | optional_env_names | default_optional
             for name in names:
                 try:
                     instance = await service_discovery.get_service(name)
@@ -619,10 +640,15 @@ def create_app(
                     results[name] = None
                     continue
                 if instance is None:
-                    LOGGER.warning(
-                        "Required service '%s' not found in discovery registry", name
-                    )
-                    missing.append(name)
+                    if name in optional_names:
+                        LOGGER.info(
+                            "Optional service '%s' not found in discovery registry", name
+                        )
+                    else:
+                        LOGGER.warning(
+                            "Required service '%s' not found in discovery registry", name
+                        )
+                        missing.append(name)
                     results[name] = None
                     continue
                 resolved[name] = _snapshot_instance(instance, name, base_settings)
