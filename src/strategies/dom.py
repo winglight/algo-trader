@@ -293,6 +293,11 @@ class DomStreamHealthMixin:
                 start_time = getattr(session, "start_time", now)
                 threshold = max(float(getattr(self, "dom_stream_health_check_interval", 30.0)), 30.0)
                 inactive_seconds = (now - (last_at or start_time)).total_seconds()
+                last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
+                if last_rejected_at is not None:
+                    rejected_seconds = (now - last_rejected_at).total_seconds()
+                else:
+                    rejected_seconds = None
                 if inactive_seconds < threshold:
                     self._dom_subscription_active = True
                     if getattr(self, "_dom_stream_missing_logged", False):
@@ -300,6 +305,19 @@ class DomStreamHealthMixin:
                             "DOM subscription healthy via recent snapshots",
                             level="INFO",
                             tone="positive",
+                            deduplicate=False,
+                        )
+                    self._dom_stream_missing_logged = False
+                    self._dom_stream_refresh_inflight = False
+                    self._dom_subscription_retry_attempts = 0
+                    return
+                if rejected_seconds is not None and rejected_seconds < threshold:
+                    self._dom_subscription_active = True
+                    if getattr(self, "_dom_stream_missing_logged", False):
+                        self._telemetry_log(
+                            "DOM snapshots received but filtered; skipping refresh",
+                            level="INFO",
+                            tone="neutral",
                             deduplicate=False,
                         )
                     self._dom_stream_missing_logged = False
@@ -334,6 +352,27 @@ class DomStreamHealthMixin:
             self._dom_subscription_retry_attempts = 0
             return
         self._dom_subscription_active = False
+        try:
+            now = datetime.now(timezone.utc)
+            interval = float(getattr(self, "dom_stream_health_check_interval", 30.0))
+        except Exception:
+            now = datetime.now(timezone.utc)
+            interval = 30.0
+        threshold = max(interval, 30.0)
+        last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
+        if last_rejected_at is not None:
+            if (now - last_rejected_at).total_seconds() < threshold:
+                if getattr(self, "_dom_stream_missing_logged", False):
+                    self._telemetry_log(
+                        "DOM snapshots received but filtered; skipping refresh",
+                        level="INFO",
+                        tone="neutral",
+                        deduplicate=False,
+                    )
+                self._dom_stream_missing_logged = False
+                self._dom_stream_refresh_inflight = False
+                self._dom_subscription_retry_attempts = 0
+                return
         if not getattr(self, "_dom_stream_missing_logged", False):
             self._telemetry_log(
                 "DOM subscription inactive; awaiting coordinator refresh",
@@ -366,11 +405,29 @@ class DomStreamHealthMixin:
                         deduplicate=False,
                     )
                 else:
+                    try:
+                        resolved_channel = self._resolve_channel(self.dom_channel)
+                    except Exception:
+                        resolved_channel = self.dom_channel
+                    details = {
+                        "symbol": self.symbol,
+                        "subscription_id": self.subscription_id,
+                        "resolved_channel": resolved_channel,
+                        "dom_channel": self.dom_channel,
+                    }
+                    try:
+                        now = datetime.now(timezone.utc)
+                        last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
+                        if last_rejected_at is not None:
+                            details["recent_filtered_seconds"] = round((now - last_rejected_at).total_seconds(), 1)
+                    except Exception:
+                        pass
                     self._telemetry_log(
                         "DOM subscription refresh request rejected",
                         level="ERROR",
                         tone="negative",
                         deduplicate=False,
+                        details=details,
                     )
                 self._dom_stream_refresh_inflight = False
 
@@ -486,6 +543,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     _dom_stream_health_check_interval: float = field(
         default=30.0, init=False, repr=False
     )
+    _last_dom_rejected_at: datetime | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -757,6 +815,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                                 "configured_symbol": self.symbol,
                             },
                         )
+                        self._last_dom_rejected_at = datetime.now(timezone.utc)
                         continue
                     snapshot = dict(message)
                     self._telemetry_record_snapshot(snapshot)

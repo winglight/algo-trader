@@ -1411,7 +1411,6 @@ class OrderExecutionService:
 
         return updated
 
-    @staticmethod
     def _merge_reassigned_trade_metrics(
         self,
         updates: dict[str, Any],

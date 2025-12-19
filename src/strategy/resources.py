@@ -4704,6 +4704,7 @@ class StrategyServiceResources:
         if self.risk_repository is None or self.risk_manager is None:
             return
         active_identifiers: set[StrategyIdentifier] = set()
+        all_identifiers: set[StrategyIdentifier] = set()
         try:
             strategies: Iterable[BaseStrategy] = self.manager.iter_strategies()
         except Exception:  # pragma: no cover - defensive attribute access
@@ -4723,6 +4724,7 @@ class StrategyServiceResources:
             if normalised is None:
                 fallback = normalize_strategy_identifier(getattr(strategy, "name", None))
                 normalised = fallback if fallback is not None else str(identifier)
+            all_identifiers.add(normalised)
             if getattr(strategy, "active", False):
                 active_identifiers.add(normalised)
         records = await self.risk_repository.list()
@@ -4735,7 +4737,8 @@ class StrategyServiceResources:
             configs.append(cfg)
             configured_ids.add(normalize_strategy_identifier(cfg.strategy_id) or cfg.strategy_id)
         default_configs: list[StrategyRiskConfig] = []
-        for identifier in active_identifiers:
+        # 为所有已注册策略生成默认配置（避免初始化窗口期遗漏）
+        for identifier in all_identifiers:
             if identifier not in configured_ids:
                 default_configs.append(
                     StrategyRiskConfig(
@@ -5229,6 +5232,13 @@ class StrategyServiceResources:
                 await self._sync_exit_rules_for_strategy(strategy)
             except Exception:
                 LOGGER.exception("Failed to sync exit rules for strategy %s", strategy.name)
+            try:
+                await self.refresh_risk_settings()
+            except Exception:
+                LOGGER.exception(
+                    "Failed to refresh risk settings after strategy start for %s",
+                    strategy.name,
+                )
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
             try:

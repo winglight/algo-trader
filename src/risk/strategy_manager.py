@@ -450,6 +450,19 @@ class StrategyRiskManager:
             )
 
         if config is None:
+            try:
+                _LOGGER.warning(
+                    "Strategy risk config missing",
+                    extra={
+                        "event": "strategy.risk.config_missing",
+                        "payload": {
+                            "strategy_id": key,
+                            "symbol": request.symbol,
+                        },
+                    },
+                )
+            except Exception:
+                pass
             return StrategyRiskDecision(permitted=True)
 
         if quantity <= 0.0:
