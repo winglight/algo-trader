@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from types import SimpleNamespace
-from datetime import datetime, timedelta, timezone
+import os
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal, Mapping
+from zoneinfo import ZoneInfo
 
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -45,6 +47,7 @@ __all__ = ["router", "compat_router"]
 
 
 LOGGER = logging.getLogger(__name__)
+_LOCAL_TIMEZONE: tzinfo | None = None
 
 
 @dataclass(slots=True)
@@ -83,15 +86,88 @@ def _string_or_none(value: Any) -> str | None:
         return None
 
 
+def _resolve_local_timezone() -> tzinfo:
+    global _LOCAL_TIMEZONE
+    if _LOCAL_TIMEZONE is not None:
+        return _LOCAL_TIMEZONE
+
+    env_tz = os.environ.get("SERVER_TIMEZONE") or os.environ.get("TZ")
+    if env_tz:
+        try:
+            _LOCAL_TIMEZONE = ZoneInfo(env_tz)
+            return _LOCAL_TIMEZONE
+        except Exception:
+            pass
+
+    try:
+        tz = datetime.now().astimezone().tzinfo
+    except Exception:  # pragma: no cover - defensive
+        tz = None
+    _LOCAL_TIMEZONE = tz or timezone.utc
+    return _LOCAL_TIMEZONE
+
+
+def _parse_numeric_timestamp(value: Any, *, tz: tzinfo) -> datetime | None:
+    numeric: float
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+    elif isinstance(value, str):
+        try:
+            numeric = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+
+    normalized = numeric / 1000.0 if abs(numeric) > 1e12 else numeric
+    try:
+        return datetime.fromtimestamp(normalized, tz=tz)
+    except (OverflowError, OSError, ValueError):  # pragma: no cover - defensive
+        return None
+
+
+def _parse_datetime_string(text: str, *, tz: tzinfo) -> datetime | None:
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+
+    numeric = _parse_numeric_timestamp(cleaned, tz=tz)
+    if numeric is not None:
+        return numeric
+
+    iso_candidate = cleaned
+    if cleaned.endswith("Z") and "+" not in cleaned[-6:]:
+        iso_candidate = f"{cleaned[:-1]}+00:00"
+
+    try:
+        parsed = datetime.fromisoformat(iso_candidate)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed
+    return parsed.replace(tzinfo=tz)
+
+
 def _timestamp_or_none(value: Any) -> str | None:
+    tz = _resolve_local_timezone()
+
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        else:
-            value = value.astimezone(timezone.utc)
-        return value.isoformat()
+            value = value.replace(tzinfo=tz)
+        return value.astimezone(timezone.utc).isoformat()
+
+    numeric = _parse_numeric_timestamp(value, tz=tz)
+    if numeric is not None:
+        return numeric.astimezone(timezone.utc).isoformat()
+
     text = _string_or_none(value)
-    return text if text else None
+    if not text:
+        return None
+
+    parsed = _parse_datetime_string(text, tz=tz)
+    if parsed is None:
+        return text
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _number_or_none(value: Any) -> float | None:
@@ -485,7 +561,7 @@ def _append_signal_entry(
 ) -> None:
     if not isinstance(entry, Mapping):
         return
-    timestamp = entry.get("timestamp") or entry.get("time")
+    timestamp = _timestamp_or_none(entry.get("timestamp") or entry.get("time"))
     side = entry.get("side") or entry.get("signal")
     if timestamp is None or side is None:
         return
@@ -512,7 +588,7 @@ def _append_processing_entry(
 ) -> None:
     if not isinstance(entry, Mapping):
         return
-    timestamp = entry.get("timestamp") or entry.get("time")
+    timestamp = _timestamp_or_none(entry.get("timestamp") or entry.get("time"))
     has_processing_fields = any(
         entry.get(field) is not None
         for field in ("metric", "threshold", "comparison", "operator", "passed")
