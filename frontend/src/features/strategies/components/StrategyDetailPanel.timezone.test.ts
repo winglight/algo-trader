@@ -14,6 +14,7 @@ const assertEqual = (left: unknown, right: unknown, message: string): void => {
 };
 
 const timestamp = '2024-05-01T00:00:00Z';
+const timestampWithoutZone = '2024-05-01 00:00:00';
 const timestampOptions: Intl.DateTimeFormatOptions = {
   year: 'numeric',
   month: '2-digit',
@@ -26,17 +27,18 @@ const timestampOptions: Intl.DateTimeFormatOptions = {
 
 const formatWithExpectedTimeZone = (
   timeZone: string,
-  originalDateTimeFormat: typeof Intl.DateTimeFormat
+  originalDateTimeFormat: typeof Intl.DateTimeFormat,
+  rawTimestamp: string = timestamp
 ): string => {
   return new originalDateTimeFormat('zh-CN', { ...timestampOptions, timeZone })
-    .format(new Date(timestamp))
+    .format(new Date(rawTimestamp))
     .replace(/\u202f/g, ' ');
 };
 
 const withMockedBrowserTimeZone = <T>(timeZone: string, callback: () => T): T => {
   const originalDateTimeFormat = Intl.DateTimeFormat;
 
-  const mockedDateTimeFormat = ((localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) => {
+  function mockedDateTimeFormat(localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) {
     const baseOptions = options ?? {};
     const appliedOptions =
       baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
@@ -44,7 +46,7 @@ const withMockedBrowserTimeZone = <T>(timeZone: string, callback: () => T): T =>
         : { ...baseOptions, timeZone };
 
     return new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
-  }) as typeof Intl.DateTimeFormat;
+  }
 
   Object.defineProperty(Intl, 'DateTimeFormat', {
     configurable: true,
@@ -81,6 +83,28 @@ assertEqual(
   shanghaiRendered,
   expectedShanghai,
   'Non-UTC browser timezones should shift UTC timestamps into the local offset'
+);
+
+const utcRenderedLocalInput = withMockedBrowserTimeZone('UTC', () => formatTimestamp(timestampWithoutZone));
+const expectedUtcLocalInput = formatWithExpectedTimeZone('UTC', originalDateTimeFormat, timestampWithoutZone);
+assertEqual(
+  utcRenderedLocalInput,
+  expectedUtcLocalInput,
+  'UTC browser timezones should not shift timestamps that normalize into UTC'
+);
+
+const shanghaiRenderedLocalInput = withMockedBrowserTimeZone('Asia/Shanghai', () =>
+  formatTimestamp(timestampWithoutZone)
+);
+const expectedShanghaiLocalInput = formatWithExpectedTimeZone(
+  'Asia/Shanghai',
+  originalDateTimeFormat,
+  timestampWithoutZone
+);
+assertEqual(
+  shanghaiRenderedLocalInput,
+  expectedShanghaiLocalInput,
+  'Non-UTC browser timezones should offset normalized UTC timestamps derived from local inputs'
 );
 
 assert(
