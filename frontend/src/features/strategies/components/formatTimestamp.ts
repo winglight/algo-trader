@@ -20,10 +20,14 @@ export const formatTimestamp = (
 
   const normalized = normalizeTimestampToUtc(value) ?? value;
   const locale = options?.locale ?? 'zh-CN';
-  const preferredTimeZone =
+  const preferredTimeZoneCandidate =
     typeof options?.timezone === 'string' && options.timezone.trim().length > 0
       ? options.timezone.trim()
       : getBrowserResolvedTimeZone();
+  const preferredTimeZone =
+    typeof preferredTimeZoneCandidate === 'string' && preferredTimeZoneCandidate.trim().length > 0
+      ? preferredTimeZoneCandidate.trim()
+      : null;
 
   const formatted = formatWithTimezone(
     normalized,

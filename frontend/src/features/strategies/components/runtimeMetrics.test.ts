@@ -64,6 +64,54 @@ const resolveTestLocale = (): string => {
   return 'zh-CN';
 };
 
+const withMockedBrowserTimeZone = <T>(timeZone: string, callback: () => T): T => {
+  const originalDateTimeFormat = Intl.DateTimeFormat;
+
+  function mockedDateTimeFormat(localeArg?: string | string[], options?: Intl.DateTimeFormatOptions) {
+    const baseOptions = options ?? {};
+    const appliedOptions =
+      baseOptions && typeof baseOptions === 'object' && 'timeZone' in baseOptions && baseOptions.timeZone
+        ? baseOptions
+        : { ...baseOptions, timeZone };
+
+    const formatter = new originalDateTimeFormat(localeArg as string | string[] | undefined, appliedOptions);
+    const resolved = formatter.resolvedOptions();
+    formatter.resolvedOptions = () => ({
+      ...resolved,
+      timeZone
+    });
+    return formatter;
+  }
+
+  Object.defineProperty(Intl, 'DateTimeFormat', {
+    configurable: true,
+    writable: true,
+    value: mockedDateTimeFormat
+  });
+
+  __timezoneTestUtils.resetRuntimeTimeZoneCache();
+  try {
+    return callback();
+  } finally {
+    Object.defineProperty(Intl, 'DateTimeFormat', {
+      configurable: true,
+      writable: true,
+      value: originalDateTimeFormat
+    });
+    __timezoneTestUtils.resetRuntimeTimeZoneCache();
+  }
+};
+
+const timestampFormatOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+};
+
 const runtimeDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/dom',
   status: { active: true, enabled: true },
@@ -117,6 +165,46 @@ assertEqual(domMetrics.stopLossEnabled, true, 'Stop loss enabled should resolve 
 assertEqual(domMetrics.stopLossPrice, 101.23, 'Stop loss price should parse decimal strings');
 assertEqual(domMetrics.takeProfitEnabled, false, 'Take profit enabled should parse falsey strings');
 assertEqual(domMetrics.takeProfitPrice, null, 'Take profit price should remain null when missing');
+
+const timezoneTimestamp = '2024-05-01T00:00:00Z';
+const expectedUtcTimestamp = new Intl.DateTimeFormat(resolveTestLocale(), {
+  ...timestampFormatOptions,
+  timeZone: 'UTC'
+})
+  .format(new Date(timezoneTimestamp))
+  .replace(/\u202f/g, ' ');
+
+const expectedEasternTimestamp = new Intl.DateTimeFormat(resolveTestLocale(), {
+  ...timestampFormatOptions,
+  timeZone: 'America/New_York'
+})
+  .format(new Date(timezoneTimestamp))
+  .replace(/\u202f/g, ' ');
+
+const utcBrowserRendered = withMockedBrowserTimeZone('UTC', () => formatTimestamp(timezoneTimestamp));
+assertEqual(
+  utcBrowserRendered,
+  expectedUtcTimestamp,
+  'UTC browser timezones should render UTC timestamps without shifting to another region'
+);
+
+const easternBrowserRendered = withMockedBrowserTimeZone('America/New_York', () =>
+  formatTimestamp(timezoneTimestamp)
+);
+assertEqual(
+  easternBrowserRendered,
+  expectedEasternTimestamp,
+  'Non-UTC browser timezones should offset UTC timestamps into the local timezone'
+);
+
+const easternBrowserWithUtcPreference = withMockedBrowserTimeZone('America/New_York', () =>
+  formatTimestamp(timezoneTimestamp, { timezone: 'UTC' })
+);
+assertEqual(
+  easternBrowserWithUtcPreference,
+  expectedUtcTimestamp,
+  'Explicit UTC preferences should respect the UTC offset even when the browser timezone is non-UTC'
+);
 
 assertEqual(domMetrics.dataFeedLogs.length, 20, 'Data feed logs should be capped at the latest 20 entries');
 const firstLog = domMetrics.dataFeedLogs[0];
@@ -643,25 +731,15 @@ if (signalPhase) {
 }
 
 
-const timestampOptions: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false
-};
-
 const targetTimeZone = 'America/New_York';
 const locale = resolveTestLocale();
 const latestLogTimestamp = new Date(runtimeLogs[runtimeLogs.length - 1]?.timestamp ?? '');
 const expectedLatestLog = new Intl.DateTimeFormat(locale, {
-  ...timestampOptions,
+  ...timestampFormatOptions,
   timeZone: targetTimeZone
 }).format(latestLogTimestamp);
 const expectedDomTimestamp = new Intl.DateTimeFormat(locale, {
-  ...timestampOptions,
+  ...timestampFormatOptions,
   timeZone: targetTimeZone
 }).format(new Date('2024-05-01T00:02:03Z'));
 
@@ -713,7 +791,7 @@ try {
 
   if (timezoneAwareBatchPhase?.logs?.length) {
     const expectedBatchLogTimestamp = new originalDateTimeFormat(locale, {
-      ...timestampOptions,
+      ...timestampFormatOptions,
       timeZone: targetTimeZone
     }).format(new Date(latestBatchLog?.timestamp ?? ''));
     assertEqual(
@@ -725,7 +803,7 @@ try {
 
   if (timezoneAwareProcessingLog) {
     const expectedProcessingTimestamp = new originalDateTimeFormat(locale, {
-      ...timestampOptions,
+      ...timestampFormatOptions,
       timeZone: targetTimeZone
     }).format(new Date(latestProcessingLog?.timestamp ?? ''));
     assertEqual(
@@ -737,7 +815,7 @@ try {
 
   if (timezoneAwareSignalEvent) {
     const expectedSignalTimestamp = new originalDateTimeFormat(locale, {
-      ...timestampOptions,
+      ...timestampFormatOptions,
       timeZone: targetTimeZone
     }).format(new Date(latestSignalEvent?.timestamp ?? ''));
     assertEqual(
