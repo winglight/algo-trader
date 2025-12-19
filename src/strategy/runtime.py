@@ -18,6 +18,16 @@ __all__ = ["DomRuntimeTelemetryService"]
 LOGGER = logging.getLogger(__name__)
 
 
+def _serialise_timestamp(timestamp: datetime | None) -> str | None:
+    if timestamp is None:
+        return None
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    else:
+        timestamp = timestamp.astimezone(timezone.utc)
+    return timestamp.isoformat()
+
+
 @dataclass(slots=True)
 class _LogEntry:
     """Internal representation of a telemetry log entry."""
@@ -34,7 +44,7 @@ class _LogEntry:
             "id": self.id,
             "level": self.level,
             "tone": self.tone,
-            "timestamp": self.timestamp.isoformat(),
+            "timestamp": _serialise_timestamp(self.timestamp),
             "message": self.message,
         }
         if self.details is not None:
@@ -55,8 +65,8 @@ class _SubscriptionStatus:
         return {
             "symbol": self.symbol,
             "interval": self.interval,
-            "subscribed_at": self.subscribed_at.isoformat(),
-            "refreshed_at": self.refreshed_at.isoformat() if self.refreshed_at else None,
+            "subscribed_at": _serialise_timestamp(self.subscribed_at),
+            "refreshed_at": _serialise_timestamp(self.refreshed_at),
         }
 
 
@@ -76,7 +86,7 @@ class _SignalTimelineEntry:
             "stage": self.stage,
             "side": self.side,
             "quantity": self.quantity,
-            "timestamp": self.timestamp.isoformat(),
+            "timestamp": _serialise_timestamp(self.timestamp),
         }
         if self.risk is not None:
             payload["risk"] = dict(self.risk)
@@ -106,7 +116,7 @@ class _ProcessingStep:
             "comparison": self.comparison,
             "passed": self.passed,
             "stage": self.stage,
-            "timestamp": self.timestamp.isoformat(),
+            "timestamp": _serialise_timestamp(self.timestamp),
         }
         if self.details is not None:
             payload["details"] = dict(self.details)
@@ -244,7 +254,7 @@ class _PhaseState:
             "status_reason": self.status_reason,
             "status_cause": self.status_cause,
             "status_cause_code": self.status_cause_code,
-            "status_at": self.status_at.isoformat() if self.status_at is not None else None,
+            "status_at": _serialise_timestamp(self.status_at),
             "metrics": dict(self.metrics),
             "logs": [entry.as_dict() for entry in self.iter_logs()],
         }
@@ -629,15 +639,11 @@ class DomRuntimeTelemetryService:
         data_push = {
             "symbol": session.symbol,
             "subscription": session.subscription_id,
-            "last_data_timestamp": session.last_dom_at.isoformat()
-            if session.last_dom_at is not None
-            else None,
+            "last_data_timestamp": _serialise_timestamp(session.last_dom_at),
             "status_reason": session.status_reason,
             "status_cause": session.status_cause,
             "status_cause_code": session.status_cause_code,
-            "status_cause_at": session.status_cause_at.isoformat()
-            if session.status_cause_at is not None
-            else None,
+            "status_cause_at": _serialise_timestamp(session.status_cause_at),
         }
         if data_label is not None:
             data_push["data_label"] = data_label
