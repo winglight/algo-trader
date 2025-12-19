@@ -2406,6 +2406,15 @@ class StrategyServiceResources:
     _position_cache: dict[str, "_CachedPositionEntry"] = field(
         default_factory=dict, init=False, repr=False
     )
+    _position_subscriber_channel: str | None = field(
+        default=None, init=False, repr=False
+    )
+    _position_subscriber_started_at: datetime | None = field(
+        default=None, init=False, repr=False
+    )
+    _position_subscriber_last_message_at: datetime | None = field(
+        default=None, init=False, repr=False
+    )
     _account_snapshot_cache: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -3197,9 +3206,38 @@ class StrategyServiceResources:
 
             async def start(self, channel: str) -> None:
                 """Start listening to position updates."""
-                if self._listener_task is not None:
+                if (
+                    self._listener_task is not None
+                    and not self._listener_task.done()
+                ):
+                    LOGGER.debug(
+                        "Position subscriber already active",
+                        extra={
+                            "event": "account.positions.subscriber_running",
+                            "payload": {
+                                "channel": self._resources._position_subscriber_channel,
+                            },
+                        },
+                    )
                     return
 
+                started_at = datetime.now(timezone.utc)
+                self._resources._position_subscriber_channel = channel
+                self._resources._position_subscriber_started_at = started_at
+                self._resources._position_subscriber_last_message_at = None
+                LOGGER.info(
+                    "Position subscriber starting",
+                    extra={
+                        "event": "account.positions.subscriber_starting",
+                        "payload": {
+                            "channel": channel,
+                            "started_at": started_at.isoformat(),
+                            "mapped_symbols": len(
+                                getattr(self._resources, "_strategies_by_symbol", {}) or {}
+                            ),
+                        },
+                    },
+                )
                 self._listener_task = asyncio.create_task(
                     self._listen_to_positions(channel)
                 )
@@ -3213,11 +3251,29 @@ class StrategyServiceResources:
                     except asyncio.CancelledError:
                         pass
                     self._listener_task = None
+                    self._resources._position_subscriber_channel = None
                     
             async def _listen_to_positions(self, channel: str) -> None:
                 try:
                     listener = await self.pubsub.listen(channel)
+                    LOGGER.info(
+                        "Position subscriber listening on channel %s",
+                        channel,
+                        extra={
+                            "event": "account.positions.subscriber_listening",
+                            "payload": {
+                                "channel": channel,
+                                "started_at": getattr(
+                                    self._resources,
+                                    "_position_subscriber_started_at",
+                                    None,
+                                ),
+                            },
+                        },
+                    )
                     async for payload in listener:
+                        now = datetime.now(timezone.utc)
+                        self._resources._position_subscriber_last_message_at = now
                         if not isinstance(payload, Mapping):
                             LOGGER.debug(
                                 "Positions payload ignored due to type",
@@ -3287,6 +3343,19 @@ class StrategyServiceResources:
                             if entry is None or not isinstance(entry, _CachedPositionEntry):
                                 entry = _CachedPositionEntry()
                             entry.position = pos_value
+                            LOGGER.debug(
+                                "Position update received",
+                                extra={
+                                    "event": "account.positions.update",
+                                    "payload": {
+                                        "symbol": normalized_symbol,
+                                        "root": root_key,
+                                        "position": pos_value,
+                                        "unrealized_pnl": position.get("unrealized_pnl") or position.get("unrealizedPnl") or position.get("unrealizedPNL"),
+                                        "received_at": now.isoformat(),
+                                    },
+                                },
+                            )
                             if abs(entry.position) < 1e-9:
                                 entry.avg_entry_price = None
                                 try:
@@ -3596,10 +3665,11 @@ class StrategyServiceResources:
                                                 },
                                             },
                                         )
-                                        try:
-                                            strategy_obj = self._resources.manager.get(strategy_id)
-                                        except Exception:
-                                            strategy_obj = None
+                                        if strategy_obj is None:
+                                            try:
+                                                strategy_obj = self._resources.manager.get(strategy_id)
+                                            except Exception:
+                                                strategy_obj = None
                                         if strategy_obj is not None:
                                             try:
                                                 strategy_obj.avg_entry_price = entry.avg_entry_price
@@ -3705,12 +3775,39 @@ class StrategyServiceResources:
             )
             prefix = getattr(settings, "account_channel_prefix", None) or ""
             channel = f"{prefix}{channel_name}"
+            listener_task = getattr(self.position_subscriber, "_listener_task", None)
+            if isinstance(listener_task, asyncio.Task) and not listener_task.done():
+                if self._position_subscriber_channel == channel:
+                    LOGGER.info(
+                        "Position subscriber already running on channel: %s",
+                        channel,
+                        extra={
+                            "event": "account.positions.subscriber_running",
+                            "payload": {
+                                "channel": channel,
+                                "started_at": getattr(self, "_position_subscriber_started_at", None),
+                            },
+                        },
+                    )
+                    return
+                await self.position_subscriber.stop()
             symbol_map = getattr(self, "_strategies_by_symbol", {})
-            if not symbol_map:
-                LOGGER.info("Position subscriber skipped: no strategy symbols configured")
-                return
+            self._position_subscriber_channel = channel
+            if self._position_subscriber_started_at is None:
+                self._position_subscriber_started_at = datetime.now(timezone.utc)
             await self.position_subscriber.start(channel)
-            LOGGER.info("Position subscriber started on channel: %s", channel)
+            LOGGER.info(
+                "Position subscriber started on channel: %s",
+                channel,
+                extra={
+                    "event": "account.positions.subscriber_started",
+                    "payload": {
+                        "channel": channel,
+                        "started_at": getattr(self, "_position_subscriber_started_at", None),
+                        "mapped_symbols": len(symbol_map or {}),
+                    },
+                },
+            )
             client = self.account_client
             if client is not None:
                 try:
@@ -4698,6 +4795,13 @@ class StrategyServiceResources:
             self._record_strategy_identity(strategy.name, config.id)
             loaded.append(strategy.name)
         await self.refresh_risk_settings()
+        try:
+            await self.start_position_subscriber()
+        except Exception:
+            LOGGER.debug(
+                "Position subscriber start skipped after loading persisted strategies",
+                exc_info=True,
+            )
         return loaded
 
     async def refresh_risk_settings(self) -> None:
