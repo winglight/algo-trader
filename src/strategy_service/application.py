@@ -55,6 +55,7 @@ from ..strategy.routes import include_routes
 from ..shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
 from ..server.risk import RiskServiceClient
+from ..risk.strategy_manager import StrategyRiskManager
 
 __all__ = ["create_app"]
 
@@ -1056,7 +1057,13 @@ def create_app(
             app.state.market_data_bootstrapper = market_data_helper
 
         if risk_repository is not None:
+            if resources.risk_manager is None:
+                resources.risk_manager = StrategyRiskManager()
             await resources.refresh_risk_settings()
+            try:
+                await resources._maybe_retry_position_subscriber()
+            except Exception:
+                LOGGER.debug("Position subscriber retry skipped after risk refresh", exc_info=True)
 
         if resources.position_subscriber is not None:
             try:
