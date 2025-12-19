@@ -59,6 +59,7 @@
     "src/features/optimizerPlans/utils.test.ts",
     "src/features/strategies/components/StrategyDetailPanel.integration.test.tsx",
     "src/features/strategies/components/StrategyDetailPanel.runtimeTargets.test.tsx",
+    "src/features/strategies/components/StrategyDetailPanel.timezone.test.ts",
     "src/features/strategies/hooks/useScannerChildren.test.tsx",
     "src/features/strategies/components/scanner/ScannerChildrenTab.test.tsx",
     "src/features/strategies/components/scanner/ScannerSummarySection.test.tsx",
