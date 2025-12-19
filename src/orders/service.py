@@ -837,8 +837,6 @@ class OrderExecutionService:
                         ):
                             client_settings.account = target_account  # type: ignore[attr-defined]
                         execution_updates = await poll_exec(since=since_time)
-                        for exec_update in execution_updates:
-                            exec_update.metrics_only = True
                         updates.extend(execution_updates)
                     except Exception:  # pragma: no cover - network failure
                         LOGGER.warning("Failed to poll executions from IB")
@@ -851,8 +849,6 @@ class OrderExecutionService:
             else:
                 try:
                     execution_updates = await poll_exec()
-                    for exec_update in execution_updates:
-                        exec_update.metrics_only = True
                     updates.extend(execution_updates)
                 except Exception:  # pragma: no cover - network failure
                     LOGGER.warning("Failed to poll executions from IB")
