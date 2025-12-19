@@ -1316,7 +1316,7 @@ const formatDuration = (value: MetricValue): string => {
   return parts.join(' ');
 };
 
-const formatTimestamp = (
+export const formatTimestamp = (
   value: string | null | undefined,
   options?: { timezone?: string | null }
 ): string => {
@@ -1330,8 +1330,7 @@ const formatTimestamp = (
       ? options.timezone.trim()
       : null;
   const tzCandidate = preferredTimezone ?? getBrowserResolvedTimeZone();
-  const effectiveTimezone =
-    tzCandidate && tzCandidate.trim().toUpperCase() !== 'UTC' ? tzCandidate : 'Asia/Shanghai';
+  const effectiveTimezone = tzCandidate && tzCandidate.trim().length > 0 ? tzCandidate.trim() : null;
   const formatted = formatWithTimezone(
     normalized,
     {
