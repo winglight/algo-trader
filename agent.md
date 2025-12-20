@@ -65,6 +65,18 @@
 - 所有服务启动后通常提供 `docs/redoc/openapi`（例如 `http://localhost:8000/docs`）。
 - 示例健康检查：`GET http://localhost:8102/healthz`（见 `src/market_data/routes/system.py:12-31`）。
 
+## Orders 刷新异常排查
+
+- 症状：点击订单页面“刷新”出现 `orders.sync.degraded`，但订单服务实际运行。
+- 排查步骤：
+  - 校验环境变量 `ORDERS_SERVICE_URL` 设置为 `http://localhost:8101`（可在 `.env` 或 `config/orders_service.env` 中设置）。
+  - 若启用服务发现，确保 `REDIS_URL` 正确且注册键 `services:registry` 中存在 `orders` 服务，地址可达。
+  - 如服务发现不可靠，可设置 `SERVICE_DISCOVERY_ENABLED=0` 强制使用环境变量地址。
+  - 通过以下接口验证联通性：
+    - `GET http://localhost:8101/healthz`
+    - `GET http://localhost:8000/orders`
+    - `POST http://localhost:8000/orders/sync`
+
 ## 测试与校验
 
 - 后端测试：在根目录执行 `pytest`（依赖 `pytest.ini` 与 `pyproject.toml`）。
