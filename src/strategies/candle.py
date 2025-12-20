@@ -219,6 +219,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=15.0, init=False, repr=False
     )
     _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
+    _last_bar_received_at: datetime | None = field(default=None, init=False, repr=False)
+    _recovering_after_inactivity: bool = field(default=False, init=False, repr=False)
+    _inactivity_recovery_inflight: bool = field(default=False, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -2866,6 +2869,40 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return None
 
     # ------------------------------------------------------------------
+    def _bar_inactivity_threshold_seconds(self) -> float:
+        interval = max(10.0, float(getattr(self, "_health_check_interval", 30.0)))
+        return max(interval * 2.0, 60.0)
+
+    # ------------------------------------------------------------------
+    def _restart_bar_listener(self) -> None:
+        if self._use_unified_data:
+            return
+        try:
+            self._cancel_listener()
+        except Exception:
+            pass
+        loop = self._loop
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        if loop is None or not loop.is_running():
+            return
+        try:
+            self._listener_task = loop.create_task(
+                self._run_listener(), name=f"{self.name}-candle-listener"
+            )
+        except Exception:
+            self.logger.exception("Failed to restart candle listener after inactivity")
+            self._telemetry_log(
+                "Failed to restart candle listener",
+                level="ERROR",
+                tone="negative",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+            )
+
+    # ------------------------------------------------------------------
     async def _schedule_periodic_health_check(self) -> None:
         """Schedule periodic health checks for the bar stream."""
         if not self._health_check_enabled:
@@ -2934,21 +2971,129 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._health_check_task = None
             self.logger.debug("Cancelled periodic health check task")
 
+    async def _recover_from_bar_inactivity(
+        self,
+        *,
+        inactive_seconds: float,
+        threshold_seconds: float,
+        refresher: Callable[[str], Awaitable[bool]] | None,
+    ) -> bool:
+        if self._inactivity_recovery_inflight:
+            return True
+        self._inactivity_recovery_inflight = True
+        self._recovering_after_inactivity = True
+        details = {
+            "inactive_seconds": round(inactive_seconds, 1),
+            "threshold_seconds": round(threshold_seconds, 1),
+            "last_bar_at": self._telemetry_format_value(self._last_bar_received_at),
+        }
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="recovering",
+            status_code="bar_stream_recovering",
+            status_reason="Recovering after inactivity",
+            status_details=details,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            stream_status="recovering_after_inactivity",
+            inactive_seconds=details["inactive_seconds"],
+            inactivity_threshold_seconds=details["threshold_seconds"],
+            last_bar_at=details["last_bar_at"],
+        )
+        self._telemetry_log(
+            "Bar stream inactivity detected; attempting recovery",
+            level="WARN",
+            tone="warning",
+            phase=self._PHASE_SUBSCRIPTION,
+            deduplicate=False,
+            details=details,
+        )
+        try:
+            if callable(refresher):
+                try:
+                    self._bar_stream_refresh_inflight = True
+                    refreshed = await refresher(self.name)
+                except Exception:
+                    self.logger.exception(
+                        "Coordinator refresh failed during bar inactivity recovery"
+                    )
+                    self._telemetry_log(
+                        "Coordinator refresh failed during bar inactivity recovery",
+                        level="ERROR",
+                        tone="negative",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                        details=details,
+                    )
+                else:
+                    self._telemetry_log(
+                        "Coordinator refresh requested after bar inactivity",
+                        level="INFO" if refreshed else "WARN",
+                        tone="neutral" if refreshed else "warning",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                        details={**details, "refresh_accepted": bool(refreshed)},
+                    )
+                finally:
+                    self._bar_stream_refresh_inflight = False
+
+            if self._use_unified_data:
+                try:
+                    self._teardown_unified_subscription()
+                except Exception:
+                    self.logger.exception(
+                        "Failed to teardown unified subscription during inactivity recovery"
+                    )
+                try:
+                    self._ensure_unified_subscription()
+                except Exception:
+                    self.logger.exception(
+                        "Failed to re-establish unified subscription after inactivity"
+                    )
+                    self._telemetry_log(
+                        "Failed to re-establish unified candle subscription after inactivity",
+                        level="ERROR",
+                        tone="negative",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                        details=details,
+                    )
+            else:
+                self._restart_bar_listener()
+        finally:
+            self._inactivity_recovery_inflight = False
+        return True
+
     async def _check_bar_stream_health(self) -> None:
         facade = self._coordinator_facade()
-        if facade is None:
-            return
-        checker = getattr(facade, "ensure_stream_active", None)
-        refresher = getattr(facade, "refresh_subscription", None)
-        if checker is None or not callable(checker):
-            return
-        try:
-            is_active = await checker(self.name, "bar")
-        except Exception:
-            self.logger.exception(
-                "Failed to verify unified bar stream health via coordinator"
+        checker = getattr(facade, "ensure_stream_active", None) if facade else None
+        refresher = getattr(facade, "refresh_subscription", None) if facade else None
+        now = datetime.now(timezone.utc)
+        inactive_seconds: float | None = None
+        if self._last_bar_received_at is not None:
+            inactive_seconds = max(
+                0.0, (now - self._last_bar_received_at).total_seconds()
             )
-            return
+        threshold_seconds = self._bar_inactivity_threshold_seconds()
+        is_active: bool | None = None
+        if checker is not None and callable(checker):
+            try:
+                is_active = await checker(self.name, "bar")
+            except Exception:
+                self.logger.exception(
+                    "Failed to verify unified bar stream health via coordinator"
+                )
+                return
+        recovery_triggered = False
+        if inactive_seconds is not None and inactive_seconds >= threshold_seconds:
+            recovery_triggered = await self._recover_from_bar_inactivity(
+                inactive_seconds=inactive_seconds,
+                threshold_seconds=threshold_seconds,
+                refresher=refresher if callable(refresher) else None,
+            )
+            if self._recovering_after_inactivity:
+                return
         if is_active:
             if self._bar_stream_missing or self._bar_stream_refresh_inflight:
                 self._bar_stream_missing = False
@@ -2970,6 +3115,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     phase=self._PHASE_SUBSCRIPTION,
                     deduplicate=False,
                 )
+            return
+        if is_active is None:
+            if inactive_seconds is not None:
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    inactive_seconds=round(inactive_seconds, 1),
+                    inactivity_threshold_seconds=threshold_seconds,
+                    last_bar_at=self._telemetry_format_value(self._last_bar_received_at),
+                )
+            return
+        if recovery_triggered:
             return
         if not self._bar_stream_missing:
             self._telemetry_set_phase_status(
@@ -3044,19 +3200,51 @@ class CandleSubscriptionStrategy(BaseStrategy):
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to record candle telemetry data event")
             return
+        seen_at: datetime | None
+        if isinstance(normalised, datetime):
+            seen_at = normalised
+        else:
+            seen_at = self._maybe_parse_timestamp(timestamp) or datetime.now(timezone.utc)
+        self._last_bar_received_at = seen_at
         self._tick_count += 1
-        self._last_tick_timestamp = normalised
+        self._last_tick_timestamp = seen_at
         self._current_candle_volume = float(volume or 0.0)
+        last_bar_value = self._telemetry_format_value(seen_at)
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            last_bar_at=last_bar_value,
+            stream_status="active" if not self._recovering_after_inactivity else "recovering_after_inactivity",
+        )
+        if self._recovering_after_inactivity:
+            self._recovering_after_inactivity = False
+            self._bar_stream_missing = False
+            self._bar_stream_refresh_inflight = False
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="connected",
+                status_code="subscribed",
+                status_reason="Bar stream recovered after inactivity",
+                status_details={"last_bar_at": last_bar_value},
+                timestamp=seen_at,
+            )
+            self._telemetry_log(
+                "Bar stream recovered after inactivity",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+                details={"last_bar_at": last_bar_value},
+            )
         self._telemetry_set_phase_status(
             self._PHASE_AGGREGATION,
             status="receiving",
             status_code="active",
-            timestamp=normalised,
+            timestamp=seen_at,
         )
         self._telemetry_update_phase_metrics(
             self._PHASE_AGGREGATION,
             tick_count=self._tick_count,
-            last_tick_at=normalised,
+            last_tick_at=seen_at,
             last_volume=self._current_candle_volume,
         )
 
