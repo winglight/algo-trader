@@ -1239,45 +1239,54 @@ class OrderExecutionService:
                                 "unrealized_pnl": None,
                             }
                         )
+                    allow_reassign = True
                     try:
-                        await self._repository.update_fields(
-                            existing_order.id,
-                            reset_fields,
-                        )
-                    except Exception:  # pragma: no cover - defensive logging
-                        LOGGER.exception(
-                            "Failed to release ib_order_id %s from order %s during reassignment",
-                            ib_order_id,
-                            existing_order.id,
-                            extra={
-                                "orders.ib_order_id": ib_order_id,
-                                "orders.existing_order_id": existing_order.id,
-                                "orders.current_order_id": order.id,
-                            },
-                        )
-                    else:
-                        LOGGER.info(
-                            "Reassigned ib_order_id %s from order %s to order %s",
-                            ib_order_id,
-                            existing_order.id,
-                            order.id,
-                            extra={
-                                "orders.ib_order_id": ib_order_id,
-                                "orders.reassigned_from": existing_order.id,
-                                "orders.reassigned_to": order.id,
-                            },
-                        )
-                        reassigned_include_metrics = False
-                        if should_migrate_metrics:
-                            for metric in (
-                                "commission",
-                                "pnl",
-                                "realized_pnl",
-                                "unrealized_pnl",
-                            ):
-                                updates.pop(metric, None)
-                        reassigned_snapshot = snapshot
-                        updates["ib_order_id"] = ib_order_id
+                        update_symbol_hint = self._normalize_symbol_for_match(order.symbol)
+                    except Exception:
+                        update_symbol_hint = None
+                    existing_symbol = self._normalize_symbol_for_match(getattr(existing_order, "symbol", None))
+                    if update_symbol_hint and existing_symbol and update_symbol_hint != existing_symbol:
+                        allow_reassign = False
+                    if allow_reassign:
+                        try:
+                            await self._repository.update_fields(
+                                existing_order.id,
+                                reset_fields,
+                            )
+                        except Exception:  # pragma: no cover - defensive logging
+                            LOGGER.exception(
+                                "Failed to release ib_order_id %s from order %s during reassignment",
+                                ib_order_id,
+                                existing_order.id,
+                                extra={
+                                    "orders.ib_order_id": ib_order_id,
+                                    "orders.existing_order_id": existing_order.id,
+                                    "orders.current_order_id": order.id,
+                                },
+                            )
+                        else:
+                            LOGGER.info(
+                                "Reassigned ib_order_id %s from order %s to order %s",
+                                ib_order_id,
+                                existing_order.id,
+                                order.id,
+                                extra={
+                                    "orders.ib_order_id": ib_order_id,
+                                    "orders.reassigned_from": existing_order.id,
+                                    "orders.reassigned_to": order.id,
+                                },
+                            )
+                            reassigned_include_metrics = False
+                            if should_migrate_metrics:
+                                for metric in (
+                                    "commission",
+                                    "pnl",
+                                    "realized_pnl",
+                                    "unrealized_pnl",
+                                ):
+                                    updates.pop(metric, None)
+                            reassigned_snapshot = snapshot
+                            updates["ib_order_id"] = ib_order_id
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
@@ -2369,8 +2378,11 @@ class OrderExecutionService:
             if key not in allowed:
                 continue
             if value is None:
-                payload[key] = None
-                continue
+                if key in {"commission", "pnl", "realized_pnl", "unrealized_pnl"}:
+                    continue
+                else:
+                    payload[key] = None
+                    continue
             if key == "commission":
                 normalised = self._normalise_commission_value(value)
                 if normalised is None:
@@ -2881,7 +2893,16 @@ class OrderExecutionService:
         pending_status: OrderStatus | None = None,
     ) -> bool:
         status = pending_status or (order.status if order is not None else None)
-        return status is OrderStatus.FILLED
+        if status is OrderStatus.FILLED:
+            return True
+        try:
+            filled_snapshot = float(getattr(order, "filled_quantity", None)) if order is not None else None
+        except (TypeError, ValueError):
+            filled_snapshot = None
+        if filled_snapshot is not None and filled_snapshot > 0.0:
+            return True
+        executed_at = getattr(order, "executed_at", None) if order is not None else None
+        return isinstance(executed_at, datetime)
 
     def _infer_trade_metric_status(
         self,
@@ -3549,7 +3570,21 @@ class OrderExecutionService:
             if existing_order is None or existing_order.id == order.id:
                 updates["ib_order_id"] = incoming_ib
             else:
-                if existing_order.id is not None:
+                allow_reassign = True
+                try:
+                    context = self._extract_trade_match_context(update)
+                except Exception:
+                    context = None
+                update_symbol = (
+                    self._normalize_symbol_for_match(getattr(context, "symbol", None)) if context is not None else None
+                )
+                existing_symbol = self._normalize_symbol_for_match(getattr(existing_order, "symbol", None))
+                current_symbol = self._normalize_symbol_for_match(getattr(order, "symbol", None))
+                if update_symbol and existing_symbol and update_symbol != existing_symbol:
+                    allow_reassign = False
+                elif update_symbol and current_symbol and update_symbol != current_symbol:
+                    allow_reassign = False
+                if allow_reassign and existing_order.id is not None:
                     try:
                         await self._repository.update_fields(existing_order.id, {"ib_order_id": None})
                     except Exception:
