@@ -280,6 +280,18 @@ class DomStreamHealthMixin:
         return getattr(self, "_market_data_subscription_health", None)
 
     async def _verify_dom_stream_health(self) -> None:
+        now = datetime.now(timezone.utc)
+        try:
+            interval = float(getattr(self, "dom_stream_health_check_interval", 30.0))
+        except Exception:
+            interval = 30.0
+        interval = max(interval, 1.0)
+        base_threshold = max(interval, 30.0)
+        stale_threshold = max(interval * 3.0, base_threshold * 2.0)
+        last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
+        last_dom_at: datetime | None = None
+        inactive_seconds: float | None = None
+
         telemetry = getattr(self, "runtime_telemetry", None)
         if telemetry is not None:
             try:
@@ -288,17 +300,16 @@ class DomStreamHealthMixin:
             except Exception:
                 session = None
             if session is not None:
-                now = datetime.now(timezone.utc)
-                last_at = getattr(session, "last_dom_at", None)
+                last_dom_at = getattr(session, "last_dom_at", None)
+                if last_dom_at is not None:
+                    self._last_dom_snapshot_at = last_dom_at
                 start_time = getattr(session, "start_time", now)
-                threshold = max(float(getattr(self, "dom_stream_health_check_interval", 30.0)), 30.0)
-                inactive_seconds = (now - (last_at or start_time)).total_seconds()
-                last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
+                inactive_seconds = (now - (last_dom_at or start_time)).total_seconds()
                 if last_rejected_at is not None:
                     rejected_seconds = (now - last_rejected_at).total_seconds()
                 else:
                     rejected_seconds = None
-                if inactive_seconds < threshold:
+                if inactive_seconds < base_threshold:
                     self._dom_subscription_active = True
                     if getattr(self, "_dom_stream_missing_logged", False):
                         self._telemetry_log(
@@ -311,7 +322,7 @@ class DomStreamHealthMixin:
                     self._dom_stream_refresh_inflight = False
                     self._dom_subscription_retry_attempts = 0
                     return
-                if rejected_seconds is not None and rejected_seconds < threshold:
+                if rejected_seconds is not None and rejected_seconds < base_threshold:
                     self._dom_subscription_active = True
                     if getattr(self, "_dom_stream_missing_logged", False):
                         self._telemetry_log(
@@ -340,28 +351,33 @@ class DomStreamHealthMixin:
             return
         if is_active:
             self._dom_subscription_active = True
-            if getattr(self, "_dom_stream_missing_logged", False):
-                self._telemetry_log(
-                    "DOM subscription restored via coordinator",
-                    level="INFO",
-                    tone="positive",
-                    deduplicate=False,
-                )
+            coordinator_details = {
+                "inactive_seconds": None if inactive_seconds is None else round(inactive_seconds, 1),
+                "threshold_seconds": round(base_threshold, 1),
+                "stale_threshold_seconds": round(stale_threshold, 1),
+                "last_snapshot_at": last_dom_at.isoformat() if last_dom_at else None,
+            }
+            self._telemetry_log(
+                "DOM stream active per coordinator",
+                level="INFO",
+                tone="neutral",
+                deduplicate=True,
+                details=coordinator_details,
+            )
             self._dom_stream_missing_logged = False
             self._dom_stream_refresh_inflight = False
             self._dom_subscription_retry_attempts = 0
+            if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                await self._force_dom_client_refresh(
+                    refresher=refresher,
+                    inactivity_seconds=inactive_seconds,
+                    stale_threshold=stale_threshold,
+                    last_snapshot_at=last_dom_at,
+                )
             return
         self._dom_subscription_active = False
-        try:
-            now = datetime.now(timezone.utc)
-            interval = float(getattr(self, "dom_stream_health_check_interval", 30.0))
-        except Exception:
-            now = datetime.now(timezone.utc)
-            interval = 30.0
-        threshold = max(interval, 30.0)
-        last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
         if last_rejected_at is not None:
-            if (now - last_rejected_at).total_seconds() < threshold:
+            if (now - last_rejected_at).total_seconds() < base_threshold:
                 if getattr(self, "_dom_stream_missing_logged", False):
                     self._telemetry_log(
                         "DOM snapshots received but filtered; skipping refresh",
@@ -544,6 +560,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         default=30.0, init=False, repr=False
     )
     _last_dom_rejected_at: datetime | None = field(default=None, init=False, repr=False)
+    _last_dom_snapshot_at: datetime | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -781,6 +798,26 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         self._listener_task = None
 
     # ------------------------------------------------------------------
+    def _restart_dom_listener_task(self) -> bool:
+        try:
+            self._cancel_listener()
+        except Exception:
+            pass
+        if not getattr(self, "active", False):
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        try:
+            self._listener_task = loop.create_task(
+                self._run_listener(), name=f"{self.name}-dom-listener"
+            )
+        except Exception:
+            return False
+        return True
+
+    # ------------------------------------------------------------------
     async def _run_listener(self) -> None:
         assert self._pubsub is not None
         dispatcher = self._dispatch_event
@@ -892,6 +929,88 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             )
         self._dom_stream_refresh_inflight = False
 
+    async def _force_dom_client_refresh(
+        self,
+        *,
+        refresher: Callable[[str], Awaitable[bool]] | None,
+        inactivity_seconds: float,
+        stale_threshold: float,
+        last_snapshot_at: datetime | None,
+    ) -> None:
+        self._dom_stream_refresh_inflight = False
+        self._dom_subscription_retry_attempts = 0
+        details = {
+            "inactive_seconds": round(inactivity_seconds, 1),
+            "stale_threshold_seconds": round(stale_threshold, 1),
+            "last_snapshot_at": last_snapshot_at.isoformat() if last_snapshot_at else None,
+        }
+        self._telemetry_log(
+            "DOM stream stale; forcing client-side refresh",
+            level="WARN",
+            tone="warning",
+            deduplicate=False,
+            details=details,
+        )
+        self.logger.warning(
+            "DOM stream stale for %s (%.1fs >= %.1fs); forcing client-side refresh",
+            self.name,
+            inactivity_seconds,
+            stale_threshold,
+        )
+
+        if not self._restart_dom_listener_task():
+            self._telemetry_log(
+                "DOM listener restart failed during stale recovery",
+                level="ERROR",
+                tone="negative",
+                deduplicate=False,
+                details=details,
+            )
+
+        if callable(refresher):
+            try:
+                refreshed = await refresher(self.name)
+            except Exception:
+                self.logger.exception("Forced DOM refresh via coordinator failed")
+                self._telemetry_log(
+                    "Forced DOM refresh via coordinator failed",
+                    level="ERROR",
+                    tone="negative",
+                    deduplicate=False,
+                    details=details,
+                )
+            else:
+                self._telemetry_log(
+                    "Forced DOM refresh requested via coordinator",
+                    level="INFO",
+                    tone="neutral" if refreshed else "warning",
+                    deduplicate=False,
+                    details={**details, "refresh_accepted": refreshed},
+                )
+
+        symbol = self._dom_subscription_symbol or self.symbol
+        depth_levels = self._dom_subscription_depth_levels or self.depth_levels
+        metadata_tag = (
+            self._dom_subscription_metadata_tag
+            or self.dom_metadata_tag
+            or self.name
+        )
+        metadata = self._dom_subscription_metadata
+        if symbol and self._dom_service is not None:
+            self.start_dom_subscription(
+                symbol=symbol,
+                depth_levels=depth_levels,
+                metadata_tag=metadata_tag,
+                metadata=metadata,
+            )
+            self._telemetry_log(
+                "Forced DOM service subscription restart requested",
+                level="INFO",
+                tone="neutral",
+                deduplicate=False,
+                details={**details, "symbol": symbol, "depth_levels": depth_levels},
+            )
+
     async def _restart_dom_listener_if_inactive(self) -> None:
         try:
             telemetry = getattr(self, "runtime_telemetry", None)
@@ -927,20 +1046,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             },
         )
 
-        try:
-            self._cancel_listener()
-        except Exception:
-            pass
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        try:
-            self._listener_task = loop.create_task(
-                self._run_listener(), name=f"{self.name}-dom-listener"
-            )
-        except Exception:
-            self.logger.exception("Failed to restart DOM listener after inactivity")
+        if not self._restart_dom_listener_task():
+            self.logger.error("Failed to restart DOM listener after inactivity")
             self._telemetry_log(
                 "Failed to restart DOM listener",
                 level="ERROR",
@@ -1215,6 +1322,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         if telemetry is None:
             return
         timestamp = self._parse_timestamp(snapshot.get("timestamp"))
+        if timestamp is not None:
+            self._last_dom_snapshot_at = timestamp
         subscription_id = snapshot.get("subscription_id") or self.subscription_id
         symbol = snapshot.get("symbol") or self.symbol or None
         if subscription_id is not None:
