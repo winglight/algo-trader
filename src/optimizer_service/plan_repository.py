@@ -164,11 +164,6 @@ class OptimizerPlanRepository(BaseRepository):
             self._has_plan_id_column = any(
                 column.get("name") == "plan_id" for column in columns
             )
-            if any(column.get("name") == "strategy" for column in columns):
-                try:
-                    await self.execute("ALTER TABLE optimizer_plans DROP COLUMN strategy")
-                except Exception:  # noqa: BLE001
-                    pass
             self._schema_checked = True
 
     async def create(self, plan: OptimizerPlan) -> OptimizerPlan:
