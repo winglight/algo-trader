@@ -1551,8 +1551,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
         with self._pending_orders_lock:
-            if not self._pending_orders:
-                return []
             pending = list(self._pending_orders)
             self._pending_orders.clear()
 
@@ -1563,6 +1561,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if isinstance(metadata, Mapping):
                 payload["metadata"] = dict(metadata)
             orders.append(payload)
+
+        signal_orders = await super().generate_orders()
+        orders.extend(signal_orders)
 
         self.logger.debug(
             "Dispatching %d queued candle order(s) via strategy runner",
