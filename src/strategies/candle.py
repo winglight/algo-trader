@@ -2086,7 +2086,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 manager = get_data_source_manager()
             except RuntimeError:
                 return
+        # Abort retry when live bar stream is active or backfill already recovered
         if not self._history_backfill_failed:
+            return
+        if not self._bar_stream_missing:
             return
         config = self._history_replay_config()
         try:

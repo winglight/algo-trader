@@ -1657,41 +1657,155 @@ def create_app(
         strategy_client = resources.strategy_client
         configured_strategy_url = settings.strategy_service_url
         normalized_strategy_url = configured_strategy_url.rstrip("/") if configured_strategy_url else ""
+        try:
+            LOGGER.info(
+                "strategy.client.init.begin configured_url=%s discovery_enabled=%s resources_client_type=%s has_request=%s current_url=%s",
+                configured_strategy_url,
+                settings.service_discovery_enabled,
+                type(strategy_client).__name__ if strategy_client is not None else None,
+                bool(hasattr(strategy_client, "_request")) if strategy_client is not None else False,
+                getattr(strategy_client, "_base_url", None) if isinstance(strategy_client, StrategyServiceClient) else None,
+            )
+        except Exception:
+            pass
+        async def _resolve_strategy_base_url() -> str | None:
+            discovery = resources.service_discovery
+            if discovery is None or not settings.service_discovery_enabled:
+                return None
+            try:
+                instance = await discovery.get_service("strategy")
+            except Exception:
+                return None
+            return build_service_url(instance)
+        if not normalized_strategy_url:
+            snap = getattr(app.state, "service_discovery_snapshot", None)
+            url_candidate: str | None = None
+            if isinstance(snap, Mapping):
+                resolved = snap.get("resolved") if isinstance(snap, Mapping) else None
+                entry = resolved.get("strategy") if isinstance(resolved, Mapping) else None
+                raw_url = entry.get("url") if isinstance(entry, Mapping) else None
+                if isinstance(raw_url, str) and raw_url.strip():
+                    url_candidate = raw_url.strip().rstrip("/")
+            try:
+                LOGGER.debug(
+                    "strategy.client.init.discovery_candidate snapshot_exists=%s candidate=%s",
+                    isinstance(snap, Mapping),
+                    url_candidate,
+                )
+            except Exception:
+                pass
+            if not url_candidate:
+                docs = getattr(settings, "service_docs", tuple())
+                if isinstance(docs, Iterable):
+                    for doc in docs:
+                        name = getattr(doc, "name", None)
+                        openapi_url = getattr(doc, "openapi_url", None)
+                        if name == "strategy" and isinstance(openapi_url, str) and openapi_url.strip():
+                            text = openapi_url.strip()
+                            url_candidate = (
+                                text[: -len("/openapi.json")].rstrip("/")
+                                if text.lower().endswith("/openapi.json")
+                                else text.rstrip("/")
+                            )
+                            break
+            try:
+                LOGGER.debug("strategy.client.init.docs_candidate candidate=%s", url_candidate)
+            except Exception:
+                pass
+            if not url_candidate:
+                env_url = os.environ.get("STRATEGY_SERVICE_URL")
+                if isinstance(env_url, str) and env_url.strip():
+                    url_candidate = env_url.strip().rstrip("/")
+            try:
+                LOGGER.debug("strategy.client.init.env_candidate candidate=%s", url_candidate)
+            except Exception:
+                pass
+            normalized_strategy_url = url_candidate or ""
+        try:
+            LOGGER.info("strategy.client.init.normalized_url url=%s", normalized_strategy_url)
+        except Exception:
+            pass
         if not normalized_strategy_url:
             if isinstance(strategy_client, StrategyServiceClient):
                 _close_async_client(strategy_client)
             strategy_client = None
             resources.strategy_client = None
+            try:
+                LOGGER.warning("strategy.client.init.disabled reason=no_url")
+            except Exception:
+                pass
         else:
-            current_strategy_url = (
-                getattr(strategy_client, "_base_url", None)
-                if isinstance(strategy_client, StrategyServiceClient)
-                else None
-            )
-            missing_method = not isinstance(strategy_client, StrategyServiceClient)
-            url_changed = current_strategy_url != normalized_strategy_url
-            needs_rebuild = missing_method or url_changed
-            if needs_rebuild:
+            if strategy_client is None:
                 try:
-                    LOGGER.warning(
-                        "strategy.client.rebuild url_changed=%s missing_method=%s current_url=%s target_url=%s",
-                        url_changed,
-                        missing_method,
-                        current_strategy_url,
+                    LOGGER.info(
+                        "strategy.client.init.build_new target_url=%s timeout=%s long_timeout=%s",
                         normalized_strategy_url,
+                        settings.strategy_request_timeout,
+                        settings.strategy_long_request_timeout,
                     )
                 except Exception:
                     pass
-                if isinstance(strategy_client, StrategyServiceClient):
-                    _close_async_client(strategy_client)
                 strategy_client = StrategyServiceClient(
                     normalized_strategy_url,
                     timeout=settings.strategy_request_timeout,
                     long_request_timeout=settings.strategy_long_request_timeout,
                 )
+                if resources.service_discovery is not None and settings.service_discovery_enabled:
+                    if hasattr(strategy_client, "set_base_url_resolver"):
+                        strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
                 resources.strategy_client = strategy_client
+                try:
+                    LOGGER.info(
+                        "strategy.client.initialized base_url=%s timeout=%s",
+                        normalized_strategy_url,
+                        settings.strategy_request_timeout,
+                    )
+                except Exception:
+                    pass
             else:
-                resources.strategy_client = strategy_client
+                current_strategy_url = (
+                    getattr(strategy_client, "_base_url", None)
+                    if isinstance(strategy_client, StrategyServiceClient)
+                    else None
+                )
+                missing_method = not hasattr(strategy_client, "_request")
+                url_changed = current_strategy_url != normalized_strategy_url
+                if missing_method or url_changed:
+                    try:
+                        LOGGER.warning(
+                            "strategy.client.rebuild url_changed=%s missing_method=%s current_url=%s target_url=%s",
+                            url_changed,
+                            missing_method,
+                            current_strategy_url,
+                            normalized_strategy_url,
+                        )
+                    except Exception:
+                        pass
+                    if isinstance(strategy_client, StrategyServiceClient):
+                        _close_async_client(strategy_client)
+                    try:
+                        LOGGER.info(
+                            "strategy.client.init.rebuild_new target_url=%s timeout=%s long_timeout=%s",
+                            normalized_strategy_url,
+                            settings.strategy_request_timeout,
+                            settings.strategy_long_request_timeout,
+                        )
+                    except Exception:
+                        pass
+                    strategy_client = StrategyServiceClient(
+                        normalized_strategy_url,
+                        timeout=settings.strategy_request_timeout,
+                        long_request_timeout=settings.strategy_long_request_timeout,
+                    )
+                    if resources.service_discovery is not None and settings.service_discovery_enabled:
+                        if hasattr(strategy_client, "set_base_url_resolver"):
+                            strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                    resources.strategy_client = strategy_client
+                else:
+                    if resources.service_discovery is not None and settings.service_discovery_enabled:
+                        if hasattr(strategy_client, "set_base_url_resolver"):
+                            strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                    resources.strategy_client = strategy_client
         app.state.strategy_client = strategy_client
         if strategy_client is not None:
             app.state.strategy_client_url = getattr(strategy_client, "_base_url", None)
@@ -1702,9 +1816,11 @@ def create_app(
             )
             try:
                 LOGGER.info(
-                    "strategy.client.injected base_url=%s timeout=%s",
+                    "strategy.client.injected base_url=%s timeout=%s has_request=%s type=%s",
                     app.state.strategy_client_url,
                     app.state.strategy_client_timeout,
+                    bool(hasattr(strategy_client, "_request")),
+                    type(strategy_client).__name__ if strategy_client is not None else None,
                 )
             except Exception:
                 pass

@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 import os
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, Iterable
 from zoneinfo import ZoneInfo
 
 import logging
@@ -38,6 +38,7 @@ from ..strategy import (
     merge_stop_levels_into_metrics,
     extract_stop_levels_from_runtime,
 )
+from ..discovery import build_service_url
 from src.strategy.scanner.metadata_fallback import load_fallback_metadata
 from ..strategy_files import discover_strategy_files
 from ..strategy_templates import discover_local_strategy_templates
@@ -985,7 +986,14 @@ class ScannerChildConfigUpdateRequest(BaseModel):
 
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
     client = getattr(request.app.state, "strategy_client", None)
-    if client is None or not callable(getattr(client, "_request", None)):
+    if client is None :
+        ensure = getattr(request.app.state, "ensure_runtime_dependencies", None)
+        try:
+            if callable(ensure):
+                ensure()
+                LOGGER.info("strategy.routes.client_ensure_dependencies path=%s", request.url.path)
+        except Exception:
+            pass
         base_url = getattr(request.app.state, "strategy_client_url", None)
         if base_url is None and client is not None:
             base_url = getattr(client, "_base_url", None)
@@ -1003,13 +1011,66 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 url_value = entry.get("url") if isinstance(entry, Mapping) else None
                 if isinstance(url_value, str) and url_value.strip():
                     base_url = url_value.rstrip("/")
+                if not (isinstance(base_url, str) and base_url.strip()) and settings is not None:
+                    docs = getattr(settings, "service_docs", None)
+                    if isinstance(docs, Iterable):
+                        for doc in docs:
+                            name = getattr(doc, "name", None)
+                            openapi_url = getattr(doc, "openapi_url", None)
+                            if name == "strategy" and isinstance(openapi_url, str) and openapi_url.strip():
+                                text = openapi_url.strip()
+                                if text.lower().endswith("/openapi.json"):
+                                    base_url = text[: -len("/openapi.json")].rstrip("/")
+                                else:
+                                    base_url = text.rstrip("/")
+                                break
+        try:
+            LOGGER.debug(
+                "strategy.routes.client_resolve path=%s settings_url=%s discovery_url=%s final_base_url=%s",
+                request.url.path,
+                getattr(getattr(request.app.state, "settings", None), "strategy_service_url", None),
+                (entry.get("url") if isinstance(entry, Mapping) else None) if 'entry' in locals() else None,
+                base_url,
+            )
+        except Exception:
+            pass
+        if not (isinstance(base_url, str) and base_url.strip()):
+            env_url = os.environ.get("STRATEGY_SERVICE_URL")
+            if isinstance(env_url, str) and env_url.strip():
+                base_url = env_url.rstrip("/")
+        try:
+            LOGGER.debug(
+                "strategy.routes.client_env path=%s env_url=%s final_base_url=%s",
+                request.url.path,
+                os.environ.get("STRATEGY_SERVICE_URL"),
+                base_url,
+            )
+        except Exception:
+            pass
         timeout_val = getattr(request.app.state, "strategy_client_timeout", None)
+        async def _resolve_strategy_base_url() -> str | None:
+            discovery = getattr(request.app.state, "service_discovery", None)
+            settings = getattr(request.app.state, "settings", None)
+            if discovery is None or not bool(getattr(settings, "service_discovery_enabled", False)):
+                return None
+            try:
+                instance = await discovery.get_service("strategy")
+            except Exception:
+                return None
+            return build_service_url(instance)
         if isinstance(base_url, str) and base_url.strip():
             try:
+                LOGGER.info(
+                    "strategy.routes.client_build path=%s base_url=%s timeout=%s",
+                    request.url.path,
+                    base_url,
+                    timeout_val or 5.0,
+                )
                 client = StrategyServiceClient(
                     base_url,
                     timeout=timeout_val or 5.0,
                     long_request_timeout=timeout_val or 5.0,
+                    base_url_resolver=_resolve_strategy_base_url,
                 )
                 request.app.state.strategy_client = client
                 request.app.state.strategy_client_url = getattr(client, "_base_url", None)
@@ -1025,17 +1086,32 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                     )
                 except Exception:
                     pass
-        if not callable(getattr(client, "_request", None)):
+        if not (hasattr(client, "_request") or isinstance(client, StrategyServiceClient)):
+            try:
+                snap = getattr(request.app.state, "service_discovery_snapshot", None)
+                settings = getattr(request.app.state, "settings", None)
+                LOGGER.error(
+                    "strategy.routes.client_misconfigured path=%s base_url=%s settings_url=%s discovery_enabled=%s client_type=%s",
+                    request.url.path,
+                    base_url,
+                    getattr(settings, "strategy_service_url", None) if settings is not None else None,
+                    bool(isinstance(snap, Mapping) and snap.get("enabled")),
+                    type(client).__name__ if client is not None else None,
+                )
+            except Exception:
+                pass
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Strategy service client is misconfigured",
             )
     try:
         base_url = getattr(client, "_base_url", None)
-        LOGGER.debug(
-            "strategy.routes.client_ready path=%s base_url=%s",
+        LOGGER.info(
+            "strategy.routes.client_ready path=%s base_url=%s type=%s has_request=%s",
             request.url.path,
             base_url,
+            type(client).__name__ if client is not None else None,
+            bool(hasattr(client, "_request")) if client is not None else False,
         )
     except Exception:
         pass
@@ -1351,6 +1427,49 @@ async def list_strategies(
         payload = await client.list_strategies()
         if not compact:
             return payload
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    resp = await hc.get("/strategies")
+                    if resp.status_code >= 400:
+                        detail = (
+                            resp.json().get("detail")
+                            if resp.headers.get("content-type", "").startswith("application/json")
+                            else None
+                        )
+                        raise StrategyServiceResponseError(resp.status_code, detail)
+                    raw = resp.json()
+                    try:
+                        payload = StrategyListResponse.model_validate(raw)
+                    except AttributeError:
+                        payload = StrategyListResponse.parse_obj(raw)
+                    if not compact:
+                        return payload
+            except StrategyServiceResponseError:
+                raise
+            except Exception as http_exc:
+                try:
+                    LOGGER.warning(
+                        "strategy.routes.list.fallback_failed path=%s base_url=%s error=%s",
+                        request.url.path,
+                        base_url,
+                        http_exc,
+                    )
+                except Exception:
+                    pass
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Strategy service unavailable",
+                ) from http_exc
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Strategy client unavailable",
+            ) from exc
         strategies = []
         include_summary = "summary" in {s.strip() for s in sections.split(",") if s.strip()}
         include_metrics = "metrics" in {s.strip() for s in sections.split(",") if s.strip()}
@@ -1647,11 +1766,6 @@ async def list_strategies(
         except Exception:
             pass
         raise _handle_response_error(exc) from exc
-    except AttributeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Strategy client unavailable",
-        ) from exc
     except HTTPException as exc:
         LOGGER.exception(
             "strategy.routes.list.http_error path=%s status=%s detail=%s",
@@ -2478,27 +2592,7 @@ async def get_strategy_performance_summary(
     """Compatibility endpoint that returns performance summary in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        # Call the strategy service's performance/summary endpoint with fallback
-        response: Any
-        try:
-            response = await client._request(
-                "GET",
-                f"/strategies/{strategy_id}/performance/summary",
-                params={"period": period}
-            )
-        except AttributeError:
-            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
-            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
-            import httpx
-            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
-                resp = await hc.get(
-                    f"/strategies/{strategy_id}/performance/summary",
-                    params={"period": period}
-                )
-                if resp.status_code >= 400:
-                    raise StrategyServiceResponseError(resp.status_code, None)
-                response = resp.json()
-        return response
+        return await client.get_performance_summary(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         try:
             LOGGER.warning(
@@ -2532,17 +2626,13 @@ async def get_strategy_performance_orders(
     """Compatibility endpoint that returns performance orders in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        perf = await client.get_performance(
+        payload = await client.get_performance_orders(
             strategy_id,
             period=period,
             page=page,
             page_size=page_size,
         )
-        payload = perf.model_dump() if hasattr(perf, "model_dump") else (
-            perf.dict() if hasattr(perf, "dict") else perf
-        )
-        orders = payload.get("orders") if isinstance(payload, Mapping) else None
-        return orders or {}
+        return dict(payload)
     except AttributeError:
         base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
         timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
@@ -2587,26 +2677,7 @@ async def get_strategy_performance_charts(
     """Compatibility endpoint that returns performance charts in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        response: Any
-        try:
-            response = await client._request(
-                "GET",
-                f"/strategies/{strategy_id}/performance/charts",
-                params={"period": period},
-            )
-        except AttributeError:
-            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
-            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
-            import httpx
-            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
-                resp = await hc.get(
-                    f"/strategies/{strategy_id}/performance/charts",
-                    params={"period": period},
-                )
-                if resp.status_code >= 400:
-                    raise StrategyServiceResponseError(resp.status_code, None)
-                response = resp.json()
-        return response
+        return await client.get_performance_charts(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         try:
             LOGGER.warning(
@@ -2638,26 +2709,7 @@ async def get_strategy_performance_calendar(
     """Compatibility endpoint that returns performance calendar in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
-        response: Any
-        try:
-            response = await client._request(
-                "GET",
-                f"/strategies/{strategy_id}/performance/calendar",
-                params={"period": period},
-            )
-        except AttributeError:
-            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
-            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
-            import httpx
-            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
-                resp = await hc.get(
-                    f"/strategies/{strategy_id}/performance/calendar",
-                    params={"period": period},
-                )
-                if resp.status_code >= 400:
-                    raise StrategyServiceResponseError(resp.status_code, None)
-                response = resp.json()
-        return response
+        return await client.get_performance_calendar(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         try:
             LOGGER.warning(
@@ -2987,33 +3039,11 @@ async def evaluate_performance_range(
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
-        params: dict[str, Any] = {}
-        if start_date is not None:
-            params["start_date"] = start_date
-        if end_date is not None:
-            params["end_date"] = end_date
-        if strategy_ids:
-            params["strategy_ids"] = strategy_ids
-        response: Any
-        try:
-            response = await client._request(
-                "GET",
-                "/strategies/performance/evaluate",
-                params=params,
-            )
-        except AttributeError:
-            base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
-            timeout_val = getattr(request.app.state, "strategy_client_timeout", None) or getattr(client, "_timeout", None)
-            import httpx
-            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
-                resp = await hc.get(
-                    "/strategies/performance/evaluate",
-                    params=params,
-                )
-                if resp.status_code >= 400:
-                    raise StrategyServiceResponseError(resp.status_code, None)
-                response = resp.json()
-        return response
+        return await client.evaluate_performance(
+            start_date=start_date,
+            end_date=end_date,
+            strategy_ids=strategy_ids,
+        )
     except StrategyServiceUnavailable as exc:
         try:
             LOGGER.warning(

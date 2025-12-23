@@ -702,7 +702,7 @@ start_selected_services_in_background() {
         else
           run_service "$key" background
         fi
-        sleep 3
+        sleep 5
         ;;
       *)
         ;;
