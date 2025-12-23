@@ -2835,6 +2835,29 @@ class StrategyServiceResources:
             config = self._strategy_configs_by_id.get(strategy_id)
             symbol = self._resolve_strategy_symbol(config)
             if not symbol:
+                try:
+                    params = dict(getattr(config, "parameters", {}) or {})
+                except Exception:
+                    params = {}
+                primary_symbol = getattr(config, "primary_symbol", None)
+                title = getattr(config, "title", None)
+                LOGGER.warning(
+                    "Missing symbol mapping for strategy",
+                    extra={
+                        "event": "strategy.risk.mapping_missing",
+                        "payload": {
+                            "strategy_id": str(strategy_id),
+                            "strategy_title": title,
+                            "missing_subscriber_config_key": {
+                                "primary_symbol": str(primary_symbol) if primary_symbol is not None else None,
+                                "param.symbol": str(params.get("symbol")) if params.get("symbol") is not None else None,
+                                "param.primary_symbol": str(params.get("primary_symbol")) if params.get("primary_symbol") is not None else None,
+                                "param.ticker": str(params.get("ticker")) if params.get("ticker") is not None else None,
+                            },
+                            "available_param_keys": sorted(list(params.keys())),
+                        },
+                    },
+                )
                 continue
             symbol_index[strategy_id] = symbol
             reverse.setdefault(symbol, set()).add(strategy_id)
@@ -3843,6 +3866,22 @@ class StrategyServiceResources:
                         return
                     await self.position_subscriber.stop()
                 symbol_map = getattr(self, "_strategies_by_symbol", {})
+                cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
+                if not symbol_map and not cfgs:
+                    self._position_subscriber_needs_retry = True
+                    LOGGER.warning(
+                        "Position subscriber deferred; risk mappings/configs not ready",
+                        extra={
+                            "event": "account.positions.subscriber_deferred",
+                            "payload": {
+                                "channel": channel,
+                                "mappings": len(symbol_map or {}),
+                                "configs": len(cfgs or {}),
+                                "needs_retry": True,
+                            },
+                        },
+                    )
+                    return
                 self._position_subscriber_channel = channel
                 if self._position_subscriber_started_at is None:
                     self._position_subscriber_started_at = datetime.now(timezone.utc)
