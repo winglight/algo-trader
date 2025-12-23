@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from types import SimpleNamespace
 import os
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal, Mapping
@@ -1027,38 +1026,10 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 except Exception:
                     pass
         if not callable(getattr(client, "_request", None)):
-            try:
-                already_logged = bool(getattr(request.app.state, "strategy_client_stub_logged", False))
-            except Exception:
-                already_logged = False
-            if not already_logged:
-                try:
-                    LOGGER.warning(
-                        "strategy.routes.client_stub_configured path=%s base_url=%s",
-                        request.url.path,
-                        base_url,
-                    )
-                except Exception:
-                    pass
-                try:
-                    request.app.state.strategy_client_stub_logged = True
-                except Exception:
-                    pass
-            if isinstance(base_url, str) and base_url.strip():
-                try:
-                    stub = SimpleNamespace(
-                        _base_url=base_url,
-                        _timeout=timeout_val or 5.0,
-                    )
-                    request.app.state.strategy_client = stub
-                    client = stub
-                except Exception:
-                    pass
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Strategy service client is misconfigured",
-                )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Strategy service client is misconfigured",
+            )
     try:
         base_url = getattr(client, "_base_url", None)
         LOGGER.debug(
@@ -1376,84 +1347,8 @@ async def list_strategies(
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
 
-    async def _legacy_list_strategies(attr_exc: AttributeError) -> StrategyListResponse:
-        base_url = (
-            getattr(request.app.state, "strategy_client_url", None)
-            or getattr(client, "_base_url", None)
-        )
-        timeout_val = (
-            getattr(request.app.state, "strategy_client_timeout", None)
-            or getattr(client, "_timeout", None)
-        )
-        if not isinstance(base_url, str) or not base_url.strip():
-            LOGGER.exception(
-                "strategy.routes.list.client_unavailable path=%s status=%s",
-                request.url.path,
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                exc_info=attr_exc,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Strategy service client is unavailable",
-            ) from attr_exc
-
-        try:
-            import httpx
-            async with httpx.AsyncClient(
-                base_url=base_url, timeout=timeout_val or 5.0
-            ) as hc:
-                resp = await hc.get("/strategies")
-                if resp.status_code >= 400:
-                    raise StrategyServiceResponseError(resp.status_code, None)
-                data = resp.json()
-                try:
-                    return StrategyListResponse.model_validate(data)
-                except Exception as exc:
-                    LOGGER.exception(
-                        "strategy.routes.list.legacy_invalid_response path=%s status=%s",
-                        request.url.path,
-                        resp.status_code,
-                        exc_info=exc,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Invalid response when listing strategies",
-                    ) from exc
-        except StrategyServiceResponseError:
-            raise
-        except Exception as exc:
-            LOGGER.exception(
-                "strategy.routes.list.legacy_failed path=%s status=%s",
-                request.url.path,
-                status.HTTP_502_BAD_GATEWAY,
-                exc_info=exc,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to list strategies via legacy client",
-            ) from exc
-
     try:
-        try:
-            payload = await client.list_strategies()
-        except AttributeError as attr_exc:
-            payload = await _legacy_list_strategies(attr_exc)
-        except (StrategyServiceUnavailable, StrategyServiceResponseError):
-            raise
-        except Exception as exc:
-            LOGGER.exception(
-                "strategy.routes.list.validation_failed path=%s sections=%s period=%s refresh=%s status=%s",
-                request.url.path,
-                sections,
-                period,
-                refresh,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                exc_info=exc,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to list strategies",
-            ) from exc
+        payload = await client.list_strategies()
         if not compact:
             return payload
         strategies = []
@@ -1752,6 +1647,11 @@ async def list_strategies(
         except Exception:
             pass
         raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy client unavailable",
+        ) from exc
     except HTTPException as exc:
         LOGGER.exception(
             "strategy.routes.list.http_error path=%s status=%s detail=%s",
