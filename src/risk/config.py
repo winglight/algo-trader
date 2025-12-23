@@ -35,7 +35,11 @@ def _coerce_float(value: str | None, default: float) -> float:
 
 
 def _coerce_level(value: str | None, default: RiskEventLevel) -> RiskEventLevel:
-    if value is None:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return RiskEventLevel(value.strip().lower())
+    except ValueError:
         return default
 
 
@@ -43,15 +47,11 @@ def _coerce_bool(value: str | None, default: bool) -> bool:
     if value is None:
         return default
     trimmed = value.strip().lower()
-    if trimmed in ("1", "true", "yes", "on"):  # noqa: PLR1714
+    if trimmed in ("1", "true", "yes", "on"):
         return True
     if trimmed in ("0", "false", "no", "off"):
         return False
     return default
-    try:
-        return RiskEventLevel(value.lower())
-    except ValueError:
-        return default
 
 
 def load_risk_settings(env: dict[str, str] | None = None) -> RiskEngineSettings:

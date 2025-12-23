@@ -14,6 +14,7 @@ from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import StrategySignal, StrategyTemplate, _extract_contract_metadata
 from src.strategies.adaptive_threshold import AdaptiveThresholdState
 from src.strategy.types import StrategyIdentifier
+from src.strategies.buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
 
 
 class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
@@ -1187,3 +1188,13 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             deduplicate=False,
             details=payload,
         )
+
+    def _resolve_instrument(self, symbol: str) -> tuple[str, str]:
+        base = (symbol or "").upper()
+        if base in DEFAULT_INSTRUMENT_DETAILS:
+            details = DEFAULT_INSTRUMENT_DETAILS[base]
+            return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        for key, details in DEFAULT_INSTRUMENT_DETAILS.items():
+            if base.startswith(key):
+                return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        return "SMART", "STK"
