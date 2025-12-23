@@ -487,6 +487,10 @@ class BackfillManager:
         self._publisher: "PubSubChannelType | None" = publisher
         self._retention_ttl_seconds: float = float(retention_ttl_seconds or 86400.0)
         self._max_retained_jobs: int = int(max_retained_jobs or 2000)
+        self._retry_backoff: dict[str, tuple[int, datetime | None]] = {}
+        self._retry_failures: dict[str, int] = {}
+        self._suppressed_until: dict[str, datetime | None] = {}
+        self._max_empty_attempts: int = 5
 
     @property
     def has_queue(self) -> bool:
@@ -519,6 +523,11 @@ class BackfillManager:
         end_utc = _ensure_utc(end)
         if end_utc < start_utc:
             raise ValueError("end must be greater than or equal to start")
+
+        key = f"{symbol}::{data_type}"
+        suppressed = key in self._suppressed_until
+        if suppressed:
+            raise ValueError(f"Backfill suppressed for {key}")
 
         job = BackfillJob(
             id=uuid4().hex,
@@ -658,6 +667,23 @@ class BackfillManager:
                 ) from exc
 
         async def _runner(job: BackfillJob) -> dict[str, Any]:
+            key = f"{job.symbol}::{job.data_type}"
+            now = datetime.now(timezone.utc)
+            state = self._retry_backoff.get(key)
+            if state is not None:
+                attempt, next_allowed = state
+                if next_allowed is not None and now < next_allowed:
+                    await self.append_log(job.id, "Historical fetch throttled due to cooldown")
+                    return {
+                        "file_path": None,
+                        "record_count": 0,
+                        "timeframe": job.data_type,
+                        "source_start": job.start.isoformat(),
+                        "source_end": job.end.isoformat(),
+                        "throttled": True,
+                        "attempt": attempt,
+                        "next_allowed": next_allowed.isoformat(),
+                    }
             LOGGER.info(
                 "Issuing historical fetch for job %s (%s %s from %s to %s)",
                 job.id,
@@ -697,13 +723,25 @@ class BackfillManager:
                 source_end = response.end.isoformat() if response.end else None
 
             if not bars:
+                prev_attempt = state[0] if state is not None else 0
+                delay = min(600, 15 * (2 ** prev_attempt))
+                self._retry_backoff[key] = (prev_attempt + 1, now + timedelta(seconds=delay))
+                prev_failures = self._retry_failures.get(key, 0)
+                next_failures = prev_failures + 1
+                self._retry_failures[key] = next_failures
                 await self.append_log(job.id, "Downstream service returned no bars")
+                if next_failures >= self._max_empty_attempts:
+                    self._suppressed_until[key] = None
+                    await self.append_log(job.id, f"Backfill suppressed after {next_failures} empty attempts")
+                    raise RuntimeError("Backfill suppressed due to repeated empty results")
                 return {
                     "file_path": None,
                     "record_count": 0,
                     "timeframe": timeframe,
                     "source_start": source_start,
                     "source_end": source_end,
+                    "attempt": prev_attempt + 1,
+                    "next_allowed": (now + timedelta(seconds=delay)).isoformat(),
                 }
 
             payload = [
@@ -727,7 +765,9 @@ class BackfillManager:
                 job.id,
                 file_path,
             )
-
+            self._retry_backoff.pop(key, None)
+            self._retry_failures.pop(key, None)
+            self._suppressed_until.pop(key, None)
             return {
                 "file_path": str(file_path),
                 "record_count": record_count,

@@ -265,6 +265,8 @@ class StrategyPerformanceService:
     DEFAULT_MARKET_DURATION_SECONDS: int = 24 * 60 * 60
     MARKET_DATA_TIMEOUT: float = 20.0
     BACKFILL_THROTTLE_SECONDS: int = 900
+    KLINE_RETRY_INITIAL_BACKOFF_SECONDS: float = 2.0
+    KLINE_RETRY_MAX_BACKOFF_SECONDS: float = 300.0
 
     def __init__(
         self,
@@ -283,6 +285,7 @@ class StrategyPerformanceService:
         self._runtime_observer = runtime_observer
         self._market_timezone = self._resolve_market_timezone(market_timezone)
         self._backfill_triggers: Dict[str, datetime] = {}
+        self._kline_retry_backoff: Dict[str, Tuple[int, datetime]] = {}
         self._logger = LOGGER
 
     def _log_repository_error(
@@ -1089,6 +1092,21 @@ class StrategyPerformanceService:
         market_fallback = False
         try:
             availability = await self._safe_fetch_availability(client, symbol)
+            throttle_key = self._backfill_key(strategy_id, symbol, interval_seconds)
+            blocked = False
+            state = self._kline_retry_backoff.get(throttle_key)
+            if state is not None:
+                attempt, next_allowed = state
+                now = self.current_time()
+                blocked = next_allowed is not None and now < next_allowed
+            if blocked and (availability is None or availability.status == "missing"):
+                availability_after = await self._safe_fetch_availability(
+                    client, symbol, refresh=False
+                )
+                if availability_after is not None:
+                    availability = availability_after
+                market_fallback = True
+                return None, availability, False, market_fallback
             response, availability_probe, market_fallback = await self._load_market_candles(
                 symbol,
                 interval_seconds=interval_seconds,
@@ -1100,23 +1118,50 @@ class StrategyPerformanceService:
                 availability = availability_probe
 
             if self._should_retry_market_candles(response, availability):
-                triggered_backfill = await self._trigger_market_backfill(
-                    client,
-                    strategy_id,
-                    symbol,
-                    interval_seconds=interval_seconds,
-                )
-                retry_response, availability_probe, retry_fallback = await self._load_market_candles(
-                    symbol,
-                    interval_seconds=interval_seconds,
-                    duration_seconds=duration_seconds,
-                    endpoint=client,
-                    close_client=False,
-                )
-                if availability_probe is not None:
-                    availability = availability_probe
-                market_fallback = market_fallback or retry_fallback
-                response = retry_response or response
+                if blocked:
+                    self._kline_retry_backoff[throttle_key] = (
+                        (state[0] if state is not None else 0) + 1,
+                        self.current_time()
+                        + timedelta(
+                            seconds=min(
+                                self.KLINE_RETRY_MAX_BACKOFF_SECONDS,
+                                (self.KLINE_RETRY_INITIAL_BACKOFF_SECONDS
+                                 * (2 ** (state[0] if state is not None else 0)))
+                            )
+                        ),
+                    )
+                    market_fallback = True
+                else:
+                    triggered_backfill = await self._trigger_market_backfill(
+                        client,
+                        strategy_id,
+                        symbol,
+                        interval_seconds=interval_seconds,
+                    )
+                    retry_response, availability_probe, retry_fallback = await self._load_market_candles(
+                        symbol,
+                        interval_seconds=interval_seconds,
+                        duration_seconds=duration_seconds,
+                        endpoint=client,
+                        close_client=False,
+                    )
+                    if availability_probe is not None:
+                        availability = availability_probe
+                    market_fallback = market_fallback or retry_fallback
+                    response = retry_response or response
+                    success = response is not None and bool(getattr(response, "items", None)) and getattr(response, "count", 0) > 0
+                    if success:
+                        self._kline_retry_backoff.pop(throttle_key, None)
+                    else:
+                        prev_attempt = state[0] if state is not None else 0
+                        delay = min(
+                            self.KLINE_RETRY_MAX_BACKOFF_SECONDS,
+                            self.KLINE_RETRY_INITIAL_BACKOFF_SECONDS * (2 ** prev_attempt),
+                        )
+                        self._kline_retry_backoff[throttle_key] = (
+                            prev_attempt + 1,
+                            self.current_time() + timedelta(seconds=delay),
+                        )
 
             availability_after = await self._safe_fetch_availability(
                 client, symbol, refresh=triggered_backfill

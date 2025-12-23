@@ -132,11 +132,12 @@ class AsyncOrdersClient:
     ) -> None:
         self._base_url = self._normalize_base_url(base_url) or ""
         if isinstance(timeout, (int, float)):
+            base = float(timeout)
             self._timeout = httpx.Timeout(
-                connect=3.0,
-                read=float(timeout),
-                write=float(timeout),
-                pool=3.0,
+                connect=min(5.0, base),
+                read=base,
+                write=base,
+                pool=min(5.0, base),
             )
         else:
             self._timeout = timeout
@@ -144,6 +145,11 @@ class AsyncOrdersClient:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._base_url_resolver = base_url_resolver
+        self._resolver_endpoint = (
+            getattr(base_url_resolver, "__self__", None)
+            if base_url_resolver is not None
+            else None
+        )
         self._base_url_lock = asyncio.Lock()
         self._max_retries = max(0, int(max_retries))
         self._retry_backoff = retry_backoff if retry_backoff > 0 else 0.0
@@ -154,6 +160,9 @@ class AsyncOrdersClient:
         """Assign a coroutine used to refresh the downstream base URL."""
 
         self._base_url_resolver = resolver
+        self._resolver_endpoint = (
+            getattr(resolver, "__self__", None) if resolver is not None else None
+        )
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it has been created."""
@@ -202,7 +211,11 @@ class AsyncOrdersClient:
         params_payload = dict(params or {})
         json_payload = dict(json or {}) if json is not None else None
         while True:
-            await self._maybe_refresh_base_url()
+            await self._maybe_refresh_base_url(force=False)
+            if not await self._reachable_probe():
+                await self._maybe_refresh_base_url(force=True)
+                if not await self._reachable_probe():
+                    raise OrdersClientUnavailable("Orders service unreachable")
             client = await self._ensure_client()
             try:
                 response = await client.request(method, path, params=params, json=json)
@@ -212,7 +225,7 @@ class AsyncOrdersClient:
                     raise OrdersClientUnavailable("Orders service request failed") from exc
                 attempt += 1
                 await self.aclose()
-                await self._maybe_refresh_base_url()
+                await self._maybe_refresh_base_url(force=True)
                 if self._retry_backoff:
                     await asyncio.sleep(self._retry_backoff * attempt)
                 continue
@@ -280,24 +293,46 @@ class AsyncOrdersClient:
             return None
         return text.rstrip("/")
 
-    async def _maybe_refresh_base_url(self) -> None:
+    async def _maybe_refresh_base_url(self, *, force: bool = False) -> None:
         resolver = self._base_url_resolver
-        if resolver is None:
+        endpoint = self._resolver_endpoint
+        if resolver is None and endpoint is None:
             return
         async with self._base_url_lock:
             resolver = self._base_url_resolver
-            if resolver is None:
+            endpoint = self._resolver_endpoint
+            if resolver is None and endpoint is None:
                 return
-            try:
-                resolved = await resolver()
-            except Exception:  # pragma: no cover - resolver failures should not bubble
-                LOGGER.exception("Orders base URL resolver failed")
-                return
+            resolved: str | None = None
+            if endpoint is not None and hasattr(endpoint, "refresh") and hasattr(endpoint, "resolve"):
+                try:
+                    if force:
+                        resolved = await endpoint.refresh(force=True)
+                    else:
+                        resolved = await endpoint.resolve()
+                except Exception:
+                    LOGGER.exception("Orders endpoint resolver failed")
+                    resolved = None
+            if resolved is None and resolver is not None:
+                try:
+                    resolved = await resolver()
+                except Exception:
+                    LOGGER.exception("Orders base URL resolver failed")
+                    resolved = None
             normalized = self._normalize_base_url(resolved)
             if normalized and normalized != self._base_url:
                 await self.aclose()
                 self._base_url = normalized
                 LOGGER.info("Orders client base URL updated to %s", normalized)
+
+    async def _reachable_probe(self) -> bool:
+        try:
+            timeout = httpx.Timeout(connect=1.0, read=1.0, write=1.0, pool=1.0)
+            async with httpx.AsyncClient(base_url=self._base_url, timeout=timeout) as hc:
+                resp = await hc.get("/healthz")
+                return resp.status_code < 500
+        except Exception:
+            return False
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import datetime, timezone
+import time
 import logging
 import threading
 from typing import Any, Awaitable, Callable, Mapping, Sequence
@@ -267,6 +268,8 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
         self.event_bus = _RedisEventBus(self._pubsub)
         self._subscriptions: dict[str, DataSubscriptionRequest] = {}
         self._subscriptions_lock = asyncio.Lock()
+        self._history_backoff: dict[tuple[str, str], tuple[int, float]] = {}
+        self._backoff_prefix = "data_layer:history_backoff"
 
     async def history(
         self, request: DataSubscriptionRequest
@@ -308,6 +311,33 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
             else:
                 moment = moment.astimezone(timezone.utc)
             return moment
+        key = (request.symbol, str(interval))
+        now_mono = time.monotonic()
+        # Global throttle via Redis to coordinate across processes
+        throttle_key = f"{self._backoff_prefix}:{request.symbol}:{str(interval)}"
+        try:
+            client = await self._redis_manager.get_client()
+            raw = await client.get(throttle_key)
+        except Exception:
+            raw = None
+        if raw is not None:
+            try:
+                import json
+                import time as _time
+                payload = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw))
+                next_allowed_wall = float(payload.get("next_allowed", 0.0))
+                if _time.time() < next_allowed_wall:
+                    raise DataSourceError("historical backoff active")
+            except Exception:
+                # Malformed payload; ignore and proceed
+                pass
+        # Local backoff guard
+        state = self._history_backoff.get(key)
+        if state is not None:
+            attempt, next_allowed = state
+            if next_allowed is not None and now_mono < next_allowed:
+                raise DataSourceError("historical backoff active")
+
         try:
             response = await self._client.fetch_historical(
                 symbol=request.symbol,
@@ -318,10 +348,41 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
                 force_ib=force_ib_opt if isinstance(force_ib_opt, bool) else None,
             )
         except MarketDataServiceUnavailable as exc:
+            attempt = (self._history_backoff.get(key, (0, 0.0))[0] + 1)
+            delay = min(300.0, 5.0 * (2 ** (attempt - 1)))
+            self._history_backoff[key] = (attempt, now_mono + delay)
+            # Persist shared backoff window in Redis
+            try:
+                import json
+                import time as _time
+                client = await self._redis_manager.get_client()
+                next_allowed_wall = _time.time() + delay
+                await client.setex(
+                    throttle_key,
+                    int(delay) + 1,
+                    json.dumps({"attempt": attempt, "next_allowed": next_allowed_wall}),
+                )
+            except Exception:
+                pass
             message = (str(exc) or "Market data service unavailable")
             raise DataSourceError(message) from exc
         except MarketDataServiceResponseError as exc:
             # Preserve actionable details from the downstream service in the unified error
+            attempt = (self._history_backoff.get(key, (0, 0.0))[0] + 1)
+            delay = min(300.0, 5.0 * (2 ** (attempt - 1)))
+            self._history_backoff[key] = (attempt, now_mono + delay)
+            try:
+                import json
+                import time as _time
+                client = await self._redis_manager.get_client()
+                next_allowed_wall = _time.time() + delay
+                await client.setex(
+                    throttle_key,
+                    int(delay) + 1,
+                    json.dumps({"attempt": attempt, "next_allowed": next_allowed_wall}),
+                )
+            except Exception:
+                pass
             message = str(exc.detail) if exc.detail is not None else "Historical market data request failed"
             raise DataSourceError(message) from exc
         except Exception as exc:  # pragma: no cover - defensive guard
@@ -345,6 +406,30 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
                 "is_closed": True,
             }
             history.append(payload)
+        if history:
+            self._history_backoff.pop(key, None)
+            # Clear shared backoff key on success
+            try:
+                client = await self._redis_manager.get_client()
+                await client.delete(throttle_key)
+            except Exception:
+                pass
+        else:
+            attempt = (self._history_backoff.get(key, (0, 0.0))[0] + 1)
+            delay = min(300.0, 5.0 * (2 ** (attempt - 1)))
+            self._history_backoff[key] = (attempt, now_mono + delay)
+            try:
+                import json
+                import time as _time
+                client = await self._redis_manager.get_client()
+                next_allowed_wall = _time.time() + delay
+                await client.setex(
+                    throttle_key,
+                    int(delay) + 1,
+                    json.dumps({"attempt": attempt, "next_allowed": next_allowed_wall}),
+                )
+            except Exception:
+                pass
         return history
 
     async def subscribe(

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import asyncio
 from datetime import datetime, time, timezone
 from typing import Any, Literal, Mapping
+from contextlib import suppress
 
 from urllib.parse import quote
 import logging
@@ -554,6 +556,7 @@ class StrategyServiceClient:
         timeout: float = 5.0,
         long_request_timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        base_url_resolver: callable | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -562,13 +565,116 @@ class StrategyServiceClient:
         )
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
-        """Close the underlying HTTP client if it exists."""
+        client = self._client
+        if client is None:
+            return
+        client_loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+        async def _close() -> None:
+            with suppress(Exception):
+                await client.aclose()
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if client_loop is not None and not client_loop.is_closed():
+            if running_loop is client_loop:
+                try:
+                    await _close()
+                except Exception:
+                    pass
+            elif client_loop.is_running():
+                try:
+                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
+                    future.result()
+                except Exception:
+                    pass
+            else:
+                try:
+                    await _close()
+                except Exception:
+                    pass
+        else:
+            try:
+                await _close()
+            except Exception:
+                pass
 
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    def set_base_url(self, base_url: str | None) -> bool:
+        normalized = (base_url or "").rstrip("/")
+        if normalized == self._base_url:
+            return False
+        self._base_url = normalized
+        client = self._client
+        client_loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+        if client is None:
+            return True
+        async def _close() -> None:
+            with suppress(Exception):
+                await client.aclose()
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if client_loop is not None and not client_loop.is_closed():
+            if running_loop is client_loop:
+                try:
+                    coro = _close()
+                    try:
+                        running_loop.create_task(coro)
+                    except Exception:
+                        try:
+                            coro.close()
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+            elif client_loop.is_running():
+                try:
+                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
+                    future.result()
+                except Exception:
+                    pass
+            else:
+                try:
+                    asyncio.run(_close())
+                except RuntimeError:
+                    try:
+                        running_loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        running_loop = None
+                    if running_loop is not None:
+                        coro = _close()
+                        try:
+                            running_loop.create_task(coro)
+                        except Exception:
+                            try:
+                                coro.close()
+                            except Exception:
+                                pass
+        else:
+            try:
+                asyncio.run(_close())
+            except RuntimeError:
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                if running_loop is not None:
+                    running_loop.create_task(_close())
+        return True
 
     async def list_templates(self) -> StrategyTemplateList:
         payload = await self._request("GET", "/strategies/templates")
@@ -604,19 +710,22 @@ class StrategyServiceClient:
         payload = await self._request("GET", "/strategies")
         try:
             return StrategyListResponse.model_validate(payload)
-        except Exception as exc:
+        except AttributeError:
             try:
-                strategies_field = payload.get("strategies") if isinstance(payload, Mapping) else None
-                count = len(strategies_field) if isinstance(strategies_field, list) else None
-                LOGGER.warning(
-                    "strategy.client.validation_failed endpoint=/strategies payload_type=%s strategies_count=%s error=%s",
-                    type(payload).__name__,
-                    count,
-                    exc,
-                )
-            except Exception:
-                pass
-            raise
+                return StrategyListResponse.parse_obj(payload)  # Pydantic v1 compatibility
+            except Exception as exc:
+                try:
+                    strategies_field = payload.get("strategies") if isinstance(payload, Mapping) else None
+                    count = len(strategies_field) if isinstance(strategies_field, list) else None
+                    LOGGER.warning(
+                        "strategy.client.validation_failed endpoint=/strategies payload_type=%s strategies_count=%s error=%s",
+                        type(payload).__name__,
+                        count,
+                        exc,
+                    )
+                except Exception:
+                    pass
+                raise
 
     async def get_strategy_detail(
         self, strategy_id: StrategyIdentifier
@@ -798,6 +907,80 @@ class StrategyServiceClient:
                 pass
             raise StrategyServiceResponseError(502, "Invalid performance payload") from exc
 
+    async def get_performance_summary(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        period: str = "day",
+    ) -> Mapping[str, Any]:
+        params = {"period": period} if period else None
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/performance/summary",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(502, "Strategy service returned an unexpected payload")
+        return payload
+
+    async def get_performance_orders(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        period: str = "day",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Mapping[str, Any]:
+        params = {
+            "period": period,
+            "page": page,
+            "page_size": page_size,
+        }
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/performance/orders",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(502, "Strategy service returned an unexpected payload")
+        return payload
+
+    async def get_performance_charts(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        period: str = "day",
+    ) -> Mapping[str, Any]:
+        params = {"period": period} if period else None
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/performance/charts",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(502, "Strategy service returned an unexpected payload")
+        return payload
+
+    async def get_performance_calendar(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        period: str = "day",
+    ) -> Mapping[str, Any]:
+        params = {"period": period} if period else None
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/performance/calendar",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(502, "Strategy service returned an unexpected payload")
+        return payload
+
     async def get_realtime_metrics(
         self,
         strategy_id: StrategyIdentifier,
@@ -840,6 +1023,30 @@ class StrategyServiceClient:
                 502, "Strategy service returned an unexpected payload"
             )
         return dict(payload)
+
+    async def evaluate_performance(
+        self,
+        *,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        strategy_ids: list[int] | None = None,
+    ) -> Mapping[str, Any]:
+        params: dict[str, Any] = {}
+        if start_date is not None:
+            params["start_date"] = start_date
+        if end_date is not None:
+            params["end_date"] = end_date
+        if strategy_ids:
+            params["strategy_ids"] = strategy_ids
+        payload = await self._request(
+            "GET",
+            "/strategies/performance/evaluate",
+            params=params or None,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(502, "Strategy service returned an unexpected payload")
+        return payload
 
     async def get_scanner_children(
         self, strategy_id: StrategyIdentifier
@@ -995,106 +1202,106 @@ class StrategyServiceClient:
         return payload
 
 
-def _coerce_float(value: Any) -> float | None:
-    try:
-        if value is None:
+    def _coerce_float(value: Any) -> float | None:
+        try:
+            if value is None:
+                return None
+            return float(value)
+        except (TypeError, ValueError):
             return None
-        return float(value)
-    except (TypeError, ValueError):
+
+
+    def _coerce_bool(value: Any) -> bool | None:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in {"true", "1", "yes", "on"}:
+                return True
+            if lowered in {"false", "0", "no", "off"}:
+                return False
         return None
 
 
-def _coerce_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in {"true", "1", "yes", "on"}:
-            return True
-        if lowered in {"false", "0", "no", "off"}:
-            return False
-    return None
+    def extract_stop_levels_from_runtime(
+        runtime_payload: Mapping[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Extract stop loss / take profit details from a runtime snapshot payload."""
+
+        if not isinstance(runtime_payload, Mapping):
+            return None
+
+        snapshot: Mapping[str, Any] | None = runtime_payload.get("snapshot")
+        if not isinstance(snapshot, Mapping):
+            runtime_section = runtime_payload.get("runtime")
+            if isinstance(runtime_section, Mapping):
+                telemetry = runtime_section.get("telemetry")
+                if isinstance(telemetry, Mapping):
+                    snapshot = telemetry
+                else:
+                    snapshot_candidate = runtime_section.get("snapshot")
+                    if isinstance(snapshot_candidate, Mapping):
+                        snapshot = snapshot_candidate
+            if snapshot is None:
+                runtime_snapshot = runtime_payload.get("runtime_snapshot")
+                if isinstance(runtime_snapshot, Mapping):
+                    snapshot = runtime_snapshot
+        stop_levels = None
+        if isinstance(snapshot, Mapping):
+            stop_levels = snapshot.get("stop_levels") or snapshot.get("stopLevels")
+        if not isinstance(stop_levels, Mapping):
+            return None
+
+        stop_loss_price = _coerce_float(
+            stop_levels.get("stop_loss_price") or stop_levels.get("stopLossPrice")
+        )
+        take_profit_price = _coerce_float(
+            stop_levels.get("take_profit_price") or stop_levels.get("takeProfitPrice")
+        )
+        stop_loss_enabled = _coerce_bool(
+            stop_levels.get("stop_loss_enabled") or stop_levels.get("stopLossEnabled")
+        )
+        take_profit_enabled = _coerce_bool(
+            stop_levels.get("take_profit_enabled") or stop_levels.get("takeProfitEnabled")
+        )
+        if (
+            stop_loss_price is None
+            and take_profit_price is None
+            and stop_loss_enabled is None
+            and take_profit_enabled is None
+        ):
+            return None
+        return {
+            "stop_loss_price": stop_loss_price,
+            "take_profit_price": take_profit_price,
+            "stop_loss_enabled": stop_loss_enabled,
+            "take_profit_enabled": take_profit_enabled,
+        }
 
 
-def extract_stop_levels_from_runtime(
-    runtime_payload: Mapping[str, Any] | None
-) -> dict[str, Any] | None:
-    """Extract stop loss / take profit details from a runtime snapshot payload."""
+    def merge_stop_levels_into_metrics(
+        existing_metrics: Mapping[str, Any] | None,
+        stop_levels: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Merge extracted stop level info into a metrics snapshot."""
 
-    if not isinstance(runtime_payload, Mapping):
-        return None
-
-    snapshot: Mapping[str, Any] | None = runtime_payload.get("snapshot")
-    if not isinstance(snapshot, Mapping):
-        runtime_section = runtime_payload.get("runtime")
-        if isinstance(runtime_section, Mapping):
-            telemetry = runtime_section.get("telemetry")
-            if isinstance(telemetry, Mapping):
-                snapshot = telemetry
-            else:
-                snapshot_candidate = runtime_section.get("snapshot")
-                if isinstance(snapshot_candidate, Mapping):
-                    snapshot = snapshot_candidate
-        if snapshot is None:
-            runtime_snapshot = runtime_payload.get("runtime_snapshot")
-            if isinstance(runtime_snapshot, Mapping):
-                snapshot = runtime_snapshot
-    stop_levels = None
-    if isinstance(snapshot, Mapping):
-        stop_levels = snapshot.get("stop_levels") or snapshot.get("stopLevels")
-    if not isinstance(stop_levels, Mapping):
-        return None
-
-    stop_loss_price = _coerce_float(
-        stop_levels.get("stop_loss_price") or stop_levels.get("stopLossPrice")
-    )
-    take_profit_price = _coerce_float(
-        stop_levels.get("take_profit_price") or stop_levels.get("takeProfitPrice")
-    )
-    stop_loss_enabled = _coerce_bool(
-        stop_levels.get("stop_loss_enabled") or stop_levels.get("stopLossEnabled")
-    )
-    take_profit_enabled = _coerce_bool(
-        stop_levels.get("take_profit_enabled") or stop_levels.get("takeProfitEnabled")
-    )
-    if (
-        stop_loss_price is None
-        and take_profit_price is None
-        and stop_loss_enabled is None
-        and take_profit_enabled is None
-    ):
-        return None
-    return {
-        "stop_loss_price": stop_loss_price,
-        "take_profit_price": take_profit_price,
-        "stop_loss_enabled": stop_loss_enabled,
-        "take_profit_enabled": take_profit_enabled,
-    }
-
-
-def merge_stop_levels_into_metrics(
-    existing_metrics: Mapping[str, Any] | None,
-    stop_levels: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Merge extracted stop level info into a metrics snapshot."""
-
-    metrics_map = dict(existing_metrics) if isinstance(existing_metrics, Mapping) else {}
-    payload = {
-        "stop_loss_price": stop_levels.get("stop_loss_price"),
-        "take_profit_price": stop_levels.get("take_profit_price"),
-        "stop_loss_enabled": stop_levels.get("stop_loss_enabled"),
-        "take_profit_enabled": stop_levels.get("take_profit_enabled"),
-    }
-    metrics_map["stop_levels"] = payload
-    sl_price = stop_levels.get("stop_loss_price")
-    tp_price = stop_levels.get("take_profit_price")
-    if sl_price is not None:
-        metrics_map["stop_loss_price"] = sl_price
-        metrics_map.setdefault("sl_price", sl_price)
-    if tp_price is not None:
-        metrics_map["take_profit_price"] = tp_price
-        metrics_map.setdefault("tp_price", tp_price)
-    return metrics_map
+        metrics_map = dict(existing_metrics) if isinstance(existing_metrics, Mapping) else {}
+        payload = {
+            "stop_loss_price": stop_levels.get("stop_loss_price"),
+            "take_profit_price": stop_levels.get("take_profit_price"),
+            "stop_loss_enabled": stop_levels.get("stop_loss_enabled"),
+            "take_profit_enabled": stop_levels.get("take_profit_enabled"),
+        }
+        metrics_map["stop_levels"] = payload
+        sl_price = stop_levels.get("stop_loss_price")
+        tp_price = stop_levels.get("take_profit_price")
+        if sl_price is not None:
+            metrics_map["stop_loss_price"] = sl_price
+            metrics_map.setdefault("sl_price", sl_price)
+        if tp_price is not None:
+            metrics_map["take_profit_price"] = tp_price
+            metrics_map.setdefault("tp_price", tp_price)
+        return metrics_map
 
 
     async def get_risk_settings(
@@ -1266,6 +1473,10 @@ def merge_stop_levels_into_metrics(
                 transport=self._transport,
             )
             try:
+                self._client_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self._client_loop = None
+            try:
                 LOGGER.info(
                     "strategy.client.configured base_url=%s timeout=%s",
                     self._base_url,
@@ -1285,6 +1496,7 @@ def merge_stop_levels_into_metrics(
         json: Mapping[str, Any] | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> Any:
+        await self._maybe_refresh_base_url()
         client = await self._ensure_client()
         try:
             request_kwargs: dict[str, Any] = {}
@@ -1359,6 +1571,26 @@ def merge_stop_levels_into_metrics(
             ) from exc
 
         return data
+
+    async def _maybe_refresh_base_url(self) -> None:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return
+        async with self._base_url_lock:
+            resolver = self._base_url_resolver
+            if resolver is None:
+                return
+            try:
+                resolved = await resolver()
+            except Exception:
+                return
+            text = (resolved or "").strip().rstrip("/")
+            if text and text != self._base_url:
+                await self.aclose()
+                self._base_url = text
+
+    def set_base_url_resolver(self, resolver: callable | None) -> None:
+        self._base_url_resolver = resolver
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:
