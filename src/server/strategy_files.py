@@ -21,7 +21,8 @@ __all__ = [
 ]
 
 
-STRATEGY_SOURCE_ROOT = Path(__file__).resolve().parents[2] / "strategies"
+_BASE_DIR = Path(__file__).resolve().parents[2]
+STRATEGY_SOURCE_ROOT = (_BASE_DIR / "src" / "strategies").resolve()
 """Root directory that stores first-party strategy source files."""
 
 _MODULE_PREFIX = "src.strategies"
@@ -213,7 +214,12 @@ def discover_strategy_files(directory: Path | None = None) -> StrategyFileList:
         Root directory to scan. Defaults to :data:`STRATEGY_SOURCE_ROOT`.
     """
 
-    root = directory or STRATEGY_SOURCE_ROOT
+    root = (directory or STRATEGY_SOURCE_ROOT).resolve()
+    if not root.exists() or not root.is_dir():
+        LOGGER.warning(
+            "Strategy source directory does not exist or is not a directory: %s", root
+        )
+        return StrategyFileList(files=[])
     entries = list(_iter_strategy_files(root))
     return StrategyFileList(
         files=[StrategyFileEntry(**entry.__dict__) for entry in entries]
