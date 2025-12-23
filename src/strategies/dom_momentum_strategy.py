@@ -650,7 +650,6 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if getattr(self, "_exit_dispatched", False):
             return
         qty = abs(position)
-        exchange, sec_type = self._resolve_instrument(self.symbol)
         side = "SELL" if position > 0 else "BUY"
         reason = "dom_momentum_exit_tp" if triggered_tp else "dom_momentum_exit_sl"
         mode_value = getattr(self.exit_config, "mode", None)
@@ -662,28 +661,24 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "entry_price": entry_price if entry_price is not None else None,
             "exit_mode": exit_targets.mode.value,
             "exit_label": exit_label,
+            "entry_price_hint": entry_price if entry_price is not None else None,
         }
         if stop_price is not None:
             metadata["evaluated_stop_loss"] = float(stop_price)
         if take_profit is not None:
             metadata["evaluated_take_profit"] = float(take_profit)
-        order_payload: Dict[str, Any] = {
-            "side": side,
-            "quantity": float(qty),
-            "order_type": "MARKET",
-            "symbol": self.symbol,
-            "exchange": exchange,
-            "sec_type": sec_type,
-            "reason": reason,
-            "metadata": metadata,
-            "notes": exit_label,
-        }
-        if self.queue_order(order_payload):
-            self._exit_dispatched = True
-            try:
-                self._telemetry_log(exit_label, level="INFO", tone="neutral", deduplicate=False, details={"side": side, "quantity": float(qty)})
-            except Exception:
-                pass
+        signal = StrategySignal(
+            side=side,
+            quantity=int(qty) if qty >= 0 else 0,
+            reason=reason,
+            metadata=metadata,
+        )
+        self._signals.append(signal)
+        self._exit_dispatched = True
+        try:
+            self._telemetry_log(exit_label, level="INFO", tone="neutral", deduplicate=False, details={"side": side, "quantity": float(qty)})
+        except Exception:
+            pass
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         if event.get("type") not in {None, "dom"}:

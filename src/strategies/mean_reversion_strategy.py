@@ -381,7 +381,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     self._last_signal_monotonic = self._monotonic_now()
                 except Exception:
                     pass
-            if not self.queue_order(signal.as_dict()):
+            if not self.produce_signal(signal, is_exit_like=(event=="exit")):
                 self.logger.warning(
                     "Failed to queue mean reversion %s signal for execution", event
                 )

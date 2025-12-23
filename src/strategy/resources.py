@@ -3868,11 +3868,13 @@ class StrategyServiceResources:
                 symbol_map = getattr(self, "_strategies_by_symbol", {})
                 cfgs = getattr(self.risk_manager, "_configs", {}) if self.risk_manager is not None else {}
                 if not symbol_map and not cfgs:
+                    # Proceed to start listener even if mappings/configs are empty,
+                    # but mark retry to refresh risk settings when available.
                     self._position_subscriber_needs_retry = True
                     LOGGER.warning(
-                        "Position subscriber deferred; risk mappings/configs not ready",
+                        "Position subscriber starting without risk mappings/configs (will retry)",
                         extra={
-                            "event": "account.positions.subscriber_deferred",
+                            "event": "account.positions.subscriber_starting_without_risk",
                             "payload": {
                                 "channel": channel,
                                 "mappings": len(symbol_map or {}),
@@ -3881,7 +3883,6 @@ class StrategyServiceResources:
                             },
                         },
                     )
-                    return
                 self._position_subscriber_channel = channel
                 if self._position_subscriber_started_at is None:
                     self._position_subscriber_started_at = datetime.now(timezone.utc)
