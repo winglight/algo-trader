@@ -47,6 +47,7 @@ class StockOrderRequest:
     trading_class: str | None = None
     tif: str = "DAY"
     account: str | None = None
+    client_order_id: str | None = None
 
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
@@ -71,6 +72,7 @@ class StockOrderRequest:
             limit_price=self.limit_price,
             tif=self.tif,
             account=self.account,
+            client_order_id=self.client_order_id,
         )
         return contract, order
 
@@ -93,6 +95,7 @@ class FutureOrderRequest:
     trading_class: str | None = None
     tif: str = "DAY"
     account: str | None = None
+    client_order_id: str | None = None
 
     def build(self) -> Tuple[Future, Order]:
         """Create the :class:`Future` contract and :class:`Order`."""
@@ -125,6 +128,7 @@ class FutureOrderRequest:
             limit_price=self.limit_price,
             tif=self.tif,
             account=self.account,
+            client_order_id=self.client_order_id,
         )
         return contract, order
 
@@ -149,6 +153,7 @@ def _build_order(
     limit_price: float | None,
     tif: str,
     account: str | None,
+    client_order_id: str | None = None,
 ) -> Order:
     action = side.upper()
     if order_type == "MKT":
@@ -163,6 +168,8 @@ def _build_order(
     order.tif = tif
     if account:
         order.account = account
+    if client_order_id:
+        order.orderRef = client_order_id
     return order
 
 

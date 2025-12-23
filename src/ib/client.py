@@ -757,16 +757,51 @@ class IBAsyncClient:
             raise IBOrderError("Invalid order identifier for cancellation") from exc
 
         async def cancel(ib: IB) -> None:
+            error_event = getattr(ib, "errorEvent", None)
+            captured: list[tuple[int | None, str]] = []
+            handler: Callable[..., None] | None = None
+            if error_event is not None:
+                def _capture(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                    try:
+                        code_int = int(code) if code is not None else None
+                    except Exception:
+                        code_int = None
+                    captured.append((code_int, str(message)))
+                try:
+                    error_event += _capture  # type: ignore[operator]
+                    handler = _capture
+                except Exception:
+                    handler = None
             try:
                 cancel_by_id = getattr(ib, "cancelOrderById", None)
                 if callable(cancel_by_id):
                     cancel_by_id(ib_order_id)
-                    return
-                order = Order()
-                order.orderId = ib_order_id  # type: ignore[attr-defined]
-                ib.cancelOrder(order)
+                else:
+                    order = Order()
+                    order.orderId = ib_order_id  # type: ignore[attr-defined]
+                    ib.cancelOrder(order)
             except Exception as exc:  # pragma: no cover - runtime failure
                 raise IBOrderError("Failed to cancel order") from exc
+            finally:
+                if handler is not None and error_event is not None:
+                    try:
+                        error_event -= handler  # type: ignore[operator]
+                    except Exception:
+                        pass
+                if captured:
+                    try:
+                        LOGGER.warning(
+                            "IB cancellation emitted error events",
+                            extra={
+                                "event": "ib.cancel.error",
+                                "payload": {
+                                    "order_id": ib_order_id,
+                                    "errors": [{"code": code, "message": msg} for code, msg in captured],
+                                },
+                            },
+                        )
+                    except Exception:
+                        pass
 
         await self._run_with_ib(cancel)
 
@@ -786,24 +821,27 @@ class IBAsyncClient:
 
             updates: list[TradeUpdate] = []
             for trade in trades or []:
-                status = getattr(trade, "orderStatus", None)
-                order = getattr(trade, "order", None)
-                commission_report = getattr(trade, "commissionReport", None)
-                commission = _optional_float(_safe_get(status, "commission"))
-                realized_pnl = _optional_float(_get_pnl_value(status, "realized"))
-                unrealized_pnl = _optional_float(_get_pnl_value(status, "unrealized"))
-                commission = _add_optional_numbers(
-                    commission, _optional_float(_safe_get(commission_report, "commission"))
-                )
-                realized_pnl = _add_optional_numbers(
-                    realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
-                )
-                unrealized_pnl = _add_optional_numbers(
-                    unrealized_pnl,
-                    _optional_float(_get_pnl_value(commission_report, "unrealized")),
-                )
-                updates.append(
-                    TradeUpdate(
+                try:
+                    update = _trade_to_update(trade, "poll.open_orders")
+                except Exception:
+                    # Fallback to defensive conversion if helper fails unexpectedly
+                    status = getattr(trade, "orderStatus", None)
+                    order = getattr(trade, "order", None)
+                    commission_report = getattr(trade, "commissionReport", None)
+                    commission = _optional_float(_safe_get(status, "commission"))
+                    realized_pnl = _optional_float(_get_pnl_value(status, "realized"))
+                    unrealized_pnl = _optional_float(_get_pnl_value(status, "unrealized"))
+                    commission = _add_optional_numbers(
+                        commission, _optional_float(_safe_get(commission_report, "commission"))
+                    )
+                    realized_pnl = _add_optional_numbers(
+                        realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
+                    )
+                    unrealized_pnl = _add_optional_numbers(
+                        unrealized_pnl,
+                        _optional_float(_get_pnl_value(commission_report, "unrealized")),
+                    )
+                    update = TradeUpdate(
                         ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
                         status=getattr(status, "status", None),
                         filled=_optional_float(getattr(status, "filled", None)),
@@ -822,7 +860,7 @@ class IBAsyncClient:
                             "commissionReport": _commission_report_to_dict(commission_report),
                         },
                     )
-                )
+                updates.append(update)
             return updates
 
         return await self._run_with_ib_async(fetch)

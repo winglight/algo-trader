@@ -638,6 +638,7 @@ class OrderExecutionService:
                     trading_class=submission.trading_class,
                     tif=tif,
                     account=submission.account,
+                    client_order_id=submission.client_order_id,
                 )
                 result = await client.place_future_order(request)
             else:
@@ -651,6 +652,7 @@ class OrderExecutionService:
                     currency=currency,
                     tif=tif,
                     account=submission.account,
+                    client_order_id=submission.client_order_id,
                 )
                 result = await client.place_stock_order(request)
         except IBOrderError as exc:
@@ -4367,6 +4369,27 @@ class OrderExecutionService:
                 f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"
             )
         event_time = datetime.now(timezone.utc)
+
+        # Synchronize open orders with IB before attempting cancellation to avoid stale identifiers
+        try:
+            client_pre = await self._ensure_ib_client()
+            poll_open = getattr(client_pre, "request_open_orders", None)
+            if callable(poll_open):
+                updates = await poll_open()
+                for update in updates or []:
+                    try:
+                        await self.handle_trade_update(update)
+                    except Exception:
+                        LOGGER.debug("Failed to apply open-order update prior to cancel", exc_info=True)
+                try:
+                    await self._flush_order_updates()
+                except Exception:
+                    LOGGER.debug("Order update flush failed after open-order sync", exc_info=True)
+                refreshed = await self._repository.get_by_id(order.id)
+                if refreshed is not None:
+                    order = refreshed
+        except Exception:
+            LOGGER.warning("Failed to synchronise open orders prior to cancellation", exc_info=True)
 
         identifier = self._resolve_broker_identifier(order)
         if identifier is None and wait_for_identifier:
