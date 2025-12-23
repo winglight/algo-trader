@@ -1375,65 +1375,85 @@ async def list_strategies(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
+
+    async def _legacy_list_strategies(attr_exc: AttributeError) -> StrategyListResponse:
+        base_url = (
+            getattr(request.app.state, "strategy_client_url", None)
+            or getattr(client, "_base_url", None)
+        )
+        timeout_val = (
+            getattr(request.app.state, "strategy_client_timeout", None)
+            or getattr(client, "_timeout", None)
+        )
+        if not isinstance(base_url, str) or not base_url.strip():
+            LOGGER.exception(
+                "strategy.routes.list.client_unavailable path=%s status=%s",
+                request.url.path,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                exc_info=attr_exc,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Strategy service client is unavailable",
+            ) from attr_exc
+
+        try:
+            import httpx
+            async with httpx.AsyncClient(
+                base_url=base_url, timeout=timeout_val or 5.0
+            ) as hc:
+                resp = await hc.get("/strategies")
+                if resp.status_code >= 400:
+                    raise StrategyServiceResponseError(resp.status_code, None)
+                data = resp.json()
+                try:
+                    return StrategyListResponse.model_validate(data)
+                except Exception as exc:
+                    LOGGER.exception(
+                        "strategy.routes.list.legacy_invalid_response path=%s status=%s",
+                        request.url.path,
+                        resp.status_code,
+                        exc_info=exc,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail="Invalid response when listing strategies",
+                    ) from exc
+        except StrategyServiceResponseError:
+            raise
+        except Exception as exc:
+            LOGGER.exception(
+                "strategy.routes.list.legacy_failed path=%s status=%s",
+                request.url.path,
+                status.HTTP_502_BAD_GATEWAY,
+                exc_info=exc,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to list strategies via legacy client",
+            ) from exc
+
     try:
-        payload: StrategyListResponse | None = None
         try:
             payload = await client.list_strategies()
-        except AttributeError:
-            base_url = (
-                getattr(request.app.state, "strategy_client_url", None)
-                or getattr(client, "_base_url", None)
-            )
-            timeout_val = (
-                getattr(request.app.state, "strategy_client_timeout", None)
-                or getattr(client, "_timeout", None)
-            )
-            if isinstance(base_url, str) and base_url.strip():
-                try:
-                    import httpx
-                    async with httpx.AsyncClient(
-                        base_url=base_url, timeout=timeout_val or 5.0
-                    ) as hc:
-                        resp = await hc.get("/strategies")
-                        if resp.status_code >= 400:
-                            raise StrategyServiceResponseError(resp.status_code, None)
-                        data = resp.json()
-                        try:
-                            payload = StrategyListResponse.model_validate(data)
-                        except Exception:
-                            payload = StrategyListResponse(strategies=[])
-                except Exception as fallback_exc:
-                    try:
-                        LOGGER.warning(
-                            "strategy.routes.list.request_failed path=%s error=%s",
-                            request.url.path,
-                            fallback_exc,
-                        )
-                    except Exception:
-                        pass
-                    return StrategyListResponse(strategies=[])
-            else:
-                try:
-                    LOGGER.warning(
-                        "strategy.routes.list.client_unavailable path=%s",
-                        request.url.path,
-                    )
-                except Exception:
-                    pass
-                return StrategyListResponse(strategies=[])
+        except AttributeError as attr_exc:
+            payload = await _legacy_list_strategies(attr_exc)
+        except (StrategyServiceUnavailable, StrategyServiceResponseError):
+            raise
         except Exception as exc:
-            try:
-                LOGGER.warning(
-                    "strategy.routes.list.validation_failed path=%s sections=%s period=%s refresh=%s error=%s",
-                    request.url.path,
-                    sections,
-                    period,
-                    refresh,
-                    exc,
-                )
-            except Exception:
-                pass
-            return StrategyListResponse(strategies=[])
+            LOGGER.exception(
+                "strategy.routes.list.validation_failed path=%s sections=%s period=%s refresh=%s status=%s",
+                request.url.path,
+                sections,
+                period,
+                refresh,
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                exc_info=exc,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to list strategies",
+            ) from exc
         if not compact:
             return payload
         strategies = []
@@ -1732,6 +1752,25 @@ async def list_strategies(
         except Exception:
             pass
         raise _handle_response_error(exc) from exc
+    except HTTPException as exc:
+        LOGGER.exception(
+            "strategy.routes.list.http_error path=%s status=%s detail=%s",
+            request.url.path,
+            exc.status_code,
+            exc.detail,
+        )
+        raise
+    except Exception as exc:
+        LOGGER.exception(
+            "strategy.routes.list.unhandled_error path=%s status=%s",
+            request.url.path,
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            exc_info=exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected error when listing strategies",
+        ) from exc
 
 
 @router.get(
