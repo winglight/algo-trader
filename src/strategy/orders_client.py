@@ -212,10 +212,6 @@ class AsyncOrdersClient:
         json_payload = dict(json or {}) if json is not None else None
         while True:
             await self._maybe_refresh_base_url(force=False)
-            if not await self._reachable_probe():
-                await self._maybe_refresh_base_url(force=True)
-                if not await self._reachable_probe():
-                    raise OrdersClientUnavailable("Orders service unreachable")
             client = await self._ensure_client()
             try:
                 response = await client.request(method, path, params=params, json=json)

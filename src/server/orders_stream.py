@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 from datetime import datetime, timezone
+import time
 from typing import Any, Callable, Mapping, Sequence
 
 from .orders import OrderServiceClient, OrderListResponse
@@ -52,6 +53,8 @@ class OrdersSnapshotBroadcaster:
         self._refresh_task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         self._refresh_trigger = asyncio.Event()
+        self._failure_attempts = 0
+        self._suppress_until = 0.0
 
     async def start(self) -> None:
         """Start listening to Redis and scheduling snapshot refreshes."""
@@ -187,15 +190,23 @@ class OrdersSnapshotBroadcaster:
     async def _publish_snapshot(self, filters: Mapping[str, Any]) -> None:
         params = dict(self._default_params)
         timestamp = datetime.now(timezone.utc).isoformat()
+        now = time.monotonic()
+        if now < self._suppress_until:
+            return
         try:
             response = await self._order_client.list_orders(params)
         except Exception as exc:
             LOGGER.warning("Failed to refresh order snapshot: %s", exc)
+            self._failure_attempts = min(self._failure_attempts + 1, 10)
+            backoff = min(5.0, 0.5 * (self._failure_attempts ** 2))
+            self._suppress_until = time.monotonic() + backoff
             return
+        self._failure_attempts = 0
+        self._suppress_until = 0.0
 
         payload = self._snapshot_payload(response, filters, timestamp)
         LOGGER.debug(
-            "Broadcasting orders snapshot with %d entries", len(payload["orders"])
+            "Broadcasting orders snapshot with %d entries", len(payload["orders"]) 
         )
         await self._hub.broadcast("orders.snapshot", payload)
 
