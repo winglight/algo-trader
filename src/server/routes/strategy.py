@@ -1437,7 +1437,7 @@ async def get_strategy_detail(
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
-        return await client.get_strategy_detail(strategy_id)
+        return await client.get_strategy_detail_payload(strategy_id)
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
