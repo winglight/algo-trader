@@ -748,6 +748,18 @@ class StrategyServiceClient:
             raise StrategyServiceResponseError(502, "Invalid strategy payload")
         return record
 
+    async def get_strategy_detail_payload(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET", f"/strategies/{self._encode_id(strategy_id)}"
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
     async def create_strategy(self, body: Mapping[str, Any]) -> StrategyRecordPayload:
         payload = await self._request(
             "POST",
