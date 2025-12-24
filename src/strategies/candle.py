@@ -3013,11 +3013,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
             deduplicate=False,
             details=details,
         )
+        refreshed_ok = False
         try:
             if callable(refresher):
                 try:
                     self._bar_stream_refresh_inflight = True
                     refreshed = await refresher(self.name)
+                    refreshed_ok = bool(refreshed)
                 except Exception:
                     self.logger.exception(
                         "Coordinator refresh failed during bar inactivity recovery"
@@ -3043,6 +3045,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     self._bar_stream_refresh_inflight = False
 
             if self._use_unified_data:
+                if refreshed_ok and self._data_layer_subscription is not None:
+                    self._telemetry_log(
+                        "Unified bar stream refresh requested; skipping full subscription restart",
+                        level="INFO",
+                        tone="neutral",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                        details=details,
+                    )
+                    return True
                 try:
                     self._teardown_unified_subscription()
                 except Exception:

@@ -1286,22 +1286,29 @@ class StrategyMarketDataCoordinator:
 
         
 
-        request = MarketDataSubscriptionBootstrapper._build_start_request(
-            subscription_id=subscription_id,
-            owner_id=self._owner_id,
-            source=source,
-            symbol=symbol,
-            streams=desired_streams,
-            throttles=self._throttles,
-            channels=channels,
-            metadata=metadata_payload,
-        )
+        use_resubscribe = callable(getattr(client, "resubscribe_all", None))
+        request = None
+        if not use_resubscribe:
+            request = MarketDataSubscriptionBootstrapper._build_start_request(
+                subscription_id=subscription_id,
+                owner_id=self._owner_id,
+                source=source,
+                symbol=symbol,
+                streams=desired_streams,
+                throttles=self._throttles,
+                channels=channels,
+                metadata=metadata_payload,
+            )
 
         policy = RetryPolicy()
         attempt = 0
+        action_label = "resubscribe" if use_resubscribe else "refresh"
         while attempt < policy.max_attempts:
             try:
-                await client.start_subscription(request)
+                if use_resubscribe:
+                    await client.resubscribe_all()
+                else:
+                    await client.start_subscription(request)
                 return True
             except MarketDataServiceUnavailable as exc:
                 retryable = getattr(exc, "retryable", True)
@@ -1311,7 +1318,8 @@ class StrategyMarketDataCoordinator:
                     self._last_failure_at = timestamp
                     self._notify_state_change_from_sync()
                     LOGGER.warning(
-                        "Market data service unavailable when refreshing subscription for %s (%s): %s",
+                        "Market data service unavailable when attempting to %s subscription for %s (%s): %s",
+                        action_label,
                         symbol,
                         timeframe,
                         exc,
@@ -1322,13 +1330,15 @@ class StrategyMarketDataCoordinator:
                             "streams": sorted(desired_streams),
                             "retry_attempt": attempt,
                             "retryable": bool(retryable),
+                            "action": action_label,
                         },
                     )
                     return False
                 delay = policy.delay_for_attempt(attempt)
                 if delay:
                     LOGGER.info(
-                        "Retrying market data subscription refresh for %s (%s) in %.2fs [attempt=%d]",
+                        "Retrying market data subscription %s for %s (%s) in %.2fs [attempt=%d]",
+                        action_label,
                         symbol,
                         timeframe,
                         delay,
@@ -1339,6 +1349,7 @@ class StrategyMarketDataCoordinator:
                             "timeframe": timeframe or "",
                             "streams": sorted(desired_streams),
                             "retry_attempt": attempt,
+                            "action": action_label,
                         },
                     )
                     await asyncio.sleep(delay)
@@ -1348,7 +1359,8 @@ class StrategyMarketDataCoordinator:
                 self._last_failure_at = timestamp
                 self._notify_state_change_from_sync()
                 LOGGER.exception(
-                    "Failed to refresh market data subscription for %s (%s)",
+                    "Failed to %s market data subscription for %s (%s)",
+                    action_label,
                     symbol,
                     timeframe,
                     extra={
@@ -1356,6 +1368,7 @@ class StrategyMarketDataCoordinator:
                         "symbol": symbol,
                         "timeframe": timeframe or "",
                         "streams": sorted(desired_streams),
+                        "action": action_label,
                     },
                 )
                 return False
@@ -4271,7 +4284,11 @@ class StrategyServiceResources:
             self.order_executor = StrategyOrderExecutor(
                 self.orders_client
                 if self.orders_client is not None
-                else AsyncOrdersClient(getattr(settings, "orders_service_base_url", "") or ""),
+                else AsyncOrdersClient(
+                    getattr(settings, "orders_service_base_url", "http://127.0.0.1:8101")
+                    or "http://127.0.0.1:8101",
+                    timeout=getattr(settings, "orders_service_timeout", 10.0),
+                ),
                 risk_manager=self.risk_manager,
                 risk_evaluator=evaluator_callable,
                 metadata_provider=metadata_provider,

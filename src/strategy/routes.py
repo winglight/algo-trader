@@ -11,6 +11,7 @@ import json
 import logging
 from importlib import import_module
 from pathlib import Path
+import time
 from types import ModuleType
 from typing import Any, Iterable, Mapping, Literal, Optional
 
@@ -77,6 +78,11 @@ _SCANNER_BASE_NAME = BaseScannerStrategy.__name__
 _SCANNER_BASE_PATH = (
     f"{BaseScannerStrategy.__module__}.{BaseScannerStrategy.__name__}"
 )
+
+_PARAMETER_DEFINITION_CACHE: dict[tuple[int, str], list[dict[str, Any]]] = {}
+_SCANNER_DEFINITION_CACHE: dict[tuple[int, str], dict[str, dict[str, Any]]] = {}
+_REGISTRY_REFRESH_INTERVAL_SECONDS = 60.0
+_REGISTRY_REFRESHED_AT: float | None = None
 
 
 def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
@@ -1209,7 +1215,13 @@ def _resolve_parameter_definitions(
     strategy: BaseStrategy | None,
     config: StrategyConfigModel,
     registry: StrategyRegistry | None,
+    cache_key: tuple[int, str] | None = None,
 ) -> list[dict[str, Any]]:
+    if cache_key is not None and strategy is None:
+        cached = _PARAMETER_DEFINITION_CACHE.get(cache_key)
+        if cached is not None:
+            return [dict(entry) for entry in cached]
+
     if strategy is not None:
         return _normalise_parameter_definitions(strategy.describe_parameters())
 
@@ -1246,7 +1258,10 @@ def _resolve_parameter_definitions(
         entries = (
             {"name": name, "value": value} for name, value in config.parameters.items()
         )
-    return _normalise_parameter_definitions(entries)
+    resolved = _normalise_parameter_definitions(entries)
+    if cache_key is not None and strategy is None:
+        _PARAMETER_DEFINITION_CACHE[cache_key] = [dict(entry) for entry in resolved]
+    return resolved
 
 
 _SCANNER_PROFILE_IGNORED_KEYS = {
@@ -1396,7 +1411,13 @@ def _resolve_scanner_filter_definitions(
     strategy: BaseStrategy | None,
     config: StrategyConfigModel,
     registry: StrategyRegistry | None,
+    cache_key: tuple[int, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
+    if cache_key is not None and strategy is None:
+        cached = _SCANNER_DEFINITION_CACHE.get(cache_key)
+        if cached is not None:
+            return {key: dict(value) for key, value in cached.items()}
+
     if strategy is not None:
         definitions = _normalise_scanner_filter_definitions(
             strategy.describe_scanner_filters()
@@ -1432,6 +1453,8 @@ def _resolve_scanner_filter_definitions(
     if values:
         for name, value in values.items():
             definitions.setdefault(name, {})["value"] = value
+    if cache_key is not None and strategy is None:
+        _SCANNER_DEFINITION_CACHE[cache_key] = {key: dict(value) for key, value in definitions.items()}
     return definitions
 
 
@@ -1565,7 +1588,14 @@ def _get_resources(request: Request) -> StrategyServiceResources | None:
 def _resolve_registry(request: Request) -> StrategyRegistry:
     resources = _get_resources(request)
     if resources is not None:
-        resources.refresh_templates()
+        global _REGISTRY_REFRESHED_AT
+        now = time.monotonic()
+        if (
+            _REGISTRY_REFRESHED_AT is None
+            or (now - _REGISTRY_REFRESHED_AT) >= _REGISTRY_REFRESH_INTERVAL_SECONDS
+        ):
+            resources.refresh_templates()
+            _REGISTRY_REFRESHED_AT = now
         return resources.registry
     return _get_registry(request)
 
@@ -2099,11 +2129,16 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
 
     config_model = record.to_config()
     config_payload = _serialize_strategy_record(record, registry)
+    cache_key = (
+        record.id,
+        record.updated_at.isoformat() if record.updated_at is not None else "unknown",
+    )
 
     parameter_definitions = _resolve_parameter_definitions(
         strategy=strategy,
         config=config_model,
         registry=registry,
+        cache_key=cache_key,
     )
     config_payload["parameter_definitions"] = parameter_definitions
 
@@ -2111,6 +2146,7 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         strategy=strategy,
         config=config_model,
         registry=registry,
+        cache_key=cache_key,
     )
     config_payload["scanner_filter_definitions"] = scanner_filter_definitions
 
@@ -3300,16 +3336,10 @@ async def get_strategy_runtime(
                 detail="Performance service unavailable; cannot refresh runtime metrics",
             )
         try:
-            await performance.clear_runtime_snapshot(record.id)
-            runtime_snapshot = await performance.refresh_runtime_snapshot(record.id)
-        except Exception as exc:
-            LOGGER.exception(
-                "Failed to refresh runtime metrics for strategy '%s'", runtime_name
-            )
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to refresh runtime metrics; please retry shortly",
-            ) from exc
+            runtime_snapshot = await performance.get_runtime_snapshot(record.id)
+        except Exception:
+            runtime_snapshot = None
+        asyncio.create_task(performance.refresh_runtime_snapshot(record.id))
     elif performance is not None:
         try:
             runtime_snapshot = await performance.get_runtime_snapshot(record.id)
@@ -3642,7 +3672,22 @@ async def get_performance_summary(
     record: StrategyRecord | None = None
     try:
         record = await _require_strategy_record(repository, strategy_id)
-        summary = await performance.summarize(record.id, period)
+        snapshot = await performance.get_cached_period_snapshot(record.id, period)
+        if snapshot is None:
+            realtime = await performance.get_realtime_metrics(record.id)
+            if realtime:
+                summary = dict(realtime)
+            else:
+                summary = StrategyPerformanceService._compute_summary([])
+            asyncio.create_task(
+                performance.refresh_from_database(
+                    record.id,
+                    periods=[period],
+                    include_visual=False,
+                )
+            )
+        else:
+            summary = dict(snapshot.get("summary", {}))
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -3825,9 +3870,26 @@ async def get_realtime_metrics(
     if not resolved_period:
         resolved_period = "day"
 
-    snapshot = await performance.metrics_snapshot(record.id, resolved_period)
-    metrics = dict(snapshot.get("metrics", {}))
-    updated_at = snapshot.get("generated_at") or snapshot.get("last_updated_at")
+    cached_snapshot = await performance.get_cached_period_snapshot(
+        record.id,
+        resolved_period,
+    )
+    if cached_snapshot is None:
+        realtime = await performance.get_realtime_metrics(record.id)
+        metrics = dict(realtime or {})
+        updated_at = None
+        asyncio.create_task(
+            performance.refresh_from_database(
+                record.id,
+                periods=[resolved_period],
+                include_visual=False,
+            )
+        )
+    else:
+        metrics = dict(cached_snapshot.get("summary", {}))
+        updated_at = cached_snapshot.get("generated_at") or cached_snapshot.get(
+            "last_updated_at"
+        )
     if metrics:
         await performance.publish_realtime_metrics(record.id, metrics)
     if updated_at is None:
@@ -3841,7 +3903,9 @@ async def get_realtime_metrics(
         "period": resolved_period,
         "updated_at": updated_at,
     }
-    last_updated_at = snapshot.get("last_updated_at")
+    last_updated_at = (
+        cached_snapshot.get("last_updated_at") if cached_snapshot is not None else None
+    )
     if last_updated_at is not None:
         payload["last_updated_at"] = last_updated_at
     return payload
