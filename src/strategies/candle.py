@@ -172,6 +172,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=("bar",), init=False, repr=False
     )
     _history_backfill_failed: bool = field(default=False, init=False, repr=False)
+    _history_backfill_completed: bool = field(default=False, init=False, repr=False)
     runtime_telemetry: DomRuntimeTelemetryService | None = field(
         default=None, init=False, repr=False
     )
@@ -500,6 +501,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_event_ts = None
         self._reset_runtime_counters()
         self._history_backfill_failed = False
+        self._history_backfill_completed = False
         self._last_signal_wait_state = None
         self._reset_unified_bucket()
         self._subscription_retry_attempts = 0
@@ -1670,34 +1672,37 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         config = self._history_replay_config()
         history_records: Sequence[Mapping[str, Any]] = []
-        try:
-            history_records = self._run_coro(
-                load_history_with_backoff(
-                    manager,
-                    request,
-                    start=start,
-                    end=now,
-                    interval=delta,
-                    config=config,
-                    logger=self.logger,
-                )
-            )
-        except DataSourceError as exc:
-            self._history_backfill_failed = True
-            self.logger.warning(
-                "Unified candle history unavailable for symbol=%s interval=%s: %s",
-                self.symbol,
-                self.interval,
-                exc,
-            )
+        if not self._history_backfill_completed:
             try:
-                retry_delay = float(getattr(config, "retry_delay", 0.0))
-                retry_attempts = int(getattr(config, "retry_attempts", 1))
-            except Exception:
-                retry_delay = 0.0
-                retry_attempts = 1
-            if retry_delay <= 0.0 or retry_attempts <= 1:
-                raise
+                history_records = self._run_coro(
+                    load_history_with_backoff(
+                        manager,
+                        request,
+                        start=start,
+                        end=now,
+                        interval=delta,
+                        config=config,
+                        logger=self.logger,
+                    )
+                )
+                self._history_backfill_completed = True
+                self._history_backfill_failed = False
+            except DataSourceError as exc:
+                self._history_backfill_failed = True
+                self.logger.warning(
+                    "Unified candle history unavailable for symbol=%s interval=%s: %s",
+                    self.symbol,
+                    self.interval,
+                    exc,
+                )
+                try:
+                    retry_delay = float(getattr(config, "retry_delay", 0.0))
+                    retry_attempts = int(getattr(config, "retry_attempts", 1))
+                except Exception:
+                    retry_delay = 0.0
+                    retry_attempts = 1
+                if retry_delay <= 0.0 or retry_attempts <= 1:
+                    raise
 
         history_list = list(history_records or [])
         total_replayed = len(history_list)
@@ -2137,6 +2142,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 },
             )
             return
+        self._history_backfill_completed = True
         aggregated: list[Mapping[str, Any]] = []
         self._reset_unified_bucket()
         for item in list(records or [])[-self.history_limit :]:
