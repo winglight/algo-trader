@@ -385,6 +385,11 @@ def _auto_configure_redis_manager(
         LOGGER.warning("Skipping Redis auto-configuration: %s", exc)
         return
 
+    if settings.socket_timeout is None:
+        settings.socket_timeout = 3.0
+    if settings.socket_connect_timeout is None:
+        settings.socket_connect_timeout = 3.0
+
     resources.redis_manager = RedisClientManager(settings)
     LOGGER.info("Configured RedisClientManager from %s", redis_url)
 
@@ -417,7 +422,7 @@ def create_app(
     if pubsub_channel is None and resources.redis_manager is not None:
         pubsub_channel = PubSubChannel(
             resources.redis_manager,
-            restart_on_reconnect_failure=True,
+            restart_on_reconnect_failure=False,
         )
         resources.pubsub_channel = pubsub_channel
 
