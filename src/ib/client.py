@@ -2332,19 +2332,14 @@ def _trade_to_update(
             update.rejection_reason = "; ".join(deduped)
 
     update.commission = _add_optional_numbers(
-        update.commission, _optional_float(_safe_get(commission_report_data, "commission"))
+        update.commission, None
     )
     update.realized_pnl = _add_optional_numbers(
-        update.realized_pnl, _optional_float(_get_pnl_value(commission_report_data, "realized"))
+        update.realized_pnl, None
     )
     update.unrealized_pnl = _add_optional_numbers(
-        update.unrealized_pnl, _optional_float(_get_pnl_value(commission_report_data, "unrealized"))
+        update.unrealized_pnl, None
     )
-    if update.commission is not None:
-        try:
-            update.commission = -abs(float(update.commission))
-        except Exception:
-            pass
 
     if fill is not None:
         update = _fill_to_update(
@@ -2402,20 +2397,7 @@ def _fill_to_update(
     if fill_report is not None and fill_report is base_commission_report:
         pass
     else:
-        update.commission = _add_optional_numbers(
-            update.commission, _optional_float(_safe_get(fill_report, "commission"))
-        )
-        update.realized_pnl = _add_optional_numbers(
-            update.realized_pnl, _optional_float(_get_pnl_value(fill_report, "realized"))
-        )
-        update.unrealized_pnl = _add_optional_numbers(
-            update.unrealized_pnl, _optional_float(_get_pnl_value(fill_report, "unrealized"))
-        )
-    if update.commission is not None:
-        try:
-            update.commission = -abs(float(update.commission))
-        except Exception:
-            pass
+        pass
 
     payload["fill"] = {
         "time": timestamp,
