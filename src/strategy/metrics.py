@@ -420,11 +420,17 @@ class StrategyPerformanceService:
         self,
         strategy_id: int | str,
         periods: Sequence[str] | None = None,
+        *,
+        include_visual: bool = False,
     ) -> Dict[str, Mapping[str, Any]]:
         refreshed: Dict[str, Mapping[str, Any]] = {}
         for period in periods or self._periods:
             try:
-                snapshot = await self._refresh_period(strategy_id, period)
+                snapshot = await self._refresh_period(
+                    strategy_id,
+                    period,
+                    include_visual=include_visual,
+                )
             except Exception as exc:  # noqa: BLE001
                 cached_snapshot = await self._store.get_period_snapshot(strategy_id, period)
                 snapshot = await self._snapshot_failure_fallback(
@@ -439,7 +445,11 @@ class StrategyPerformanceService:
 
     async def summarize(self, strategy_id: int | str, period: str) -> Mapping[str, Any]:
         try:
-            snapshot = await self._ensure_period_snapshot(strategy_id, period)
+            snapshot = await self._ensure_period_snapshot(
+                strategy_id,
+                period,
+                include_visual=False,
+            )
         except Exception:
             self._logger.exception(
                 "strategy.performance.summary_failed strategy=%s period=%s",
@@ -456,7 +466,11 @@ class StrategyPerformanceService:
     ) -> Dict[str, Any]:
         """Retrieve cached metrics summary along with generation metadata."""
 
-        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        snapshot = await self._ensure_period_snapshot(
+            strategy_id,
+            period,
+            include_visual=False,
+        )
         summary = dict(snapshot.get("summary", {}))
         generated_at = snapshot.get("generated_at")
         last_updated_at = snapshot.get("last_updated_at")
@@ -502,7 +516,11 @@ class StrategyPerformanceService:
             return payload
         
         # Original period-based logic with caching
-        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        snapshot = await self._ensure_period_snapshot(
+            strategy_id,
+            period,
+            include_visual=False,
+        )
         latest_marker = self._parse_cached_timestamp(snapshot.get("last_updated_at"))
         start = self._period_start(period)
         try:
@@ -571,6 +589,13 @@ class StrategyPerformanceService:
         self, strategy_id: int | str
     ) -> Mapping[str, Any] | None:
         return await self._store.get_runtime_snapshot(strategy_id)
+
+    async def get_cached_period_snapshot(
+        self, strategy_id: int | str, period: str
+    ) -> Mapping[str, Any] | None:
+        """Return the cached snapshot without forcing a database refresh."""
+
+        return await self._store.get_period_snapshot(strategy_id, period)
 
     async def publish_runtime_snapshot(
         self, strategy_id: int | str, snapshot: Mapping[str, Any]
@@ -660,9 +685,19 @@ class StrategyPerformanceService:
         raise ValueError(f"Unsupported period: {period}")
 
     async def _ensure_period_snapshot(
-        self, strategy_id: int | str, period: str
+        self,
+        strategy_id: int | str,
+        period: str,
+        *,
+        include_visual: bool = True,
     ) -> Mapping[str, Any]:
         snapshot = await self._store.get_period_snapshot(strategy_id, period)
+        if (
+            include_visual
+            and snapshot is not None
+            and ("charts" not in snapshot or "calendar" not in snapshot)
+        ):
+            snapshot = None
         start = self._period_start(period)
         cached_marker = (
             self._parse_cached_timestamp(snapshot.get("last_updated_at"))
@@ -689,6 +724,7 @@ class StrategyPerformanceService:
                 period,
                 start=start,
                 latest=latest,
+                include_visual=include_visual,
             )
         except Exception as exc:  # noqa: BLE001
             cached_snapshot = snapshot
@@ -709,6 +745,7 @@ class StrategyPerformanceService:
         *,
         start: datetime | None = None,
         latest: datetime | None = None,
+        include_visual: bool = True,
     ) -> Mapping[str, Any]:
         if start is None:
             start = self._period_start(period)
@@ -716,17 +753,27 @@ class StrategyPerformanceService:
             strategy_id, start=start
         )
         summary = self._compute_summary(fills_result.fills)
-        charts = self._build_visual_payload(fills_result.fills)
-        calendar = self._build_calendar_payload(fills_result.fills)
+        charts = None
+        calendar = None
+        if include_visual:
+            charts = self._build_visual_payload(fills_result.fills)
+            calendar = self._build_calendar_payload(fills_result.fills)
+        else:
+            existing = await self._store.get_period_snapshot(strategy_id, period)
+            if existing is not None:
+                charts = existing.get("charts")
+                calendar = existing.get("calendar")
         last_updated = fills_result.last_fill_at or latest
         payload = {
             "summary": summary,
-            "charts": charts,
-            "calendar": calendar,
             "generated_at": self._serialize_timestamp(self._clock()),
             "last_updated_at": self._serialize_timestamp(last_updated),
             "order_pages": {},
         }
+        if charts is not None:
+            payload["charts"] = charts
+        if calendar is not None:
+            payload["calendar"] = calendar
         await self._store.set_period_snapshot(strategy_id, period, payload)
         stored = await self._store.get_period_snapshot(strategy_id, period)
         return stored or payload
@@ -875,14 +922,22 @@ class StrategyPerformanceService:
     async def get_visual_metrics(
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any]:
-        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        snapshot = await self._ensure_period_snapshot(
+            strategy_id,
+            period,
+            include_visual=True,
+        )
         charts = snapshot.get("charts")
         return dict(charts or {})
 
     async def get_pnl_calendar(
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any]:
-        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        snapshot = await self._ensure_period_snapshot(
+            strategy_id,
+            period,
+            include_visual=True,
+        )
         calendar = snapshot.get("calendar")
         return dict(calendar or {"months": [], "start": None, "end": None})
 
