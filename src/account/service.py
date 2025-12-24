@@ -460,6 +460,7 @@ class AccountDataService:
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
+        self._market_data_failure_state: dict[str, tuple[int, float]] = {}
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
@@ -1186,6 +1187,8 @@ class AccountDataService:
                 )
 
         for key in sorted(new_symbols):
+            if not self._can_attempt_market_subscription(key):
+                continue
             source_symbol = normalized_symbols.get(key, key)
             positions = snapshot_map.get(source_symbol, tuple())
             metadata = metadata_by_symbol.get(key, {
@@ -1205,6 +1208,7 @@ class AccountDataService:
                 LOGGER.exception(
                     "Failed to ensure market data subscription for %s", key
                 )
+                self._record_market_subscription_failure(key)
                 continue
 
             if not result.success:
@@ -1213,8 +1217,10 @@ class AccountDataService:
                     key,
                     result.error,
                 )
+                self._record_market_subscription_failure(key)
                 continue
 
+            self._clear_market_subscription_failure(key)
             if "ticker" not in (result.enabled_streams or frozenset()):
                 LOGGER.debug(
                     "Market data subscription for %s did not enable ticker stream; enabled=%s",
@@ -1486,6 +1492,30 @@ class AccountDataService:
 
     def _ticker_channel_for_symbol(self, symbol: str) -> str:
         return f"{self._ticker_channel_prefix}-{symbol.strip().upper()}"
+
+    def _can_attempt_market_subscription(self, key: str) -> bool:
+        state = self._market_data_failure_state.get(key)
+        if state is None:
+            return True
+        _, next_ts = state
+        try:
+            now = asyncio.get_running_loop().time()
+        except Exception:
+            now = 0.0
+        return now >= next_ts
+
+    def _record_market_subscription_failure(self, key: str) -> None:
+        try:
+            now = asyncio.get_running_loop().time()
+        except Exception:
+            now = 0.0
+        attempts, _ = self._market_data_failure_state.get(key, (0, 0.0))
+        attempts = min(attempts + 1, 10)
+        delay = min(60.0, 1.0 * (2 ** max(attempts - 1, 0)))
+        self._market_data_failure_state[key] = (attempts, now + delay)
+
+    def _clear_market_subscription_failure(self, key: str) -> None:
+        self._market_data_failure_state.pop(key, None)
 
     async def _stop_publisher(self) -> None:
         scheduler = self._scheduler

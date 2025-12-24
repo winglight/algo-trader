@@ -154,7 +154,24 @@ class _RedisEventBus(EventBusProtocol):
                 LOGGER.exception("Redis event bus listener crashed for %s", pattern)
 
         loop = asyncio.get_running_loop()
-        listener = await self._pubsub.listen(pattern)
+        attempt = 0
+        while True:
+            try:
+                listener = await self._pubsub.listen(pattern)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                attempt = min(attempt + 1, 10)
+                delay = min(5.0, 0.5 * (2 ** (attempt - 1)))
+                ensure = getattr(self._redis_manager, "ensure_connected", None)
+                if callable(ensure):
+                    with contextlib.suppress(Exception):
+                        ok = await ensure()
+                        if not ok:
+                            pass
+                await asyncio.sleep(delay)
+                continue
         task = loop.create_task(_runner(listener))
 
         def _finalize(_: asyncio.Future[Any]) -> None:

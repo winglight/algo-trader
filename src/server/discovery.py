@@ -10,7 +10,7 @@ import ast
 from datetime import datetime
 from time import monotonic
 from typing import Any, Awaitable, Callable, Mapping, Sequence
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from importlib.util import find_spec
 
@@ -218,7 +218,14 @@ def normalize_service_url(url: str | None, *, default_scheme: str = "http") -> s
         if not stripped:
             return None
         normalized = f"{default_scheme}://{stripped}"
-
+    try:
+        parts = urlsplit(normalized)
+        host = parts.hostname or ""
+        if host == "0.0.0.0":
+            netloc = f"127.0.0.1:{parts.port}" if parts.port else "127.0.0.1"
+            normalized = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:
+        pass
     return normalized.rstrip("/")
 
 
