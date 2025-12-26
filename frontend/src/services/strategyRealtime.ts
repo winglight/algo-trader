@@ -157,6 +157,8 @@ export class StrategyRealtimeClient {
   private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollingPromise: Promise<void> | null = null;
+  private prefetchPromise: Promise<void> | null = null;
+  private didPrefetchPerformance = false;
   private started = false;
   private metricsRefreshPromises = new Map<string, Promise<void>>();
   private detailRefreshPromises = new Map<string, Promise<void>>();
@@ -260,7 +262,69 @@ export class StrategyRealtimeClient {
   }
 
   private async prefetchInitialMetrics() {
-    return;
+    if (this.didPrefetchPerformance) {
+      return;
+    }
+    if (this.prefetchPromise) {
+      return this.prefetchPromise;
+    }
+    const token = this.tokenProvider();
+    if (!token) {
+      return;
+    }
+    this.prefetchPromise = (async () => {
+      let strategies = this.stateProvider().strategies.items;
+      if (strategies.length === 0) {
+        try {
+          strategies = await this.dependencies.listStrategiesMapped(token);
+          this.dispatch(setStrategies(strategies));
+        } catch (error) {
+          console.warn('预加载策略列表失败：', error);
+          return;
+        }
+      }
+      if (strategies.length === 0) {
+        return;
+      }
+      const fetchPerformance = this.dependencies.getStrategyPerformanceSummary;
+      if (!fetchPerformance) {
+        return;
+      }
+      const performanceState = this.stateProvider().strategies.performance;
+      await Promise.allSettled(
+        strategies.map(async (strategy) => {
+          const existing =
+            performanceState[strategy.id]?.day ??
+            (strategy.performanceSnapshot?.period === 'day'
+              ? strategy.performanceSnapshot
+              : null);
+          if (existing) {
+            return;
+          }
+          try {
+            const snapshot = await fetchPerformance(token, {
+              strategyId: strategy.id,
+              period: 'day'
+            });
+            if (snapshot) {
+              this.dispatch(
+                setStrategyPerformance({
+                  id: strategy.id,
+                  performance: snapshot,
+                  period: snapshot.period ?? 'day'
+                })
+              );
+            }
+          } catch (error) {
+            console.warn('预加载策略绩效失败：', strategy.id, error);
+          }
+        })
+      );
+      this.didPrefetchPerformance = true;
+    })().finally(() => {
+      this.prefetchPromise = null;
+    });
+    return this.prefetchPromise;
   }
 
   private handleMessage(raw: string) {

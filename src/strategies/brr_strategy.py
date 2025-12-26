@@ -553,13 +553,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     pass
                 state.reset()
                 return
-                if self._is_rejection(state, candle):
-                    self._execute_entry(state, timeframe, candle)
-                    state.reset()
-                else:
-                    state.stage = "await_rejection"
-                    state.retest_bar = dict(candle)
-                    state.bars_since_retest = 0
+            if self._is_rejection(state, candle):
+                self._execute_entry(state, timeframe, candle)
+                state.reset()
+            else:
+                state.stage = "await_rejection"
+                state.retest_bar = dict(candle)
+                state.bars_since_retest = 0
             return
         if state.stage == "await_rejection":
             state.bars_since_retest += 1
