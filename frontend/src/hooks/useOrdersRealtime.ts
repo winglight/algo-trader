@@ -34,7 +34,8 @@ export default function useOrdersRealtime(options?: UseOrdersRealtimeOptions) {
 
     const client = new OrdersRealtimeClient({
       dispatch,
-      tokenProvider: () => store.getState().auth.token
+      tokenProvider: () => store.getState().auth.token,
+      stateProvider: () => store.getState()
     });
 
     clientRef.current = client;

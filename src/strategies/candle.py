@@ -2956,7 +2956,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
         
         try:
-            self._schedule_coroutine(periodic_health_check())
+            task = loop.create_task(
+                periodic_health_check(),
+                name=f"{self.name}-health-check",
+            )
+            self._health_check_task = task
             self.logger.info(
                 "Scheduled periodic health checks every %.1f seconds for %s",
                 self._health_check_interval,

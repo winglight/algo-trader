@@ -7,6 +7,7 @@ import StrategyDetailPanel from '@features/strategies/components/StrategyDetailP
 import StrategyListCard from '@features/strategies/components/StrategyListCard';
 import StrategyEditorModal from '@components/modals/StrategyEditorModal';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
+import useOrdersRealtime from '../hooks/useOrdersRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
 import {
@@ -190,6 +191,8 @@ function StrategiesPage() {
     () => strategies.find((strategy) => strategy.id === selectedId) ?? null,
     [strategies, selectedId]
   );
+
+  useOrdersRealtime({ enabled: true });
 
   const editorStrategy = useMemo(() => {
     if (!editingStrategy) {
