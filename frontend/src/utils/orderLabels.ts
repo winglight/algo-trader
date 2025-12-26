@@ -160,6 +160,16 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
     return `${labelExit}-${labelTimeout}`;
   }
 
+  // Handle custom strategy stop loss notes (e.g. buy_the_dip_exit_sl)
+  if (notes.includes('strategy_exit') && (notes.includes('_sl') || notes.includes('stop_loss'))) {
+    return `${labelClose}-${labelStopLoss}`;
+  }
+
+  // Handle custom strategy take profit notes (e.g. buy_the_dip_exit_tp)
+  if (notes.includes('strategy_exit') && (notes.includes('_tp') || notes.includes('take_profit'))) {
+    return `${labelClose}-${labelTakeProfit}`;
+  }
+
   const isRiskByNotes =
     notes.includes('risk.') ||
     notes.includes('loss_breach') ||

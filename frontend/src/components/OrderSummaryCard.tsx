@@ -44,6 +44,14 @@ const formatSignedNumber = (value: number | null | undefined, fractionDigits = 2
 const formatShortDateTime = (value: string | null | undefined, locale?: string): string =>
   formatLocalDateTime(value, locale, true);
 
+const ensureUtc = (value: string | null | undefined): string | null | undefined => {
+  if (!value) return value;
+  if (/(Z|[+-]\d{2}:?\d{2})$/.test(value)) {
+    return value;
+  }
+  return `${value}Z`;
+};
+
 const normalizeToIsoString = (value: string | null | undefined): string | null => {
   if (!value) return null;
   const normalized = normalizeTimestampToUtc(value);
@@ -123,9 +131,10 @@ function OrderSummaryCard({
 
   const originLabel = resolveOrderOriginLabel(order);
   const isFilled = order.status === 'filled';
-  const displayTimestamp = isFilled
+  const rawTimestamp = isFilled
     ? (order.executedAt ?? order.createdAt ?? null)
     : (order.createdAt ?? null);
+  const displayTimestamp = ensureUtc(rawTimestamp);
   const timeLabelKey = isFilled && order.executedAt
     ? 'modals.order_detail.summary.executed_at'
     : 'modals.order_detail.summary.created_at';
@@ -181,7 +190,7 @@ function OrderSummaryCard({
     return t('dashboard.orders.card.executed_tag.earlier');
   };
 
-  const executedDayTag = isFilled ? getExecutedDayTag(order.executedAt ?? order.createdAt) : null;
+  const executedDayTag = isFilled ? getExecutedDayTag(ensureUtc(order.executedAt ?? order.createdAt)) : null;
 
   const handleCardClick = () => {
     if (onViewDetail) {
