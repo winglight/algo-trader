@@ -11,6 +11,7 @@ from src.common.market_data import MinuteBarAggregator
 from src.market_data.history_chunks import load_history_with_backoff
 from src.data_layer import DataSubscriptionRequest, get_data_source_manager
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
+from src.strategy.exit import ExitEvaluationResult, ExitMode
 
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
 from .candle import CandleSubscriptionStrategy
@@ -62,6 +63,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _hourly_backfill_failed: bool = field(default=False, init=False, repr=False)
     _five_backfill_requested: bool = field(default=False, init=False, repr=False)
     _five_backfill_failed: bool = field(default=False, init=False, repr=False)
+    _active_stop_loss: Optional[float] = field(default=None, init=False, repr=False)
+    _active_take_profit: Optional[float] = field(default=None, init=False, repr=False)
+    _exit_dispatched: bool = field(default=False, init=False, repr=False)
     summary_points: List[str] = field(default_factory=list, init=False)
     file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
 
@@ -107,6 +111,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._candles_since_touch_short = None
         self._last_signal_monotonic = 0.0
         self._last_signal_bar = None
+        self._active_stop_loss = None
+        self._active_take_profit = None
+        self._exit_dispatched = False
 
     def _register_parameters(self) -> None:
         symbol_default = (self.symbol or "").upper()
@@ -378,6 +385,30 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         self._hourly_bias_value = self._derive_hourly_bias(close_price)
 
+    def evaluate_exit_signal(
+        self,
+        position: float,
+        entry_price: float | None,
+        account_equity: float | None = None,
+        bar: Mapping[str, Any] | None = None,
+        is_dom: bool | None = None,
+    ) -> ExitEvaluationResult | None:
+        if self._active_stop_loss is None and self._active_take_profit is None:
+            return super().evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=account_equity,
+                bar=bar,
+                is_dom=is_dom,
+            )
+        return ExitEvaluationResult(
+            stop_loss=self._active_stop_loss,
+            take_profit=self._active_take_profit,
+            changed=False,
+            mode=ExitMode.FIXED_RR,
+            details={"reason": "stored_levels"},
+        )
+
     def _derive_hourly_bias(self, close_price: float) -> Optional[str]:
         ema21 = self._hourly_ema_values.get(21)
         ema50 = self._hourly_ema_values.get(50)
@@ -403,6 +434,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema21 = self._five_ema_values.get(21)
         ema50 = self._five_ema_values.get(50)
         ema200 = self._five_ema_values.get(200)
+        self._maybe_exit(candle)
         if ema21 is None or ema50 is None or ema200 is None:
             return
         self._update_touch_counters(candle, ema21, ema50, ema200)
@@ -442,6 +474,104 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._evaluate_long(candle, ema21, ema50, ema200, rsi_value)
         elif self._hourly_bias_value == "short":
             self._evaluate_short(candle, ema21, ema50, ema200, rsi_value)
+
+    def _maybe_exit(self, candle: Mapping[str, Any]) -> None:
+        price = self._coerce_float(candle.get("close"))
+        if price is None:
+            return
+        risk = getattr(self, "risk_manager", None)
+        position = 0.0
+        entry_price: float | None = None
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    position = 0.0
+                try:
+                    entry_value = state.get("avg_entry_price") or state.get("entry_price")
+                    entry_price = float(entry_value) if entry_value is not None else None
+                except Exception:
+                    entry_price = None
+        if abs(position) <= 1e-9:
+            self._exit_dispatched = False
+            self._active_stop_loss = None
+            self._active_take_profit = None
+            return
+        exit_targets = self.evaluate_exit_signal(
+            position=float(position),
+            entry_price=entry_price,
+            account_equity=getattr(self, "account_equity", None),
+            bar=candle,
+            is_dom=False,
+        )
+        if exit_targets is None:
+            return
+        stop_price = exit_targets.stop_loss
+        take_profit = exit_targets.take_profit
+        if stop_price is None and take_profit is None:
+            return
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        if direction > 0:
+            if stop_price is not None and price <= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price >= take_profit:
+                triggered_tp = True
+        else:
+            if stop_price is not None and price >= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price <= take_profit:
+                triggered_tp = True
+        if not (triggered_sl or triggered_tp):
+            return
+        if getattr(self, "use_risk_service_exit", False):
+            return
+        if self._exit_dispatched:
+            return
+        qty = abs(position)
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        side = "SELL" if position > 0 else "BUY"
+        reason = "five_minute_momentum_exit_tp" if triggered_tp else "five_minute_momentum_exit_sl"
+        metadata: Dict[str, Any] = {
+            "symbol": self.symbol,
+            "entry_price": entry_price if entry_price is not None else None,
+            "exit_mode": exit_targets.mode.value,
+        }
+        if stop_price is not None:
+            metadata["evaluated_stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            metadata["evaluated_take_profit"] = float(take_profit)
+        order_payload: Dict[str, Any] = {
+            "side": side,
+            "quantity": float(qty),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": reason,
+            "metadata": metadata,
+        }
+        if self.queue_order(order_payload):
+            self._exit_dispatched = True
+            try:
+                trigger_label = "止盈" if triggered_tp else "止损"
+                self._telemetry_log(
+                    f"5m momentum {trigger_label}",
+                    level="INFO",
+                    tone="neutral",
+                    phase=self._PHASE_SIGNALS,
+                    details={"side": side, "quantity": float(qty)},
+                    deduplicate=False,
+                )
+            except Exception:
+                pass
 
     def _update_touch_counters(
         self,
@@ -762,6 +892,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             return
+        self._active_stop_loss = float(stop) if stop is not None and stop > 0 else None
+        self._active_take_profit = float(target) if target is not None and target > 0 else None
+        self._exit_dispatched = False
         self._last_signal_monotonic = time.monotonic()
         self._last_signal_bar = candle["end"]
         log_extra = {

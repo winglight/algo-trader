@@ -890,6 +890,33 @@ def create_app(
         if risk_client is not None:
             app.state.risk_client = risk_client
 
+        async def _seed_market_data_subscriptions() -> bool:
+            timeout = getattr(settings, "market_data_rest_timeout", None)
+            try:
+                timeout_value = float(timeout) if timeout is not None else 5.0
+            except (TypeError, ValueError):
+                timeout_value = 5.0
+            timeout_value = max(2.0, min(timeout_value, 10.0))
+            try:
+                return await asyncio.wait_for(
+                    resources.seed_market_data_subscriptions(),
+                    timeout=timeout_value,
+                )
+            except asyncio.TimeoutError:
+                LOGGER.warning(
+                    "Timed out seeding strategy market data subscriptions; will retry in background",
+                    extra={
+                        "event": "strategy.market_data.subscription_seed_timeout",
+                        "timeout_seconds": timeout_value,
+                    },
+                )
+                return False
+            except Exception:
+                LOGGER.exception(
+                    "Failed to seed strategy market data subscriptions after helper initialised"
+                )
+                return False
+
         async def _ensure_market_data_helper() -> bool:
             nonlocal market_data_helper, helper_created
             if market_data_helper is not None:
@@ -912,12 +939,7 @@ def create_app(
             helper_created = True
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
-            try:
-                await resources.seed_market_data_subscriptions()
-            except Exception:
-                LOGGER.exception(
-                    "Failed to seed strategy market data subscriptions after helper initialised"
-                )
+            await _seed_market_data_subscriptions()
             return True
 
         if market_data_helper is not None:
@@ -1352,7 +1374,7 @@ def create_app(
                     LOGGER.exception("DOM stream monitor encountered an unexpected error")
 
         try:
-            seeded = await resources.seed_market_data_subscriptions()
+            seeded = await _seed_market_data_subscriptions()
         except MarketDataServiceUnavailable as exc:
             resources.subscription_metrics.record_failure()
             LOGGER.warning(
@@ -1364,10 +1386,6 @@ def create_app(
                     "reason": "unavailable",
                 },
             )
-            seeded = False
-        except Exception:  # pragma: no cover - defensive logging
-            resources.subscription_metrics.record_failure()
-            LOGGER.exception("Failed to synchronize strategy market data subscriptions on startup")
             seeded = False
         if not seeded and resources.subscription_coordinator is not None:
             task = asyncio.create_task(
