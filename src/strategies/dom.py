@@ -335,12 +335,23 @@ class DomStreamHealthMixin:
                     self._dom_stream_refresh_inflight = False
                     self._dom_subscription_retry_attempts = 0
                     return
+        if inactive_seconds is None:
+            last_seen = getattr(self, "_last_dom_snapshot_at", None)
+            if isinstance(last_seen, datetime):
+                inactive_seconds = max(0.0, (now - last_seen).total_seconds())
+            else:
+                inactive_seconds = None
         facade = self._coordinator_facade()
-        if facade is None:
-            return
-        checker = getattr(facade, "ensure_stream_active", None)
-        refresher = getattr(facade, "refresh_subscription", None)
+        checker = getattr(facade, "ensure_stream_active", None) if facade else None
+        refresher = getattr(facade, "refresh_subscription", None) if facade else None
         if checker is None or not callable(checker):
+            if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                await self._force_dom_client_refresh(
+                    refresher=refresher if callable(refresher) else None,
+                    inactivity_seconds=inactive_seconds,
+                    stale_threshold=stale_threshold,
+                    last_snapshot_at=last_dom_at or getattr(self, "_last_dom_snapshot_at", None),
+                )
             return
         try:
             is_active = await checker(self.name, "dom")
@@ -348,6 +359,13 @@ class DomStreamHealthMixin:
             self.logger.exception(
                 "Failed to verify DOM subscription health via market data coordinator"
             )
+            if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                await self._force_dom_client_refresh(
+                    refresher=refresher if callable(refresher) else None,
+                    inactivity_seconds=inactive_seconds,
+                    stale_threshold=stale_threshold,
+                    last_snapshot_at=last_dom_at or getattr(self, "_last_dom_snapshot_at", None),
+                )
             return
         if is_active:
             self._dom_subscription_active = True
@@ -445,6 +463,13 @@ class DomStreamHealthMixin:
                         deduplicate=False,
                         details=details,
                     )
+                    if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                        await self._force_dom_client_refresh(
+                            refresher=None,
+                            inactivity_seconds=inactive_seconds,
+                            stale_threshold=stale_threshold,
+                            last_snapshot_at=last_dom_at or getattr(self, "_last_dom_snapshot_at", None),
+                        )
                 self._dom_stream_refresh_inflight = False
 
 

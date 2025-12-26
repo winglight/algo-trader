@@ -168,7 +168,21 @@
 .actionsRow {
   display: flex;
   justify-content: flex-end;
+  align-items: flex-end;
   gap: 0.6rem;
+}
+
+.actionButtonsColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  align-items: flex-end;
+}
+
+.actionButtonsColumn .actionButton {
+  padding: 0.12rem 0.9rem;
+  font-size: 0.74rem;
+  line-height: 1.15;
 }
 
 .runtimeRow {

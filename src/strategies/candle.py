@@ -797,61 +797,69 @@ class CandleSubscriptionStrategy(BaseStrategy):
             finally:
                 self._history_replay_in_progress = False
         channel = self._resolve_channel(self.ticker_channel)
+        backoff = 1.0
         try:
-            stream = await self._pubsub.listen(channel)
-            self._telemetry_set_phase_status(
-                self._PHASE_SUBSCRIPTION,
-                status="listening",
-                status_code="active",
-            )
-            self._telemetry_log(
-                "Legacy candle subscription listening",
-                level="INFO",
-                tone="neutral",
-            )
-            async for message in stream:
-                if not self.active:
-                    break
-                if not isinstance(message, Mapping):
-                    continue
-                if not self._accept_tick(message):
-                    continue
-                event = await self._process_tick(message)
-                if event is None:
-                    continue
+            while self.active:
                 try:
-                    await dispatcher(event)
-                    self._telemetry_log(
-                        "Candle event dispatched",
-                        level="INFO",
-                        tone="positive",
-                        phase=self._PHASE_DISPATCH,
-                        deduplicate=False,
-                        details={
-                            "end": event.get("end"),
-                            "close": event.get("close"),
-                            "volume": event.get("volume"),
-                            "is_closed": bool(event.get("is_closed")),
-                        },
+                    stream = await self._pubsub.listen(channel)
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="listening",
+                        status_code="active",
                     )
-                except Exception:  # pragma: no cover - downstream failures
-                    self.logger.exception("Candle event dispatch failed")
                     self._telemetry_log(
-                        "Candle event dispatch failed",
+                        "Legacy candle subscription listening",
+                        level="INFO",
+                        tone="neutral",
+                    )
+                    async for message in stream:
+                        if not self.active:
+                            break
+                        if not isinstance(message, Mapping):
+                            continue
+                        if not self._accept_tick(message):
+                            continue
+                        event = await self._process_tick(message)
+                        if event is None:
+                            continue
+                        try:
+                            await dispatcher(event)
+                            self._telemetry_log(
+                                "Candle event dispatched",
+                                level="INFO",
+                                tone="positive",
+                                phase=self._PHASE_DISPATCH,
+                                deduplicate=False,
+                                details={
+                                    "end": event.get("end"),
+                                    "close": event.get("close"),
+                                    "volume": event.get("volume"),
+                                    "is_closed": bool(event.get("is_closed")),
+                                },
+                            )
+                        except Exception:  # pragma: no cover - downstream failures
+                            self.logger.exception("Candle event dispatch failed")
+                            self._telemetry_log(
+                                "Candle event dispatch failed",
+                                level="ERROR",
+                                tone="negative",
+                                phase=self._PHASE_DISPATCH,
+                                deduplicate=False,
+                            )
+                    backoff = 1.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # pragma: no cover - runtime listener failure
+                    self.logger.exception("Candle listener crashed")
+                    self._telemetry_log(
+                        "Candle listener crashed",
                         level="ERROR",
                         tone="negative",
-                        phase=self._PHASE_DISPATCH,
-                        deduplicate=False,
                     )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # pragma: no cover - runtime listener failure
-            self.logger.exception("Candle listener crashed")
-            self._telemetry_log(
-                "Candle listener crashed",
-                level="ERROR",
-                tone="negative",
-            )
+                if not self.active:
+                    break
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2)
         finally:
             self._listener_task = None
             self._telemetry_log(
@@ -3138,7 +3146,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.logger.exception(
                     "Failed to verify unified bar stream health via coordinator"
                 )
-                return
+                is_active = None
         recovery_triggered = False
         if inactive_seconds is not None and inactive_seconds >= threshold_seconds:
             recovery_triggered = await self._recover_from_bar_inactivity(
