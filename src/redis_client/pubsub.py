@@ -318,7 +318,25 @@ class PubSubChannel:
                         await asyncio.sleep(retry_pause)
                         continue
                     except Exception as exc:
+                        should_reconnect = False
                         if reconnect_errors and isinstance(exc, reconnect_errors):
+                            should_reconnect = True
+                        elif isinstance(exc, (ConnectionError, BrokenPipeError, ConnectionResetError)):
+                            should_reconnect = True
+                        elif _is_transport_closed_error(exc):
+                            should_reconnect = True
+
+                        if not should_reconnect:
+                            LOGGER.error(
+                                "Unexpected error in pubsub listener on %s: %s - reconnecting",
+                                channel,
+                                exc,
+                                exc_info=True,
+                            )
+                            await asyncio.sleep(1.0)
+                            should_reconnect = True
+
+                        if should_reconnect:
                             LOGGER.warning(
                                 "Redis pubsub connection error on %s: %s - reconnecting",
                                 channel,
