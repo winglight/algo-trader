@@ -732,6 +732,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             metadata["stop_loss"] = float(stop)
         if target is not None and target > 0:
             metadata["take_profit"] = float(target)
+        self._record_stop_levels_telemetry(stop, target)
         for key, value in metrics.items():
             if value is None:
                 continue
@@ -776,6 +777,23 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if target is not None and target > 0:
             log_extra["take_profit"] = float(target)
         self.logger.info("Five-minute momentum order queued", extra=log_extra)
+
+    def _record_stop_levels_telemetry(
+        self, stop: Optional[float], target: Optional[float]
+    ) -> None:
+        telemetry = getattr(self, "runtime_telemetry", None)
+        if telemetry is None:
+            return
+        try:
+            telemetry.record_stop_levels(
+                self._telemetry_strategy_id(),
+                stop_loss_enabled=stop is not None,
+                stop_loss_price=stop,
+                take_profit_enabled=target is not None,
+                take_profit_price=target,
+            )
+        except Exception:
+            self.logger.exception("Failed to record stop levels telemetry")
 
     def _determine_quantity(self, price: float) -> int:
         return max(1, int(self.default_quantity))
