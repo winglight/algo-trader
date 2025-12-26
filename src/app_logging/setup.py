@@ -35,9 +35,15 @@ class JSONFormatter(logging.Formatter):
             "request_id": getattr(record, "request_id", "-"),
         }
         if record.exc_info:
-            record_dict["exc_info"] = self.formatException(record.exc_info)
+            try:
+                record_dict["exc_info"] = self.formatException(record.exc_info)
+            except (RecursionError, Exception):
+                record_dict["exc_info"] = "<exception formatting failed>"
         if record.stack_info:
-            record_dict["stack_info"] = self.formatStack(record.stack_info)
+            try:
+                record_dict["stack_info"] = self.formatStack(record.stack_info)
+            except (RecursionError, Exception):
+                record_dict["stack_info"] = "<stack formatting failed>"
         for key, value in record.__dict__.items():
             if key.startswith("_") or key in record_dict:
                 continue
@@ -47,27 +53,67 @@ class JSONFormatter(logging.Formatter):
                 sanitized = self._sanitize(value)
                 json.dumps(sanitized, ensure_ascii=False, allow_nan=False)
                 record_dict[key] = sanitized
-            except (TypeError, ValueError):
-                record_dict[key] = repr(value)
+            except (TypeError, ValueError, RecursionError):
+                record_dict[key] = self._safe_repr(value)
         sanitized_record = self._sanitize(record_dict)
         try:
             return json.dumps(sanitized_record, ensure_ascii=False, allow_nan=False)
-        except (TypeError, ValueError):
-            fallback = {key: repr(value) for key, value in record_dict.items()}
+        except (TypeError, ValueError, RecursionError):
+            fallback = {key: self._safe_repr(value) for key, value in record_dict.items()}
             return json.dumps(fallback, ensure_ascii=False)
 
-    def _sanitize(self, value: Any) -> Any:
+    def _sanitize(self, value: Any, _seen: set[int] | None = None, _depth: int = 0) -> Any:
+        if _seen is None:
+            _seen = set()
+        if _depth > 20:
+            return self._safe_repr(value)
+        try:
+            is_mapping = isinstance(value, Mapping)
+        except RecursionError:
+            return "<recursive>"
+        try:
+            is_collection = isinstance(value, (list, tuple, set, frozenset))
+        except RecursionError:
+            return "<recursive>"
+        try:
+            is_sequence = isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+        except RecursionError:
+            return "<recursive>"
         if isinstance(value, float):
             if math.isfinite(value):
                 return value
             return str(value)
-        if isinstance(value, Mapping):
-            return {str(key): self._sanitize(sub_value) for key, sub_value in value.items()}
-        if isinstance(value, (list, tuple, set, frozenset)):
-            return [self._sanitize(item) for item in value]
-        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            return [self._sanitize(item) for item in value]
+        if is_mapping:
+            value_id = id(value)
+            if value_id in _seen:
+                return "<recursive>"
+            _seen.add(value_id)
+            return {
+                str(key): self._sanitize(sub_value, _seen, _depth + 1)
+                for key, sub_value in value.items()
+            }
+        if is_collection:
+            value_id = id(value)
+            if value_id in _seen:
+                return "<recursive>"
+            _seen.add(value_id)
+            return [self._sanitize(item, _seen, _depth + 1) for item in value]
+        if is_sequence:
+            value_id = id(value)
+            if value_id in _seen:
+                return "<recursive>"
+            _seen.add(value_id)
+            return [self._sanitize(item, _seen, _depth + 1) for item in value]
         return value
+
+    @staticmethod
+    def _safe_repr(value: Any) -> str:
+        try:
+            return repr(value)
+        except RecursionError:
+            return "<recursive>"
+        except Exception:
+            return "<unreprable>"
 
 
 class StaticFieldFilter(logging.Filter):
@@ -103,6 +149,7 @@ def _remove_managed_handlers(logger: logging.Logger) -> None:
 def setup_logging(config: LoggingConfig) -> logging.Logger:
     """Configure and return a logger for the provided configuration."""
 
+    logging.raiseExceptions = False
     level = _coerce_level(config.level)
     log_path = config.resolve_log_path()
     try:

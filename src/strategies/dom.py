@@ -561,6 +561,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     )
     _last_dom_rejected_at: datetime | None = field(default=None, init=False, repr=False)
     _last_dom_snapshot_at: datetime | None = field(default=None, init=False, repr=False)
+    _dom_forced_refresh_next_at: float = field(default=0.0, init=False, repr=False)
+    _dom_stale_log_next_at: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -594,6 +596,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         interval = min(3600.0, max(1.0, interval))
         self.dom_stream_health_check_interval = interval
         self._dom_stream_health_check_interval = interval
+        self._dom_forced_refresh_next_at = 0.0
+        self._dom_stale_log_next_at = 0.0
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -937,6 +941,15 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         stale_threshold: float,
         last_snapshot_at: datetime | None,
     ) -> None:
+        now_monotonic = asyncio.get_running_loop().time()
+        if now_monotonic < self._dom_forced_refresh_next_at:
+            return
+        cooldown = max(
+            float(getattr(self, "dom_stream_health_check_interval", 30.0)),
+            float(stale_threshold),
+            10.0,
+        )
+        self._dom_forced_refresh_next_at = now_monotonic + cooldown
         self._dom_stream_refresh_inflight = False
         self._dom_subscription_retry_attempts = 0
         details = {
@@ -944,19 +957,21 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             "stale_threshold_seconds": round(stale_threshold, 1),
             "last_snapshot_at": last_snapshot_at.isoformat() if last_snapshot_at else None,
         }
-        self._telemetry_log(
-            "DOM stream stale; forcing client-side refresh",
-            level="WARN",
-            tone="warning",
-            deduplicate=False,
-            details=details,
-        )
-        self.logger.warning(
-            "DOM stream stale for %s (%.1fs >= %.1fs); forcing client-side refresh",
-            self.name,
-            inactivity_seconds,
-            stale_threshold,
-        )
+        if now_monotonic >= self._dom_stale_log_next_at:
+            self._dom_stale_log_next_at = now_monotonic + cooldown
+            self._telemetry_log(
+                "DOM stream stale; forcing client-side refresh",
+                level="WARN",
+                tone="warning",
+                deduplicate=False,
+                details=details,
+            )
+            self.logger.warning(
+                "DOM stream stale for %s (%.1fs >= %.1fs); forcing client-side refresh",
+                self.name,
+                inactivity_seconds,
+                stale_threshold,
+            )
 
         if not self._restart_dom_listener_task():
             self._telemetry_log(

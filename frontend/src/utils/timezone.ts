@@ -65,7 +65,7 @@ const sanitizeCommonTimestampInput = (value: string): string => {
 
   sanitized = sanitized
     .replace(/[\u00a0\u2007\u202f\u3000\ufeff]/gu, ' ')
-    .replace(/[\/\u2215\u2044\uff0f]/gu, '-')
+    .replace(/[/\u2215\u2044\uff0f]/gu, '-')
     .replace(/[\uff1a\u2236\ufe55\uff1b]/gu, ':')
     .replace(/[年月]/gu, '-')
     .replace(/[日号]/gu, '')
@@ -93,9 +93,19 @@ const buildCandidates = (value: string): string[] => {
   if (!base) {
     return [];
   }
-  // If no explicit timezone suffix present, treat as UTC by appending 'Z'
   const hasZone = ISO_TIMEZONE_SUFFIX.test(base);
-  return [hasZone ? base : `${base}Z`];
+  if (hasZone) {
+    return [base];
+  }
+
+  const hadSlashDelimiter = /[/\u2215\u2044\uff0f]/u.test(value);
+  const hadTimeSeparator = normalizedInput.includes('T') || normalizedInput.includes(' ');
+  const hadExplicitT = normalizedInput.includes('T');
+  const preferUtcWhenNoZone = hadTimeSeparator && !hadExplicitT && !hadSlashDelimiter;
+  if (preferUtcWhenNoZone) {
+    return [`${base}Z`, base];
+  }
+  return [base, `${base}Z`];
 };
 
 export const normalizeTimestampToUtc = (value: string | null | undefined): string | null => {

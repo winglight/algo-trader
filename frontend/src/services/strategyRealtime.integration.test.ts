@@ -32,7 +32,6 @@ import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashbo
 import strategiesReducer from '@store/slices/strategiesSlice';
 import { StrategyRealtimeClient } from './strategyRealtime';
 
-type StrategyPerformanceSnapshotFetcher = () => Promise<StrategyPerformanceSnapshot>;
 type StrategyCandlesSnapshotFetcher = typeof import('@services/strategyApi').getStrategyCandlesSnapshot;
 
 interface CloseEventLike {
@@ -389,6 +388,9 @@ const runSelectedStrategyRefreshScenario = async () => {
     'should switch to websocket mode when socket opens'
   );
 
+  const baselinePerformanceCalls = performanceCalls;
+  const baselineCandlesCalls = candlesCalls;
+
   subscription.onMessage?.(
     JSON.stringify({
       type: 'event',
@@ -411,8 +413,14 @@ const runSelectedStrategyRefreshScenario = async () => {
   await waitForMicrotask();
   await waitForMicrotask();
 
-  assert(performanceCalls === 1, 'should refresh performance when receiving status update');
-  assert(candlesCalls === 1, 'should refresh candles when receiving status update');
+  assert(
+    performanceCalls === baselinePerformanceCalls + 1,
+    'should refresh performance when receiving status update'
+  );
+  assert(
+    candlesCalls === baselineCandlesCalls + 1,
+    'should refresh candles when receiving status update'
+  );
 
   const performanceAction = actions.find((action) => action.type === 'strategies/setStrategyPerformance');
   assert(performanceAction !== undefined, 'should dispatch performance action after refresh');
@@ -562,6 +570,8 @@ const runDashboardModalRefreshScenario = async () => {
   const subscription = subscribeInvocations[0];
   subscription.onOpen?.(undefined);
 
+  const baselinePerformanceCalls = performanceCalls;
+
   subscription.onMessage?.(
     JSON.stringify({
       type: 'event',
@@ -577,7 +587,10 @@ const runDashboardModalRefreshScenario = async () => {
   await waitForMicrotask();
   await waitForMicrotask();
 
-  assert(performanceCalls === 1, 'detail modal should trigger performance refresh without selection');
+  assert(
+    performanceCalls === baselinePerformanceCalls + 1,
+    'detail modal should trigger performance refresh without selection'
+  );
 
   const modalPerformanceMap = state.strategies.performance['beta-id'] ?? {};
   const modalPerformance = modalPerformanceMap['day'];

@@ -1231,6 +1231,10 @@ const deriveSignalSide = (record: NormalizedLogRecord): 'BUY' | 'SELL' | null =>
     }
   }
   for (const detail of record.details) {
+    const normalizedKey = normalizeSignalFieldKey(detail.key);
+    if (!SIGNAL_SIDE_KEYWORDS.has(normalizedKey)) {
+      continue;
+    }
     const derived = extractSignalSideFromValue(detail.value, 1);
     if (derived) {
       return derived;
@@ -1243,7 +1247,50 @@ const deriveSignalSide = (record: NormalizedLogRecord): 'BUY' | 'SELL' | null =>
   return extractSignalSideFromValue(record.raw, 1);
 };
 
-const collectSignalEvents = (record: Record<string, unknown> | null): SignalEventViewModel[] => {
+const collectSnapshotSignalEvents = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
+): SignalEventViewModel[] => {
+  const source = Array.isArray(snapshot?.signals) ? snapshot?.signals : [];
+  if (!source.length) {
+    return [];
+  }
+  const events: SignalEventViewModel[] = [];
+  for (let index = source.length - 1; index >= 0; index -= 1) {
+    const entry = source[index] as Record<string, unknown> | null;
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const sideRaw =
+      (typeof entry.side === 'string' && entry.side) ||
+      (typeof entry.signal_side === 'string' && entry.signal_side) ||
+      (typeof entry.action === 'string' && entry.action) ||
+      (typeof entry.type === 'string' && entry.type) ||
+      null;
+    const side = sideRaw ? normalizeSignalSideString(sideRaw) : null;
+    if (!side) {
+      continue;
+    }
+    const timestamp =
+      (typeof entry.timestamp === 'string' && entry.timestamp) ||
+      (typeof entry.time === 'string' && entry.time) ||
+      (typeof entry.created_at === 'string' && entry.created_at) ||
+      null;
+    events.push({ side, timestamp });
+    if (events.length >= SIGNAL_EVENT_DISPLAY_LIMIT) {
+      break;
+    }
+  }
+  return events.reverse();
+};
+
+const collectSignalEvents = (
+  record: Record<string, unknown> | null,
+  snapshot?: StrategyRuntimeDetail['snapshot'] | null
+): SignalEventViewModel[] => {
+  const snapshotEvents = collectSnapshotSignalEvents(snapshot);
+  if (snapshotEvents.length) {
+    return snapshotEvents;
+  }
   if (!record) {
     return [];
   }
@@ -1504,7 +1551,8 @@ const collectPhaseLogs = (
         const originalMessage = message;
         message = summary;
         if (originalMessage && originalMessage !== summary) {
-          details = [{ key: '原始消息', value: originalMessage }, ...details];
+          const normalizedOriginalMessage = originalMessage.replace(/stage\s+updated/gi, '阶段更新');
+          details = [{ key: '原始消息', value: normalizedOriginalMessage }, ...details];
         }
       }
     }
@@ -1580,7 +1628,8 @@ const buildKlinePhase = (
   });
   const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey);
   const logs = mergePhaseLogs(phaseLogs, processingLogs);
-  const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
+  const signalEvents =
+    key === 'signal_generation' ? collectSignalEvents(record, snapshot ?? null) : [];
   const stageSignals =
     key === 'signal_generation' ? phaseLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
   const dataProcessingLogs =

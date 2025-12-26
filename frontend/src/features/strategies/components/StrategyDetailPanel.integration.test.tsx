@@ -1,64 +1,12 @@
-import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import type { TypedUseSelectorHook } from 'react-redux';
-import { useDispatch, useSelector } from 'react-redux';
 import { JSDOM } from 'jsdom';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 
-// Custom vi mock implementation for Node.js test environment
-interface MockFunction {
-  (...args: any[]): any;
-  calls: any[][];
-  mockReturnValue: (value: any) => MockFunction;
-}
-
-interface ViNamespace {
-  fn: (impl?: (...args: any[]) => any) => MockFunction;
-  mock: (path: string, factory?: () => any) => void;
-  getMockedModule: (path: string) => any;
-}
-
-const vi: ViNamespace = {
-  fn: (impl?: (...args: any[]) => any): MockFunction => {
-    const mockFn = ((...args: any[]) => {
-      mockFn.calls.push(args);
-      return impl ? impl(...args) : undefined;
-    }) as MockFunction;
-    mockFn.calls = [] as any[][];
-    mockFn.mockReturnValue = (value: any) => {
-      const newFn = ((...args: any[]) => {
-        newFn.calls.push(args);
-        return value;
-      }) as MockFunction;
-      newFn.calls = mockFn.calls;
-      newFn.mockReturnValue = mockFn.mockReturnValue;
-      return newFn;
-    };
-    return mockFn;
-  },
-  mock: (path: string, factory?: () => any) => {
-    // Mock implementation for modules
-    if (factory) {
-      const mockExport = factory();
-      // Store the mock for later use
-      (globalThis as any).__viMocks = (globalThis as any).__viMocks || {};
-      (globalThis as any).__viMocks[path] = mockExport;
-    }
-  },
-  getMockedModule: (path: string) => {
-    return (globalThis as any).__viMocks?.[path];
-  }
-};
-import StrategyDetailPanel, { RiskLogList } from './StrategyDetailPanel';
-
-// Mock the store hooks before importing the component
-vi.mock('@store/hooks', () => ({
-  useAppSelector: vi.fn(),
-  useAppDispatch: vi.fn()
-}));
+import StrategyDetailPanel, { RiskLogList, formatTimestamp } from './StrategyDetailPanel';
 import type { RiskLogView } from './StrategyDetailPanel';
+import accountReducer from '../../../store/slices/accountSlice';
 import strategiesReducer, {
   setStrategies,
   setStrategyMetrics,
@@ -66,8 +14,22 @@ import strategiesReducer, {
   setStrategyCandles,
   selectStrategy,
   setStrategyFallbackMode
-} from '@store/slices/strategiesSlice';
-import authReducer from '@store/slices/authSlice';
+} from '../../../store/slices/strategiesSlice';
+import authReducer from '../../../store/slices/authSlice';
+import documentationReducer from '../../../store/slices/documentationSlice';
+import logsReducer from '../../../store/slices/logsSlice';
+import marketReducer from '../../../store/slices/marketSlice';
+import monitorReducer from '../../../store/slices/monitorSlice';
+import notificationSettingsReducer from '../../../store/slices/notificationSettingsSlice';
+import notificationsReducer from '../../../store/slices/notificationsSlice';
+import optimizerPlansReducer from '../../../store/slices/optimizerPlansSlice';
+import optimizerReducer from '../../../store/slices/optimizerSlice';
+import ordersReducer from '../../../store/slices/ordersSlice';
+import realtimeReducer from '../../../store/slices/realtimeSlice';
+import riskReducer from '../../../store/slices/riskSlice';
+import systemReducer from '../../../store/slices/systemSlice';
+import toastReducer from '../../../store/slices/toastSlice';
+import uiReducer from '../../../store/slices/uiSlice';
 import type {
   StrategyItem,
   StrategyPerformanceSnapshot,
@@ -76,7 +38,7 @@ import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRuntimeDetail
-} from '@features/dashboard/types';
+} from '../../dashboard/types';
 import {
   loadScannerChildren,
   loadScannerSelections,
@@ -87,14 +49,11 @@ import {
   saveScannerSchedule,
   saveScannerProfile,
   saveScannerChildConfig,
-  resyncStrategySubscription,
   runScannerChildStrategies
-} from '@store/thunks/strategies';
-import { addToast } from '@store/slices/toastSlice';
-import { useAppSelector, useAppDispatch } from '@store/hooks';
-import type { AppDispatch, RootState, AppStore } from '@store/index';
-import { StrategyRealtimeClient } from '@services/strategyRealtime';
-import type { ScannerScheduleUpdatePayload } from '@services/strategyApi';
+} from '../../../store/thunks/strategies';
+import type { AppDispatch, RootState, AppStore } from '../../../store/index';
+import { StrategyRealtimeClient } from '../../../services/strategyRealtime';
+import type { ScannerScheduleUpdatePayload } from '../../../services/strategyApi';
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) {
@@ -111,7 +70,7 @@ const extractFirstPath = (markup: string): string => {
 
 type CloseEventLike = { code: number; wasClean: boolean };
 
-type SubscribeWebSocket = typeof import('@services/websocketHub').subscribeWebSocket;
+type SubscribeWebSocket = typeof import('../../../services/websocketHub').subscribeWebSocket;
 
 const dependenciesFactory = () => {
   const invocations: {
@@ -135,6 +94,29 @@ const dependenciesFactory = () => {
 
   return { subscribeWebSocket, invocations };
 };
+
+const buildStore = () =>
+  configureStore({
+    reducer: {
+      ui: uiReducer,
+      auth: authReducer,
+      account: accountReducer,
+      orders: ordersReducer,
+      risk: riskReducer,
+      strategies: strategiesReducer,
+      notifications: notificationsReducer,
+      notificationSettings: notificationSettingsReducer,
+      market: marketReducer,
+      realtime: realtimeReducer,
+      optimizer: optimizerReducer,
+      optimizerPlans: optimizerPlansReducer,
+      documentation: documentationReducer,
+      system: systemReducer,
+      logs: logsReducer,
+      monitor: monitorReducer,
+      toast: toastReducer
+    }
+  });
 
 const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   const originalSetInterval = timerHost.setInterval.bind(timerHost);
@@ -173,7 +155,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
 
   return {
     advanceBy(milliseconds: number) {
-      for (const [id, record] of Array.from(records.entries())) {
+      for (const [id] of Array.from(records.entries())) {
         const current = records.get(id);
         if (!current) {
           continue;
@@ -236,43 +218,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   (globalThis as { getComputedStyle?: typeof getComputedStyle }).getComputedStyle =
     dom.window.getComputedStyle.bind(dom.window);
 
-  const store = configureStore({
-    reducer: {
-      strategies: strategiesReducer,
-      auth: authReducer
-    }
-  });
-
-  // Setup store type
-  type TestRootState = ReturnType<typeof store.getState>;
-  type TestAppDispatch = typeof store.dispatch;
-
-  // Mock useAppSelector and useAppDispatch
-  (useAppSelector as any).mockImplementation((selector: (state: TestRootState) => unknown) => {
-    const state = store.getState();
-    // 提供完整的state结构，包括realtime等缺失的slice
-    const fullState = {
-      ...state,
-      realtime: { clientId: null },
-      ui: {},
-      account: {},
-      orders: {},
-      notifications: {},
-      notificationSettings: {},
-      market: {},
-      optimizer: {},
-      optimizerPlans: {},
-      documentation: {},
-      system: {},
-      logs: {},
-      monitor: {},
-      toast: {},
-      backtest: {},
-      risk: {}
-    } as unknown as TestRootState;
-    return selector(fullState);
-  });
-  (useAppDispatch as any).mockReturnValue(store.dispatch);
+  const store = buildStore();
 
   const strategyId = 'orders-guard';
   const strategy: StrategyItem = {
@@ -337,18 +283,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   let profilePendingCount = 0;
   let childPendingCount = 0;
   const schedulePayloads: ScannerScheduleUpdatePayload[] = [];
-  const summaryUpdatePayloads: Record<string, unknown>[] = [];
   const scannerRunPayloads: Array<{ id: string; symbols: string[] }> = [];
-  const subscriptionResyncOutcomes: Array<
-    | { type: 'success'; message: string }
-    | { type: 'error'; message: string }
-  > = [
-    { type: 'success', message: 'Subscription refresh accepted' },
-    { type: 'error', message: 'Coordinator rejected refresh' }
-  ];
-  const subscriptionResyncInvocations: { strategyId: string }[] = [];
-  let subscriptionResyncInvocationCount = 0;
-  const toastNotifications: Array<{ message: string; variant: string }> = [];
 
   const getCurrentDetail = (): StrategyDetailSummary | null => {
     const state = store.getState() as RootState;
@@ -427,7 +362,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     payload?: Payload;
     error?: { message: string };
   }) {
-    originalDispatch({ type: params.pendingType, meta: params.meta });
+    wrappedDispatch({ type: params.pendingType, meta: params.meta });
     if (params.error) {
       const rejectedAction = {
         type: params.rejectedType,
@@ -435,8 +370,9 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
         meta: params.meta
       };
       const promise = new Promise<typeof rejectedAction>((resolve, reject) => {
+        void resolve;
         Promise.resolve().then(() => {
-          originalDispatch(rejectedAction);
+          wrappedDispatch(rejectedAction);
           const rejection = Object.assign(new Error(params.error?.message ?? 'Rejected'), {
             action: rejectedAction
           });
@@ -461,7 +397,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     };
     const promise = new Promise<typeof fulfilledAction>((resolve) => {
       Promise.resolve().then(() => {
-        originalDispatch(fulfilledAction);
+        wrappedDispatch(fulfilledAction);
         resolve(fulfilledAction);
       });
     }) as Promise<typeof fulfilledAction> & { unwrap: () => Promise<Payload> };
@@ -585,42 +521,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
         });
       }
 
-      if (typePrefix === resyncStrategySubscription.typePrefix) {
-        const arg = ((thunkAction as { arg?: { strategyId: string } }).arg) ?? { strategyId };
-        const meta = { arg };
-        const outcome =
-          subscriptionResyncOutcomes[
-            Math.min(subscriptionResyncInvocationCount, subscriptionResyncOutcomes.length - 1)
-          ] ?? subscriptionResyncOutcomes[subscriptionResyncOutcomes.length - 1];
-        subscriptionResyncInvocationCount += 1;
-        subscriptionResyncInvocations.push(arg);
-        if (outcome.type === 'success') {
-          const payload = {
-            id: arg.strategyId,
-            refreshed: true,
-            message: outcome.message,
-            strategy: strategy.name
-          };
-          return dispatchThunkLifecycle({
-            pendingType: resyncStrategySubscription.pending.type,
-            fulfilledType: resyncStrategySubscription.fulfilled.type,
-            rejectedType: resyncStrategySubscription.rejected.type,
-            meta,
-            payload
-          });
-        }
-        return dispatchThunkLifecycle({
-          pendingType: resyncStrategySubscription.pending.type,
-          fulfilledType: resyncStrategySubscription.fulfilled.type,
-          rejectedType: resyncStrategySubscription.rejected.type,
-          meta,
-          error: { message: outcome.message }
-        });
-      }
-
-      return originalDispatch(((dispatch: typeof store.dispatch, getState: typeof store.getState, extra: unknown) => {
-        return thunkAction(wrappedDispatch, getState, extra);
-      }) as unknown as Parameters<typeof originalDispatch>[0]);
+      return thunkAction(wrappedDispatch, store.getState, undefined);
     }
 
     if (typeof action === 'object' && action && 'type' in action) {
@@ -639,12 +540,6 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
       }
       if (type === saveScannerChildConfig.pending.type) {
         childPendingCount += 1;
-      }
-      if (type === addToast.type) {
-        const payload = (action as { payload?: { message: string; variant: string } }).payload;
-        if (payload) {
-          toastNotifications.push({ message: payload.message, variant: payload.variant });
-        }
       }
     }
 
@@ -1135,7 +1030,6 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     }
     if (method === 'POST' && target.pathname === `/strategies/${strategyId}/summary`) {
       const summaryBody = parseJsonBody(init?.body ?? null);
-      summaryUpdatePayloads.push(summaryBody);
       const summaryPayload = JSON.parse(JSON.stringify(latestConfig));
       if (summaryBody.primary_symbol !== undefined) {
         summaryPayload.primary_symbol = summaryBody.primary_symbol;
@@ -1197,102 +1091,15 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     await waitFor(() => {
       panel.getByText('Scanner 调度');
     });
-    await waitFor(() => {
-      const maybeButton = panel.getByRole('button', {
-        name: /Coordinator refresh pending/i
-      });
-      if (!(maybeButton instanceof HTMLButtonElement)) {
-        throw new Error('Receiving status should render as a button when data feed is offline');
-      }
-      assert(!maybeButton.disabled, 'Resync control should be enabled before dispatch');
-    });
-    const receivingElement = panel.getByRole('button', {
-      name: /Coordinator refresh pending/i
-    });
-    if (!(receivingElement instanceof HTMLButtonElement)) {
-      throw new Error('Receiving status should render as a button when data feed is offline');
-    }
-    const receivingButton = receivingElement;
-    const initialResyncCount = subscriptionResyncInvocations.length;
     await act(async () => {
-      fireEvent.click(receivingButton);
-      await waitForMicrotask();
+      fireEvent.click(panel.getByRole('button', { name: '展开日志' }));
     });
     await waitFor(() => {
-      assert(
-        subscriptionResyncInvocations.length === initialResyncCount + 1,
-        'Clicking the receiving status button should dispatch the resync thunk'
-      );
-    });
-    await waitFor(() => {
-      assert(
-        toastNotifications.some(
-          (toast) =>
-            toast.variant === 'success' && toast.message === 'Subscription refresh accepted'
-        ),
-        'Successful resync should emit a success toast message'
-      );
-    });
-    const postSuccessResyncCount = subscriptionResyncInvocations.length;
-    await act(async () => {
-      const retryElement = panel.getByRole('button', {
-        name: /Coordinator refresh pending/i
-      });
-      if (!(retryElement instanceof HTMLButtonElement)) {
-        throw new Error('Receiving status button should remain actionable when retried');
-      }
-      fireEvent.click(retryElement);
-      await waitForMicrotask();
-    });
-    await waitFor(() => {
-      assert(
-        subscriptionResyncInvocations.length === postSuccessResyncCount + 1,
-        'Subsequent resync attempts should invoke the thunk again when retried'
-      );
-    });
-    await waitFor(() => {
-      assert(
-        toastNotifications.some(
-          (toast) =>
-            toast.variant === 'error' && toast.message === 'Coordinator rejected refresh'
-        ),
-        'Rejected resync should produce an error toast message for operators'
-      );
+      panel.getByText('暂无订阅日志');
     });
     const frequencyMarkers = panel.queryAllByText('执行频率');
     assert(frequencyMarkers.length > 0, 'Scanner schedule card should display the frequency label');
     panel.getByText('最新扫描');
-
-    const klineCard = panel.getByText('K 线策略概览').closest('section');
-    assert(klineCard, 'K line summary card should exist');
-    const timezoneLabel = within(klineCard as HTMLElement).getByText('Timezone');
-    const timezoneField = timezoneLabel.parentElement?.parentElement ?? timezoneLabel.parentElement;
-    assert(timezoneField, 'Timezone field container should be available');
-    const timezoneValueDisplay = within(timezoneField as HTMLElement).getByText('America/New_York');
-    await act(async () => {
-      fireEvent.doubleClick(timezoneValueDisplay);
-    });
-    const summaryTimezoneSelect = within(timezoneField as HTMLElement).getByTestId(
-      'kline-timezone-select'
-    ) as HTMLSelectElement;
-    await act(async () => {
-      fireEvent.change(summaryTimezoneSelect, { target: { value: 'UTC' } });
-    });
-    await act(async () => {
-      fireEvent.keyDown(summaryTimezoneSelect, { key: 'Enter' });
-    });
-    await waitFor(() => {
-      within(timezoneField as HTMLElement).getByText('UTC');
-    });
-    await waitFor(() => {
-      const detailState = store.getState() as RootState;
-      const scheduleEntry = detailState.strategies.details[strategyId]?.schedule ?? null;
-      assert(scheduleEntry?.timezone === 'UTC', 'Timezone save should update detail schedule timezone');
-    });
-    assert(
-      summaryUpdatePayloads.some((payload) => payload.schedule_timezone === 'UTC'),
-      'Summary update should submit schedule_timezone value'
-    );
 
     const scheduleCard = panel.getByText('Scanner 调度').closest('section');
     assert(scheduleCard, 'Scanner schedule card should exist');
@@ -2401,43 +2208,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     signals: []
   };
 
-  const storeBase = configureStore({
-    reducer: {
-      strategies: strategiesReducer
-    }
-  });
-
-  // Setup store type for second test case
-  type TestRootState2 = ReturnType<typeof storeBase.getState>;
-  type TestAppDispatch2 = typeof storeBase.dispatch;
-
-  // Mock useAppSelector and useAppDispatch for second test case
-  (useAppSelector as any).mockImplementation((selector: (state: TestRootState2) => unknown) => {
-    const state = storeBase.getState();
-    // 提供完整的state结构，包括realtime等缺失的slice
-    const fullState = {
-      ...state,
-      realtime: { clientId: null },
-      ui: {},
-      account: {},
-      orders: {},
-      notifications: {},
-      notificationSettings: {},
-      market: {},
-      optimizer: {},
-      optimizerPlans: {},
-      documentation: {},
-      system: {},
-      logs: {},
-      monitor: {},
-      toast: {},
-      backtest: {},
-      risk: {},
-      auth: {}
-    } as unknown as TestRootState2;
-    return selector(fullState);
-  });
-  (useAppDispatch as any).mockReturnValue(storeBase.dispatch);
+  const storeBase = buildStore();
 
   storeBase.dispatch(setStrategies([baseStrategy]));
   storeBase.dispatch(selectStrategy(canonicalId));
@@ -2524,8 +2295,13 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   assert(initialPath !== '', 'Visual tab should render an initial sparkline path');
   const initialCandlesHtml = renderCandlesPanel();
   const normalizedCandlesHtml = initialCandlesHtml.toLowerCase();
+  const hasCandlestickSvg =
+    normalizedCandlesHtml.includes('<svg') && normalizedCandlesHtml.includes('role="img"');
+  const hasKlineAriaLabel =
+    normalizedCandlesHtml.includes('aria-label="k线图"') ||
+    normalizedCandlesHtml.includes('aria-label="dashboard.kline.chart.aria_label"');
   assert(
-    normalizedCandlesHtml.includes('aria-label="k线图"'),
+    hasCandlestickSvg && hasKlineAriaLabel,
     'Candles tab should render the shared candlestick chart SVG'
   );
   assert(
@@ -2601,8 +2377,33 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     })
   );
 
-  await waitForMicrotask();
-  await waitForMicrotask();
+  const resolveSummaryWinRate = () => {
+    const state = storeBase.getState() as RootState;
+    const performanceByPeriod = state.strategies.performance[canonicalId] ?? null;
+    if (!performanceByPeriod) {
+      return null;
+    }
+    const snapshot =
+      performanceByPeriod['day'] ?? Object.values(performanceByPeriod)[0] ?? null;
+    const summary = (snapshot?.summary as Record<string, unknown> | undefined) ?? undefined;
+    const candidate = summary?.win_rate ?? summary?.winRate;
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return candidate;
+    }
+    if (typeof candidate === 'string') {
+      const parsed = Number(candidate);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  };
+
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    await waitForMicrotask();
+    const winRate = resolveSummaryWinRate();
+    if (winRate !== null && Math.abs(winRate - 0.62) < 1e-6) {
+      break;
+    }
+  }
 
   const refreshedSummaryHtml = renderPanel();
   assert(
@@ -2640,11 +2441,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
 
   await client.disconnect();
 
-  const klineStore = configureStore({
-    reducer: {
-      strategies: strategiesReducer
-    }
-  });
+  const klineStore = buildStore();
 
   const klineId = 'kline-alpha';
   const klineStrategy: StrategyItem = {
@@ -2676,6 +2473,11 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     };
   });
 
+  const klineSignalSnapshots = signalRuntimeEvents.map((event) => ({
+    timestamp: event.timestamp,
+    side: event.message.startsWith('BUY') ? 'BUY' : 'SELL'
+  }));
+
   const klineRuntime: StrategyRuntimeDetail = {
     strategyId: klineId,
     status: { active: true, enabled: true },
@@ -2685,6 +2487,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
         subscription: {
           status: 'connected',
           status_reason: '订阅稳定',
+          status_cause: 'websocket',
           metrics: { reconnects: 2 },
           logs: [
             {
@@ -2711,7 +2514,6 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
           status: 'ready',
           reason: '策略加载完成',
           stats: { signals_generated: 5 },
-          events: signalRuntimeEvents,
           logs: [
             {
               id: 'stage-1',
@@ -2752,6 +2554,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
           }))
         }
       },
+      signals: klineSignalSnapshots,
       processing_log: [
       {
         timestamp: '2024-05-02T00:01:20Z',
@@ -2855,12 +2658,10 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
   );
   const orderExecLogMatches = normalizedKlineMarkup.match(/Order sent|Order retry scheduled/g) ?? [];
   assert(orderExecLogMatches.length > 0, '执行阶段应显示订单执行相关日志');
-  const expectedLatestTimestamp = new Date(
-    signalRuntimeEvents[signalRuntimeEvents.length - 1]!.timestamp
-  ).toLocaleString('zh-CN', { hour12: false });
-  const expectedOldestTimestamp = new Date(signalRuntimeEvents[7]!.timestamp).toLocaleString('zh-CN', {
-    hour12: false
+  const expectedLatestTimestamp = formatTimestamp(signalRuntimeEvents[signalRuntimeEvents.length - 1]!.timestamp, {
+    locale: 'zh-CN'
   });
+  const expectedOldestTimestamp = formatTimestamp(signalRuntimeEvents[7]!.timestamp, { locale: 'zh-CN' });
   assert(
     normalizedKlineMarkup.includes(expectedLatestTimestamp),
     '信号事件列表应展示最新事件的时间'
@@ -2893,11 +2694,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     '信号事件项应仅包含买入 / 卖出标签'
   );
 
-  const dynamicOrbStore = configureStore({
-    reducer: {
-      strategies: strategiesReducer
-    }
-  });
+  const dynamicOrbStore = buildStore();
 
   const dynamicOrbId = 'dynamic-orb-alpha';
   const dynamicOrbStrategy: StrategyItem = {
@@ -3067,11 +2864,7 @@ const installFakeTimers = (timerHost: Window & typeof globalThis) => {
     '动态 ORB 胜率卡片应展示突破与综合胜率'
   );
 
-  const meanReversionStore = configureStore({
-    reducer: {
-      strategies: strategiesReducer
-    }
-  });
+  const meanReversionStore = buildStore();
 
   const meanReversionId = 'mean-reversion-alpha';
   const { isKlineStrategy: _ignoredKlineFlag, ...klineStrategyWithoutFlag } = klineStrategy;

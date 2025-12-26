@@ -1422,8 +1422,20 @@ async def list_strategies(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
-
-    return await client.list_strategies()
+    try:
+        return await client.list_strategies(
+            compact=compact,
+            sections=sections or None,
+            period=period or None,
+            refresh=refresh,
+        )
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.get(

@@ -87,8 +87,7 @@ const createState = (overrides?: Partial<RootState['optimizerPlans']>): RootStat
     logs: {} as RootState['logs'],
     monitor: {} as RootState['monitor'],
     ui: {} as RootState['ui'],
-    toast: {} as RootState['toast'],
-    backtest: {} as RootState['backtest']
+    toast: {} as RootState['toast']
   } satisfies RootState;
 };
 
@@ -276,4 +275,3 @@ const originalAdapters = { ...optimizerPlanServiceAdapters };
     optimizerPlanServiceAdapters.stopTask = originalAdapters.stopTask;
   }
 })();
-

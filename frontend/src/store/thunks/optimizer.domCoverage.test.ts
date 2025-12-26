@@ -77,8 +77,7 @@ const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'toke
     logs: {} as RootState['logs'],
     monitor: {} as RootState['monitor'],
     ui: {} as RootState['ui'],
-    toast: {} as RootState['toast'],
-    backtest: {} as RootState['backtest']
+    toast: {} as RootState['toast']
   } satisfies RootState;
 };
 

@@ -367,6 +367,11 @@ export class StrategyRealtimeClient {
     }
     const incomingId = normalizeIdentifier(payload.id);
     const legacyId = normalizeIdentifier(payload.strategy_id);
+    const incomingMetricsUpdatedAtRaw =
+      typeof payload.metrics_updated_at === 'string' && payload.metrics_updated_at.trim()
+        ? payload.metrics_updated_at
+        : null;
+    const hasIncomingMetricsPayload = Boolean(payload.metrics && typeof payload.metrics === 'object');
     const explicitName =
       typeof payload.name === 'string' && payload.name.trim()
         ? payload.name.trim()
@@ -469,12 +474,12 @@ export class StrategyRealtimeClient {
           ? payload.updated_at
           : existing?.lastUpdatedAt ?? new Date().toISOString(),
       metrics:
-        payload.metrics && typeof payload.metrics === 'object'
+        hasIncomingMetricsPayload
           ? (payload.metrics as Record<string, unknown>)
           : existing?.metricsSnapshot?.metrics ?? null,
       metrics_updated_at:
-        typeof payload.metrics_updated_at === 'string'
-          ? payload.metrics_updated_at
+        hasIncomingMetricsPayload
+          ? incomingMetricsUpdatedAtRaw
           : existing?.metricsSnapshot?.updatedAt ?? null
     };
 
@@ -533,11 +538,11 @@ export class StrategyRealtimeClient {
     }
     const token = this.tokenProvider();
     if (token) {
-      const metricsUpdatedAt =
-        typeof payload.metrics_updated_at === 'string' && payload.metrics_updated_at.trim()
-          ? payload.metrics_updated_at
-          : null;
-      if (!mapped.metricsSnapshot && metricsUpdatedAt) {
+      const metricsUpdatedAt = incomingMetricsUpdatedAtRaw
+        ? normalizeTimestampToUtc(incomingMetricsUpdatedAtRaw) ?? incomingMetricsUpdatedAtRaw
+        : null;
+      const existingMetricsUpdatedAt = mapped.metricsSnapshot?.updatedAt ?? existing?.metricsSnapshot?.updatedAt ?? null;
+      if (metricsUpdatedAt && (!existingMetricsUpdatedAt || existingMetricsUpdatedAt !== metricsUpdatedAt)) {
         this.queueMetricsRefresh(targetId, 'day');
       }
       const refreshedState = this.stateProvider();
