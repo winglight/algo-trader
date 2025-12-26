@@ -6,6 +6,7 @@ import {
   setStrategyPerformance,
   setStrategyCandles,
   updateStrategyStatus,
+  setStrategyRuntimeSnapshot,
   setRealtimeScannerChildren,
   setRealtimeScannerSelections,
   setMarketDataSubscriptions,
@@ -29,6 +30,7 @@ import {
   mapScannerRuntimeState,
   mapScannerSelections,
   mapStrategyPerformance,
+  mapRuntimeSnapshot,
   type StrategyRecordPayload,
   type StrategyMetricsResponse,
   fetchStrategyPerformanceSummary
@@ -441,6 +443,27 @@ export class StrategyRealtimeClient {
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }
+    const performancePayload = payload.performance;
+    if (performancePayload && typeof performancePayload === 'object') {
+      const performanceRecord = performancePayload as Record<string, unknown>;
+      const period =
+        typeof performanceRecord.period === 'string' && performanceRecord.period.trim()
+          ? performanceRecord.period.trim()
+          : 'day';
+      const summaryCandidate = performanceRecord.summary;
+      const summary =
+        summaryCandidate && typeof summaryCandidate === 'object'
+          ? (summaryCandidate as Record<string, unknown>)
+          : Object.fromEntries(
+              Object.entries(performanceRecord).filter(([key]) => key !== 'period')
+            );
+      const performance = mapStrategyPerformance(
+        targetId,
+        { summary } as Parameters<typeof mapStrategyPerformance>[1],
+        period
+      );
+      this.dispatch(setStrategyPerformance({ id: targetId, performance, period }));
+    }
     const token = this.tokenProvider();
     if (token) {
       const refreshedState = this.stateProvider();
@@ -633,6 +656,51 @@ export class StrategyRealtimeClient {
       trailingPayload.error = normalized.error;
     }
     this.dispatch(setMarketDataSubscriptions(trailingPayload));
+
+    if (telemetry && typeof telemetry === 'object') {
+      this.handleTelemetrySnapshot(telemetry as Record<string, unknown>, updatedAt);
+    }
+  }
+
+  private handleTelemetrySnapshot(
+    telemetry: Record<string, unknown>,
+    updatedAt: string | null
+  ) {
+    for (const [key, value] of Object.entries(telemetry)) {
+      if (!value || typeof value !== 'object') {
+        continue;
+      }
+      const record = value as Record<string, unknown>;
+      const hasTelemetryFields = [
+        'summary',
+        'data_push',
+        'stop_levels',
+        'logs',
+        'phases',
+        'phase_states',
+        'subscriptions',
+        'signals',
+        'processing_log'
+      ].some((field) => Object.prototype.hasOwnProperty.call(record, field));
+      if (!hasTelemetryFields) {
+        continue;
+      }
+      const id = normalizeIdentifier(key, toIdCandidate(record['strategy_id']), toIdCandidate(record['id']));
+      if (!id) {
+        continue;
+      }
+      const withTimestamp =
+        updatedAt &&
+        !Object.prototype.hasOwnProperty.call(record, 'refreshed_at') &&
+        !Object.prototype.hasOwnProperty.call(record, 'updated_at')
+          ? { ...record, refreshed_at: updatedAt }
+          : record;
+      const snapshot = mapRuntimeSnapshot(withTimestamp);
+      if (updatedAt && !snapshot.refreshedAt) {
+        snapshot.refreshedAt = updatedAt;
+      }
+      this.dispatch(setStrategyRuntimeSnapshot({ id, snapshot }));
+    }
   }
 
   private normalizeMarketDataEvent(
