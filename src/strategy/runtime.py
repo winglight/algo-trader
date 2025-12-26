@@ -138,6 +138,7 @@ class _Session:
     data_label: str = "DOM"
     active: bool = True
     last_dom_at: datetime | None = None
+    last_payload_at: datetime | None = None
     processed_count: int = 0
     threshold_hits: int = 0
     buy_signals: int = 0
@@ -373,8 +374,10 @@ class DomRuntimeTelemetryService:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         session.active = True
-        now = self._normalise_timestamp(timestamp)
+        now = self._now()
+        event_ts = self._normalise_timestamp(timestamp) if timestamp else now
         session.last_dom_at = now
+        session.last_payload_at = event_ts
         session.processed_count += 1
         if subscription_id is not None:
             session.subscription_id = subscription_id
@@ -644,6 +647,7 @@ class DomRuntimeTelemetryService:
             "symbol": session.symbol,
             "subscription": session.subscription_id,
             "last_data_timestamp": _serialise_timestamp(session.last_dom_at),
+            "last_event_timestamp": _serialise_timestamp(session.last_payload_at),
             "status_reason": session.status_reason,
             "status_cause": session.status_cause,
             "status_cause_code": session.status_cause_code,
