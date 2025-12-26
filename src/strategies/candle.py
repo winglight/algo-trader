@@ -3053,14 +3053,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if self._use_unified_data:
                 if refreshed_ok and self._data_layer_subscription is not None:
                     self._telemetry_log(
-                        "Unified bar stream refresh requested; skipping full subscription restart",
+                        "Unified bar stream refresh requested; restarting unified subscription due to inactivity",
                         level="INFO",
                         tone="neutral",
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
                         details=details,
                     )
-                    return True
                 try:
                     self._teardown_unified_subscription()
                 except Exception:
@@ -3210,10 +3209,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
         telemetry = self._telemetry()
         if telemetry is None:
             return
+        event_ts = self._maybe_parse_timestamp(timestamp)
         try:
             normalised = telemetry.record_data_event(
                 self._telemetry_strategy_id(),
-                timestamp=timestamp,
+                timestamp=event_ts,
                 subscription_id=self.interval,
                 symbol=self.symbol or None,
             )
@@ -3226,12 +3226,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if isinstance(normalised, datetime):
             seen_at = normalised
         else:
-            seen_at = self._maybe_parse_timestamp(timestamp) or datetime.now(timezone.utc)
+            seen_at = datetime.now(timezone.utc)
+        if event_ts is None:
+            event_ts = seen_at
         self._last_bar_received_at = seen_at
         self._tick_count += 1
         self._last_tick_timestamp = seen_at
         self._current_candle_volume = float(volume or 0.0)
-        last_bar_value = self._telemetry_format_value(seen_at)
+        last_bar_value = self._telemetry_format_value(event_ts)
         self._telemetry_update_phase_metrics(
             self._PHASE_SUBSCRIPTION,
             last_bar_at=last_bar_value,
