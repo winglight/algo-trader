@@ -1929,7 +1929,7 @@ export const mapScannerRuntimeState = (payload: unknown): ScannerRuntimeState | 
   return state;
 };
 
-const mapRuntimeSnapshot = (
+export const mapRuntimeSnapshot = (
   payload: Record<string, unknown> | null | undefined
 ): StrategyRuntimeSnapshotData => {
   const summaryPayload = (payload?.summary ?? null) as Record<string, unknown> | null;
