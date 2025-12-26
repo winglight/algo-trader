@@ -881,7 +881,17 @@ class DomRuntimeTelemetryService:
             except Exception:
                 LOGGER.exception("Failed to execute telemetry update callback")
             return
-        loop.create_task(self._invoke_update_callback())
+        coro = self._invoke_update_callback()
+        try:
+            loop.create_task(coro)
+        except RuntimeError:
+            try:
+                asyncio.run(coro)
+            except RuntimeError:
+                try:
+                    coro.close()
+                except Exception:
+                    pass
 
     def _humanise_data_label(self, label: str | None) -> str | None:
         if label is None:

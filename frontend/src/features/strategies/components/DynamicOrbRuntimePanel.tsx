@@ -598,6 +598,10 @@ interface DynamicOrbRuntimePanelProps {
 const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
   const { t } = useTranslation();
   const derived = useMemo(() => deriveDynamicOrbRuntimeData(phase), [phase]);
+  const translate = (key: string, fallback: string, options?: Record<string, unknown>) => {
+    const resolved = (options ? t(key, options as never) : t(key)) as unknown as string;
+    return resolved && resolved !== key ? resolved : fallback;
+  };
 
   const hasStageRows = derived.stages.length > 0;
   const hasTodayStats = Boolean(
@@ -610,7 +614,7 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
   const hasWinRates = Object.values(derived.winRates).some((value) => value !== null);
 
   if (!hasStageRows && !hasTodayStats && !hasWinRates) {
-    return <div className={styles.runtimePhaseEmpty}>{t('strategies.runtime.dynamic_orb.empty')}</div>;
+    return <div className={styles.runtimePhaseEmpty}>{translate('strategies.runtime.dynamic_orb.empty', '暂无数据')}</div>;
   }
 
   return (
@@ -619,14 +623,14 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
         <div className={styles.dynamicOrbStageScroll}>
           <div className={styles.dynamicOrbStageTable}>
             <div className={styles.dynamicOrbStageHeaderRow}>
-              <span>{t('strategies.runtime.dynamic_orb.stage_cache_title')}</span>
+              <span>{translate('strategies.runtime.dynamic_orb.stage_cache_title', '阶段进度')}</span>
               <span className={styles.dynamicOrbStageHeaderMetrics}>
-                <span>{t('strategies.runtime.dynamic_orb.metrics.atr_ratio')}</span>
-                <span>{t('strategies.runtime.dynamic_orb.metrics.volume_ratio')}</span>
-              <span>{t('strategies.runtime.dynamic_orb.metrics.breakout_up')}</span>
-              <span>{t('strategies.runtime.dynamic_orb.metrics.breakout_down')}</span>
-              <span>{t('strategies.runtime.dynamic_orb.metrics.retest')}</span>
-              <span>{t('strategies.runtime.dynamic_orb.metrics.failures')}</span>
+                <span>{translate('strategies.runtime.dynamic_orb.metrics.atr_ratio', 'ATR 比例')}</span>
+                <span>{translate('strategies.runtime.dynamic_orb.metrics.volume_ratio', '成交量比例')}</span>
+              <span>{translate('strategies.runtime.dynamic_orb.metrics.breakout_up', '突破向上')}</span>
+              <span>{translate('strategies.runtime.dynamic_orb.metrics.breakout_down', '突破向下')}</span>
+              <span>{translate('strategies.runtime.dynamic_orb.metrics.retest', '回测次数')}</span>
+              <span>{translate('strategies.runtime.dynamic_orb.metrics.failures', '失败次数')}</span>
             </span>
           </div>
             {derived.stages.map((stage) => {
@@ -647,7 +651,11 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                     ? styles.dynamicOrbStageBadgeDisabled
                     : styles.dynamicOrbStageBadgeUnknown;
             const stageMinutes = stage.minutes !== null && Number.isFinite(stage.minutes)
-              ? t('strategies.runtime.dynamic_orb.stage_minutes_suffix', { minutes: stage.minutes })
+              ? translate(
+                  'strategies.runtime.dynamic_orb.stage_minutes_suffix',
+                  `${stage.minutes}分钟`,
+                  { minutes: stage.minutes }
+                )
               : null;
             return (
               <div key={stage.key} className={styles.dynamicOrbStageRow} data-stage={stage.key}>
@@ -659,7 +667,16 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                     ) : null}
                   </div>
                   <span className={clsx(styles.dynamicOrbStageBadge, statusClass)}>
-                    {t(`strategies.runtime.dynamic_orb.stage_status.${statusKey}`)}
+                    {translate(
+                      `strategies.runtime.dynamic_orb.stage_status.${statusKey}`,
+                      statusKey === 'complete'
+                        ? '完成'
+                        : statusKey === 'pending'
+                          ? '构建中'
+                          : statusKey === 'disabled'
+                            ? '已禁用'
+                            : '未知'
+                    )}
                   </span>
                 </div>
                 <div className={styles.dynamicOrbStageMetrics}>
@@ -682,74 +699,90 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
           {hasTodayStats && derived.today ? (
             <div className={styles.dynamicOrbSummaryCard}>
               <div className={styles.dynamicOrbSummaryTitle}>
-                {t('strategies.runtime.dynamic_orb.todays_trades_title')}
+                {translate('strategies.runtime.dynamic_orb.todays_trades_title', '今日交易')}
               </div>
               <ul className={styles.dynamicOrbSummaryList}>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.todays_trades.breakout_up')}
+                    {translate('strategies.runtime.dynamic_orb.todays_trades.breakout_up', '突破向上')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: derived.today.breakoutUp.wins ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.wins_label',
+                        `胜 ${derived.today.breakoutUp.wins ?? 0}`,
+                        { count: derived.today.breakoutUp.wins ?? 0 }
+                      )}
                     </span>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: derived.today.breakoutUp.losses ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.losses_label',
+                        `负 ${derived.today.breakoutUp.losses ?? 0}`,
+                        { count: derived.today.breakoutUp.losses ?? 0 }
+                      )}
                     </span>
                   </span>
                 </li>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.todays_trades.breakout_down')}
+                    {translate('strategies.runtime.dynamic_orb.todays_trades.breakout_down', '突破向下')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: derived.today.breakoutDown.wins ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.wins_label',
+                        `胜 ${derived.today.breakoutDown.wins ?? 0}`,
+                        { count: derived.today.breakoutDown.wins ?? 0 }
+                      )}
                     </span>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: derived.today.breakoutDown.losses ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.losses_label',
+                        `负 ${derived.today.breakoutDown.losses ?? 0}`,
+                        { count: derived.today.breakoutDown.losses ?? 0 }
+                      )}
                     </span>
                   </span>
                 </li>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.todays_trades.retest')}
+                    {translate('strategies.runtime.dynamic_orb.todays_trades.retest', '回测次数')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: derived.today.retests.wins ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.wins_label',
+                        `胜 ${derived.today.retests.wins ?? 0}`,
+                        { count: derived.today.retests.wins ?? 0 }
+                      )}
                     </span>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: derived.today.retests.losses ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.losses_label',
+                        `负 ${derived.today.retests.losses ?? 0}`,
+                        { count: derived.today.retests.losses ?? 0 }
+                      )}
                     </span>
                   </span>
                 </li>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.todays_trades.total')}
+                    {translate('strategies.runtime.dynamic_orb.todays_trades.total', '合计')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValueGroup}>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.wins_label', {
-                        count: derived.today.totals.wins ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.wins_label',
+                        `胜 ${derived.today.totals.wins ?? 0}`,
+                        { count: derived.today.totals.wins ?? 0 }
+                      )}
                     </span>
                     <span>
-                      {t('strategies.runtime.dynamic_orb.todays_trades.losses_label', {
-                        count: derived.today.totals.losses ?? 0
-                      })}
+                      {translate(
+                        'strategies.runtime.dynamic_orb.todays_trades.losses_label',
+                        `负 ${derived.today.totals.losses ?? 0}`,
+                        { count: derived.today.totals.losses ?? 0 }
+                      )}
                     </span>
                   </span>
                 </li>
@@ -759,24 +792,24 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
           {hasWinRates ? (
             <div className={styles.dynamicOrbSummaryCard}>
               <div className={styles.dynamicOrbSummaryTitle}>
-                {t('strategies.runtime.dynamic_orb.win_rate_title')}
+                {translate('strategies.runtime.dynamic_orb.win_rate_title', '胜率概览')}
               </div>
               <ul className={styles.dynamicOrbSummaryList}>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.win_rate.breakout')}
+                    {translate('strategies.runtime.dynamic_orb.win_rate.breakout', '突破胜率')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValue}>{formatPercent(derived.winRates.breakout)}</span>
                 </li>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.win_rate.retest')}
+                    {translate('strategies.runtime.dynamic_orb.win_rate.retest', '回测胜率')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValue}>{formatPercent(derived.winRates.retest)}</span>
                 </li>
                 <li className={styles.dynamicOrbSummaryItem}>
                   <span className={styles.dynamicOrbSummaryLabel}>
-                    {t('strategies.runtime.dynamic_orb.win_rate.overall')}
+                    {translate('strategies.runtime.dynamic_orb.win_rate.overall', '综合胜率')}
                   </span>
                   <span className={styles.dynamicOrbSummaryValue}>{formatPercent(derived.winRates.overall)}</span>
                 </li>

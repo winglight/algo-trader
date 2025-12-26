@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useCallback, useEffect } from 'react';
-import { useTranslation } from 'react-i18next';
+import { useTranslation } from '@i18n';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
 import type { MarketBar, TradeMarker } from '../types';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';

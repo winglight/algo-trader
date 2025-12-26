@@ -81,6 +81,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
     _entry_backfill_requested: Dict[str, bool] = field(default_factory=lambda: {"1m": False, "5m": False}, init=False, repr=False)
+    _entry_backfill_next_attempt: Dict[str, float] = field(
+        default_factory=lambda: {"1m": 0.0, "5m": 0.0},
+        init=False,
+        repr=False,
+    )
     waiting_log_min_interval: float = 10.0
     suppress_waiting_during_replay: bool = True
     _waiting_log_last_ts: Dict[str, float] = field(default_factory=dict, init=False, repr=False)
@@ -142,6 +147,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
         self._last_signal_monotonic = 0.0
         self._last_signal_bar = None
+        self._entry_backfill_next_attempt = {"1m": 0.0, "5m": 0.0}
 
     def _register_parameters(self) -> None:
         symbol_default = (self.symbol or "").upper()
@@ -387,9 +393,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         bias_timeframe = "15m" if timeframe == "1m" else "30m"
         bias = self._trend_bias.get(bias_timeframe)
+        bias_token = bias if bias in {"long", "short"} else None
         for state in self._pattern_state.values():
             desired_bias = state.direction
-            if desired_bias == "long" and bias != "long":
+            if desired_bias == "long" and bias_token == "short":
                 details = {
                     "symbol": getattr(self, "symbol", "") or "",
                     "timeframe": timeframe,
@@ -422,7 +429,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     pass
                 state.reset()
                 continue
-            if desired_bias == "short" and bias != "short":
+            if desired_bias == "short" and bias_token == "long":
                 details = {
                     "symbol": getattr(self, "symbol", "") or "",
                     "timeframe": timeframe,
@@ -611,8 +618,15 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         timeframe: str,
     ) -> Optional[Dict[str, float]]:
         required = self.level_lookback + 1
+        bias_warmup = self._bias_warmup_bars(timeframe)
+        if bias_warmup is not None:
+            required = max(required, bias_warmup)
         if len(history) < required:
             if self._use_unified_data and not self._entry_backfill_requested.get(timeframe, False):
+                now_monotonic = self._monotonic_now()
+                next_attempt = self._entry_backfill_next_attempt.get(timeframe, 0.0)
+                if now_monotonic < next_attempt:
+                    return None
                 try:
                     manager = self._data_layer_manager or get_data_source_manager()
                 except Exception:
@@ -665,6 +679,15 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 self._invoke_candle_handlers(normalised)
                         self._entry_backfill_requested[timeframe] = True
                     except Exception:
+                        delay = max(
+                            30.0,
+                            float(getattr(self, "history_retry_delay", 2.0))
+                            * float(getattr(self, "history_retry_backoff", 2.0))
+                            * 5.0,
+                        )
+                        self._entry_backfill_next_attempt[timeframe] = (
+                            now_monotonic + delay
+                        )
                         self.logger.debug("Entry backfill attempt failed", exc_info=True)
             self._telemetry_log_signal_waiting(
                 step="BRR突破检测",
@@ -747,6 +770,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if close_price > candle["low"] + range_size * 0.2:
             return None
         return {"level": level, "body_ratio": body_ratio}
+
+    def _bias_warmup_bars(self, timeframe: str) -> int | None:
+        if timeframe == "1m":
+            return 15 * 50
+        if timeframe == "5m":
+            return 6 * 50
+        return None
 
     def _compute_fibonacci_levels(self, state: BRRPatternState) -> tuple[Optional[float], Optional[float]]:
         breakout = state.breakout_bar

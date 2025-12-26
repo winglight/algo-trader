@@ -486,7 +486,7 @@ assert(
 const parametersFulfilled = reducer(
   parametersPending,
   updateStrategyParameters.fulfilled(
-    { id: canonicalId, parameters: { fast: 8, slow: 21 } },
+    { id: canonicalId, parameters: { fast: 8, slow: 21 }, exitConfig: null },
     'req-5',
     {
       strategyId: canonicalId,

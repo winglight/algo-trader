@@ -1500,6 +1500,35 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_order_block = None
 
         side_value = normalised.get("side") or normalised.get("action")
+        telemetry = self._telemetry()
+        if telemetry is not None and isinstance(side_value, str):
+            side_token = side_value.strip().upper()
+            if side_token in {"BUY", "SELL"}:
+                quantity = normalised.get("quantity") or order.get("quantity")
+                signal_timestamp = None
+                metadata = normalised.get("metadata")
+                if isinstance(metadata, Mapping):
+                    raw_ts = (
+                        metadata.get("interval_end")
+                        or metadata.get("timestamp")
+                        or metadata.get("bar_end")
+                    )
+                    if raw_ts is not None:
+                        try:
+                            signal_timestamp = _parse_timestamp(raw_ts)
+                        except Exception:
+                            signal_timestamp = None
+                try:
+                    telemetry.record_signal(
+                        self._telemetry_strategy_id(),
+                        side_token,
+                        stage=self._PHASE_SIGNALS,
+                        quantity=quantity,
+                        timestamp=signal_timestamp,
+                        notes=normalised.get("reason") or order.get("reason"),
+                    )
+                except KeyError:
+                    pass
         recorder = getattr(self, "_telemetry_record_signal", None)
         if callable(recorder) and isinstance(side_value, str):
             side_token = side_value.strip().upper()

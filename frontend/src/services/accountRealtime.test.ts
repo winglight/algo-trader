@@ -1,8 +1,8 @@
-const assert = (condition: unknown, message: string): void => {
+function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
     throw new Error(message);
   }
-};
+}
 
 const globalContext = globalThis as typeof globalThis & {
   window?: Window & typeof globalThis;
@@ -226,7 +226,8 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
 {
   const { actions, dispatch } = createDispatch();
   const timers = setupFakeTimers();
-  let pushMessage: ((data: string) => void) | null = null;
+  let socketSubscribed = Boolean(false);
+  let onMessageHandler: (data: string) => void = () => {};
   let client: AccountRealtimeClient | null = null;
 
   try {
@@ -235,8 +236,9 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
       serviceStatus: null
     });
     accountRealtimeDependencies.subscribeWebSocket = (options) => {
+      socketSubscribed = true;
       options.onOpen?.(new Event('open'));
-      pushMessage = (data: string) => options.onMessage?.(data);
+      onMessageHandler = options.onMessage ?? (() => {});
       return {
         send: () => true,
         isOpen: () => true,
@@ -253,7 +255,9 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
 
     await client.connect();
 
-    pushMessage?.(
+    assert(socketSubscribed, 'WebSocket should be opened after connect');
+
+    onMessageHandler(
       JSON.stringify({
         type: 'event',
         event: 'account.snapshot',
@@ -267,7 +271,7 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
       })
     );
 
-    pushMessage?.(
+    onMessageHandler(
       JSON.stringify({
         type: 'event',
         event: 'positions.update',
@@ -278,6 +282,7 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
           positions: [
             {
               account: 'DEMO',
+              contract_id: null,
               symbol: 'ABC',
               exchange: 'TEST',
               sec_type: 'STK',

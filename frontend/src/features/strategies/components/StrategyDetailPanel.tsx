@@ -2304,23 +2304,6 @@ function StrategyDetailPanel({
     );
     return fromStrategyParams;
   }, [detail?.exit_config, detail?.parameters, strategy?.parameters]);
-  useEffect(() => {
-    try {
-      if (exitParameterDefinitions.length) {
-        const summary = exitParameterDefinitions.map((d) => `${d.name}:${toOptionValueString(d.value ?? d.defaultValue ?? '')}`).join(', ');
-        console.info('[ExitConfig][Panel.def-values] id=', strategy?.id ?? detail?.id, summary);
-      } else {
-        console.info('[ExitConfig][Panel.def-values] id=', strategy?.id ?? detail?.id, 'EMPTY');
-      }
-    } catch (e) { void e; }
-  }, [exitParameterDefinitions, strategy?.id, detail?.id]);
-  useEffect(() => {
-    try {
-      const detLen = Array.isArray(detail?.exit_config) ? (detail!.exit_config as Array<unknown>).length : null;
-      const stratLen = Array.isArray(strategy?.exit_config) ? (strategy!.exit_config as Array<unknown>).length : null;
-      console.info('[ExitConfig][Panel.inputs] id=', strategy?.id ?? detail?.id, 'detail.len=', detLen, 'strategy.len=', stratLen);
-    } catch (e) { void e; }
-  }, [detail?.exit_config, strategy?.exit_config, strategy?.id, detail?.id]);
   const detailParameters: Record<string, unknown> | null = useMemo(() => {
     const parameterRecord = isRecord(detail?.parameters)
       ? (detail?.parameters as Record<string, unknown>)
@@ -2334,16 +2317,6 @@ function StrategyDetailPanel({
       ...(exitRecord ?? {})
     };
   }, [detail?.parameters, detail?.parameterDefinitions, strategy?.parameters, exitParameterDefinitions]);
-  useEffect(() => {
-    try {
-      console.info(
-        '[ExitConfig][Panel.normalized] id=',
-        strategy?.id ?? detail?.id,
-        'defs.len=', exitParameterDefinitions.length,
-        'params.keys=', detailParameters ? Object.keys(detailParameters).length : null
-      );
-    } catch (e) { void e; }
-  }, [exitParameterDefinitions, detailParameters, strategy?.id, detail?.id]);
   const resubscribeInstrument = useMemo(
     () =>
       extractStrategyInstrumentMetadata(
@@ -4127,11 +4100,6 @@ function StrategyDetailPanel({
     getParameterValue,
     exitParameterDefinitions
   ]);
-  useEffect(() => {
-    try {
-      console.info('[ExitConfig][Panel.defs] id=', strategy?.id ?? detail?.id, 'defs.len=', parameterDefinitions.length);
-    } catch (e) { void e; }
-  }, [parameterDefinitions, strategy?.id, detail?.id]);
 
   type KlineParameterField = 'interval' | 'lookback' | 'aggregation';
 
@@ -4371,18 +4339,6 @@ function StrategyDetailPanel({
     const match = exitModeOptions.find((o) => o.value === currentValueString);
     return match?.label ?? (currentValueString || '—');
   }, [exitModeValueString, exitModeOptions, isDomStrategy]);
-  const exitLogRef = useRef<{ v: string | null; l: string | null; n: number } | null>(null);
-  useEffect(() => {
-    try {
-      const snapshot = { v: exitModeValueString, l: exitModeLabel, n: exitModeOptions.length };
-      const prev = exitLogRef.current;
-      if (prev && prev.v === snapshot.v && prev.l === snapshot.l && prev.n === snapshot.n) {
-        return;
-      }
-      exitLogRef.current = snapshot;
-      console.info('[ExitConfig][Panel.exitMode] id=', strategy?.id ?? detail?.id, 'value=', exitModeValueString, 'label=', exitModeLabel, 'options.len=', exitModeOptions.length);
-    } catch (e) { void e; }
-  }, [exitModeValueString, exitModeOptions.length, exitModeLabel, strategy?.id, detail?.id]);
 
   const exitSummaryFields = useMemo(() => {
     const fields: Array<{ label: string; value: string }> = [];
@@ -4736,31 +4692,6 @@ function StrategyDetailPanel({
       loadStrategyCandles({ strategyId: strategy.id, interval: resolvedCandlesInterval ?? '5m' })
     );
   }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval]);
-
-  useEffect(() => {
-    try {
-      console.info('[StrategyDetail][ExitTargets]', {
-        id: strategy?.id,
-        name: strategy?.name,
-        mode: exitModeString,
-        telemetry: {
-          sl: domRuntimeMetrics.stopLossPrice,
-          tp: domRuntimeMetrics.takeProfitPrice
-        },
-        computed: {
-          fixed_rr: computedFixedRrTargets,
-          atr: computedAtrTargets
-        },
-        latestOrder: latestOrder ? {
-          id: latestOrder.id,
-          side: latestOrder.side,
-          price: latestOrder.averagePrice ?? latestOrder.price ?? null,
-          qty: latestOrder.filledQuantity ?? latestOrder.quantity ?? null
-        } : null,
-        lastClose
-      });
-    } catch (e) { void e; }
-  }, [strategy?.id, strategy?.name, exitModeString, domRuntimeMetrics.stopLossPrice, domRuntimeMetrics.takeProfitPrice, computedFixedRrTargets.sl, computedFixedRrTargets.tp, computedAtrTargets.sl, computedAtrTargets.tp, latestOrder, lastClose]);
 
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),

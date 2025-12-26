@@ -1549,37 +1549,9 @@ const mapStrategyDetailSummary = (
     parameterDefinitions: mapParameterDefinitionsFromConfig(payload),
     exit_config: null
   };
-  try {
-    const paramsRecord =
-      payload.parameters && typeof payload.parameters === 'object'
-        ? (payload.parameters as Record<string, unknown>)
-        : null;
-    const modeValue =
-      (paramsRecord?.mode as unknown) ??
-      (paramsRecord?.exit_mode as unknown) ??
-      (paramsRecord?.exit_type as unknown) ??
-      (paramsRecord?.exit_strategy as unknown) ??
-      (paramsRecord?.strategy_exit as unknown) ??
-      (paramsRecord?.exit_method as unknown);
-    const riskValue = paramsRecord?.risk_amount as unknown;
-    const rrValue = paramsRecord?.rr_ratio as unknown;
-    const atrLen = paramsRecord?.atr_length as unknown;
-    const atrMul = paramsRecord?.atr_multiplier as unknown;
-    const trailMul = paramsRecord?.trailing_multiplier as unknown;
-    console.info(
-      '[ExitConfig][mapStrategyDetailSummary] id=',
-      summary.id,
-      'config.exit:', Array.isArray(payload.exit_config) ? (payload.exit_config as Array<unknown>).length : null,
-      'params.exit:', paramsRecord && typeof paramsRecord.exit_config === 'object' ? 'object' : null,
-      'mode=', modeValue,
-      'risk_amount=', riskValue,
-      'rr_ratio=', rrValue,
-      'atr_length=', atrLen,
-      'atr_multiplier=', atrMul,
-      'trailing_multiplier=', trailMul
-    );
-  } catch (e) { void e; }
-  // Do not use payload.exit_config; prefer parameters.exit_config for canonical source
+  if (Array.isArray(payload.exit_config) && payload.exit_config.length > 0) {
+    summary.exit_config = payload.exit_config;
+  }
   if (!summary.exit_config && payload.parameters && typeof payload.parameters === 'object') {
     const rawExit = (payload.parameters as Record<string, unknown>).exit_config;
     if (rawExit && typeof rawExit === 'object' && !Array.isArray(rawExit)) {
@@ -1621,9 +1593,6 @@ const mapStrategyDetailSummary = (
       summary.exit_config = defs.length ? defs : null;
     }
   }
-  try {
-    console.info('[ExitConfig][summary.result] id=', summary.id, 'defs=', Array.isArray(summary.exit_config) ? summary.exit_config.length : null);
-  } catch (e) { void e; }
   if (isKlineStrategyFlag !== null) {
     summary.isKlineStrategy = isKlineStrategyFlag;
   }
@@ -3982,11 +3951,6 @@ export const getStrategyDetailSnapshot = async (
 
   const runtime = mapRuntimeDetailFromPayload(detail.id, payload.runtime ?? null);
   const risk = mapRiskSettingsRecord(detail.id, payload.risk ?? null);
-
-  try {
-    const detLen = Array.isArray(detail.exit_config) ? (detail.exit_config as Array<unknown>).length : null;
-    console.info('[ExitConfig][detailSnapshot] id=', detail.id, 'detail.len=', detLen);
-  } catch (e) { void e; }
 
   return { detail, runtime, risk };
 };

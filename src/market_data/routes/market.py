@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import time
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -39,6 +40,10 @@ _FALLBACK_REASONS = {
     "index_out_of_date",
 }
 
+_IB_BACKOFF_DELAY_SECONDS = 5.0
+_IB_BACKOFF_MAX_SECONDS = 300.0
+_IB_BACKOFF_NEXT_ALLOWED = 0.0
+
 
 def _get_market_service(request: Request) -> MarketDataService | None:
     service = getattr(request.app.state, "market_data_service", None)
@@ -54,6 +59,10 @@ async def _fetch_ib_bars(
     end: datetime | None,
     timezone: str | None = None,
 ) -> list[dict[str, Any]]:
+    global _IB_BACKOFF_DELAY_SECONDS, _IB_BACKOFF_NEXT_ALLOWED
+    now_mono = time.monotonic()
+    if now_mono < _IB_BACKOFF_NEXT_ALLOWED:
+        return []
     market_service = _get_market_service(request)
     if market_service is None:
         raise HTTPException(
@@ -61,7 +70,7 @@ async def _fetch_ib_bars(
             detail="Market data service unavailable",
         )
     try:
-        return await market_service.fetch_direct_bars(
+        items = await market_service.fetch_direct_bars(
             symbol,
             timeframe=timeframe,
             start=start,
@@ -69,18 +78,28 @@ async def _fetch_ib_bars(
             timezone=timezone,
             use_rth=False,
         )
+        _IB_BACKOFF_DELAY_SECONDS = 5.0
+        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        return items
     except TypeError:
-        return await market_service.fetch_direct_bars(
+        items = await market_service.fetch_direct_bars(
             symbol,
             timeframe=timeframe,
             start=start,
             end=end,
             use_rth=False,
         )
+        _IB_BACKOFF_DELAY_SECONDS = 5.0
+        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        return items
     except MarketDataServiceError as exc:
         cause = exc.__cause__
         if isinstance(cause, SymbolSubscriptionError):
             return []
+        _IB_BACKOFF_DELAY_SECONDS = min(
+            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+        )
+        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
         # Falling back to Interactive Brokers is a best-effort attempt. When the
         # upstream request fails we should not surface a 503 response to the
         # client because the cached data pipeline can still return an empty

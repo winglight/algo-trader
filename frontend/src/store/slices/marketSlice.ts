@@ -29,6 +29,9 @@ interface MarketState {
   ticker: MarketTickerSnapshot | null;
   status: RequestStatus;
   error?: string;
+  lastSnapshotKey: string | null;
+  lastSnapshotAt: number | null;
+  lastSnapshotEmpty: boolean;
   subscription: MarketSubscriptionState;
 }
 
@@ -42,6 +45,9 @@ const initialState: MarketState = {
   availability: null,
   ticker: null,
   status: 'idle',
+  lastSnapshotKey: null,
+  lastSnapshotAt: null,
+  lastSnapshotEmpty: false,
   subscription: {
     status: 'idle',
     metadata: null,
@@ -257,9 +263,13 @@ const marketSlice = createSlice({
         state.status = 'failed';
         state.error = action.error.message;
       })
-      .addCase(fetchMarketSnapshot.pending, (state) => {
+      .addCase(fetchMarketSnapshot.pending, (state, action) => {
         state.status = 'loading';
         state.error = undefined;
+        const { symbol, timeframe, durationSeconds } = action.meta.arg;
+        state.lastSnapshotKey = `${symbol}__${timeframe}__${durationSeconds ?? ''}`;
+        state.lastSnapshotAt = Date.now();
+        state.lastSnapshotEmpty = false;
       })
       .addCase(fetchMarketSnapshot.fulfilled, (state, action) => {
         state.status = 'succeeded';
@@ -268,10 +278,12 @@ const marketSlice = createSlice({
         }
         state.availability = action.payload.availability ?? null;
         state.ticker = action.payload.ticker ?? null;
+        state.lastSnapshotEmpty = !action.payload.kline;
       })
       .addCase(fetchMarketSnapshot.rejected, (state, action) => {
         state.status = 'failed';
         state.error = action.error.message;
+        state.lastSnapshotEmpty = false;
       });
   }
 });
