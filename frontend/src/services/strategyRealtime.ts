@@ -107,6 +107,9 @@ interface StrategyMetricEventPayload {
   period?: string | null;
   updated_at?: string | null;
   last_updated_at?: string | null;
+  summary?: Record<string, unknown> | null;
+  realtime?: Record<string, unknown> | null;
+  performance?: Record<string, unknown> | null;
 }
 
 const normalizeIdentifier = (
@@ -466,6 +469,13 @@ export class StrategyRealtimeClient {
     }
     const token = this.tokenProvider();
     if (token) {
+      const metricsUpdatedAt =
+        typeof payload.metrics_updated_at === 'string' && payload.metrics_updated_at.trim()
+          ? payload.metrics_updated_at
+          : null;
+      if (!mapped.metricsSnapshot && metricsUpdatedAt) {
+        this.queueMetricsRefresh(targetId, 'day');
+      }
       const refreshedState = this.stateProvider();
       const selectedId = refreshedState.strategies.selectedId;
       if (selectedId && selectedId === targetId) {
@@ -1299,6 +1309,50 @@ export class StrategyRealtimeClient {
     const metrics = mapStrategyMetrics(metricsPayload);
     if (metrics) {
       this.dispatch(setStrategyMetrics({ id, metrics }));
+    }
+
+    const performancePayloadRaw =
+      payload.performance && typeof payload.performance === 'object'
+        ? (payload.performance as Record<string, unknown>)
+        : null;
+    const summaryCandidate =
+      payload.summary && typeof payload.summary === 'object'
+        ? (payload.summary as Record<string, unknown>)
+        : null;
+    const realtimeCandidate =
+      payload.realtime && typeof payload.realtime === 'object'
+        ? (payload.realtime as Record<string, unknown>)
+        : null;
+    let summary: Record<string, unknown> | null = null;
+    let period: string | null = null;
+    if (performancePayloadRaw) {
+      const summaryRaw = performancePayloadRaw.summary;
+      summary =
+        summaryRaw && typeof summaryRaw === 'object'
+          ? (summaryRaw as Record<string, unknown>)
+          : Object.fromEntries(
+              Object.entries(performancePayloadRaw).filter(([key]) => key !== 'period')
+            );
+      period =
+        typeof performancePayloadRaw.period === 'string'
+          ? performancePayloadRaw.period
+          : null;
+    }
+    if (!summary) {
+      summary = summaryCandidate ?? realtimeCandidate ?? null;
+    }
+    if (summary) {
+      const resolvedPeriod =
+        period ??
+        (typeof payload.period === 'string' && payload.period.trim()
+          ? payload.period.trim()
+          : 'day');
+      const performance = mapStrategyPerformance(
+        id,
+        { summary } as Parameters<typeof mapStrategyPerformance>[1],
+        resolvedPeriod
+      );
+      this.dispatch(setStrategyPerformance({ id, performance, period: resolvedPeriod }));
     }
   }
 
