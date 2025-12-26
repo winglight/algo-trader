@@ -56,14 +56,14 @@ _IB_DEFAULT_TIMEZONE = ZoneInfo("America/New_York")
 
 _INDEX_FUTURE_CANONICAL: dict[str, str] = {
     "ES": "ES",
-    "MES": "ES",
-    "MET": "ES",
+    "MES": "MES",
+    "MET": "MET",
     "NQ": "NQ",
-    "MNQ": "NQ",
+    "MNQ": "MNQ",
     "YM": "YM",
-    "MYM": "YM",
+    "MYM": "MYM",
     "RTY": "RTY",
-    "M2K": "RTY",
+    "M2K": "M2K",
 }
 
 _INDEX_FUTURE_ALIASES: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_CANONICAL.keys(), key=len, reverse=True))
@@ -1732,7 +1732,12 @@ class OrderExecutionService:
                     )
                     return best[0]
 
-        if metrics_only and symbol_filters:
+        has_metrics = (
+            getattr(update, "commission", None) is not None
+            or getattr(update, "realized_pnl", None) is not None
+            or getattr(update, "pnl", None) is not None
+        )
+        if (metrics_only or has_metrics) and symbol_filters:
             fallback_window = max(self._contextual_match_window, timedelta(hours=6))
             for symbol_filter in symbol_filters:
                 candidates = await self._repository.find_commission_backfill_candidates(
@@ -1745,8 +1750,9 @@ class OrderExecutionService:
                 fallback = self._select_commission_backfill_candidate(candidates, context)
                 if fallback is not None:
                     LOGGER.info(
-                        "Matched metrics-only trade update to order %s via commission backfill fallback",
+                        "Matched trade update to order %s via commission backfill fallback (metrics_only=%s)",
                         fallback.id,
+                        metrics_only,
                         extra={
                             "orders.match.account": account,
                             "orders.match.event_time": (
@@ -3270,11 +3276,18 @@ class OrderExecutionService:
                             pass
                         self._market_cancel_sync_attempted.add(order_id)
                     if time.monotonic() >= identifier_deadline:
+                        reason = "Failed to auto-cancel: broker identifier unavailable"
                         LOGGER.warning(
                             "Unable to auto-cancel order %s; broker identifier unavailable",
                             order_id,
                             extra={"orders.id": order_id},
                         )
+                        try:
+                            merged = self._merge_notes(record.notes, reason)
+                            if merged != record.notes:
+                                await self._repository.update_fields(order_id, {"notes": merged})
+                        except Exception:
+                            LOGGER.exception("Failed to update notes for failed auto-cancel")
                         self._market_cancel_exhausted.add(order_id)
                         return
                     await asyncio.sleep(self._market_cancel_identifier_poll_interval)

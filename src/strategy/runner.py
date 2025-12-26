@@ -502,8 +502,10 @@ class StrategyRunner:
             strategy.logger.exception("Strategy loop crashed: %s", exc)
             raise StrategyError(f"Strategy '{strategy.name}' loop failed") from exc
         finally:
-            for task in pending:
-                task.cancel()
+            if pending:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
             await strategy.on_stop()
             strategy.stop()
             self._tasks.pop(strategy.name, None)
