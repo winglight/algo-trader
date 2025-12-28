@@ -2284,45 +2284,6 @@ async def get_strategy_performance_orders(
             page_size=page_size,
         )
         data = dict(payload)
-        orders_obj = data.get("orders")
-        def _is_filled(entry: Any) -> bool:
-            if not isinstance(entry, Mapping):
-                return False
-            status_value = entry.get("status")
-            if status_value is None:
-                meta = entry.get("metadata")
-                if isinstance(meta, Mapping):
-                    status_value = meta.get("status")
-            if status_value is None:
-                return False
-            try:
-                text = str(status_value).strip().lower()
-            except Exception:
-                return False
-            return text == "filled"
-        if isinstance(orders_obj, Mapping):
-            items = orders_obj.get("items")
-            if isinstance(items, list):
-                filtered = [it for it in items if _is_filled(it)]
-                next_orders = dict(orders_obj)
-                next_orders["items"] = filtered
-                next_orders["total"] = len(filtered)
-                data["orders"] = next_orders
-                return data
-        if isinstance(orders_obj, list):
-            filtered = [it for it in orders_obj if _is_filled(it)]
-            data["orders"] = {
-                "items": filtered,
-                "total": len(filtered),
-                "page": page,
-                "page_size": page_size,
-            }
-            return data
-        items_top = data.get("items")
-        if isinstance(items_top, list):
-            filtered = [it for it in items_top if _is_filled(it)]
-            data["items"] = filtered
-            data["total"] = len(filtered)
         return data
     except AttributeError:
         base_url = getattr(request.app.state, "strategy_client_url", None) or getattr(client, "_base_url", None)
@@ -2338,45 +2299,6 @@ async def get_strategy_performance_orders(
                     raise StrategyServiceResponseError(resp.status_code, None)
                 raw = resp.json()
                 data = raw if isinstance(raw, Mapping) else {"orders": {"items": raw}}
-                orders_obj = data.get("orders")
-                def _is_filled(entry: Any) -> bool:
-                    if not isinstance(entry, Mapping):
-                        return False
-                    status_value = entry.get("status")
-                    if status_value is None:
-                        meta = entry.get("metadata")
-                        if isinstance(meta, Mapping):
-                            status_value = meta.get("status")
-                    if status_value is None:
-                        return False
-                    try:
-                        text = str(status_value).strip().lower()
-                    except Exception:
-                        return False
-                    return text == "filled"
-                if isinstance(orders_obj, Mapping):
-                    items = orders_obj.get("items")
-                    if isinstance(items, list):
-                        filtered = [it for it in items if _is_filled(it)]
-                        next_orders = dict(orders_obj)
-                        next_orders["items"] = filtered
-                        next_orders["total"] = len(filtered)
-                        data["orders"] = next_orders
-                        return data
-                if isinstance(orders_obj, list):
-                    filtered = [it for it in orders_obj if _is_filled(it)]
-                    data["orders"] = {
-                        "items": filtered,
-                        "total": len(filtered),
-                        "page": page,
-                        "page_size": page_size,
-                    }
-                    return data
-                items_top = data.get("items")
-                if isinstance(items_top, list):
-                    filtered = [it for it in items_top if _is_filled(it)]
-                    data["items"] = filtered
-                    data["total"] = len(filtered)
                 return data
     except StrategyServiceUnavailable as exc:
         try:

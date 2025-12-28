@@ -70,9 +70,23 @@ class OrderRepository(BaseRepository):
 
         placeholders = ", ".join(["?"] * len(filtered_columns))
         sql = f"INSERT INTO orders ({', '.join(filtered_columns)}) VALUES ({placeholders})"
-        async with self.session_factory() as session:
-            await session.execute(sql, filtered_values)
-            row = await self._fetch_inserted_row(session)
+        
+        delays = self._retry_policy.delays() or [0.0]
+        attempt = 0
+        while True:
+            try:
+                async with self.session_factory() as session:
+                    await session.execute(sql, filtered_values)
+                    row = await self._fetch_inserted_row(session)
+                break
+            except Exception:
+                delay = delays[min(attempt, len(delays) - 1)]
+                attempt += 1
+                if attempt >= len(delays):
+                    raise
+                if delay:
+                    await asyncio.sleep(delay)
+
         if row is None:
             raise RuntimeError("Failed to fetch created order")
         return OrderRecord.from_row(row)
@@ -249,8 +263,29 @@ class OrderRepository(BaseRepository):
         values.append(self._format_datetime(datetime.now(timezone.utc)))
         values.append(order_id)
         sql = f"UPDATE orders SET {', '.join(assignments)} WHERE id = ?"
-        await self.execute(sql, values)
-        return await self.get_by_id(order_id)
+
+        # Execute update and fetch in a single retry block to share the session connection
+        delays = self._retry_policy.delays() or [0.0]
+        attempt = 0
+        while True:
+            try:
+                async with self.session_factory() as session:
+                    await session.execute(sql, values)
+                    await session.commit()
+
+                    fetch_sql = "SELECT * FROM orders WHERE id = ?"
+                    result = await session.execute(fetch_sql, (order_id,))
+                    rows = await self._consume(result, many=False)
+                    if not rows:
+                        return None
+                    return OrderRecord.from_row(rows[0])
+            except Exception:
+                delay = delays[min(attempt, len(delays) - 1)]
+                attempt += 1
+                if attempt >= len(delays):
+                    raise
+                if delay:
+                    await asyncio.sleep(delay)
 
     async def mark_deleted(self, order_ids: Sequence[int]) -> None:
         available = await self._get_available_columns()
