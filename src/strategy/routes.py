@@ -2535,13 +2535,44 @@ async def resync_strategy_subscription(
         )
 
     if not refreshed:
+        # Attempt to re-ensure the subscription if the strategy is active.
+        # This handles cases where the initial subscription failed or was lost.
+        re_ensured = False
+        ensure_error: str | None = None
+        try:
+            manager = resources.manager
+            strategy = manager.get(record.name)
+            if strategy.active:
+                demand = resources.derive_subscription_target(strategy)
+                # Access private metadata builder to maintain consistency with attach_market_data_handlers
+                metadata = resources._strategy_metadata_payload(record.name)  # type: ignore[attr-defined]
+                outcome = await coordinator.ensure(record.name, demand, metadata=metadata)
+                if outcome.success:
+                    re_ensured = True
+                else:
+                    ensure_error = outcome.message
+        except Exception as exc:
+            ensure_error = str(exc)
+
+        if re_ensured:
+            return {
+                "strategy_id": record.id,
+                "strategy": record.name,
+                "refreshed": True,
+                "message": "Subscription re-ensured successfully",
+            }
+
+        message = "Subscription coordinator declined refresh request"
+        if ensure_error:
+            message = f"{message} (Ensure failed: {ensure_error})"
+
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
                 "strategy_id": record.id,
                 "strategy": record.name,
                 "refreshed": False,
-                "message": "Subscription coordinator declined refresh request",
+                "message": message,
             },
         )
 
