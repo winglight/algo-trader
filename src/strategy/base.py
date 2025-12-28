@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 
+from src.common.pricing_defaults import resolve_crypto_future_multiplier, resolve_index_future_point_value
 from .exit import ExitConfig, ExitEvaluationResult, ExitMode, ExitRuntimeState
 
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
@@ -489,7 +490,14 @@ class BaseStrategy:
         def _resolve_configured_risk() -> float | None:
             nonlocal atr_value
             if config.mode == ExitMode.FIXED_RR:
-                return _positive(config.risk_amount)
+                risk_val = _positive(config.risk_amount)
+                if risk_val is None:
+                    return None
+                symbol = getattr(self, "symbol", None)
+                multiplier = 1.0
+                if symbol:
+                    multiplier = resolve_index_future_point_value(symbol) or resolve_crypto_future_multiplier(symbol) or 1.0
+                return risk_val / multiplier
             atr_source = atr_value
             if atr_source is None:
                 atr_source = state.current_atr(max(config.atr_length, 1))
