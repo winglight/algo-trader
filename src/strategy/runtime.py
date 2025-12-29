@@ -493,6 +493,14 @@ class DomRuntimeTelemetryService:
         session.append_processing_step(entry, max_logs=self._max_logs)
         self._notify_update()
 
+    def clear_phase_logs(self, strategy_id: StrategyIdentifier, phase: str) -> None:
+        """Drop all phase log entries for the provided phase."""
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        phase_state = session.get_phase(phase)
+        phase_state._logs.clear()
+        self._notify_update()
+
     def record_stop_levels(
         self,
         strategy_id: StrategyIdentifier,

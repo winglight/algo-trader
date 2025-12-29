@@ -2689,6 +2689,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         comparison: str | None = None,
         details: Mapping[str, Any] | None = None,
         status_code: str = "awaiting_data",
+        timestamp: datetime | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
@@ -2721,6 +2722,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             passed=False,
             stage=stage,
             details=normalized_details,
+            timestamp=timestamp,
         )
         self._telemetry_log_phase_detail(
             phase=stage,
@@ -2728,6 +2730,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             level="INFO",
             tone="neutral",
             details=normalized_details,
+            timestamp=timestamp,
         )
 
     def _telemetry_log_processing_step(
@@ -2769,6 +2772,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         level: str = "INFO",
         tone: str = "neutral",
         details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
@@ -2781,6 +2785,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 tone=tone,
                 details=details,
                 phase=phase,
+                timestamp=timestamp,
             )
         except KeyError:
             return
