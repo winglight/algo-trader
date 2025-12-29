@@ -1629,9 +1629,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _history_replay_config(self) -> HistoryReplayConfig:
         base = HistoryReplayConfig()
         try:
-            max_bars = max(1, int(self.history_chunk_max_bars))
+            raw_max = int(self.history_chunk_max_bars)
         except Exception:
-            max_bars = base.max_bars_per_request
+            raw_max = base.max_bars_per_request
+        max_bars = raw_max if raw_max > 1 else base.max_bars_per_request
         span = self.history_chunk_max_span
         if isinstance(span, (int, float)):
             span = timedelta(seconds=float(span))
@@ -2695,6 +2696,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if telemetry is None:
             return
         stage = self._PHASE_SIGNALS
+        timestamp = timestamp or self._telemetry_default_timestamp()
         normalized_details = dict(details) if isinstance(details, Mapping) else None
         self._telemetry_set_phase_status(
             stage,
@@ -2702,6 +2704,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             status_code=status_code,
             status_reason=reason,
             status_details=normalized_details,
+            timestamp=timestamp,
         )
         fingerprint = (
             step,
@@ -2743,11 +2746,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         passed: bool | None = None,
         stage: str | None = None,
         details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
         stage_name = stage or self._PHASE_DISPATCH
+        timestamp = timestamp or self._telemetry_default_timestamp()
         try:
             telemetry.log_processing_step(
                 self._telemetry_strategy_id(),
@@ -2758,6 +2763,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 passed=passed,
                 stage=stage_name,
                 details=details,
+                timestamp=timestamp,
             )
         except KeyError:
             return
@@ -2777,6 +2783,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         telemetry = self._telemetry()
         if telemetry is None:
             return
+        timestamp = timestamp or self._telemetry_default_timestamp()
         try:
             telemetry.log_event(
                 self._telemetry_strategy_id(),
@@ -2791,6 +2798,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to append telemetry phase detail")
+
+    def _telemetry_default_timestamp(self) -> datetime | None:
+        return self._last_bar_received_at or self._last_closed_timestamp or datetime.now(timezone.utc)
 
     def _coordinator_facade(self) -> Any | None:
         facade = getattr(self, "market_data_subscription_health", None)

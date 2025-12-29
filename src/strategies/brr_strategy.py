@@ -86,6 +86,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         init=False,
         repr=False,
     )
+    _entry_backfill_inflight: Dict[str, bool] = field(
+        default_factory=lambda: {"1m": False, "5m": False},
+        init=False,
+        repr=False,
+    )
+    _entry_backfill_attempts: Dict[str, int] = field(
+        default_factory=lambda: {"1m": 0, "5m": 0},
+        init=False,
+        repr=False,
+    )
     waiting_log_min_interval: float = 10.0
     suppress_waiting_during_replay: bool = True
     _waiting_log_last_ts: Dict[str, float] = field(default_factory=dict, init=False, repr=False)
@@ -627,10 +637,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 ts = candle.get("end")
             except Exception:
                 ts = None
-            if self._use_unified_data and not self._entry_backfill_requested.get(timeframe, False):
+            bar_end_value = ts.isoformat() if isinstance(ts, datetime) else None
+            if self._use_unified_data:
                 now_monotonic = self._monotonic_now()
                 next_attempt = self._entry_backfill_next_attempt.get(timeframe, 0.0)
                 if now_monotonic < next_attempt:
+                    return None
+                if self._entry_backfill_inflight.get(timeframe, False):
                     return None
                 try:
                     manager = self._data_layer_manager or get_data_source_manager()
@@ -638,6 +651,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     manager = None
                 if manager is not None:
                     try:
+                        self._entry_backfill_inflight[timeframe] = True
                         have = len(history)
                         missing = max(required - have, 1)
                         minutes_per_bar = 1 if timeframe == "1m" else 5
@@ -682,18 +696,26 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             normalised = self._normalise_candle(snapshot, is_closed=True)
                             if normalised is not None:
                                 self._invoke_candle_handlers(normalised)
-                        self._entry_backfill_requested[timeframe] = True
+                        if records:
+                            self._entry_backfill_attempts[timeframe] = 0
+                            self._entry_backfill_next_attempt[timeframe] = 0.0
+                        else:
+                            attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
+                            self._entry_backfill_attempts[timeframe] = attempts
+                            base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                            backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                            delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
+                            self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
                     except Exception:
-                        delay = max(
-                            30.0,
-                            float(getattr(self, "history_retry_delay", 2.0))
-                            * float(getattr(self, "history_retry_backoff", 2.0))
-                            * 5.0,
-                        )
-                        self._entry_backfill_next_attempt[timeframe] = (
-                            now_monotonic + delay
-                        )
+                        attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
+                        self._entry_backfill_attempts[timeframe] = attempts
+                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                        delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
+                        self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
                         self.logger.debug("Entry backfill attempt failed", exc_info=True)
+                    finally:
+                        self._entry_backfill_inflight[timeframe] = False
             self._telemetry_log_signal_waiting(
                 step="BRR突破检测",
                 reason="等待足够的历史K线以检测突破",
@@ -705,26 +727,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "have_bars": len(history),
                     "need_bars": required,
                     "symbol": self.symbol,
+                    "timeframe": timeframe,
+                    "bar_end": bar_end_value,
                 },
-                timestamp=ts,
+                timestamp=datetime.now(timezone.utc),
             )
-            try:
-                self._telemetry_log_phase_detail(
-                    phase=self._PHASE_SIGNALS,
-                    message="历史K线不足，等待回放/更多数据",
-                    level="WARN",
-                    tone="warning",
-                    details={
-                        "direction": direction,
-                        "have_bars": len(history),
-                        "need_bars": required,
-                        "symbol": self.symbol,
-                        "timeframe": timeframe,
-                    },
-                    timestamp=ts,
-                )
-            except Exception:
-                pass
             try:
                 tag = f"history_wait.{timeframe}.{direction}"
                 if self._should_log_waiting(tag, candle):
@@ -749,12 +756,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 ts = candle.get("end")
             except Exception:
                 ts = None
-            telemetry = self._telemetry()
-            if telemetry is not None and hasattr(telemetry, "clear_phase_logs"):
-                try:
-                    telemetry.clear_phase_logs(self._telemetry_strategy_id(), self._PHASE_SIGNALS)
-                except Exception:
-                    pass
             self._telemetry_set_phase_status(
                 self._PHASE_SIGNALS,
                 status="running",
@@ -768,6 +769,38 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "timeframe": timeframe,
                 },
                 timestamp=ts,
+            )
+            self._telemetry_log_processing_step(
+                step="历史K线满足",
+                metric=float(len(history)),
+                threshold=float(required),
+                comparison="bars",
+                passed=True,
+                stage=self._PHASE_SIGNALS,
+                details={
+                    "direction": direction,
+                    "have_bars": len(history),
+                    "need_bars": required,
+                    "symbol": self.symbol,
+                    "timeframe": timeframe,
+                    "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
+                },
+                timestamp=datetime.now(timezone.utc),
+            )
+            self._telemetry_log_phase_detail(
+                phase=self._PHASE_SIGNALS,
+                message="历史K线已满足信号检测条件",
+                level="INFO",
+                tone="positive",
+                details={
+                    "direction": direction,
+                    "have_bars": len(history),
+                    "need_bars": required,
+                    "symbol": self.symbol,
+                    "timeframe": timeframe,
+                    "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
+                },
+                timestamp=datetime.now(timezone.utc),
             )
             self._last_signal_wait_state = None
         previous = list(history)[-required:-1]
