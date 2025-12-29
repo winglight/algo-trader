@@ -51,7 +51,7 @@ class ExitConfig:
                 "label": "风险金额",
                 "type": "float",
                 "value": self.risk_amount,
-                "placeholder": "每笔可承受风险，按仓位均摊",
+                "placeholder": "固定 RR 模式下作为价格差",
             },
             {
                 "name": "rr_ratio",

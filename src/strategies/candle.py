@@ -2917,8 +2917,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _bar_inactivity_threshold_seconds(self) -> float:
-        interval = max(10.0, float(getattr(self, "_health_check_interval", 30.0)))
-        return max(interval * 2.0, 60.0)
+        base_interval = max(10.0, float(getattr(self, "_health_check_interval", 30.0)))
+        threshold = max(base_interval * 2.0, 60.0)
+        try:
+            interval_seconds = float(self._interval_delta.total_seconds())
+        except Exception:
+            interval_seconds = 0.0
+        if interval_seconds > 0:
+            threshold = max(threshold, interval_seconds * 1.5)
+        return threshold
 
     # ------------------------------------------------------------------
     def _restart_bar_listener(self) -> None:
