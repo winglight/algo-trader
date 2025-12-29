@@ -3145,6 +3145,31 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 0.0, (now - self._last_bar_received_at).total_seconds()
             )
         threshold_seconds = self._bar_inactivity_threshold_seconds()
+        data_recent = (
+            inactive_seconds is not None and inactive_seconds < threshold_seconds
+        )
+        if data_recent:
+            if self._bar_stream_missing or self._bar_stream_refresh_inflight:
+                self._bar_stream_missing = False
+                self._bar_stream_refresh_inflight = False
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connected",
+                    status_code="subscribed",
+                )
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    stream_status="active",
+                    missing_stream=None,
+                )
+                self._telemetry_log(
+                    "Unified bar stream restored",
+                    level="INFO",
+                    tone="positive",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=False,
+                )
+            return
         is_active: bool | None = None
         if checker is not None and callable(checker):
             try:

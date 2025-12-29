@@ -1796,7 +1796,12 @@ class StrategyMarketDataCoordinator:
 
         source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
 
-        metadata_payload: Mapping[str, Any] | None = None
+        metadata_payload = _compose_metadata_payload(
+            self._owner_id,
+            timeframe,
+            desired_streams,
+            metadata if isinstance(metadata, Mapping) else None,
+        )
 
         try:
             result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
