@@ -103,7 +103,7 @@ class AppSettings:
     version: str = "0.1.0"
     debug: bool = False
     docs_url: str | None = "/docs"
-    redoc_url: str | None = "/docs"
+    redoc_url: str | None = "/redoc"
     openapi_url: str = "/openapi.json"
     cors_enabled: bool = True
     cors_allow_origins: Tuple[str, ...] = field(
@@ -616,8 +616,6 @@ def load_app_settings(
 
     docs_url = env.get("APP_DOCS_URL", defaults.docs_url or "") or None
     redoc_url = env.get("APP_REDOC_URL", defaults.redoc_url or "") or None
-    if docs_url is None and redoc_url is not None:
-        docs_url = redoc_url
     if redoc_url is None:
         redoc_url = docs_url
     openapi_url = env.get("APP_OPENAPI_URL", defaults.openapi_url)
