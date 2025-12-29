@@ -93,7 +93,7 @@ from .market_subscriptions import (
 )
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
-from .docs_ui import configure_docs_ui
+from .docs_ui import configure_docs_ui, configure_redoc_docs
 from .services import (
     ManagedServiceConfig,
     ServiceController,
@@ -1983,6 +1983,12 @@ def create_app(
     configure_docs_ui(
         app,
         docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        title=settings.app_name,
+    )
+    configure_redoc_docs(
+        app,
+        docs_url=settings.redoc_url,
         openapi_url=settings.openapi_url,
         title=settings.app_name,
     )
