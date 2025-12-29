@@ -622,6 +622,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if bias_warmup is not None:
             required = max(required, bias_warmup)
         if len(history) < required:
+            ts = None
+            try:
+                ts = candle.get("end")
+            except Exception:
+                ts = None
             if self._use_unified_data and not self._entry_backfill_requested.get(timeframe, False):
                 now_monotonic = self._monotonic_now()
                 next_attempt = self._entry_backfill_next_attempt.get(timeframe, 0.0)
@@ -701,6 +706,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "need_bars": required,
                     "symbol": self.symbol,
                 },
+                timestamp=ts,
             )
             try:
                 self._telemetry_log_phase_detail(
@@ -715,6 +721,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "symbol": self.symbol,
                         "timeframe": timeframe,
                     },
+                    timestamp=ts,
                 )
             except Exception:
                 pass
@@ -736,6 +743,33 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             except Exception:
                 pass
             return None
+        if self._last_signal_wait_state is not None:
+            ts = None
+            try:
+                ts = candle.get("end")
+            except Exception:
+                ts = None
+            telemetry = self._telemetry()
+            if telemetry is not None and hasattr(telemetry, "clear_phase_logs"):
+                try:
+                    telemetry.clear_phase_logs(self._telemetry_strategy_id(), self._PHASE_SIGNALS)
+                except Exception:
+                    pass
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="history_ready",
+                status_reason="历史K线已满足信号检测条件",
+                status_details={
+                    "direction": direction,
+                    "have_bars": len(history),
+                    "need_bars": required,
+                    "symbol": self.symbol,
+                    "timeframe": timeframe,
+                },
+                timestamp=ts,
+            )
+            self._last_signal_wait_state = None
         previous = list(history)[-required:-1]
         if direction == "long":
             level = max(item["high"] for item in previous)
