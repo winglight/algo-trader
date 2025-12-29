@@ -56,12 +56,19 @@ def _build_redoc_html(
                 color-scheme: light dark;
               }}
 
+              html {{
+                height: 100%;
+                overflow: hidden;
+              }}
+
               body {{
                 margin: 0;
                 font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
                 background: #0f172a;
                 color: #e2e8f0;
-                min-height: 100vh;
+                height: 100%;
+                min-height: 100%;
+                overflow: hidden;
                 display: flex;
                 flex-direction: column;
               }}
@@ -209,11 +216,12 @@ def _build_redoc_html(
                 flex: 1 1 auto;
                 position: relative;
                 background: #f1f5f9;
+                overflow: auto;
               }}
 
               .docs-content__container {{
                 width: 100%;
-                height: 100%;
+                min-height: 100%;
               }}
 
               .docs-error {{
@@ -558,12 +566,17 @@ def _build_redoc_html(
                   return response.json();
                 }}
 
+                function getScrollOffset() {{
+                  const toolbar = document.querySelector('.docs-toolbar');
+                  return toolbar ? toolbar.offsetHeight : 0;
+                }}
+
                 async function renderRedoc() {{
                   try {{
                     const spec = await loadSpec();
                     const tagGroups = deriveTagGroups(spec);
                     const options = {{
-                      scrollYOffset: 84,
+                      scrollYOffset: getScrollOffset(),
                       hideDownloadButton: false,
                       expandResponses: '200,201',
                       pathInMiddlePanel: true,
