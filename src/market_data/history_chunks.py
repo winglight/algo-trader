@@ -58,11 +58,16 @@ def iter_chunk_ranges(
     if max_span <= timedelta(0):
         raise ValueError("max_span must be greater than zero")
 
+    # Chunking is driven by max_bars to keep request size predictable.
+    total_bars = int((end - start) // interval) + 1
+    if total_bars <= max_bars:
+        yield start, end
+        return
+
     current_start = start
     while current_start <= end:
         limit_by_bars = current_start + interval * (max_bars - 1)
-        limit_by_time = current_start + max_span
-        chunk_end = min(end, limit_by_bars, limit_by_time)
+        chunk_end = min(end, limit_by_bars)
         if chunk_end < current_start:
             chunk_end = current_start
 
