@@ -324,7 +324,7 @@ class OrderRepository(BaseRepository):
             return []
 
         metric_columns = [
-            column for column in ("commission", "realized_pnl", "unrealized_pnl") if column in available
+            column for column in ("commission", "realized_pnl", "unrealized_pnl", "pnl") if column in available
         ]
         if not metric_columns:
             return []

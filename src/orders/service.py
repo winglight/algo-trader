@@ -1399,17 +1399,9 @@ class OrderExecutionService:
             self._normalise_identifier(updated.client_order_id),
             self._normalise_identifier(getattr(updated, "ib_perm_id", None)),
         ]
-        terminal_statuses = {
-            OrderStatus.FILLED,
-            OrderStatus.CANCELLED,
-            OrderStatus.API_CANCELLED,
-            OrderStatus.REJECTED,
-            OrderStatus.INACTIVE,
-        }
-        if updated.status in terminal_statuses:
-            await self._drain_cached_updates(identifiers)
-        else:
-            updated = await self._replay_cached_updates(updated, identifiers)
+        # Always replay cached updates so metrics arriving before finalization
+        # still apply even when the order is already terminal.
+        updated = await self._replay_cached_updates(updated, identifiers)
 
         if updated.id is not None:
             buffered = self._buffered_order_state.get(updated.id)
@@ -2318,25 +2310,16 @@ class OrderExecutionService:
                 except (TypeError, ValueError):
                     filled_snapshot = None
         else:
-            updates = {
-                "filled_quantity": 0.0,
-                "avg_fill_price": None,
-                "fill_price": None,
-                "commission": None,
-                "realized_pnl": None,
-                "unrealized_pnl": None,
-                "pnl": None,
-            }
-            if order.quantity is not None:
+            updates = {}
+            if order.filled_quantity is None:
+                updates["filled_quantity"] = 0.0
+                filled_snapshot = 0.0
+            if order.remaining_quantity is None and order.quantity is not None:
                 try:
                     qty_value = max(float(order.quantity), 0.0)
                 except (TypeError, ValueError):
                     qty_value = None
-            else:
-                qty_value = None
-            updates["remaining_quantity"] = qty_value
-            updates["executed_at"] = None
-            filled_snapshot = 0.0
+                updates["remaining_quantity"] = qty_value
 
         if not updates:
             return
@@ -2355,13 +2338,8 @@ class OrderExecutionService:
             order.status is OrderStatus.FILLED
             and (filled_snapshot is None or filled_snapshot <= tolerance)
         ):
-            try:
-                await self._repository.update_fields(order_id, {"status": OrderStatus.INACTIVE})
-            except Exception:  # pragma: no cover - defensive logging
-                LOGGER.exception(
-                    "Failed to downgrade order %s to inactive after empty fill refresh",
-                    order_id,
-                )
+            # Avoid downgrading a filled order to inactive during metric refresh.
+            return
 
     async def _persist_metric_snapshot(self, order_id: int, fields: Mapping[str, Any]) -> None:
         """Persist monetary and fill metrics immediately to avoid stale UI values."""
@@ -2386,11 +2364,7 @@ class OrderExecutionService:
             if key not in allowed:
                 continue
             if value is None:
-                if key in {"commission", "pnl", "realized_pnl", "unrealized_pnl"}:
-                    continue
-                else:
-                    payload[key] = None
-                    continue
+                continue
             if key == "commission":
                 normalised = self._normalise_commission_value(value)
                 if normalised is None:
@@ -2503,6 +2477,11 @@ class OrderExecutionService:
                 return False
             return True
 
+        def _should_apply_metric(candidate: Any, existing: Any) -> bool:
+            if candidate is None:
+                return False
+            return existing is None
+
         filled_total = aggregated_metrics.get("filled_quantity")
         if filled_total is not None:
             updates["filled_quantity"] = filled_total
@@ -2523,15 +2502,15 @@ class OrderExecutionService:
         commission_total = aggregated_metrics.get("costs_total")
         if allow_trade_metrics and commission_total is not None:
             rounded_commission = self._normalise_commission_value(commission_total)
-            if _should_apply(rounded_commission, order.commission):
+            if _should_apply_metric(rounded_commission, order.commission):
                 updates["commission"] = rounded_commission
 
         realized_total = aggregated_metrics.get("realized_pnl")
         if allow_trade_metrics and realized_total is not None:
             realized_rounded = self._round_currency(realized_total)
-            if _should_apply(realized_rounded, order.realized_pnl):
+            if _should_apply_metric(realized_rounded, order.realized_pnl):
                 updates["realized_pnl"] = realized_rounded
-            if _should_apply(realized_rounded, order.pnl):
+            if _should_apply_metric(realized_rounded, order.pnl):
                 updates["pnl"] = realized_rounded
 
         agg_fill_time = aggregated_metrics.get("last_fill_time")
@@ -3559,6 +3538,8 @@ class OrderExecutionService:
                     new_status = OrderStatus.SUBMITTED
                 if new_status is OrderStatus.FILLED and update.filled is not None and update.filled <= 0.0:
                     new_status = OrderStatus.INACTIVE
+                if order.status is OrderStatus.FILLED and new_status is OrderStatus.INACTIVE:
+                    new_status = None
                 terminal_statuses = {
                     OrderStatus.FILLED,
                     OrderStatus.CANCELLED,
@@ -3932,18 +3913,11 @@ class OrderExecutionService:
             applied_realized = False
             applied_unrealized = False
 
-            enforce_missing_only = metrics_only
-
             realized = update.realized_pnl
             if realized is None:
                 realized = _extract_pnl_value(update.message, "realized")
             existing_realized = _coerce_float(order.realized_pnl)
-            if enforce_missing_only:
-                realized_missing = order.realized_pnl is None
-            else:
-                realized_missing = order.realized_pnl is None or (
-                    existing_realized is not None and abs(existing_realized) <= tolerance
-                )
+            realized_missing = order.realized_pnl is None
             if (
                 realized is not None
                 and not out_of_order
@@ -3986,12 +3960,7 @@ class OrderExecutionService:
             if unrealized is None:
                 unrealized = _extract_pnl_value(update.message, "unrealized")
             existing_unrealized = _coerce_float(order.unrealized_pnl)
-            if enforce_missing_only:
-                unrealized_missing = order.unrealized_pnl is None
-            else:
-                unrealized_missing = order.unrealized_pnl is None or (
-                    existing_unrealized is not None and abs(existing_unrealized) <= tolerance
-                )
+            unrealized_missing = order.unrealized_pnl is None
             if (
                 unrealized is not None
                 and not out_of_order
@@ -4046,7 +4015,7 @@ class OrderExecutionService:
                 realised_float = _coerce_float(realised_component) or 0.0
                 unrealised_float = _coerce_float(unrealised_component) or 0.0
                 pnl_total = realised_float + unrealised_float
-                if not (metrics_only and order.pnl is not None):
+                if order.pnl is None:
                     updates["pnl"] = pnl_total
                     trade_metrics_applied = True
 
@@ -4055,12 +4024,7 @@ class OrderExecutionService:
             if commission_value is None:
                 commission_value = _extract_commission_value(update.message)
             existing_commission = _coerce_float(order.commission)
-            if enforce_missing_only:
-                commission_missing = order.commission is None
-            else:
-                commission_missing = order.commission is None or (
-                    existing_commission is not None and abs(existing_commission) <= tolerance
-                )
+            commission_missing = order.commission is None
             if (
                 commission_value is not None
                 and "commission" not in aggregated_metric_fields
