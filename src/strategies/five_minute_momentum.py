@@ -4,7 +4,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator
@@ -63,6 +63,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _hourly_backfill_failed: bool = field(default=False, init=False, repr=False)
     _five_backfill_requested: bool = field(default=False, init=False, repr=False)
     _five_backfill_failed: bool = field(default=False, init=False, repr=False)
+    _hourly_backfill_next_attempt: float = field(default=0.0, init=False, repr=False)
+    _five_backfill_next_attempt: float = field(default=0.0, init=False, repr=False)
+    _hourly_backfill_attempts: int = field(default=0, init=False, repr=False)
+    _five_backfill_attempts: int = field(default=0, init=False, repr=False)
     _active_stop_loss: Optional[float] = field(default=None, init=False, repr=False)
     _active_take_profit: Optional[float] = field(default=None, init=False, repr=False)
     _exit_dispatched: bool = field(default=False, init=False, repr=False)
@@ -288,14 +292,20 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         try:
             have = len(self._history.get(timeframe, []))
             missing = max(min_bars - have, 1)
-            delta = self._interval_delta
+            token = (timeframe or "").strip().lower()
+            if token.endswith("m") and token[:-1].isdigit():
+                delta = timedelta(minutes=int(token[:-1]))
+            elif token.endswith("h") and token[:-1].isdigit():
+                delta = timedelta(hours=int(token[:-1]))
+            else:
+                delta = timedelta(minutes=max(1, minutes_per_bar))
             now = datetime.now(timezone.utc)
-            start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
+            start = _floor_timestamp(now - (delta * missing), delta)
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval=self.interval,
-                options={"interval": self.interval, "start": start, "end": now},
+                interval=timeframe,
+                options={"interval": timeframe, "start": start, "end": now},
             )
             config = self._history_replay_config()
             records = self._run_coro(
@@ -316,14 +326,37 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._history_replay_in_progress = True
             try:
                 for item in list(records or [])[-self.history_limit :]:
-                    normalized = self._coerce_source_candle(item)
-                    if normalized is None:
+                    if timeframe == self.interval:
+                        normalized = self._coerce_source_candle(item)
+                        if normalized is None:
+                            continue
+                        closed = self._update_aggregations(normalized)
+                        for hourly in closed.get("1h", []):
+                            self._process_hourly(hourly)
+                        for five in closed.get("5m", []):
+                            self._process_five_minute(five)
                         continue
-                    closed = self._update_aggregations(normalized)
-                    for hourly in closed.get("1h", []):
-                        self._process_hourly(hourly)
-                    for five in closed.get("5m", []):
-                        self._process_five_minute(five)
+                    try:
+                        start_ts = parse_timestamp(item.get("timestamp") or item.get("start"))
+                    except Exception:
+                        start_ts = None
+                    if not isinstance(start_ts, datetime):
+                        continue
+                    bucket = {
+                        "start": start_ts,
+                        "end": start_ts + delta,
+                        "open": coerce_float(item.get("open")),
+                        "high": coerce_float(item.get("high")),
+                        "low": coerce_float(item.get("low")),
+                        "close": coerce_float(item.get("close")),
+                        "volume": coerce_float(item.get("volume"), default=0.0),
+                        "interval": timeframe,
+                    }
+                    self._history[timeframe].append(bucket)
+                    if timeframe == "1h":
+                        self._process_hourly(bucket)
+                    elif timeframe == "5m":
+                        self._process_five_minute(bucket)
             finally:
                 self._history_replay_in_progress = previous_replay_state
             return len(self._history.get(timeframe, [])) > ingested_before
@@ -355,19 +388,39 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         close_price = candle["close"]
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
+        ts = None
+        try:
+            ts = candle.get("end")
+        except Exception:
+            ts = None
         if len(self._history.get("1h", [])) < self.min_hourly_bars:
             if self._history_replay_in_progress:
                 self._hourly_bias_value = None
                 return
-            fetch_failed = False
+            now_monotonic = self._monotonic_now()
+            if now_monotonic < self._hourly_backfill_next_attempt:
+                self._hourly_bias_value = None
+                return
             if not self._hourly_backfill_requested:
                 self._hourly_backfill_requested = True
-                backfilled = self._backfill_history_from_data_layer(
-                    timeframe="1h", min_bars=self.min_hourly_bars, minutes_per_bar=60
-                )
-                self._hourly_backfill_failed = not backfilled
-            fetch_failed = self._hourly_backfill_failed
-            if fetch_failed:
+                try:
+                    backfilled = self._backfill_history_from_data_layer(
+                        timeframe="1h", min_bars=self.min_hourly_bars, minutes_per_bar=60
+                    )
+                finally:
+                    self._hourly_backfill_requested = False
+                if backfilled:
+                    self._hourly_backfill_failed = False
+                    self._hourly_backfill_attempts = 0
+                    self._hourly_backfill_next_attempt = 0.0
+                else:
+                    self._hourly_backfill_failed = True
+                    self._hourly_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                    self._hourly_backfill_next_attempt = now_monotonic + delay
+            if self._hourly_backfill_failed:
                 self._telemetry_log_signal_waiting(
                     step="小时级别EMA",
                     reason="等待足够的1小时K线以确定趋势偏向",
@@ -380,6 +433,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "need_bars": self.min_hourly_bars,
                         "symbol": self.symbol,
                     },
+                    timestamp=ts,
                 )
             self._hourly_bias_value = None
             return
@@ -434,6 +488,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema21 = self._five_ema_values.get(21)
         ema50 = self._five_ema_values.get(50)
         ema200 = self._five_ema_values.get(200)
+        ts = None
+        try:
+            ts = candle.get("end")
+        except Exception:
+            ts = None
         self._maybe_exit(candle)
         if ema21 is None or ema50 is None or ema200 is None:
             return
@@ -441,12 +500,28 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if len(self._history.get("5m", [])) < self.min_five_bars:
             if self._history_replay_in_progress:
                 return
+            now_monotonic = self._monotonic_now()
+            if now_monotonic < self._five_backfill_next_attempt:
+                return
             if not self._five_backfill_requested:
                 self._five_backfill_requested = True
-                backfilled = self._backfill_history_from_data_layer(
-                    timeframe="5m", min_bars=self.min_five_bars, minutes_per_bar=5
-                )
-                self._five_backfill_failed = not backfilled
+                try:
+                    backfilled = self._backfill_history_from_data_layer(
+                        timeframe="5m", min_bars=self.min_five_bars, minutes_per_bar=5
+                    )
+                finally:
+                    self._five_backfill_requested = False
+                if backfilled:
+                    self._five_backfill_failed = False
+                    self._five_backfill_attempts = 0
+                    self._five_backfill_next_attempt = 0.0
+                else:
+                    self._five_backfill_failed = True
+                    self._five_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._five_backfill_attempts - 1)))
+                    self._five_backfill_next_attempt = now_monotonic + delay
             if self._five_backfill_failed:
                 self._telemetry_log_signal_waiting(
                     step="五分钟历史",
@@ -460,14 +535,92 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "need_bars": self.min_five_bars,
                         "symbol": self.symbol,
                     },
+                    timestamp=ts,
                 )
             return
         if self._hourly_bias_value is None:
-            self._telemetry_log_signal_waiting(
+            ema21 = self._hourly_ema_values.get(21)
+            ema50 = self._hourly_ema_values.get(50)
+            ema200 = self._hourly_ema_values.get(200)
+            tolerance = abs(ema50) * self.bias_tolerance if ema50 is not None else None
+            bar_end_value = ts.isoformat() if isinstance(ts, datetime) else None
+            ema21_minus_ema50 = (ema21 - ema50) if ema21 is not None and ema50 is not None else None
+            ema50_minus_ema21 = (ema50 - ema21) if ema21 is not None and ema50 is not None else None
+            close_minus_ema50 = (close_price - ema50) if ema50 is not None else None
+            ema50_minus_ema200 = (ema50 - ema200) if ema50 is not None and ema200 is not None else None
+            long_spread_gap = None
+            short_spread_gap = None
+            long_price_gap = None
+            short_price_gap = None
+            if tolerance is not None:
+                if ema21_minus_ema50 is not None:
+                    long_spread_gap = max(tolerance - ema21_minus_ema50, 0.0)
+                if ema50_minus_ema21 is not None:
+                    short_spread_gap = max(tolerance - ema50_minus_ema21, 0.0)
+            if ema50 is not None:
+                long_price_gap = max(ema50 - close_price, 0.0)
+                short_price_gap = max(close_price - ema50, 0.0)
+            long_ok = (
+                ema21 is not None
+                and ema50 is not None
+                and close_price > ema50
+                and (ema21 - ema50) > (tolerance or 0.0)
+                and (ema200 is None or ema50 >= ema200)
+            )
+            short_ok = (
+                ema21 is not None
+                and ema50 is not None
+                and close_price < ema50
+                and (ema50 - ema21) > (tolerance or 0.0)
+                and (ema200 is None or ema50 <= ema200)
+            )
+            detail_payload = {
+                "symbol": self.symbol,
+                "close": close_price,
+                "ema21": ema21,
+                "ema50": ema50,
+                "ema200": ema200,
+                "tolerance": tolerance,
+                "bias_tolerance": self.bias_tolerance,
+                "ema21_minus_ema50": ema21_minus_ema50,
+                "ema50_minus_ema21": ema50_minus_ema21,
+                "close_minus_ema50": close_minus_ema50,
+                "ema50_minus_ema200": ema50_minus_ema200,
+                "long_spread_gap": long_spread_gap,
+                "short_spread_gap": short_spread_gap,
+                "long_price_gap": long_price_gap,
+                "short_price_gap": short_price_gap,
+                "long_ok": long_ok,
+                "short_ok": short_ok,
+                "bar_end": bar_end_value,
+            }
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="conditions_not_met",
+                status_reason="1小时趋势尚未确认",
+                status_details=detail_payload,
+                timestamp=ts,
+            )
+            self._telemetry_log_processing_step(
                 step="趋势确认",
-                reason="等待1小时趋势确认信号",
-                details={"symbol": self.symbol},
-                comparison="status",
+                metric=(
+                    ema21_minus_ema50
+                ),
+                threshold=tolerance,
+                comparison="ema21-ema50>=tolerance & close>ema50 & ema50>=ema200",
+                passed=False,
+                stage=self._PHASE_SIGNALS,
+                details=detail_payload,
+                timestamp=datetime.now(timezone.utc),
+            )
+            self._telemetry_log_phase_detail(
+                phase=self._PHASE_SIGNALS,
+                message="1小时趋势尚未确认",
+                level="INFO",
+                tone="neutral",
+                details=detail_payload,
+                timestamp=datetime.now(timezone.utc),
             )
             return
         if self._hourly_bias_value == "long":
