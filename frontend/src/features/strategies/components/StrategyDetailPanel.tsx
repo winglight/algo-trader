@@ -1166,7 +1166,9 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
                             className={styles.runtimeLogDetail}
                           >
                             <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                            <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                            <dd className={styles.runtimeLogDetailValue}>
+                              {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                            </dd>
                           </div>
                         ))}
                       </dl>
@@ -1196,6 +1198,40 @@ const BROKEN_SUBSCRIPTION_CAUSE_CODES = new Set([
 
 const normalizeDescriptor = (value: string | null | undefined): string =>
   typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+const PRICE_DETAIL_KEYWORDS = [
+  'price',
+  'close',
+  'open',
+  'high',
+  'low',
+  'level',
+  'threshold',
+  'entry',
+  'exit',
+  'stop',
+  'take',
+  'target',
+  'limit',
+  'range',
+  'ema'
+];
+
+const normalizeDetailKey = (value: string): string =>
+  value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+
+const formatRuntimeLogDetailValue = (key: string, raw: string): string => {
+  const normalizedKey = normalizeDetailKey(key);
+  const shouldFormat = PRICE_DETAIL_KEYWORDS.some((token) => normalizedKey.includes(token));
+  if (!shouldFormat) {
+    return raw;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return raw;
+  }
+  return parsed.toFixed(3);
+};
 
 const isBrokenSubscriptionCause = (causeCode: string | null, cause: string | null): boolean => {
   const normalizedCode = normalizeDescriptor(causeCode);
@@ -6342,7 +6378,10 @@ function StrategyDetailPanel({
                                     >
                                       <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
                                       <dd className={styles.runtimeLogDetailValue}>
-                                        {formatDetailValue(detail.key, detail.value)}
+                                        {formatDetailValue(
+                                          detail.key,
+                                          formatRuntimeLogDetailValue(detail.key, detail.value)
+                                        )}
                                       </dd>
                                     </div>
                                   ))}
@@ -6394,7 +6433,9 @@ function StrategyDetailPanel({
                                       className={styles.runtimeLogDetail}
                                     >
                                       <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                      <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                      <dd className={styles.runtimeLogDetailValue}>
+                                        {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                                      </dd>
                                     </div>
                                   ))}
                                 </dl>
@@ -6486,7 +6527,10 @@ function StrategyDetailPanel({
                                                     {detail.key}
                                                   </dt>
                                                   <dd className={styles.runtimeLogDetailValue}>
-                                                    {detail.value}
+                                                    {formatRuntimeLogDetailValue(
+                                                      detail.key,
+                                                      detail.value
+                                                    )}
                                                   </dd>
                                                 </div>
                                               ))}
@@ -6571,7 +6615,10 @@ function StrategyDetailPanel({
                                                     {detail.key}
                                                   </dt>
                                                   <dd className={styles.runtimeLogDetailValue}>
-                                                    {detail.value}
+                                                    {formatRuntimeLogDetailValue(
+                                                      detail.key,
+                                                      detail.value
+                                                    )}
                                                   </dd>
                                                 </div>
                                               ))}
@@ -6615,13 +6662,15 @@ function StrategyDetailPanel({
                                           <dl className={styles.runtimeLogDetails}>
                                             {log.details.map((detail, detailIndex) => (
                                               <div
-                                                key={`${logKey}-detail-${detailIndex}`}
-                                                className={styles.runtimeLogDetail}
-                                              >
-                                                <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                                <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
-                                              </div>
-                                            ))}
+                                            key={`${logKey}-detail-${detailIndex}`}
+                                            className={styles.runtimeLogDetail}
+                                          >
+                                            <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                                            <dd className={styles.runtimeLogDetailValue}>
+                                              {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                                            </dd>
+                                          </div>
+                                        ))}
                                           </dl>
                                         ) : null}
                                       </li>
@@ -6664,7 +6713,9 @@ function StrategyDetailPanel({
                                               className={styles.runtimeLogDetail}
                                             >
                                               <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                              <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                              <dd className={styles.runtimeLogDetailValue}>
+                                                {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                                              </dd>
                                             </div>
                                           ))}
                                         </dl>

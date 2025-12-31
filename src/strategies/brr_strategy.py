@@ -134,6 +134,26 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._setup_state()
         self._register_parameters()
 
+    @staticmethod
+    def _format_rule(
+        current: float | int | str | None,
+        threshold: float | int | str | None,
+        op: str,
+        passed: bool,
+    ) -> str:
+        def _fmt(value: float | int | str | None) -> str:
+            if value is None:
+                return "n/a"
+            if isinstance(value, str):
+                return value
+            if isinstance(value, float):
+                if math.isnan(value) or math.isinf(value):
+                    return "n/a"
+                return f"{value:.3f}"
+            return str(value)
+
+        return f"{_fmt(current)} {op} {_fmt(threshold)} -> {'PASS' if passed else 'FAIL'}"
+
     def _setup_state(self) -> None:
         symbol = (self.symbol or "").upper()
         self._aggregators = {
@@ -891,8 +911,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 tag = f"breakout_eval.{timeframe}.long"
                 if self._should_log_waiting(tag, candle):
                     message = (
-                        "突破检测: close>=level*(1+buffer) & body_ratio>=threshold & close>=high-0.2*range "
-                        f"-> {'PASS' if passed else 'FAIL'}"
+                        "突破检测(做多): close>=level*(1+buffer) & body_ratio>=threshold & "
+                        f"close>=high-0.2*range -> {'PASS' if passed else 'FAIL'}"
                     )
                     self._telemetry_log_phase_detail(
                         phase=self._PHASE_SIGNALS,
@@ -901,6 +921,24 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         tone="positive" if passed else "warning",
                         details={
                             "condition": "close>=level*(1+buffer) & body_ratio>=threshold & close>=high-0.2*range",
+                            "cond.breakout": self._format_rule(
+                                close_price,
+                                threshold_level,
+                                ">=",
+                                cond_breakout,
+                            ),
+                            "cond.body_ratio": self._format_rule(
+                                body_ratio if body_ratio is not None else "n/a",
+                                self.breakout_body_ratio,
+                                ">=",
+                                cond_body,
+                            ),
+                            "cond.strength": self._format_rule(
+                                close_price,
+                                (high_price - range_size * 0.2),
+                                ">=",
+                                cond_strength,
+                            ),
                             "current.close": close_price,
                             "level": level,
                             "threshold": threshold_level,
@@ -929,8 +967,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             tag = f"breakout_eval.{timeframe}.short"
             if self._should_log_waiting(tag, candle):
                 message = (
-                    "突破检测: close<=level*(1-buffer) & body_ratio>=threshold & close<=low+0.2*range "
-                    f"-> {'PASS' if passed else 'FAIL'}"
+                    "突破检测(做空): close<=level*(1-buffer) & body_ratio>=threshold & "
+                    f"close<=low+0.2*range -> {'PASS' if passed else 'FAIL'}"
                 )
                 self._telemetry_log_phase_detail(
                     phase=self._PHASE_SIGNALS,
@@ -939,6 +977,24 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     tone="positive" if passed else "warning",
                     details={
                         "condition": "close<=level*(1-buffer) & body_ratio>=threshold & close<=low+0.2*range",
+                        "cond.breakout": self._format_rule(
+                            close_price,
+                            threshold_level,
+                            "<=",
+                            cond_breakout,
+                        ),
+                        "cond.body_ratio": self._format_rule(
+                            body_ratio if body_ratio is not None else "n/a",
+                            self.breakout_body_ratio,
+                            ">=",
+                            cond_body,
+                        ),
+                        "cond.strength": self._format_rule(
+                            close_price,
+                            (low_price + range_size * 0.2),
+                            "<=",
+                            cond_strength,
+                        ),
                         "current.close": close_price,
                         "level": level,
                         "threshold": threshold_level,
@@ -1018,12 +1074,12 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if state.direction == "long":
                 evaluations.extend([
                     {"condition": f"low<=level*(1+{self.retest_tolerance_pct})", "current": {"low": low, "level": level}, "passed": cond_touch},
-                    {"condition": f"close>=level-{tolerance:.6f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_above},
+                    {"condition": f"close>=level-{tolerance:.3f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_above},
                 ])
             else:
                 evaluations.extend([
                     {"condition": f"high>=level*(1-{self.retest_tolerance_pct})", "current": {"high": high, "level": level}, "passed": cond_touch},
-                    {"condition": f"close<=level+{tolerance:.6f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_below},
+                    {"condition": f"close<=level+{tolerance:.3f}", "current": {"close": close_price, "level": level, "tolerance": tolerance}, "passed": cond_close_below},
                 ])
             self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
@@ -1086,22 +1142,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             cond_wick_ok = cond_wick >= self.rejection_wick_ratio
             result = cond_range and cond_body_ratio and cond_body_neg and cond_close_below and cond_wick_ok
         if not result:
-            evaluations = [
-                {"condition": "range>0", "current": range_size, "passed": cond_range},
-                {"condition": f"body_ratio>={self.rejection_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
-            ]
-            if state.direction == "long":
-                evaluations.extend([
-                    {"condition": "body>0", "current": body, "passed": cond_body_pos},
-                    {"condition": "close>level", "current": {"close": close_price, "level": level}, "passed": cond_close_above},
-                    {"condition": f"lower_wick_ratio>={self.rejection_wick_ratio}", "current": cond_wick, "passed": cond_wick_ok},
-                ])
-            else:
-                evaluations.extend([
-                    {"condition": "body<0", "current": body, "passed": cond_body_neg},
-                    {"condition": "close<level", "current": {"close": close_price, "level": level}, "passed": cond_close_below},
-                    {"condition": f"upper_wick_ratio>={self.rejection_wick_ratio}", "current": cond_wick, "passed": cond_wick_ok},
-                ])
             self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
             self._telemetry_log(
                 "BRR rejection conditions evaluated",
@@ -1112,7 +1152,31 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "symbol": getattr(self, "symbol", "") or "",
                     "direction": state.direction,
                     "level": level,
-                    "evaluations": evaluations,
+                    "cond.range": self._format_rule(range_size, 0, ">", cond_range),
+                    "cond.body_ratio": self._format_rule(
+                        body_ratio,
+                        self.rejection_body_ratio,
+                        ">=",
+                        cond_body_ratio,
+                    ),
+                    "cond.body_sign": self._format_rule(
+                        body,
+                        0,
+                        ">" if state.direction == "long" else "<",
+                        cond_body_pos if state.direction == "long" else cond_body_neg,
+                    ),
+                    "cond.close": self._format_rule(
+                        close_price,
+                        level,
+                        ">" if state.direction == "long" else "<",
+                        cond_close_above if state.direction == "long" else cond_close_below,
+                    ),
+                    "cond.wick_ratio": self._format_rule(
+                        cond_wick,
+                        self.rejection_wick_ratio,
+                        ">=",
+                        cond_wick_ok,
+                    ),
                 },
                 deduplicate=False,
             )

@@ -702,7 +702,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if isinstance(value, float):
                 if math.isnan(value) or math.isinf(value):
                     return "n/a"
-                return f"{value:.6f}"
+                return f"{value:.3f}"
             return str(value)
 
         return f"{_fmt(current)} {op} {_fmt(threshold)} -> {'PASS' if passed else 'FAIL'}"
