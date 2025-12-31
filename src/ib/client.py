@@ -63,7 +63,12 @@ class _AsyncIteratorWithReqId(Generic[T]):
     async def aclose(self) -> None:
         close = getattr(self._iter, "aclose", None)
         if callable(close):
-            await close()
+            try:
+                await close()
+            except RuntimeError as exc:
+                # aclose() can race with an in-flight __anext__ during shutdown/cancel.
+                if "asynchronous generator is already running" not in str(exc):
+                    raise
 
 
 _EXECUTOR_THREAD_STATE = threading.local()
