@@ -104,6 +104,21 @@ def _interval_to_delta(interval: str) -> timedelta:
     return delta
 
 
+def _interval_seconds(interval: str | None) -> int | None:
+    token = _normalize_interval_token(interval) if interval else None
+    if not token:
+        return None
+    unit = token[-1]
+    if unit not in ("s", "m", "h", "d"):
+        return None
+    try:
+        value = int(token[:-1])
+    except ValueError:
+        return None
+    multiplier = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    return value * multiplier
+
+
 @dataclass
 class CandleSubscriptionStrategy(BaseStrategy):
     """Base strategy that aggregates ticker updates into candles."""
@@ -178,6 +193,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _last_runtime_status: str | None = field(default=None, init=False, repr=False)
     _last_signal_wait_state: tuple[Any, ...] | None = field(default=None, init=False, repr=False)
+    _last_subscription_wait_state: tuple[str | None, str | None] | None = field(
+        default=None, init=False, repr=False
+    )
     _tick_count: int = field(default=0, init=False, repr=False)
     _closed_candle_count: int = field(default=0, init=False, repr=False)
     _last_tick_timestamp: datetime | None = field(default=None, init=False, repr=False)
@@ -189,8 +207,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _last_closed_volume: float = field(default=0.0, init=False, repr=False)
     _last_closed_price: float = field(default=0.0, init=False, repr=False)
+    _last_processed_candle_start: datetime | None = field(
+        default=None, init=False, repr=False
+    )
+    _last_processed_candle_end: datetime | None = field(
+        default=None, init=False, repr=False
+    )
     _unified_event_channel: str | None = field(default=None, init=False, repr=False)
     _minute_bar_aggregator: MinuteBarAggregator | None = field(
+        default=None, init=False, repr=False
+    )
+    _minute_bar_source_seconds: int | None = field(
         default=None, init=False, repr=False
     )
     _last_order_block: dict[str, Any] | None = field(default=None, init=False, repr=False)
@@ -223,6 +250,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _last_bar_received_at: datetime | None = field(default=None, init=False, repr=False)
     _recovering_after_inactivity: bool = field(default=False, init=False, repr=False)
     _inactivity_recovery_inflight: bool = field(default=False, init=False, repr=False)
+    _inactivity_recovery_next_attempt: float = field(default=0.0, init=False, repr=False)
+    _inactivity_recovery_backoff: float = field(default=30.0, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -326,11 +355,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         except (TypeError, ValueError):
             streak_value = int(defaults.get("max_loss_streak", 1))
         self.max_loss_streak = max(1, streak_value)
-        try:
-            health_check_interval_value = float(getattr(self, "health_check_interval", 30.0))
-        except (TypeError, ValueError):
-            health_check_interval_value = float(defaults.get("health_check_interval", 30.0))
-        normalized_hc = min(3600.0, max(10.0, health_check_interval_value))
+        interval_seconds = max(10.0, self._interval_delta.total_seconds())
+        normalized_hc = min(3600.0, interval_seconds)
         self._health_check_interval = normalized_hc
         self.health_check_interval = normalized_hc
         self.loss_streak = 0
@@ -370,6 +396,42 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if name == "health_check_interval":
             return min(3600.0, max(10.0, float(value)))
         return super()._normalise_parameter_value(name, value)
+
+    # ------------------------------------------------------------------
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        if not updates:
+            return {}
+        previous_symbol = self.symbol
+        previous_interval = self.interval
+        applied = super().apply_parameter_updates(updates)
+        interval_changed = "interval" in applied and self.interval != previous_interval
+        history_changed = "history_limit" in applied
+        if interval_changed:
+            normalised = _normalize_interval_token(self.interval) or "1m"
+            self.interval = normalised
+            try:
+                self._interval_delta = _interval_to_delta(self.interval)
+            except ValueError:
+                self._interval_delta = _interval_to_delta("1m")
+                self.interval = "1m"
+            self._reset_unified_bucket()
+            self._last_processed_candle_start = None
+            self._last_processed_candle_end = None
+        if history_changed:
+            try:
+                limit = max(1, int(self.history_limit))
+            except Exception:
+                limit = 1
+            with self._candles_lock:
+                self._candles = deque(list(self._candles)[-limit:], maxlen=limit)
+        symbol_changed = "symbol" in applied and self.symbol != previous_symbol
+        if (symbol_changed or interval_changed) and self.active and self._use_unified_data:
+            try:
+                self._teardown_unified_subscription()
+                self._ensure_unified_subscription()
+            except Exception as exc:  # pragma: no cover - defensive logging
+                self.logger.error("Failed to resubscribe after parameter change: %s", exc)
+        return applied
 
     # ------------------------------------------------------------------
     def set_dependencies(
@@ -471,6 +533,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _monotonic_now(self) -> float:
         return time.monotonic()
+
+    def _subscription_wait_state_changed(
+        self, code: str | None, reason: str | None
+    ) -> bool:
+        state = (code, reason)
+        if self._last_subscription_wait_state == state:
+            return False
+        self._last_subscription_wait_state = state
+        return True
 
     # ------------------------------------------------------------------
     def _wall_clock_now(self) -> float:
@@ -589,106 +660,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
             status_code="starting",
         )
         if self._use_unified_data:
-            try:
-                self._telemetry_set_phase_status(
-                    self._PHASE_SUBSCRIPTION,
-                    status="connecting",
-                    status_code="initialising",
-                )
-                if self._health_check_enabled:
-                    self._schedule_coroutine(self._schedule_periodic_health_check())
-                self._ensure_unified_subscription()
-                self._cancel_retry_thread()
-                if self._history_backfill_failed:
-                    warning_message = "Historical backfill unavailable; continuing with live subscription"
-                    self._telemetry_set_phase_status(
-                        self._PHASE_SUBSCRIPTION,
-                        status="warning",
-                        status_code="historical_backfill_unavailable",
-                        status_reason=warning_message,
-                        status_cause=warning_message,
-                        status_cause_code="historical_backfill_unavailable",
-                    )
-                    self._telemetry_log(
-                        warning_message,
-                        level="WARN",
-                        tone="warning",
-                    )
-                else:
-                    self._telemetry_log(
-                        "Unified candle subscription established",
-                        level="INFO",
-                        tone="neutral",
-                    )
-            except DataSourceError as exc:
-                if self._is_connection_unavailable_error(exc):
-                    self.logger.warning(
-                        "Failed to initialise candle subscription because IBKR is not connected; will retry automatically (symbol=%s interval=%s)",
-                        self.symbol,
-                        self.interval,
-                    )
-                    self._telemetry_set_phase_status(
-                        self._PHASE_SUBSCRIPTION,
-                        status="waiting",
-                        status_code="awaiting_connection",
-                        status_reason="Awaiting IBKR connection",
-                        status_cause="Unified candle subscription awaiting IBKR connection",
-                        status_cause_code="subscription_awaiting_connection",
-                    )
-                    self._telemetry_log(
-                        "Unified candle subscription awaiting IBKR connection",
-                        level="WARN",
-                        tone="warning",
-                    )
-                    self._start_retry_thread()
-                    return True
-                self.logger.error("Failed to initialise candle subscription: %s", exc)
-                failure_message = (
-                    "Historical backfill failed"
-                    if self._history_backfill_failed
-                    else f"Unified candle subscription failed: {exc}"
-                )
-                self._telemetry_set_phase_status(
-                    self._PHASE_SUBSCRIPTION,
-                    status="failed",
-                    status_code="error",
-                    status_reason=(
-                        "Historical backfill failed"
-                        if self._history_backfill_failed
-                        else "Unified candle subscription failed"
-                    ),
-                    status_cause=failure_message,
-                    status_cause_code="subscription_failed",
-                )
-                self._telemetry_log(
-                    failure_message,
-                    level="ERROR",
-                    tone="negative",
-                )
-                super().stop()
-                self._telemetry_stop_session("Unified candle subscription failed")
-                return False
-            except Exception as exc:
-                self.logger.exception("Failed to initialise candle subscription: %s", exc)
-                failure_message = "Unexpected error during unified candle subscription initialisation"
-                self._telemetry_set_phase_status(
-                    self._PHASE_SUBSCRIPTION,
-                    status="failed",
-                    status_code="error",
-                    status_reason=failure_message,
-                    status_cause=failure_message,
-                    status_cause_code="subscription_error",
-                )
-                self._telemetry_log(
-                    failure_message,
-                    level="ERROR",
-                    tone="negative",
-                )
-                super().stop()
-                self._telemetry_stop_session(
-                    "Unified candle subscription failed during initialisation"
-                )
-                return False
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="waiting",
+                status_code="awaiting_market_data_ready",
+                status_reason="Waiting for market data service readiness",
+                status_cause="Awaiting market data service readiness",
+                status_cause_code="awaiting_market_data_ready",
+            )
+            self._schedule_coroutine(self._await_market_data_ready_and_subscribe())
             return True
 
         if self._dispatch_event is None or self._pubsub is None:
@@ -991,18 +971,30 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if self._minute_bar_aggregator is not None:
             self._minute_bar_aggregator.reset()
         self._minute_bar_aggregator = None
+        self._minute_bar_source_seconds = None
 
     # ------------------------------------------------------------------
-    def _resolve_unified_aggregator(self) -> MinuteBarAggregator:
+    def _resolve_unified_aggregator(
+        self,
+        *,
+        source_interval_seconds: int | None = None,
+    ) -> MinuteBarAggregator:
         aggregator = self._minute_bar_aggregator
         target_interval = self._interval_delta
-        if aggregator is None or aggregator.interval != target_interval:
+        source_seconds = source_interval_seconds or 60
+        if (
+            aggregator is None
+            or aggregator.interval != target_interval
+            or self._minute_bar_source_seconds != source_seconds
+        ):
             aggregator = MinuteBarAggregator(
                 target_interval,
                 symbol=self.symbol or None,
                 interval_label=self.interval,
+                source_interval_seconds=source_seconds,
             )
             self._minute_bar_aggregator = aggregator
+            self._minute_bar_source_seconds = source_seconds
         else:
             aggregator.symbol = self.symbol or None
             aggregator.interval_label = self.interval
@@ -1026,7 +1018,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         expected_samples: int,
         is_partial: bool,
     ) -> Mapping[str, Any]:
-        start = normalized["timestamp"]
+        start = _floor_timestamp(normalized["timestamp"], self._interval_delta)
         end = start + self._interval_delta
         payload: dict[str, Any] = {
             "symbol": self.symbol,
@@ -1046,6 +1038,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return payload
 
     # ------------------------------------------------------------------
+    def _extract_candle_end(self, candle: Mapping[str, Any]) -> datetime | None:
+        end = self._maybe_parse_timestamp(
+            candle.get("end") or candle.get("close_time")
+        )
+        if end is not None:
+            aligned = _floor_timestamp(end, self._interval_delta)
+            if end == aligned:
+                return end
+            return aligned + self._interval_delta
+        end = self._maybe_parse_timestamp(candle.get("timestamp"))
+        if end is not None:
+            aligned = _floor_timestamp(end, self._interval_delta)
+            if end == aligned:
+                return end
+            return aligned + self._interval_delta
+        start = self._maybe_parse_timestamp(
+            candle.get("start") or candle.get("open_time")
+        )
+        if start is None:
+            return None
+        return start + self._interval_delta
+
+    # ------------------------------------------------------------------
     def _ingest_bar_payload(
         self, payload: Mapping[str, Any], *, ts_ns: int | None = None
     ) -> Mapping[str, Any] | None:
@@ -1055,17 +1070,33 @@ class CandleSubscriptionStrategy(BaseStrategy):
         interval_hint = _normalize_interval_token(record.get("interval"))
         if interval_hint is None:
             interval_hint = _normalize_interval_token(record.get("timeframe"))
+        bar_size_hint = _normalize_interval_token(record.get("bar_size"))
+        source_interval_hint = interval_hint or bar_size_hint
+        source_seconds = _interval_seconds(source_interval_hint)
         close_hint = record.get("is_closed")
         if close_hint is None:
             close_hint = not bool(record.get("is_snapshot"))
         close_bool = bool(close_hint)
 
-        aggregator = self._resolve_unified_aggregator()
+        target_interval = self._interval_delta
+        target_seconds = int(target_interval.total_seconds())
+        if (
+            source_seconds is not None
+            and source_seconds > 0
+            and target_seconds % source_seconds != 0
+        ):
+            return None
+        aggregator = self._resolve_unified_aggregator(
+            source_interval_seconds=source_seconds
+        )
         target_token = aggregator.interval_token
 
         if interval_hint is not None and interval_hint == target_token and close_bool:
             normalized = MinuteBarAggregator._normalise_record(record)
             if normalized is None:
+                return None
+            timestamp = normalized["timestamp"]
+            if _floor_timestamp(timestamp, target_interval) != timestamp:
                 return None
             expected = aggregator.expected_samples
             closed = self._build_unified_closed_bar(
@@ -1076,6 +1107,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             self._reset_unified_bucket()
             return closed
+
+        if interval_hint is None and bar_size_hint is None and not (
+            record.get("end")
+            or record.get("close_time")
+            or record.get("start")
+            or record.get("open_time")
+        ):
+            return None
 
         closed_buckets = aggregator.push(record, close_hint=close_bool)
         if not closed_buckets:
@@ -1171,14 +1210,21 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _normalise_candle(
         self, candle: Mapping[str, Any], *, is_closed: bool
     ) -> Mapping[str, Any] | None:
-        try:
-            start = _parse_timestamp(candle.get("start") or candle.get("open_time"))
-            close = candle.get("close")
-            open_ = candle.get("open")
-            high = candle.get("high")
-            low = candle.get("low")
-        except Exception:  # pragma: no cover - defensive
+        end_ts = self._maybe_parse_timestamp(
+            candle.get("end") or candle.get("close_time") or candle.get("timestamp")
+        )
+        start = self._maybe_parse_timestamp(
+            candle.get("start") or candle.get("open_time")
+        )
+        close = candle.get("close")
+        open_ = candle.get("open")
+        high = candle.get("high")
+        low = candle.get("low")
+        if start is None and end_ts is not None:
+            start = end_ts - self._interval_delta
+        if start is None:
             return None
+        start = _floor_timestamp(start, self._interval_delta)
         if close is None or open_ is None or high is None or low is None:
             return None
         data = {
@@ -1743,6 +1789,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     raise
 
         history_list = list(history_records or [])
+        if history_list:
+            anchor = datetime.min.replace(tzinfo=timezone.utc)
+            history_list.sort(
+                key=lambda item: (
+                    self._maybe_parse_timestamp(
+                        item.get("end")
+                        or item.get("close_time")
+                        or item.get("start")
+                        or item.get("open_time")
+                        or item.get("timestamp")
+                    )
+                    or anchor
+                )
+            )
         total_replayed = len(history_list)
         self._telemetry_update_phase_metrics(
             self._PHASE_SUBSCRIPTION,
@@ -1767,7 +1827,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     aggregated_history.extend(leftovers)
                 self._reset_unified_bucket()
                 if aggregated_history:
+                    anchor = datetime.min.replace(tzinfo=timezone.utc)
+                    aggregated_history.sort(
+                        key=lambda item: self._extract_candle_end(item) or anchor
+                    )
                     dispatched: list[Mapping[str, Any]] = []
+                    self._last_processed_candle_start = None
+                    self._last_processed_candle_end = None
                     with self._candles_lock:
                         self._candles.clear()
                         for candle in aggregated_history[-self.history_limit :]:
@@ -1925,15 +1991,23 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
         candidates: list[Mapping[str, Any]] = []
         bar_payload = payload.get("bar")
+        payload_is_snapshot = bool(payload.get("is_snapshot"))
         if isinstance(bar_payload, Mapping):
             enriched_bar = dict(bar_payload)
-            for key in ("symbol", "volume", "timestamp", "interval", "timeframe"):
+            for key in (
+                "symbol",
+                "volume",
+                "timestamp",
+                "interval",
+                "timeframe",
+                "bar_size",
+            ):
                 if key not in enriched_bar and key in payload:
                     enriched_bar[key] = payload.get(key)
             if "is_snapshot" not in enriched_bar and "is_snapshot" in payload:
                 enriched_bar["is_snapshot"] = payload.get("is_snapshot")
             if "is_closed" not in enriched_bar:
-                enriched_bar["is_closed"] = not bool(
+                enriched_bar["is_closed"] = True if payload_is_snapshot else not bool(
                     enriched_bar.get("is_snapshot")
                 )
             closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
@@ -1946,6 +2020,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 enriched_bar = dict(bar)
                 if "symbol" not in enriched_bar and symbol:
                     enriched_bar["symbol"] = symbol
+                for key in ("interval", "timeframe", "bar_size"):
+                    if key not in enriched_bar and key in payload:
+                        enriched_bar[key] = payload.get(key)
+                if payload_is_snapshot and "is_closed" not in enriched_bar:
+                    enriched_bar["is_closed"] = True
                 closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
                 if closed_bar is not None:
                     candidates.append(closed_bar)
@@ -1956,17 +2035,41 @@ class CandleSubscriptionStrategy(BaseStrategy):
             candidates.append(enriched_payload)
 
         target_token = _normalize_interval_token(self.interval)
+        dated_candidates: dict[datetime, Mapping[str, Any]] = {}
         for candidate in candidates:
             interval_hint = _normalize_interval_token(
-                candidate.get("interval") or candidate.get("timeframe")
+                candidate.get("interval")
+                or candidate.get("timeframe")
+                or candidate.get("bar_size")
             )
             if interval_hint is not None and target_token is not None:
                 if interval_hint != target_token:
-                    continue
+                    source_seconds = _interval_seconds(interval_hint)
+                    target_seconds = int(self._interval_delta.total_seconds())
+                    if (
+                        source_seconds is None
+                        or source_seconds > target_seconds
+                        or target_seconds % source_seconds != 0
+                    ):
+                        continue
 
             is_closed = bool(candidate.get("is_closed"))
             if not is_closed:
                 continue
+
+            end_ts = self._extract_candle_end(candidate)
+            if end_ts is None:
+                continue
+            dated_candidates[end_ts] = candidate
+
+        if not dated_candidates:
+            return
+
+        ordered = sorted(dated_candidates.items(), key=lambda item: item[0])
+        for end_ts, candidate in ordered:
+            if end_ts is not None and self._last_processed_candle_end is not None:
+                if end_ts <= self._last_processed_candle_end:
+                    continue
 
             if self._history_backfill_failed:
                 self._history_backfill_failed = False
@@ -2002,7 +2105,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     details=log_details,
                 )
             with self._candles_lock:
-                self._candles.append(normalised)
+                if self._candles:
+                    last = self._candles[-1]
+                    if last.get("end") == normalised.get("end"):
+                        self._candles[-1] = normalised
+                    else:
+                        self._candles.append(normalised)
+                else:
+                    self._candles.append(normalised)
             self._last_event_ts = ts_ns
             self._invoke_candle_handlers(normalised)
 
@@ -2011,42 +2121,53 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if not isinstance(event, Mapping):
             return
         bar_payload = event.get("bar") if isinstance(event.get("bar"), Mapping) else None
-        interval_hint = (bar_payload or event).get("interval") or (bar_payload or event).get(
-            "timeframe"
+        interval_hint = (
+            (bar_payload or event).get("interval")
+            or (bar_payload or event).get("timeframe")
+            or (bar_payload or event).get("bar_size")
         )
         target_interval = _normalize_interval_token(self.interval)
         if interval_hint is not None and target_interval is not None:
             hint_token = _normalize_interval_token(str(interval_hint))
             if hint_token is not None and hint_token != target_interval:
-                try:
-                    self._telemetry_log(
-                        "Incoming bar interval mismatch; skipping",
-                        level="WARN",
-                        tone="warning",
-                        phase=self._PHASE_SUBSCRIPTION,
-                        deduplicate=True,
-                        details={
-                            "incoming_interval": str(interval_hint),
-                            "normalized_incoming": hint_token,
-                            "strategy_interval": target_interval,
-                        },
-                    )
-                except Exception:
+                source_seconds = _interval_seconds(hint_token)
+                target_seconds = int(self._interval_delta.total_seconds())
+                if (
+                    source_seconds is not None
+                    and source_seconds <= target_seconds
+                    and target_seconds % source_seconds == 0
+                ):
                     pass
-                try:
-                    self.logger.warning(
-                        "Incoming bar interval mismatch; skipping",
-                        extra={
-                            "event": "strategy.subscription.interval_mismatch",
-                            "strategy": self.name,
-                            "incoming_interval": str(interval_hint),
-                            "normalized_incoming": hint_token,
-                            "strategy_interval": target_interval,
-                        },
-                    )
-                except Exception:
-                    pass
-                return
+                else:
+                    try:
+                        self._telemetry_log(
+                            "Incoming bar interval mismatch; skipping",
+                            level="WARN",
+                            tone="warning",
+                            phase=self._PHASE_SUBSCRIPTION,
+                            deduplicate=True,
+                            details={
+                                "incoming_interval": str(interval_hint),
+                                "normalized_incoming": hint_token,
+                                "strategy_interval": target_interval,
+                            },
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        self.logger.warning(
+                            "Incoming bar interval mismatch; skipping",
+                            extra={
+                                "event": "strategy.subscription.interval_mismatch",
+                                "strategy": self.name,
+                                "incoming_interval": str(interval_hint),
+                                "normalized_incoming": hint_token,
+                                "strategy_interval": target_interval,
+                            },
+                        )
+                    except Exception:
+                        pass
+                    return
 
         if event.get("is_closed") is False:
             return
@@ -2066,6 +2187,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
         snapshot = dict(candle)
+        start = self._maybe_parse_timestamp(
+            snapshot.get("start") or snapshot.get("open_time")
+        )
+        end = self._maybe_parse_timestamp(
+            snapshot.get("end") or snapshot.get("close_time")
+        )
+        if end is None and start is not None:
+            end = start + self._interval_delta
+        if end is not None and self._last_processed_candle_end is not None:
+            if end <= self._last_processed_candle_end:
+                return
+        self._last_processed_candle_start = start
+        self._last_processed_candle_end = end
         try:
             self.on_candle(dict(snapshot))
         except Exception:  # pragma: no cover - defensive logging
@@ -2181,9 +2315,24 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             return
         self._history_backfill_completed = True
+        ordered_records = list(records or [])
+        if ordered_records:
+            anchor = datetime.min.replace(tzinfo=timezone.utc)
+            ordered_records.sort(
+                key=lambda item: (
+                    self._maybe_parse_timestamp(
+                        item.get("end")
+                        or item.get("close_time")
+                        or item.get("start")
+                        or item.get("open_time")
+                        or item.get("timestamp")
+                    )
+                    or anchor
+                )
+            )
         aggregated: list[Mapping[str, Any]] = []
         self._reset_unified_bucket()
-        for item in list(records or [])[-self.history_limit :]:
+        for item in ordered_records[-self.history_limit :]:
             if not item:
                 continue
             closed = self._ingest_bar_payload(item)
@@ -2192,6 +2341,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         leftovers = self._flush_unified_bucket(close_partial=True)
         if leftovers:
             aggregated.extend(leftovers)
+        if aggregated:
+            anchor = datetime.min.replace(tzinfo=timezone.utc)
+            aggregated.sort(key=lambda item: self._extract_candle_end(item) or anchor)
         dispatched: list[Mapping[str, Any]] = []
         with self._candles_lock:
             for candle in aggregated[-self.history_limit :]:
@@ -2656,20 +2808,42 @@ class CandleSubscriptionStrategy(BaseStrategy):
         phase: str | None = None,
         deduplicate: bool = True,
         details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
         if phase is None and deduplicate and message == self._last_runtime_status:
             return
+        message_to_log = message
+        if phase == self._PHASE_SUBSCRIPTION:
+            tags: list[str] = []
+            if self.name:
+                tags.append(f"strategy={self.name}")
+            if self.symbol:
+                tags.append(f"symbol={self.symbol}")
+            if self.interval:
+                tags.append(f"interval={self.interval}")
+            if tags:
+                suffix = f" ({', '.join(tags)})"
+                if suffix not in message_to_log:
+                    message_to_log = f"{message_to_log}{suffix}"
+            if details is None:
+                details = {
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "interval": self.interval,
+                }
+        timestamp = timestamp or self._telemetry_default_timestamp()
         try:
             telemetry.log_event(
                 self._telemetry_strategy_id(),
-                message,
+                message_to_log,
                 level=level,
                 tone=tone,
                 details=details,
                 phase=phase,
+                timestamp=timestamp,
             )
             if phase is None:
                 self._last_runtime_status = message if deduplicate else None
@@ -2800,7 +2974,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.logger.exception("Failed to append telemetry phase detail")
 
     def _telemetry_default_timestamp(self) -> datetime | None:
-        return self._last_bar_received_at or self._last_closed_timestamp or datetime.now(timezone.utc)
+        return self._last_closed_timestamp or self._last_bar_received_at or datetime.now(timezone.utc)
 
     def _coordinator_facade(self) -> Any | None:
         facade = getattr(self, "market_data_subscription_health", None)
@@ -2873,42 +3047,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 stage=stage_name,
                 details=extra_details,
             )
-            status_label: str
-            level: str
-            tone: str
-            if passed is True:
-                status_label = "PASS"
-                level = "INFO"
-                tone = "positive"
-            elif passed is False:
-                status_label = "FAIL"
-                level = "WARN"
-                tone = "warning"
-            else:
-                status_label = "EVAL"
-                level = "INFO"
-                tone = "neutral"
-            metric_source = metric_scalar if metric_scalar is not None else current_value
-            threshold_source = (
-                threshold_scalar if threshold_scalar is not None else threshold_value
-            )
-            metric_text = self._telemetry_format_value(metric_source)
-            threshold_text = self._telemetry_format_value(threshold_source)
-            comparator = comparison or "vs"
-            if metric_text is None:
-                metric_text = extra_details.get("current")
-            if threshold_text is None:
-                threshold_text = extra_details.get("threshold")
-            message = f"{step_name}: {metric_text} {comparator} {threshold_text} -> {status_label}"
-            phase_details = dict(extra_details)
-            phase_details.setdefault("result", status_label)
-            self._telemetry_log_phase_detail(
-                phase=stage_name,
-                message=message,
-                level=level,
-                tone=tone,
-                details=phase_details,
-            )
 
     @staticmethod
     def _telemetry_normalise_metric_value(value: Any) -> float | str | None:
@@ -2939,7 +3077,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         except Exception:
             interval_seconds = 0.0
         if interval_seconds > 0:
-            threshold = max(threshold, interval_seconds * 1.5)
+            # Require at least two full bars (or 120s) before declaring inactivity.
+            threshold = max(threshold, interval_seconds * 2.0, 120.0)
         return threshold
 
     # ------------------------------------------------------------------
@@ -2975,6 +3114,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
     async def _schedule_periodic_health_check(self) -> None:
         """Schedule periodic health checks for the bar stream."""
         if not self._health_check_enabled:
+            return
+        task = self._health_check_task
+        existing_interval = getattr(self, "_health_check_task_interval", None)
+        if task is not None and not task.done() and existing_interval == self._health_check_interval:
             return
         
         loop = self._loop
@@ -3020,6 +3163,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 name=f"{self.name}-health-check",
             )
             self._health_check_task = task
+            self._health_check_task_interval = self._health_check_interval
             self.logger.info(
                 "Scheduled periodic health checks every %.1f seconds for %s",
                 self._health_check_interval,
@@ -3044,6 +3188,197 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._health_check_task = None
             self.logger.debug("Cancelled periodic health check task")
 
+    async def _await_market_data_ready_and_subscribe(self) -> None:
+        """Wait until the strategy is registered and market data is ready before subscribing."""
+        facade = self._coordinator_facade()
+        registration_checker = getattr(facade, "is_strategy_registered", None) if facade else None
+        health_checker = getattr(facade, "market_data_ready", None) if facade else None
+        registrar = getattr(facade, "ensure_bar_subscription", None) if facade else None
+        wait_interval = 5.0
+        while self.active and self.enabled and self._use_unified_data:
+            ready = True
+            health_reason = None
+            if callable(health_checker):
+                try:
+                    ready, health_reason = await health_checker(self.name)
+                except Exception:
+                    ready = False
+                    health_reason = "market_data_health_check_failed"
+            if not ready:
+                if self._subscription_wait_state_changed(
+                    "awaiting_market_data_ready", health_reason
+                ):
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="waiting",
+                        status_code="awaiting_market_data_ready",
+                        status_reason="Waiting for market data service readiness",
+                        status_cause=health_reason or "Market data service not ready",
+                        status_cause_code="awaiting_market_data_ready",
+                    )
+                    self._telemetry_log(
+                        "Awaiting market data service readiness",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                        details={"health_reason": health_reason},
+                    )
+                await asyncio.sleep(wait_interval)
+                continue
+
+            registered = True
+            if callable(registrar) and self.symbol:
+                try:
+                    registered = await registrar(
+                        self.name,
+                        symbol=self.symbol,
+                        timeframe=self.interval,
+                        channel=self._resolve_unified_event_channel(),
+                        metadata={
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "interval": self.interval,
+                        },
+                    )
+                except Exception:
+                    registered = False
+            if not registered and callable(registration_checker):
+                try:
+                    registered = await registration_checker(self.name)
+                except Exception:
+                    registered = False
+            if not registered:
+                if self._subscription_wait_state_changed(
+                    "awaiting_registration", None
+                ):
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="waiting",
+                        status_code="awaiting_registration",
+                        status_reason="Waiting for subscription registration",
+                        status_cause="Awaiting coordinator registration",
+                        status_cause_code="awaiting_registration",
+                    )
+                    self._telemetry_log(
+                        "Awaiting coordinator subscription registration",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                    )
+                await asyncio.sleep(wait_interval)
+                continue
+
+            break
+
+        if not (self.active and self.enabled and self._use_unified_data):
+            return
+        self._start_unified_subscription()
+
+    def _start_unified_subscription(self) -> bool:
+        try:
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="connecting",
+                status_code="initialising",
+            )
+            if self._health_check_enabled:
+                self._schedule_coroutine(self._schedule_periodic_health_check())
+            self._ensure_unified_subscription()
+            self._cancel_retry_thread()
+            if self._history_backfill_failed:
+                warning_message = "Historical backfill unavailable; continuing with live subscription"
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="warning",
+                    status_code="historical_backfill_unavailable",
+                    status_reason=warning_message,
+                    status_cause=warning_message,
+                    status_cause_code="historical_backfill_unavailable",
+                )
+                self._telemetry_log(
+                    warning_message,
+                    level="WARN",
+                    tone="warning",
+                )
+            else:
+                self._telemetry_log(
+                    "Unified candle subscription established",
+                    level="INFO",
+                    tone="neutral",
+                )
+            return True
+        except DataSourceError as exc:
+            if self._is_connection_unavailable_error(exc):
+                self.logger.warning(
+                    "Failed to initialise candle subscription because IBKR is not connected; will retry automatically (symbol=%s interval=%s)",
+                    self.symbol,
+                    self.interval,
+                )
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="waiting",
+                    status_code="awaiting_connection",
+                    status_reason="Awaiting IBKR connection",
+                    status_cause="Unified candle subscription awaiting IBKR connection",
+                    status_cause_code="subscription_awaiting_connection",
+                )
+                self._telemetry_log(
+                    "Unified candle subscription awaiting IBKR connection",
+                    level="WARN",
+                    tone="warning",
+                )
+                self._start_retry_thread()
+                return True
+            self.logger.error("Failed to initialise candle subscription: %s", exc)
+            failure_message = (
+                "Historical backfill failed"
+                if self._history_backfill_failed
+                else f"Unified candle subscription failed: {exc}"
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="failed",
+                status_code="error",
+                status_reason=(
+                    "Historical backfill failed"
+                    if self._history_backfill_failed
+                    else "Unified candle subscription failed"
+                ),
+                status_cause=failure_message,
+                status_cause_code="subscription_failed",
+            )
+            self._telemetry_log(
+                failure_message,
+                level="ERROR",
+                tone="negative",
+            )
+            super().stop()
+            self._telemetry_stop_session("Unified candle subscription failed")
+            return False
+        except Exception as exc:
+            self.logger.exception("Failed to initialise candle subscription: %s", exc)
+            failure_message = "Unexpected error during unified candle subscription initialisation"
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="failed",
+                status_code="error",
+                status_reason=failure_message,
+                status_cause=failure_message,
+                status_cause_code="subscription_error",
+            )
+            self._telemetry_log(
+                failure_message,
+                level="ERROR",
+                tone="negative",
+            )
+            super().stop()
+            self._telemetry_stop_session(
+                "Unified candle subscription failed during initialisation"
+            )
+            return False
+
     async def _recover_from_bar_inactivity(
         self,
         *,
@@ -3053,6 +3388,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
     ) -> bool:
         if self._inactivity_recovery_inflight:
             return True
+        facade = self._coordinator_facade()
+        now = datetime.now(timezone.utc)
+        now_monotonic = self._monotonic_now()
+        if now_monotonic < self._inactivity_recovery_next_attempt:
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                inactive_seconds=round(inactive_seconds, 1),
+                inactivity_threshold_seconds=threshold_seconds,
+                last_bar_at=self._telemetry_format_value(self._last_bar_received_at),
+                next_recovery_in_seconds=round(
+                    max(0.0, self._inactivity_recovery_next_attempt - now_monotonic), 1
+                ),
+            )
+            return False
         self._inactivity_recovery_inflight = True
         self._recovering_after_inactivity = True
         details = {
@@ -3066,6 +3415,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
             status_code="bar_stream_recovering",
             status_reason="Recovering after inactivity",
             status_details=details,
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="waiting",
+            status_code="awaiting_data",
+            status_reason="等待K线数据恢复",
+            status_details=details,
+            timestamp=now,
+        )
+        self._telemetry_log_phase_detail(
+            phase=self._PHASE_SIGNALS,
+            message="等待K线数据恢复",
+            level="WARN",
+            tone="warning",
+            details=details,
+            timestamp=now,
         )
         self._telemetry_update_phase_metrics(
             self._PHASE_SUBSCRIPTION,
@@ -3081,10 +3446,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
             phase=self._PHASE_SUBSCRIPTION,
             deduplicate=False,
             details=details,
+            timestamp=now,
         )
         refreshed_ok = False
+        refresh_reason = None
+        health_fetcher = getattr(facade, "get_subscription_health", None)
+        if callable(health_fetcher):
+            try:
+                health = await health_fetcher(self.name)
+            except Exception:
+                health = None
+            if isinstance(health, Mapping):
+                refresh_reason = health.get("last_failure_reason")
         try:
-            if callable(refresher):
+            if callable(refresher) and refresh_reason != "strategy_not_registered":
                 try:
                     self._bar_stream_refresh_inflight = True
                     refreshed = await refresher(self.name)
@@ -3100,18 +3475,46 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
                         details=details,
+                        timestamp=now,
                     )
                 else:
+                    refresh_reason = None
+                    if not refreshed:
+                        health_fetcher = getattr(facade, "get_subscription_health", None)
+                        if callable(health_fetcher):
+                            try:
+                                health = await health_fetcher(self.name)
+                            except Exception:
+                                health = None
+                            if isinstance(health, Mapping):
+                                refresh_reason = health.get("last_failure_reason")
+                    detail_payload = dict(details)
+                    detail_payload["refresh_accepted"] = bool(refreshed)
+                    if refresh_reason:
+                        detail_payload["refresh_reason"] = refresh_reason
                     self._telemetry_log(
                         "Coordinator refresh requested after bar inactivity",
                         level="INFO" if refreshed else "WARN",
                         tone="neutral" if refreshed else "warning",
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
-                        details={**details, "refresh_accepted": bool(refreshed)},
+                        details=detail_payload,
+                        timestamp=now,
                     )
                 finally:
                     self._bar_stream_refresh_inflight = False
+            elif refresh_reason == "strategy_not_registered":
+                detail_payload = dict(details)
+                detail_payload["refresh_reason"] = refresh_reason
+                self._telemetry_log(
+                    "Coordinator refresh skipped; strategy not registered",
+                    level="WARN",
+                    tone="warning",
+                    phase=self._PHASE_SUBSCRIPTION,
+                    deduplicate=False,
+                    details=detail_payload,
+                    timestamp=now,
+                )
 
             if self._use_unified_data:
                 if refreshed_ok and self._data_layer_subscription is not None:
@@ -3142,11 +3545,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
                         details=details,
+                        timestamp=now,
                     )
             else:
                 self._restart_bar_listener()
         finally:
             self._inactivity_recovery_inflight = False
+            self._inactivity_recovery_backoff = min(
+                300.0, max(30.0, self._inactivity_recovery_backoff * 2.0)
+            )
+            self._inactivity_recovery_next_attempt = now_monotonic + self._inactivity_recovery_backoff
         return True
 
     async def _check_bar_stream_health(self) -> None:
@@ -3167,6 +3575,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if self._bar_stream_missing or self._bar_stream_refresh_inflight:
                 self._bar_stream_missing = False
                 self._bar_stream_refresh_inflight = False
+                self._inactivity_recovery_next_attempt = 0.0
+                self._inactivity_recovery_backoff = 30.0
                 self._telemetry_set_phase_status(
                     self._PHASE_SUBSCRIPTION,
                     status="connected",
@@ -3183,6 +3593,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     tone="positive",
                     phase=self._PHASE_SUBSCRIPTION,
                     deduplicate=False,
+                    timestamp=now,
                 )
             return
         is_active: bool | None = None
@@ -3207,6 +3618,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if self._bar_stream_missing or self._bar_stream_refresh_inflight:
                 self._bar_stream_missing = False
                 self._bar_stream_refresh_inflight = False
+                self._inactivity_recovery_next_attempt = 0.0
+                self._inactivity_recovery_backoff = 30.0
                 self._telemetry_set_phase_status(
                     self._PHASE_SUBSCRIPTION,
                     status="connected",
@@ -3223,6 +3636,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     tone="positive",
                     phase=self._PHASE_SUBSCRIPTION,
                     deduplicate=False,
+                    timestamp=now,
                 )
             return
         if is_active is None:
@@ -3254,10 +3668,26 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 tone="warning",
                 phase=self._PHASE_SUBSCRIPTION,
                 deduplicate=False,
+                timestamp=now,
             )
         self._bar_stream_missing = True
-        if callable(refresher) and not self._bar_stream_refresh_inflight:
+        refresh_reason = None
+        health_fetcher = getattr(facade, "get_subscription_health", None)
+        if callable(health_fetcher):
+            try:
+                health = await health_fetcher(self.name)
+            except Exception:
+                health = None
+            if isinstance(health, Mapping):
+                refresh_reason = health.get("last_failure_reason")
+        if (
+            callable(refresher)
+            and refresh_reason != "strategy_not_registered"
+            and not self._bar_stream_refresh_inflight
+            and self._monotonic_now() >= self._inactivity_recovery_next_attempt
+        ):
             self._bar_stream_refresh_inflight = True
+            refreshed = False
             try:
                 refreshed = await refresher(self.name)
             except Exception:
@@ -3270,8 +3700,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     tone="negative",
                     phase=self._PHASE_SUBSCRIPTION,
                     deduplicate=False,
+                    timestamp=now,
                 )
-                self._bar_stream_refresh_inflight = False
             else:
                 if refreshed:
                     self._telemetry_log(
@@ -3280,16 +3710,51 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         tone="neutral",
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
+                        timestamp=now,
                     )
                 else:
+                    if not refresh_reason:
+                        health_fetcher = getattr(facade, "get_subscription_health", None)
+                        if callable(health_fetcher):
+                            try:
+                                health = await health_fetcher(self.name)
+                            except Exception:
+                                health = None
+                            if isinstance(health, Mapping):
+                                refresh_reason = health.get("last_failure_reason")
+                    if not refresh_reason:
+                        refresh_reason = "refresh_rejected"
                     self._telemetry_log(
                         "Unified bar stream refresh request rejected",
                         level="ERROR",
                         tone="negative",
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
+                        details=(
+                            {"refresh_reason": refresh_reason}
+                            if refresh_reason
+                            else None
+                        ),
+                        timestamp=now,
                     )
+            finally:
                 self._bar_stream_refresh_inflight = False
+                self._inactivity_recovery_backoff = min(
+                    300.0, max(30.0, self._inactivity_recovery_backoff * 2.0)
+                )
+                self._inactivity_recovery_next_attempt = (
+                    self._monotonic_now() + self._inactivity_recovery_backoff
+                )
+        elif refresh_reason == "strategy_not_registered":
+            self._telemetry_log(
+                "Unified bar stream refresh skipped; strategy not registered",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+                details={"refresh_reason": refresh_reason},
+                timestamp=now,
+            )
 
     def _telemetry_record_data_event(
         self, timestamp: datetime | None, volume: float | int | None

@@ -17,6 +17,7 @@ from .ib_filters import (
     IBError300Filter,
     IBCancelMktDepthFilter,
     IBHistoricalCancelFilter,
+    IBHistoricalNotFoundFilter,
     IBWrapperInfoFilter,
 )
 
@@ -170,12 +171,14 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     ib_filter = IBError300Filter()
     ib_cancel_filter = IBCancelMktDepthFilter()
     ib_hist_cancel_filter = IBHistoricalCancelFilter()
+    ib_hist_not_found_filter = IBHistoricalNotFoundFilter()
     ib_info_filter = IBWrapperInfoFilter()
     static_field_filter = StaticFieldFilter(config.elk_extra_fields)
     handler.addFilter(request_id_filter)
     handler.addFilter(ib_filter)
     handler.addFilter(ib_cancel_filter)
     handler.addFilter(ib_hist_cancel_filter)
+    handler.addFilter(ib_hist_not_found_filter)
     handler.addFilter(ib_info_filter)
     handler.addFilter(static_field_filter)
 

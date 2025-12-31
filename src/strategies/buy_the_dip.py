@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 from .candle import CandleSubscriptionStrategy
@@ -31,7 +32,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         "当价格回踩短期均线且动量指标恢复向上时自动买入，结合成交量差确认买盘"
     )
     symbol: str = "ES"
-    interval: str = "1m"
+    interval: str = "5m"
     history_limit: int = 240
     default_quantity: int = 1
     cooldown_seconds: float = 120.0
@@ -174,24 +175,23 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
-        previous_symbol = self.symbol
-        applied = super().apply_parameter_updates(updates)
-        if "symbol" in applied:
-            if "symbol" in updates:
-                applied["symbol"] = updates["symbol"]
-            new_symbol = self.symbol
-            if new_symbol != previous_symbol and self.active and self._use_unified_data:
-                try:
-                    self._teardown_unified_subscription()
-                    self._ensure_unified_subscription()
-                except Exception as exc:  # pragma: no cover - defensive logging
-                    self.logger.error(
-                        "Failed to resubscribe after symbol change: %s", exc
-                    )
-        return applied
+        return super().apply_parameter_updates(updates)
 
     # ------------------------------------------------------------------
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        bar_end_dt = self._extract_candle_end(candle)
+        bar_end = bar_end_dt.isoformat() if isinstance(bar_end_dt, datetime) else None
+        bar_close = None
+        try:
+            bar_close = float(candle.get("close"))
+        except (TypeError, ValueError):
+            bar_close = None
+        if getattr(self, "_history_replay_in_progress", False):
+            return
+        if isinstance(bar_end_dt, datetime):
+            now = datetime.now(timezone.utc)
+            if now - bar_end_dt > self._interval_delta:
+                return
         candles = [
             item
             for item in self.get_candles()
@@ -311,6 +311,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         if not all(gates.values()):
             self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
+            ma_threshold = float(slow) * (1 - self.trend_tolerance)
             self._telemetry_log(
                 "Buy-the-dip conditions evaluated",
                 level="INFO",
@@ -318,14 +319,57 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 phase=self._PHASE_SIGNALS,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
-                    "evaluations": [
-                        {"condition": f"ma_gap<=-{self.dip_threshold}", "current": float(ma_gap), "threshold": -float(self.dip_threshold), "passed": bool(dip_ok)},
-                        {"condition": f"rsi<={self.rsi_oversold}", "current": float(rsi_value), "threshold": float(self.rsi_oversold), "passed": bool(rsi_ok)},
-                        {"condition": f"z_cvd>={self.cvd_z_entry}", "current": float(z_cvd), "threshold": float(self.cvd_z_entry), "passed": bool(cvd_ok)},
-                        {"condition": f"ma_fast>={1 - self.trend_tolerance:.6f}*ma_slow", "current": {"ma_fast": float(fast), "ma_slow": float(slow)}, "passed": bool(trend_ok)},
-                    ],
+                    "interval": self.interval,
+                    "bar_end": bar_end,
+                    "close": bar_close,
+                    "ma_gap": f"{float(ma_gap):.6f} <= {-float(self.dip_threshold):.6f} -> {'PASS' if dip_ok else 'FAIL'}",
+                    "rsi": f"{float(rsi_value):.4f} <= {float(self.rsi_oversold):.4f} -> {'PASS' if rsi_ok else 'FAIL'}",
+                    "z_cvd": f"{float(z_cvd):.4f} >= {float(self.cvd_z_entry):.4f} -> {'PASS' if cvd_ok else 'FAIL'}",
+                    "ma_fast_vs_slow": f"{float(fast):.4f} >= {ma_threshold:.4f} -> {'PASS' if trend_ok else 'FAIL'}",
                 },
                 deduplicate=False,
+                timestamp=bar_end_dt,
+            )
+            timestamp = bar_end_dt
+            self._telemetry_log_processing_step(
+                step="ma_gap",
+                metric=float(ma_gap),
+                threshold=-float(self.dip_threshold),
+                comparison="<=",
+                passed=bool(dip_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="rsi",
+                metric=float(rsi_value),
+                threshold=float(self.rsi_oversold),
+                comparison="<=",
+                passed=bool(rsi_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="z_cvd",
+                metric=float(z_cvd),
+                threshold=float(self.cvd_z_entry),
+                comparison=">=",
+                passed=bool(cvd_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="ma_fast_vs_slow",
+                metric=float(fast),
+                threshold=float(slow) * (1 - self.trend_tolerance),
+                comparison=">=",
+                passed=bool(trend_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
             )
             return
         if price <= 0:

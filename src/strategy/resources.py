@@ -802,6 +802,7 @@ class StrategyMarketDataCoordinator:
         last_retry_at: datetime | None = None
         last_failure_at: datetime | None = None
         last_success_at: datetime | None = None
+        last_failure_reason: str | None = None
 
     def __init__(
         self,
@@ -832,10 +833,16 @@ class StrategyMarketDataCoordinator:
         self._reconciliation_interval: float = 30.0
         self._reconciliation_client: MarketDataServiceClient | None = None
         self._reconciliation_enabled = False
+        self._market_data_health_checked_at: float | None = None
+        self._market_data_health_ready: bool | None = None
+        self._market_data_health_reason: str | None = None
         self._health_facade = SimpleNamespace(
             get_subscription_health=self.get_subscription_health,
             refresh_subscription=self.refresh_subscription,
             ensure_stream_active=self.ensure_stream_active,
+            is_strategy_registered=self.is_strategy_registered,
+            market_data_ready=self.market_data_ready,
+            ensure_bar_subscription=self.ensure_bar_subscription,
         )
         self._on_state_change = on_state_change
         self._event_loop: asyncio.AbstractEventLoop | None = None
@@ -862,6 +869,7 @@ class StrategyMarketDataCoordinator:
             "last_retry_at": health.last_retry_at,
             "last_failure_at": health.last_failure_at,
             "last_success_at": health.last_success_at,
+            "last_failure_reason": health.last_failure_reason,
         }
 
     @staticmethod
@@ -1034,9 +1042,13 @@ class StrategyMarketDataCoordinator:
         health.last_success_at = timestamp
         self._notify_state_change_from_sync()
 
-    def _record_failure_locked(self, strategy_id: str, timestamp: datetime) -> None:
+    def _record_failure_locked(
+        self, strategy_id: str, timestamp: datetime, reason: str | None = None
+    ) -> None:
         health = self._get_or_create_health(strategy_id)
         health.last_failure_at = timestamp
+        if reason:
+            health.last_failure_reason = reason
         self._notify_state_change_from_sync()
 
     def _record_refresh_locked(self, strategy_id: str, timestamp: datetime) -> None:
@@ -1146,32 +1158,142 @@ class StrategyMarketDataCoordinator:
                 for sid, health in self._strategy_health.items()
             }
 
+    async def is_strategy_registered(self, strategy_id: str) -> bool:
+        self._capture_event_loop()
+        async with self._lock:
+            demand = self._strategy_targets.get(strategy_id)
+            if demand is not None and demand.is_active():
+                return True
+            for state in self._subscription_counts.values():
+                if strategy_id in state.subscribers:
+                    return True
+        return False
+
+    async def ensure_bar_subscription(
+        self,
+        strategy_id: str,
+        *,
+        symbol: str,
+        timeframe: str | None,
+        channel: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> bool:
+        symbol_value = _normalise_symbol(symbol)
+        if not symbol_value:
+            return False
+        resolved_timeframe = _normalise_timeframe(timeframe)
+        channels: Mapping[str, str] = {}
+        if channel:
+            channels = {"bar": str(channel)}
+        demand = StrategySubscriptionDemand(
+            symbol=symbol_value,
+            timeframe=resolved_timeframe,
+            streams=frozenset({"bar"}),
+            channels=channels,
+        )
+        outcome = await self.ensure(strategy_id, demand, metadata=metadata)
+        return bool(getattr(outcome, "success", False))
+
+    async def market_data_ready(self, strategy_id: str | None = None) -> tuple[bool, str | None]:
+        now = time.monotonic()
+        if (
+            self._market_data_health_checked_at is not None
+            and now - self._market_data_health_checked_at < 5.0
+            and self._market_data_health_ready is not None
+        ):
+            return self._market_data_health_ready, self._market_data_health_reason
+
+        client = self._reconciliation_client
+        if client is None:
+            bootstrap_client = getattr(self._bootstrapper, "_client", None)
+            if isinstance(bootstrap_client, MarketDataServiceClient):
+                client = bootstrap_client
+        if client is None:
+            self._market_data_health_checked_at = now
+            self._market_data_health_ready = False
+            self._market_data_health_reason = "market_data_client_unavailable"
+            return False, self._market_data_health_reason
+
+        try:
+            payload = await client.healthz()
+            status = None
+            if isinstance(payload, Mapping):
+                status = payload.get("status")
+            ready = (status == "ok")
+            reason = None if ready else f"market_data_{status or 'unknown'}"
+        except Exception:
+            ready = False
+            reason = "market_data_health_request_failed"
+
+        self._market_data_health_checked_at = now
+        self._market_data_health_ready = ready
+        self._market_data_health_reason = reason
+        return ready, reason
+
     async def refresh_subscription(self, strategy_id: str) -> bool:
         self._capture_event_loop()
         async with self._lock:
             demand = self._strategy_targets.get(strategy_id)
+            key = None
+            state = None
+            desired_streams = frozenset()
+            channels: dict[str, str] = {}
+            subscription_id = None
             if demand is None or not demand.is_active():
-                return False
-            key = (demand.symbol or "", demand.timeframe)
-            state = self._subscription_counts.get(key)
-            if state is None or not state.subscription_id:
-                timestamp = datetime.now(timezone.utc)
-                self._record_failure_locked(strategy_id, timestamp)
-                return False
-            requested_streams = set(demand.streams)
-            if not requested_streams:
-                timestamp = datetime.now(timezone.utc)
-                self._record_failure_locked(strategy_id, timestamp)
-                return False
-            desired_streams = frozenset(
-                s for s in requested_streams if state.stream_counts.get(s, 0) > 0
-            )
-            channels = {
-                stream: state.channels.get(stream)
-                for stream in desired_streams
-                if state.channels.get(stream)
-            }
-            subscription_id = state.subscription_id
+                for candidate_key, candidate_state in self._subscription_counts.items():
+                    if strategy_id in candidate_state.subscribers:
+                        key = candidate_key
+                        state = candidate_state
+                        subscription_id = candidate_state.subscription_id
+                        subscriber_info = candidate_state.subscribers.get(strategy_id)
+                        subscriber_streams = (
+                            set(subscriber_info.streams) if subscriber_info else set()
+                        )
+                        if subscriber_streams:
+                            desired_streams = frozenset(
+                                s
+                                for s in subscriber_streams
+                                if candidate_state.stream_counts.get(s, 0) > 0
+                            )
+                        if not desired_streams:
+                            desired_streams = frozenset(candidate_state.active_streams)
+                        channels = {
+                            stream: candidate_state.channels.get(stream)
+                            for stream in desired_streams
+                            if candidate_state.channels.get(stream)
+                        }
+                        break
+                if state is None or not subscription_id:
+                    timestamp = datetime.now(timezone.utc)
+                    self._record_failure_locked(
+                        strategy_id, timestamp, "strategy_not_registered"
+                    )
+                    return False
+            else:
+                key = (demand.symbol or "", demand.timeframe)
+                state = self._subscription_counts.get(key)
+                if state is None or not state.subscription_id:
+                    timestamp = datetime.now(timezone.utc)
+                    self._record_failure_locked(
+                        strategy_id, timestamp, "subscription_missing"
+                    )
+                    return False
+                requested_streams = set(demand.streams)
+                if not requested_streams:
+                    timestamp = datetime.now(timezone.utc)
+                    self._record_failure_locked(
+                        strategy_id, timestamp, "streams_missing"
+                    )
+                    return False
+                desired_streams = frozenset(
+                    s for s in requested_streams if state.stream_counts.get(s, 0) > 0
+                )
+                channels = {
+                    stream: state.channels.get(stream)
+                    for stream in desired_streams
+                    if state.channels.get(stream)
+                }
+                subscription_id = state.subscription_id
         refreshed = await self._refresh_subscription(
             key,
             subscription_id,
@@ -1189,7 +1311,9 @@ class StrategyMarketDataCoordinator:
                 self._record_refresh_locked(strategy_id, timestamp)
                 self._record_success_locked(strategy_id, timestamp)
             else:
-                self._record_failure_locked(strategy_id, timestamp)
+                self._record_failure_locked(
+                    strategy_id, timestamp, "market_data_refresh_failed"
+                )
                 self._last_failure_at = timestamp
         return refreshed
 

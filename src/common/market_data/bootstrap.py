@@ -588,6 +588,7 @@ class MarketDataSubscriptionBootstrapper:
         throttles: Mapping[str, float | None] | None = None,
         channels: Mapping[str, str] | None = None,
         metadata: Mapping[str, Any] | None = None,
+        bar_timeframe: str | None = None,
     ) -> MarketDataSubscriptionStartRequest:
         throttle_map = throttles or {}
         channel_map = channels or {}
@@ -606,6 +607,7 @@ class MarketDataSubscriptionBootstrapper:
             dom_channel=channel_map.get("dom"),
             ticker_channel=channel_map.get("ticker"),
             bar_channel=channel_map.get("bar"),
+            bar_timeframe=bar_timeframe,
             metadata=metadata_map,
         )
 
@@ -721,6 +723,7 @@ class MarketDataSubscriptionBootstrapper:
                         throttles=normalised_throttles,
                         channels=normalised_channels,
                         metadata=metadata_payload,
+                        bar_timeframe=timeframe,
                     )
                     return await self._client.start_subscription(request)
 
@@ -800,6 +803,7 @@ class MarketDataSubscriptionBootstrapper:
                 throttles=normalised_throttles,
                 channels=normalised_channels,
                 metadata=metadata_payload,
+                bar_timeframe=timeframe,
             )
             return await self._client.start_subscription(request)
 
