@@ -613,6 +613,37 @@ const formatPhaseMetricValue = (value: unknown): string => {
   return String(value);
 };
 
+const formatLogMetricValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return value.toString();
+    }
+    return value.toFixed(3);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return '—';
+    }
+    const timestamp = parseLogTimestamp(trimmed);
+    return timestamp ?? trimmed;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatLogMetricValue(item)).join(', ');
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '[object]';
+    }
+  }
+  return String(value);
+};
+
 const normalizeStageKey = (value: unknown): string | null => {
   if (typeof value !== 'string') {
     return null;
@@ -688,18 +719,18 @@ const collectProcessingLogsForPhase = (
     const outcome = describeProcessingOutcome(raw['passed']);
     const predicateParts: string[] = [];
     if (comparison && thresholdValue !== null && thresholdValue !== undefined) {
-      predicateParts.push(`${comparison} ${formatPhaseMetricValue(thresholdValue)}`);
+      predicateParts.push(`${comparison} ${formatLogMetricValue(thresholdValue)}`);
     } else if (thresholdValue !== null && thresholdValue !== undefined) {
-      predicateParts.push(formatPhaseMetricValue(thresholdValue));
+      predicateParts.push(formatLogMetricValue(thresholdValue));
     }
     const predicateText = predicateParts.length ? ` (${predicateParts.join(' ')})` : '';
     const message = `${step}${predicateText} · ${outcome.label}`;
     const details: RuntimeLogDetailEntry[] = [];
     if (metricValue !== null && metricValue !== undefined) {
-      details.push({ key: '当前值', value: formatPhaseMetricValue(metricValue) });
+      details.push({ key: '当前值', value: formatLogMetricValue(metricValue) });
     }
     if (thresholdValue !== null && thresholdValue !== undefined) {
-      details.push({ key: '阈值', value: formatPhaseMetricValue(thresholdValue) });
+      details.push({ key: '阈值', value: formatLogMetricValue(thresholdValue) });
     }
     if (comparison) {
       details.push({ key: '比较', value: comparison });
