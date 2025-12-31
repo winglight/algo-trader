@@ -75,7 +75,7 @@ export interface KlineRuntimeMetricsViewModel {
   phases: KlineRuntimePhaseViewModel[];
 }
 
-const SIGNAL_STAGE_DISPLAY_LIMIT = 5;
+const SIGNAL_STAGE_DISPLAY_LIMIT = 3;
 const SIGNAL_EVENT_DISPLAY_LIMIT = 5;
 const SIGNAL_PROCESSING_DISPLAY_LIMIT = 10;
 
@@ -1295,16 +1295,7 @@ const collectSignalEvents = (
     return [];
   }
   const logRecords = sortLogRecords(
-    gatherLogRecords(
-      record['signal_events'],
-      record['signalEvents'],
-      record['events'],
-      record['logs'],
-      record['log_entries'],
-      record['logHistory'],
-      record['history'],
-      record['entries']
-    )
+    gatherLogRecords(record['signal_events'], record['signalEvents'], record['events'])
   );
 
   const events: SignalEventViewModel[] = [];
@@ -1448,6 +1439,7 @@ const collectOrderExecutions = (record: Record<string, unknown> | null): OrderEx
 interface CollectPhaseLogsOptions {
   normalizedTemplate?: string | null;
   phaseKey?: string | null;
+  includeEvents?: boolean;
 }
 
 const DYNAMIC_ORB_TEMPLATE_KEY = 'dynamic_orb_breakout';
@@ -1513,6 +1505,65 @@ const deriveDynamicOrbStageSummary = (rawDetails: unknown): string | null => {
   return segments.join(' · ');
 };
 
+const OUTCOME_LABELS = ['pass', 'passed', 'success', 'ok', 'true'] as const;
+const OUTCOME_FAILURE_LABELS = ['fail', 'failed', 'error', 'false'] as const;
+
+const extractOutcomeFromText = (value: string): 'PASS' | 'FAIL' | null => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  if (/\bpass\b/.test(normalized)) {
+    return 'PASS';
+  }
+  if (/\bfail\b/.test(normalized)) {
+    return 'FAIL';
+  }
+  for (const token of OUTCOME_LABELS) {
+    if (normalized === token) {
+      return 'PASS';
+    }
+  }
+  for (const token of OUTCOME_FAILURE_LABELS) {
+    if (normalized === token) {
+      return 'FAIL';
+    }
+  }
+  return null;
+};
+
+const deriveOutcomeFromDetails = (
+  message: string,
+  details: RuntimeLogDetailEntry[]
+): 'PASS' | 'FAIL' | null => {
+  const messageOutcome = extractOutcomeFromText(message);
+  if (messageOutcome) {
+    return messageOutcome;
+  }
+  let sawPass = false;
+  for (const detail of details) {
+    const key = detail.key.trim().toLowerCase();
+    if (key === 'result' || key === 'outcome' || key === 'passed' || key === 'status') {
+      const outcome = extractOutcomeFromText(detail.value);
+      if (outcome) {
+        if (outcome === 'FAIL') {
+          return 'FAIL';
+        }
+        sawPass = true;
+      }
+      continue;
+    }
+    const outcomeFromValue = extractOutcomeFromText(detail.value);
+    if (outcomeFromValue) {
+      if (outcomeFromValue === 'FAIL') {
+        return 'FAIL';
+      }
+      sawPass = true;
+    }
+  }
+  return sawPass ? 'PASS' : null;
+};
+
 const collectPhaseLogs = (
   record: Record<string, unknown> | null,
   options: CollectPhaseLogsOptions = {}
@@ -1529,16 +1580,16 @@ const collectPhaseLogs = (
   const enhanceDynamicOrbLogs =
     normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY && phaseKey === 'batch_aggregation';
 
-  const logRecords = sortLogRecords(
-    gatherLogRecords(
-      record.logs,
-      record.log_entries,
-      record.logHistory,
-      record.history,
-      record.events,
-      record.entries
-    )
-  );
+  const includeEvents = options.includeEvents !== false;
+  const logSources = [
+    record.logs,
+    record.log_entries,
+    record.logHistory,
+    record.history,
+    includeEvents ? record.events : null,
+    record.entries
+  ];
+  const logRecords = sortLogRecords(gatherLogRecords(...logSources));
 
   const entries: RuntimeLogEntry[] = [];
   for (const item of logRecords) {
@@ -1557,10 +1608,27 @@ const collectPhaseLogs = (
       }
     }
 
+    let level = item.level;
+    let tone = item.tone;
+    if (phaseKey === 'signal_generation') {
+      const outcome = deriveOutcomeFromDetails(message, details);
+      if (outcome) {
+        if (!extractOutcomeFromText(message)) {
+          message = `${message} -> ${outcome}`;
+        }
+        if (outcome === 'FAIL') {
+          level = 'WARN';
+          tone = 'warning';
+        } else {
+          tone = 'success';
+        }
+      }
+    }
+
     entries.push({
       id: item.id,
-      level: item.level,
-      tone: item.tone,
+      level,
+      tone,
       timestamp: item.timestamp,
       message,
       details,
@@ -1630,8 +1698,16 @@ const buildKlinePhase = (
   const logs = mergePhaseLogs(phaseLogs, processingLogs);
   const signalEvents =
     key === 'signal_generation' ? collectSignalEvents(record, snapshot ?? null) : [];
+  const stageLogs =
+    key === 'signal_generation'
+      ? collectPhaseLogs(record, {
+          normalizedTemplate,
+          phaseKey: normalizedKey,
+          includeEvents: false
+        })
+      : [];
   const stageSignals =
-    key === 'signal_generation' ? phaseLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
+    key === 'signal_generation' ? stageLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
   const dataProcessingLogs =
     key === 'signal_generation'
       ? processingLogs.slice(0, SIGNAL_PROCESSING_DISPLAY_LIMIT)

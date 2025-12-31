@@ -95,6 +95,7 @@ interface DistributionBin {
 }
 
 const DEFAULT_DISTRIBUTION_BIN_COUNT = 12;
+const RUNTIME_PHASE_LOG_LIMIT = 3;
 
 const EMPTY_REQUEST_STATUS_MAP = Object.freeze({}) as Readonly<Record<string, RequestStatus>>;
 const EMPTY_ERROR_STRING_MAP = Object.freeze({}) as Readonly<Record<string, string>>;
@@ -6590,7 +6591,7 @@ function StrategyDetailPanel({
                               <div className={styles.runtimePhaseLogs}>
                                 <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
                                 <ul className={styles.runtimeLogList}>
-                                  {phase.logs.map((log, index) => {
+                                  {phase.logs.slice(0, RUNTIME_PHASE_LOG_LIMIT).map((log, index) => {
                                     const logKey = `${phase.key}-${log.id}-${index}`;
                                     return (
                                       <li key={logKey} className={styles.runtimeLogItem}>
@@ -6635,7 +6636,7 @@ function StrategyDetailPanel({
                             <div className={styles.runtimePhaseLogs}>
                               <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
                               <ul className={styles.runtimeLogList}>
-                                {phase.logs.map((log, index) => {
+                                {phase.logs.slice(0, RUNTIME_PHASE_LOG_LIMIT).map((log, index) => {
                                   const logKey = `${phase.key}-${log.id}-${index}`;
                                   return (
                                     <li key={logKey} className={styles.runtimeLogItem}>

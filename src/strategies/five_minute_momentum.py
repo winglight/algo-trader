@@ -1025,9 +1025,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
         if self._hourly_bias_value == "long":
-            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value)
+            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
+            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
         elif self._hourly_bias_value == "short":
-            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value)
+            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
+            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
 
     def _maybe_exit(self, candle: Mapping[str, Any]) -> None:
         price = self._coerce_float(candle.get("close"))
@@ -1166,6 +1168,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema50: float,
         ema200: float,
         rsi_value: Optional[float],
+        *,
+        allow_order: bool = True,
     ) -> None:
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
@@ -1193,7 +1197,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             and cond_cooldown
             and cond_stop_ok
         )
-        if not all_pass:
+        if not all_pass or not allow_order:
             ema_order_gap = None
             if ema21 is not None and ema50 is not None and ema200 is not None:
                 ema_order_gap = min(ema21 - ema50, ema50 - ema200)
@@ -1241,7 +1245,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 deduplicate=False,
                 timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
             )
-            return
+            if not all_pass:
+                return
+            if not allow_order:
+                return
         risk = entry_price - (stop_price or 0.0)
         take_profit = (
             entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
@@ -1272,6 +1279,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema50: float,
         ema200: float,
         rsi_value: Optional[float],
+        *,
+        allow_order: bool = True,
     ) -> None:
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
@@ -1299,7 +1308,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             and cond_cooldown
             and cond_stop_ok
         )
-        if not all_pass:
+        if not all_pass or not allow_order:
             ema_order_gap = None
             if ema21 is not None and ema50 is not None and ema200 is not None:
                 ema_order_gap = min(ema50 - ema21, ema200 - ema50)
@@ -1347,7 +1356,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 deduplicate=False,
                 timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
             )
-            return
+            if not all_pass:
+                return
+            if not allow_order:
+                return
         risk = (stop_price or 0.0) - entry_price
         take_profit = (
             entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
@@ -1436,6 +1448,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         },
                     )
                     return
+        stop, target = self._apply_fixed_rr_exit(side, entry, stop, target)
         quantity = self._determine_quantity(entry)
         if quantity <= 0:
             return
@@ -1496,6 +1509,34 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if target is not None and target > 0:
             log_extra["take_profit"] = float(target)
         self.logger.info("Five-minute momentum order queued", extra=log_extra)
+
+    def _apply_fixed_rr_exit(
+        self,
+        side: str,
+        entry: float,
+        stop: Optional[float],
+        target: Optional[float],
+    ) -> tuple[Optional[float], Optional[float]]:
+        config = getattr(self, "exit_config", None)
+        if config is None or config.mode != ExitMode.FIXED_RR:
+            return stop, target
+        risk_amount = getattr(config, "risk_amount", None)
+        if risk_amount is None:
+            return stop, target
+        try:
+            per_unit = abs(float(risk_amount))
+        except (TypeError, ValueError):
+            return stop, target
+        if per_unit <= 0:
+            return stop, target
+        direction = 1.0 if side.upper() == "BUY" else -1.0
+        try:
+            rr_ratio = max(float(getattr(config, "rr_ratio", 0.0)), 0.0)
+        except (TypeError, ValueError):
+            rr_ratio = 0.0
+        fixed_stop = entry - direction * per_unit
+        fixed_target = entry + direction * per_unit * rr_ratio if rr_ratio > 0 else None
+        return fixed_stop, fixed_target
 
     def _record_stop_levels_telemetry(
         self, stop: Optional[float], target: Optional[float]
