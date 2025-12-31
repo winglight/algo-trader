@@ -13,7 +13,7 @@ from src.data_layer import DataSubscriptionRequest, get_data_source_manager
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
-from .candle import CandleSubscriptionStrategy
+from .candle import CandleSubscriptionStrategy, _interval_to_delta
 from .indicator_utils import EmaTracker, coerce_float, parse_timestamp
 from .templates import StrategyTemplate
 
@@ -80,6 +80,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _pattern_state: Dict[str, BRRPatternState] = field(default_factory=dict, init=False, repr=False)
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
+    _last_signal_key: tuple[datetime, str] | None = field(default=None, init=False, repr=False)
     _entry_backfill_requested: Dict[str, bool] = field(default_factory=lambda: {"1m": False, "5m": False}, init=False, repr=False)
     _entry_backfill_next_attempt: Dict[str, float] = field(
         default_factory=lambda: {"1m": 0.0, "5m": 0.0},
@@ -415,18 +416,18 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "current_bias": bias or "neutral",
                 }
                 try:
-                    self._telemetry_log_phase_detail(
-                        phase=self._PHASE_SIGNALS,
-                        message="趋势偏向与入场方向不一致，重置状态",
-                        level="WARN",
-                        tone="warning",
-                        details=details,
-                    )
-                except Exception:
-                    pass
-                try:
                     tag = f"trend_bias_mismatch.{timeframe}.long"
                     if self._should_log_waiting(tag, candle):
+                        try:
+                            self._telemetry_log_phase_detail(
+                                phase=self._PHASE_SIGNALS,
+                                message="趋势偏向与入场方向不一致，重置状态",
+                                level="WARN",
+                                tone="warning",
+                                details=details,
+                            )
+                        except Exception:
+                            pass
                         self.logger.debug(
                             "BRR signal gated by trend bias",
                             extra={
@@ -448,18 +449,18 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "current_bias": bias or "neutral",
                 }
                 try:
-                    self._telemetry_log_phase_detail(
-                        phase=self._PHASE_SIGNALS,
-                        message="趋势偏向与入场方向不一致，重置状态",
-                        level="WARN",
-                        tone="warning",
-                        details=details,
-                    )
-                except Exception:
-                    pass
-                try:
                     tag = f"trend_bias_mismatch.{timeframe}.short"
                     if self._should_log_waiting(tag, candle):
+                        try:
+                            self._telemetry_log_phase_detail(
+                                phase=self._PHASE_SIGNALS,
+                                message="趋势偏向与入场方向不一致，重置状态",
+                                level="WARN",
+                                tone="warning",
+                                details=details,
+                            )
+                        except Exception:
+                            pass
                         self.logger.debug(
                             "BRR signal gated by trend bias",
                             extra={
@@ -482,6 +483,32 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     ) -> None:
         history = self._history.get(timeframe)
         if history is None:
+            return
+        required = self._required_history_bars(timeframe)
+        if len(history) < required:
+            if state.stage != "idle":
+                ts = None
+                try:
+                    ts = candle.get("end")
+                except Exception:
+                    ts = None
+                self._telemetry_log_signal_waiting(
+                    step="BRR突破检测",
+                    reason="历史K线不足，重置BRR状态",
+                    metric=float(len(history)),
+                    threshold=float(required),
+                    comparison="bars",
+                    details={
+                        "direction": state.direction,
+                        "have_bars": len(history),
+                        "need_bars": required,
+                        "symbol": self.symbol,
+                        "timeframe": timeframe,
+                        "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
+                    },
+                    timestamp=ts if isinstance(ts, datetime) else None,
+                )
+                state.reset()
             return
         if state.stage == "idle":
             breakout = self._detect_breakout(state.direction, history, candle, timeframe)
@@ -627,10 +654,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         candle: Mapping[str, Any],
         timeframe: str,
     ) -> Optional[Dict[str, float]]:
-        required = self.level_lookback + 1
-        bias_warmup = self._bias_warmup_bars(timeframe)
-        if bias_warmup is not None:
-            required = max(required, bias_warmup)
+        required = self._required_history_bars(timeframe)
         if len(history) < required:
             ts = None
             try:
@@ -638,84 +662,111 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             except Exception:
                 ts = None
             bar_end_value = ts.isoformat() if isinstance(ts, datetime) else None
-            if self._use_unified_data:
-                now_monotonic = self._monotonic_now()
-                next_attempt = self._entry_backfill_next_attempt.get(timeframe, 0.0)
-                if now_monotonic < next_attempt:
-                    return None
-                if self._entry_backfill_inflight.get(timeframe, False):
-                    return None
+            now_monotonic = self._monotonic_now()
+            next_attempt = self._entry_backfill_next_attempt.get(timeframe, 0.0)
+            if now_monotonic < next_attempt:
+                return None
+            if self._entry_backfill_inflight.get(timeframe, False):
+                return None
+            try:
+                manager = self._data_layer_manager or get_data_source_manager()
+            except Exception:
+                manager = None
+            if manager is not None:
                 try:
-                    manager = self._data_layer_manager or get_data_source_manager()
-                except Exception:
-                    manager = None
-                if manager is not None:
-                    try:
-                        self._entry_backfill_inflight[timeframe] = True
-                        have = len(history)
-                        missing = max(required - have, 1)
-                        minutes_per_bar = 1 if timeframe == "1m" else 5
-                        delta = self._interval_delta
-                        now = datetime.now(timezone.utc)
-                        start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
-                        channel = self._resolve_bar_channel()
-                        request = DataSubscriptionRequest(
-                            channel=channel,
-                            symbol=self.symbol,
-                            interval=self.interval,
-                            options={
-                                "interval": self.interval,
-                                "start": start,
-                                "end": now,
-                            },
+                    self._entry_backfill_inflight[timeframe] = True
+                    have = len(history)
+                    missing = max(required - have, 1)
+                    minutes_per_bar = 1 if timeframe == "1m" else 5
+                    delta = _interval_to_delta(timeframe)
+                    now = datetime.now(timezone.utc)
+                    start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
+                    channel = self._resolve_bar_channel()
+                    request = DataSubscriptionRequest(
+                        channel=channel,
+                        symbol=self.symbol,
+                        interval=timeframe,
+                        options={
+                            "interval": timeframe,
+                            "start": start,
+                            "end": now,
+                        },
+                    )
+                    config = self._history_replay_config()
+                    records = self._run_coro(
+                        load_history_with_backoff(
+                            manager,
+                            request,
+                            start=start,
+                            end=now,
+                            interval=delta,
+                            config=config,
+                            logger=self.logger,
                         )
-                        config = self._history_replay_config()
-                        records = self._run_coro(
-                            load_history_with_backoff(
-                                manager,
-                                request,
-                                start=start,
-                                end=now,
-                                interval=delta,
-                                config=config,
-                                logger=self.logger,
+                    )
+                    ordered_records = list(records or [])
+                    if ordered_records:
+                        anchor = datetime.min.replace(tzinfo=timezone.utc)
+                        ordered_records.sort(
+                            key=lambda item: (
+                                self._maybe_parse_timestamp(
+                                    item.get("end")
+                                    or item.get("close_time")
+                                    or item.get("start")
+                                    or item.get("open_time")
+                                    or item.get("timestamp")
+                                )
+                                or anchor
                             )
                         )
-                        aggregated: list[Mapping[str, Any]] = []
-                        self._reset_unified_bucket()
-                        for item in list(records or [])[-self.history_limit :]:
-                            if not item:
-                                continue
-                            closed = self._ingest_bar_payload(item)
-                            if closed is not None:
-                                aggregated.append(closed)
-                        leftovers = self._flush_unified_bucket(close_partial=True)
-                        if leftovers:
-                            aggregated.extend(leftovers)
+                    aggregated: list[Mapping[str, Any]] = []
+                    self._reset_unified_bucket()
+                    for item in ordered_records[-self.history_limit :]:
+                        if not item:
+                            continue
+                        closed = self._ingest_bar_payload(item)
+                        if closed is not None:
+                            aggregated.append(closed)
+                    leftovers = self._flush_unified_bucket(close_partial=True)
+                    if leftovers:
+                        aggregated.extend(leftovers)
+                    if aggregated:
+                        anchor = datetime.min.replace(tzinfo=timezone.utc)
+                        aggregated.sort(
+                            key=lambda item: self._extract_candle_end(item) or anchor
+                        )
+                    previous_replay_state = self._history_replay_in_progress
+                    self._history_replay_in_progress = True
+                    self._last_processed_candle_start = None
+                    self._last_processed_candle_end = None
+                    try:
                         for snapshot in aggregated:
                             normalised = self._normalise_candle(snapshot, is_closed=True)
                             if normalised is not None:
                                 self._invoke_candle_handlers(normalised)
-                        if records:
-                            self._entry_backfill_attempts[timeframe] = 0
-                            self._entry_backfill_next_attempt[timeframe] = 0.0
-                        else:
-                            attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
-                            self._entry_backfill_attempts[timeframe] = attempts
-                            base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
-                            backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
-                            delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
-                            self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
-                    except Exception:
+                    finally:
+                        self._history_replay_in_progress = previous_replay_state
+                    have_after = len(history)
+                    if records and have_after >= required:
+                        self._entry_backfill_attempts[timeframe] = 0
+                        self._entry_backfill_next_attempt[timeframe] = 0.0
+                    else:
                         attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
                         self._entry_backfill_attempts[timeframe] = attempts
                         base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
                         backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
                         delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
                         self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
-                        self.logger.debug("Entry backfill attempt failed", exc_info=True)
-                    finally:
-                        self._entry_backfill_inflight[timeframe] = False
+                except Exception:
+                    attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
+                    self._entry_backfill_attempts[timeframe] = attempts
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
+                    self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
+                    self.logger.debug("Entry backfill attempt failed", exc_info=True)
+                finally:
+                    self._entry_backfill_inflight[timeframe] = False
             self._telemetry_log_signal_waiting(
                 step="BRR突破检测",
                 reason="等待足够的历史K线以检测突破",
@@ -730,7 +781,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "timeframe": timeframe,
                     "bar_end": bar_end_value,
                 },
-                timestamp=datetime.now(timezone.utc),
+                timestamp=ts if isinstance(ts, datetime) else None,
             )
             try:
                 tag = f"history_wait.{timeframe}.{direction}"
@@ -750,12 +801,25 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             except Exception:
                 pass
             return None
-        if self._last_signal_wait_state is not None:
+        try:
+            ts = candle.get("end")
+        except Exception:
             ts = None
-            try:
-                ts = candle.get("end")
-            except Exception:
-                ts = None
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="history_ready",
+            status_reason="历史K线已满足信号检测条件",
+            status_details={
+                "direction": direction,
+                "have_bars": len(history),
+                "need_bars": required,
+                "symbol": self.symbol,
+                "timeframe": timeframe,
+            },
+            timestamp=ts if isinstance(ts, datetime) else None,
+        )
+        if self._last_signal_wait_state is not None:
             self._telemetry_set_phase_status(
                 self._PHASE_SIGNALS,
                 status="running",
@@ -785,7 +849,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "timeframe": timeframe,
                     "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
                 },
-                timestamp=datetime.now(timezone.utc),
+                timestamp=ts if isinstance(ts, datetime) else None,
             )
             self._telemetry_log_phase_detail(
                 phase=self._PHASE_SIGNALS,
@@ -800,43 +864,106 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "timeframe": timeframe,
                     "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
                 },
-                timestamp=datetime.now(timezone.utc),
+                timestamp=ts if isinstance(ts, datetime) else None,
             )
             self._last_signal_wait_state = None
         previous = list(history)[-required:-1]
+        close_price = candle["close"]
+        open_price = candle["open"]
+        high_price = candle["high"]
+        low_price = candle["low"]
+        range_size = high_price - low_price
+        body = close_price - open_price
+        body_ratio = abs(body) / range_size if range_size > 0 else None
+        ts = None
+        try:
+            ts = candle.get("end")
+        except Exception:
+            ts = None
         if direction == "long":
             level = max(item["high"] for item in previous)
-            close_price = candle["close"]
-            if close_price <= level * (1 + self.breakout_buffer_pct):
+            threshold_level = level * (1 + self.breakout_buffer_pct)
+            cond_breakout = close_price > threshold_level
+            cond_body = body_ratio is not None and body_ratio >= self.breakout_body_ratio and body > 0
+            cond_strength = range_size > 0 and close_price >= high_price - range_size * 0.2
+            passed = cond_breakout and cond_body and cond_strength
+            try:
+                tag = f"breakout_eval.{timeframe}.long"
+                if self._should_log_waiting(tag, candle):
+                    message = (
+                        "突破检测: close>=level*(1+buffer) & body_ratio>=threshold & close>=high-0.2*range "
+                        f"-> {'PASS' if passed else 'FAIL'}"
+                    )
+                    self._telemetry_log_phase_detail(
+                        phase=self._PHASE_SIGNALS,
+                        message=message,
+                        level="INFO" if passed else "WARN",
+                        tone="positive" if passed else "warning",
+                        details={
+                            "condition": "close>=level*(1+buffer) & body_ratio>=threshold & close>=high-0.2*range",
+                            "current.close": close_price,
+                            "level": level,
+                            "threshold": threshold_level,
+                            "body_ratio": body_ratio,
+                            "body_ratio_threshold": self.breakout_body_ratio,
+                            "range": range_size,
+                            "result": "PASS" if passed else "FAIL",
+                            "timeframe": timeframe,
+                            "symbol": self.symbol,
+                            "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
+                        },
+                        timestamp=ts if isinstance(ts, datetime) else None,
+                    )
+            except Exception:
+                pass
+            if not passed:
                 return None
-            body = close_price - candle["open"]
-            if body <= 0:
-                return None
-            range_size = candle["high"] - candle["low"]
-            if range_size <= 0:
-                return None
-            body_ratio = body / range_size
-            if body_ratio < self.breakout_body_ratio:
-                return None
-            if close_price < candle["high"] - range_size * 0.2:
-                return None
-            return {"level": level, "body_ratio": body_ratio}
+            return {"level": level, "body_ratio": body_ratio or 0.0}
         level = min(item["low"] for item in previous)
-        close_price = candle["close"]
-        if close_price >= level * (1 - self.breakout_buffer_pct):
+        threshold_level = level * (1 - self.breakout_buffer_pct)
+        cond_breakout = close_price < threshold_level
+        cond_body = body_ratio is not None and body_ratio >= self.breakout_body_ratio and body < 0
+        cond_strength = range_size > 0 and close_price <= low_price + range_size * 0.2
+        passed = cond_breakout and cond_body and cond_strength
+        try:
+            tag = f"breakout_eval.{timeframe}.short"
+            if self._should_log_waiting(tag, candle):
+                message = (
+                    "突破检测: close<=level*(1-buffer) & body_ratio>=threshold & close<=low+0.2*range "
+                    f"-> {'PASS' if passed else 'FAIL'}"
+                )
+                self._telemetry_log_phase_detail(
+                    phase=self._PHASE_SIGNALS,
+                    message=message,
+                    level="INFO" if passed else "WARN",
+                    tone="positive" if passed else "warning",
+                    details={
+                        "condition": "close<=level*(1-buffer) & body_ratio>=threshold & close<=low+0.2*range",
+                        "current.close": close_price,
+                        "level": level,
+                        "threshold": threshold_level,
+                        "body_ratio": body_ratio,
+                        "body_ratio_threshold": self.breakout_body_ratio,
+                        "range": range_size,
+                        "result": "PASS" if passed else "FAIL",
+                        "timeframe": timeframe,
+                        "symbol": self.symbol,
+                        "bar_end": ts.isoformat() if isinstance(ts, datetime) else None,
+                    },
+                    timestamp=ts if isinstance(ts, datetime) else None,
+                )
+        except Exception:
+            pass
+        if not passed:
             return None
-        body = close_price - candle["open"]
-        if body >= 0:
-            return None
-        range_size = candle["high"] - candle["low"]
-        if range_size <= 0:
-            return None
-        body_ratio = abs(body) / range_size
-        if body_ratio < self.breakout_body_ratio:
-            return None
-        if close_price > candle["low"] + range_size * 0.2:
-            return None
-        return {"level": level, "body_ratio": body_ratio}
+        return {"level": level, "body_ratio": body_ratio or 0.0}
+
+    def _required_history_bars(self, timeframe: str) -> int:
+        required = self.level_lookback + 1
+        bias_warmup = self._bias_warmup_bars(timeframe)
+        if bias_warmup is not None:
+            required = max(required, bias_warmup)
+        return required
 
     def _bias_warmup_bars(self, timeframe: str) -> int | None:
         if timeframe == "1m":
@@ -997,13 +1124,25 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         timeframe: str,
         candle: Mapping[str, Any],
     ) -> None:
+        if getattr(self, "_history_replay_in_progress", False):
+            return
         last_bar = getattr(self, "_last_signal_bar", None)
         try:
             ts = candle.get("end")
         except Exception:
             ts = None
+        if isinstance(ts, str):
+            try:
+                ts = parse_timestamp(ts)
+            except Exception:
+                ts = None
         if last_bar is not None and ts is not None and last_bar == ts:
             return
+        if ts is not None:
+            last_key = getattr(self, "_last_signal_key", None)
+            current_key = (ts, state.direction)
+            if last_key == current_key:
+                return
         if not self._check_cooldown():
             self._telemetry_log_signal_waiting(
                 step="BRR冷却",
@@ -1149,10 +1288,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             return
-        try:
-            self._last_signal_bar = candle.get("end")
-        except Exception:
-            self._last_signal_bar = None
+        self._last_signal_bar = ts
+        if ts is not None:
+            self._last_signal_key = (ts, state.direction)
         log_extra = {
             "event": "strategy.order.signal",
             "strategy": self.name,

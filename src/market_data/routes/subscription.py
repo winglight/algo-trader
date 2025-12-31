@@ -107,6 +107,9 @@ class SubscriptionRequest(BaseModel):
     bar_throttle_seconds: float | None = Field(None, ge=0)
     ticker_snapshot: bool = False
     bar_size: str | None = None
+    bar_timeframe: str | None = Field(
+        None, description="Bar timeframe (e.g. bar_1m)"
+    )
     bar_duration: str | None = None
     bar_what_to_show: str | None = None
     bar_use_rth: bool | None = None
@@ -465,6 +468,7 @@ def _build_stream_config(
         bar_throttle_seconds=payload.bar_throttle_seconds,
         ticker_snapshot=payload.ticker_snapshot,
         bar_size=payload.bar_size,
+        bar_timeframe=payload.bar_timeframe,
         bar_duration=payload.bar_duration,
         bar_what_to_show=payload.bar_what_to_show,
         bar_use_rth=payload.bar_use_rth,
