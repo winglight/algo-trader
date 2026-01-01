@@ -17,7 +17,7 @@ export interface ModalProps {
   children: ReactNode;
   onClose: () => void;
   actions?: ModalAction[];
-  size?: 'default' | 'md' | 'lg';
+  size?: 'default' | 'md' | 'lg' | 'xl';
   headerActions?: ReactNode;
   variant?: 'default' | 'frameless';
 }
@@ -59,6 +59,7 @@ function Modal({
   const modalClassName = clsx(styles.modal, {
     [styles.sizeMd]: size === 'md',
     [styles.sizeLg]: size === 'lg',
+    [styles.sizeXl]: size === 'xl',
     [styles.frameless]: isFrameless
   });
 

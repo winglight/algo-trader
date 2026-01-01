@@ -38,11 +38,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     cooldown_seconds: float = 120.0
     rsi_period: int = 14
     rsi_oversold: float = 35.0
+    rsi_overbought: float = 65.0
     ma_fast_period: int = 20
     ma_slow_period: int = 50
     dip_threshold: float = 0.001
     cvd_window: int = 20
     cvd_z_entry: float = 0.0
+    cvd_z_entry_short: float = 0.0
     trend_tolerance: float = 0.001
     _last_order_payload: Optional[Dict[str, Any]] = field(
         default=None, init=False, repr=False
@@ -55,11 +57,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.rsi_period = max(2, int(self.rsi_period))
         self.rsi_oversold = float(self.rsi_oversold)
+        self.rsi_overbought = float(self.rsi_overbought)
         self.ma_fast_period = max(2, int(self.ma_fast_period))
         self.ma_slow_period = max(self.ma_fast_period + 1, int(self.ma_slow_period))
         self.dip_threshold = max(0.0, float(self.dip_threshold))
         self.cvd_window = max(5, int(self.cvd_window))
         self.cvd_z_entry = float(self.cvd_z_entry)
+        self.cvd_z_entry_short = float(self.cvd_z_entry_short)
         self.trend_tolerance = max(0.0, float(self.trend_tolerance))
         self.summary_points = [
             "订阅统一K线数据并计算RSI、均线乖离与CVD z-score",
@@ -124,6 +128,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "max": 60.0,
                 "label": "RSI Oversold Threshold",
             },
+            "rsi_overbought": {
+                "type": "float",
+                "default": self.rsi_overbought,
+                "min": 40.0,
+                "max": 95.0,
+                "label": "RSI Overbought Threshold",
+            },
             "ma_fast_period": {
                 "type": "int",
                 "default": self.ma_fast_period,
@@ -160,6 +171,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "min": -5.0,
                 "max": 5.0,
                 "label": "CVD Z-score Threshold",
+            },
+            "cvd_z_entry_short": {
+                "type": "float",
+                "default": self.cvd_z_entry_short,
+                "min": -5.0,
+                "max": 5.0,
+                "label": "CVD Z-score Threshold (Short)",
             },
             "trend_tolerance": {
                 "type": "float",
@@ -299,77 +317,153 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         rsi_ok = rsi_value <= self.rsi_oversold
         cvd_ok = z_cvd >= self.cvd_z_entry
         trend_ok = fast >= slow * (1 - self.trend_tolerance)
+        short_gap_ok = ma_gap >= self.dip_threshold
+        short_rsi_ok = rsi_value >= self.rsi_overbought
+        short_cvd_threshold = abs(self.cvd_z_entry_short)
+        short_cvd_ok = z_cvd <= -short_cvd_threshold
+        short_trend_ok = fast <= slow * (1 + self.trend_tolerance)
         price = closes[-1]
         if price > 0:
             self._check_and_execute_exit(price, candle)
-        gates = {
+        long_gates = {
             "dip_ok": bool(dip_ok),
             "rsi_ok": bool(rsi_ok),
             "cvd_ok": bool(cvd_ok),
             "trend_ok": bool(trend_ok),
         }
+        short_gates = {
+            "dip_ok": bool(short_gap_ok),
+            "rsi_ok": bool(short_rsi_ok),
+            "cvd_ok": bool(short_cvd_ok),
+            "trend_ok": bool(short_trend_ok),
+        }
 
-        if not all(gates.values()):
-            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
-            ma_threshold = float(slow) * (1 - self.trend_tolerance)
-            self._telemetry_log(
-                "Buy-the-dip conditions evaluated",
-                level="INFO",
-                tone="neutral",
-                phase=self._PHASE_SIGNALS,
-                details={
-                    "symbol": getattr(self, "symbol", "") or "",
-                    "interval": self.interval,
-                    "bar_end": bar_end,
-                    "close": bar_close,
-                    "ma_gap": f"{float(ma_gap):.3f} <= {-float(self.dip_threshold):.3f} -> {'PASS' if dip_ok else 'FAIL'}",
-                    "rsi": f"{float(rsi_value):.3f} <= {float(self.rsi_oversold):.3f} -> {'PASS' if rsi_ok else 'FAIL'}",
-                    "z_cvd": f"{float(z_cvd):.3f} >= {float(self.cvd_z_entry):.3f} -> {'PASS' if cvd_ok else 'FAIL'}",
-                    "ma_fast_vs_slow": f"{float(fast):.3f} >= {ma_threshold:.3f} -> {'PASS' if trend_ok else 'FAIL'}",
-                },
-                deduplicate=False,
-                timestamp=bar_end_dt,
-            )
-            timestamp = bar_end_dt
-            self._telemetry_log_processing_step(
-                step="ma_gap",
-                metric=float(ma_gap),
-                threshold=-float(self.dip_threshold),
-                comparison="<=",
-                passed=bool(dip_ok),
-                stage=self._PHASE_SIGNALS,
-                details={"symbol": self.symbol},
-                timestamp=timestamp,
-            )
-            self._telemetry_log_processing_step(
-                step="rsi",
-                metric=float(rsi_value),
-                threshold=float(self.rsi_oversold),
-                comparison="<=",
-                passed=bool(rsi_ok),
-                stage=self._PHASE_SIGNALS,
-                details={"symbol": self.symbol},
-                timestamp=timestamp,
-            )
-            self._telemetry_log_processing_step(
-                step="z_cvd",
-                metric=float(z_cvd),
-                threshold=float(self.cvd_z_entry),
-                comparison=">=",
-                passed=bool(cvd_ok),
-                stage=self._PHASE_SIGNALS,
-                details={"symbol": self.symbol},
-                timestamp=timestamp,
-            )
-            self._telemetry_log_processing_step(
-                step="ma_fast_vs_slow",
-                metric=float(fast),
-                threshold=float(slow) * (1 - self.trend_tolerance),
-                comparison=">=",
-                passed=bool(trend_ok),
-                stage=self._PHASE_SIGNALS,
-                details={"symbol": self.symbol},
-                timestamp=timestamp,
+        long_pass = all(long_gates.values())
+        short_pass = all(short_gates.values())
+        ma_threshold = float(slow) * (1 - self.trend_tolerance)
+        ma_threshold_short = float(slow) * (1 + self.trend_tolerance)
+        timestamp = bar_end_dt
+        self._telemetry_log(
+            "Buy-the-dip long conditions evaluated",
+            level="INFO",
+            tone="neutral",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "interval": self.interval,
+                "bar_end": bar_end,
+                "close": bar_close,
+                "ma_gap": f"{float(ma_gap):.3f} <= {-float(self.dip_threshold):.3f} -> {'PASS' if dip_ok else 'FAIL'}",
+                "rsi": f"{float(rsi_value):.3f} <= {float(self.rsi_oversold):.3f} -> {'PASS' if rsi_ok else 'FAIL'}",
+                "z_cvd": f"{float(z_cvd):.3f} >= {float(self.cvd_z_entry):.3f} -> {'PASS' if cvd_ok else 'FAIL'}",
+                "ma_fast_vs_slow": f"{float(fast):.3f} >= {ma_threshold:.3f} -> {'PASS' if trend_ok else 'FAIL'}",
+            },
+            deduplicate=False,
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="ma_gap",
+            metric=float(ma_gap),
+            threshold=-float(self.dip_threshold),
+            comparison="<=",
+            passed=bool(dip_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="rsi",
+            metric=float(rsi_value),
+            threshold=float(self.rsi_oversold),
+            comparison="<=",
+            passed=bool(rsi_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="z_cvd",
+            metric=float(z_cvd),
+            threshold=float(self.cvd_z_entry),
+            comparison=">=",
+            passed=bool(cvd_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="ma_fast_vs_slow",
+            metric=float(fast),
+            threshold=float(slow) * (1 - self.trend_tolerance),
+            comparison=">=",
+            passed=bool(trend_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log(
+            "Buy-the-dip short conditions evaluated",
+            level="INFO",
+            tone="neutral",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "interval": self.interval,
+                "bar_end": bar_end,
+                "close": bar_close,
+                "ma_gap_short": f"{float(ma_gap):.3f} >= {float(self.dip_threshold):.3f} -> {'PASS' if short_gap_ok else 'FAIL'}",
+                "rsi_short": f"{float(rsi_value):.3f} >= {float(self.rsi_overbought):.3f} -> {'PASS' if short_rsi_ok else 'FAIL'}",
+                "z_cvd_short": f"{float(z_cvd):.3f} <= {-float(short_cvd_threshold):.3f} -> {'PASS' if short_cvd_ok else 'FAIL'}",
+                "ma_fast_vs_slow_short": f"{float(fast):.3f} <= {ma_threshold_short:.3f} -> {'PASS' if short_trend_ok else 'FAIL'}",
+            },
+            deduplicate=False,
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="ma_gap_short",
+            metric=float(ma_gap),
+            threshold=float(self.dip_threshold),
+            comparison=">=",
+            passed=bool(short_gap_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="rsi_short",
+            metric=float(rsi_value),
+            threshold=float(self.rsi_overbought),
+            comparison=">=",
+            passed=bool(short_rsi_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="z_cvd_short",
+            metric=float(z_cvd),
+            threshold=-float(short_cvd_threshold),
+            comparison="<=",
+            passed=bool(short_cvd_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        self._telemetry_log_processing_step(
+            step="ma_fast_vs_slow_short",
+            metric=float(fast),
+            threshold=float(slow) * (1 + self.trend_tolerance),
+            comparison="<=",
+            passed=bool(short_trend_ok),
+            stage=self._PHASE_SIGNALS,
+            details={"symbol": self.symbol},
+            timestamp=timestamp,
+        )
+        if not (long_pass or short_pass):
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="evaluated",
+                status_code="conditions_checked",
             )
             return
         if price <= 0:
@@ -382,7 +476,10 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "z_cvd": z_cvd,
             "ma_gap": ma_gap,
         }
-        self._trigger_entry(price, metrics, candle)
+        if long_pass:
+            self._trigger_entry(price, metrics, candle)
+        elif short_pass:
+            self._trigger_entry_short(price, metrics, candle)
 
     def _check_and_execute_exit(self, price: float, candle: Mapping[str, Any]) -> None:
         risk = getattr(self, "risk_manager", None)
@@ -629,6 +726,162 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "strategy": self.name,
             "symbol": self.symbol,
             "side": "BUY",
+            "quantity": float(quantity),
+            "entry_price": float(price),
+        }
+        if stop_price is not None:
+            log_extra["stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            log_extra["take_profit"] = float(take_profit)
+        self.logger.info("Buy-the-dip order queued for execution", extra=log_extra)
+
+    # ------------------------------------------------------------------
+    def _trigger_entry_short(
+        self, price: float, latest_row: Mapping[str, float], candle: Mapping[str, Any]
+    ) -> None:
+        risk = getattr(self, "risk_manager", None)
+        if risk is not None:
+            checker = getattr(risk, "check_circuit_breaker_before_new_order", None)
+            if callable(checker):
+                try:
+                    ok, reason = checker()
+                except Exception:  # pragma: no cover - defensive risk failure
+                    self.logger.exception("Risk manager check failed")
+                    return
+                if not ok:
+                    message = "Risk breaker blocked order"
+                    if reason:
+                        message = f"{message}: {reason}"
+                    self.logger.warning(
+                        message,
+                        extra={
+                            "event": "strategy.signal.risk_blocked",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "side": "SELL",
+                        },
+                    )
+                    return
+        quantity = self._determine_quantity(price)
+        if quantity <= 0:
+            return
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        metadata: Dict[str, Any] = {
+            "entry_price": float(price),
+            "rsi": float(latest_row.get("rsi", 0.0) or 0.0),
+            "z_cvd": float(latest_row.get("z_cvd", 0.0) or 0.0),
+            "ma_fast": float(latest_row.get("ma_fast", 0.0) or 0.0),
+            "ma_slow": float(latest_row.get("ma_slow", 0.0) or 0.0),
+            "ma_gap": float(latest_row.get("ma_gap", 0.0) or 0.0),
+            "interval_end_ns": candle.get("interval_end_ns"),
+            "quantity": float(quantity),
+        }
+        exit_targets = self.evaluate_exit_signal(
+            position=-float(quantity),
+            entry_price=float(price),
+            account_equity=getattr(self, "account_equity", None),
+            bar=candle,
+            is_dom=False,
+        )
+        stop_price = None
+        take_profit = None
+        if exit_targets is not None:
+            stop_price = exit_targets.stop_loss
+            take_profit = exit_targets.take_profit
+            metadata["exit_mode"] = exit_targets.mode.value
+            if stop_price is not None:
+                metadata["evaluated_stop_loss"] = float(stop_price)
+            if take_profit is not None:
+                metadata["evaluated_take_profit"] = float(take_profit)
+
+        order_payload: Dict[str, Any] = {
+            "side": "SELL",
+            "quantity": float(quantity),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": "buy_the_dip_entry_short",
+            "metadata": metadata,
+        }
+
+        if not self.queue_order(order_payload):
+            block_details = None
+            extractor = getattr(self, "pop_last_order_block", None)
+            if callable(extractor):
+                block_details = extractor()
+            log_extra = {
+                "event": "strategy.order.queue_failed",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "side": "SELL",
+                "quantity": quantity,
+            }
+            if isinstance(block_details, Mapping):
+                code = block_details.get("code")
+                message = block_details.get("message")
+                details = block_details.get("details")
+                if code:
+                    log_extra["block_code"] = code
+                if message:
+                    log_extra["block_message"] = message
+                if isinstance(details, Mapping):
+                    log_extra["block_details"] = dict(details)
+            block_code = (
+                block_details.get("code") if isinstance(block_details, Mapping) else None
+            )
+            if block_code in {"cooldown_active", "frequency_guard"}:
+                reason_text = "cooldown guard" if block_code == "cooldown_active" else "frequency guard"
+                self.logger.info(
+                    "Buy-the-dip order suppressed by %s",
+                    reason_text,
+                    extra=log_extra,
+                )
+            else:
+                self.logger.warning(
+                    "Failed to queue buy-the-dip order for runner",
+                    extra=log_extra,
+                )
+            return
+
+        recorder = getattr(self, "_telemetry_record_signal", None)
+        if callable(recorder):
+            try:
+                recorder("SELL")
+            except Exception:  # pragma: no cover - defensive telemetry
+                self.logger.debug("Failed to record telemetry signal", exc_info=True)
+        signal_details = {
+            "side": "SELL",
+            "quantity": float(quantity),
+            "symbol": self.symbol,
+            "entry_price": float(price),
+        }
+        if exit_targets is not None:
+            if exit_targets.stop_loss is not None:
+                signal_details["stop_loss"] = float(exit_targets.stop_loss)
+            if exit_targets.take_profit is not None:
+                signal_details["take_profit"] = float(exit_targets.take_profit)
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="triggered",
+            status_code="entry_queued",
+            status_reason="Sell signal queued for execution",
+            status_details=signal_details,
+        )
+        self._telemetry_log(
+            "Buy-the-dip short entry signal queued",
+            level="INFO",
+            tone="positive",
+            phase=self._PHASE_SIGNALS,
+            deduplicate=False,
+            details=dict(signal_details),
+        )
+        self._last_order_payload = order_payload
+        log_extra = {
+            "event": "strategy.order.signal",
+            "strategy": self.name,
+            "symbol": self.symbol,
+            "side": "SELL",
             "quantity": float(quantity),
             "entry_price": float(price),
         }

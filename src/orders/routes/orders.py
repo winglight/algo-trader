@@ -313,6 +313,7 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         updated = await service.sync_with_broker(
             lookback=timedelta(days=2),
             match_window=timedelta(days=2),
+            include_stale=True,
         )
     except Exception:
         updated = []

@@ -319,6 +319,22 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if quantity <= 0:
             return
 
+        exit_quantity = quantity
+        risk = getattr(self, "risk_manager", None)
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    net_position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    net_position = 0.0
+                if abs(net_position) >= 1:
+                    exit_quantity = int(abs(net_position))
+
         raw_quantity_float: float | None
         try:
             raw_quantity_float = float(raw_quantity)
@@ -486,7 +502,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             enqueue_signal(
                 StrategySignal(
                     side="SELL",
-                    quantity=quantity,
+                    quantity=exit_quantity,
                     reason="mean-reversion-exit",
                     metadata=build_metadata(),
                 ),
@@ -499,7 +515,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             enqueue_signal(
                 StrategySignal(
                     side="BUY",
-                    quantity=quantity,
+                    quantity=exit_quantity,
                     reason="mean-reversion-exit",
                     metadata=build_metadata(),
                 ),
@@ -581,7 +597,4 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._process_candle_event(candle)
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
-        if getattr(self, "_use_unified_data", False) and event.get("type") == "candle":
-            if not bool(event.get("is_closed", False)):
-                return
-        self._process_candle_event(event)
+        await super().on_market_event(event)

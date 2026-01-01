@@ -904,14 +904,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             level = max(item["high"] for item in previous)
             threshold_level = level * (1 + self.breakout_buffer_pct)
             cond_breakout = close_price > threshold_level
-            cond_body = body_ratio is not None and body_ratio >= self.breakout_body_ratio and body > 0
+            cond_body_ratio = body_ratio is not None and body_ratio >= self.breakout_body_ratio
+            cond_body_sign = body > 0
+            cond_body = cond_body_ratio and cond_body_sign
             cond_strength = range_size > 0 and close_price >= high_price - range_size * 0.2
             passed = cond_breakout and cond_body and cond_strength
             try:
                 tag = f"breakout_eval.{timeframe}.long"
                 if self._should_log_waiting(tag, candle):
                     message = (
-                        "突破检测(做多): close>=level*(1+buffer) & body_ratio>=threshold & "
+                        "突破检测(做多): close>=level*(1+buffer) & body_ratio>=threshold & body>0 & "
                         f"close>=high-0.2*range -> {'PASS' if passed else 'FAIL'}"
                     )
                     self._telemetry_log_phase_detail(
@@ -920,7 +922,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         level="INFO" if passed else "WARN",
                         tone="positive" if passed else "warning",
                         details={
-                            "condition": "close>=level*(1+buffer) & body_ratio>=threshold & close>=high-0.2*range",
+                            "condition": "close>=level*(1+buffer) & body_ratio>=threshold & body>0 & close>=high-0.2*range",
                             "cond.breakout": self._format_rule(
                                 close_price,
                                 threshold_level,
@@ -931,7 +933,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 body_ratio if body_ratio is not None else "n/a",
                                 self.breakout_body_ratio,
                                 ">=",
-                                cond_body,
+                                cond_body_ratio,
+                            ),
+                            "cond.body_sign": self._format_rule(
+                                body,
+                                0,
+                                ">",
+                                cond_body_sign,
                             ),
                             "cond.strength": self._format_rule(
                                 close_price,
@@ -960,14 +968,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         level = min(item["low"] for item in previous)
         threshold_level = level * (1 - self.breakout_buffer_pct)
         cond_breakout = close_price < threshold_level
-        cond_body = body_ratio is not None and body_ratio >= self.breakout_body_ratio and body < 0
+        cond_body_ratio = body_ratio is not None and body_ratio >= self.breakout_body_ratio
+        cond_body_sign = body < 0
+        cond_body = cond_body_ratio and cond_body_sign
         cond_strength = range_size > 0 and close_price <= low_price + range_size * 0.2
         passed = cond_breakout and cond_body and cond_strength
         try:
             tag = f"breakout_eval.{timeframe}.short"
             if self._should_log_waiting(tag, candle):
                 message = (
-                    "突破检测(做空): close<=level*(1-buffer) & body_ratio>=threshold & "
+                    "突破检测(做空): close<=level*(1-buffer) & body_ratio>=threshold & body<0 & "
                     f"close<=low+0.2*range -> {'PASS' if passed else 'FAIL'}"
                 )
                 self._telemetry_log_phase_detail(
@@ -976,7 +986,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     level="INFO" if passed else "WARN",
                     tone="positive" if passed else "warning",
                     details={
-                        "condition": "close<=level*(1-buffer) & body_ratio>=threshold & close<=low+0.2*range",
+                        "condition": "close<=level*(1-buffer) & body_ratio>=threshold & body<0 & close<=low+0.2*range",
                         "cond.breakout": self._format_rule(
                             close_price,
                             threshold_level,
@@ -987,7 +997,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             body_ratio if body_ratio is not None else "n/a",
                             self.breakout_body_ratio,
                             ">=",
-                            cond_body,
+                            cond_body_ratio,
+                        ),
+                        "cond.body_sign": self._format_rule(
+                            body,
+                            0,
+                            "<",
+                            cond_body_sign,
                         ),
                         "cond.strength": self._format_rule(
                             close_price,

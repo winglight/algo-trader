@@ -1061,6 +1061,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return start + self._interval_delta
 
     # ------------------------------------------------------------------
+    def _is_interval_boundary(
+        self, timestamp: datetime | None, interval_delta: timedelta | None = None
+    ) -> bool:
+        if timestamp is None:
+            return False
+        aligned = _floor_timestamp(timestamp, interval_delta or self._interval_delta)
+        return aligned == timestamp
+
+    # ------------------------------------------------------------------
     def _ingest_bar_payload(
         self, payload: Mapping[str, Any], *, ts_ns: int | None = None
     ) -> Mapping[str, Any] | None:
@@ -2042,9 +2051,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 or candidate.get("timeframe")
                 or candidate.get("bar_size")
             )
+            source_seconds = _interval_seconds(interval_hint)
             if interval_hint is not None and target_token is not None:
                 if interval_hint != target_token:
-                    source_seconds = _interval_seconds(interval_hint)
                     target_seconds = int(self._interval_delta.total_seconds())
                     if (
                         source_seconds is None
@@ -2055,6 +2064,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
             is_closed = bool(candidate.get("is_closed"))
             if not is_closed:
+                continue
+
+            alignment_delta = self._interval_delta
+            if source_seconds is not None and source_seconds > 0:
+                alignment_delta = timedelta(seconds=source_seconds)
+
+            raw_end = self._maybe_parse_timestamp(
+                candidate.get("end")
+                or candidate.get("close_time")
+                or candidate.get("timestamp")
+            )
+            raw_start = self._maybe_parse_timestamp(
+                candidate.get("start") or candidate.get("open_time")
+            )
+            if raw_end is not None and not self._is_interval_boundary(
+                raw_end, alignment_delta
+            ):
+                continue
+            if raw_end is None and raw_start is not None and not self._is_interval_boundary(
+                raw_start, alignment_delta
+            ):
                 continue
 
             end_ts = self._extract_candle_end(candidate)
