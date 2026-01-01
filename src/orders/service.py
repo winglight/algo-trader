@@ -772,6 +772,7 @@ class OrderExecutionService:
         *,
         lookback: timedelta | None = None,
         match_window: timedelta | None = None,
+        include_stale: bool = False,
     ) -> list[OrderRecord]:
         """Poll IB for order status updates when realtime events are unavailable."""
 
@@ -783,7 +784,7 @@ class OrderExecutionService:
         if buffer <= timedelta(0):
             buffer = timedelta(minutes=5)
         backfill_filters: dict[str | None, datetime] = {}
-        stale_cutoff_time = self._trade_update_cutoff_timestamp()
+        stale_cutoff_time = None if include_stale else self._trade_update_cutoff_timestamp()
         filtered_metrics: list[OrderRecord] = []
         stale_skipped = 0
         for record in missing_metrics:
@@ -813,9 +814,10 @@ class OrderExecutionService:
         poll_open = getattr(client, "request_open_orders", None)
 
         LOGGER.info(
-            "Starting manual broker synchronisation (missing_metrics=%s stale_skipped=%s)",
+            "Starting manual broker synchronisation (missing_metrics=%s stale_skipped=%s include_stale=%s)",
             len(missing_metrics),
             stale_skipped,
+            include_stale,
         )
         if callable(poll_open):
             try:
@@ -1149,6 +1151,7 @@ class OrderExecutionService:
 
         event_time = datetime.now(timezone.utc)
         ib_order_id = str(result.order_id) if result.order_id else None
+        ib_perm_id = self._normalise_identifier(getattr(result, "perm_id", None))
         original_status = order.status
         result_status = self._coerce_status(result.status)
         status = result_status or OrderStatus.SUBMITTED
@@ -1194,6 +1197,8 @@ class OrderExecutionService:
             "exchange": exchange,
             "sec_type": sec_type,
         }
+        if ib_perm_id:
+            updates["ib_perm_id"] = ib_perm_id
 
         reassigned_snapshot: OrderRecord | None = None
         reassigned_include_metrics = False
@@ -1289,6 +1294,12 @@ class OrderExecutionService:
                                     updates.pop(metric, None)
                             reassigned_snapshot = snapshot
                             updates["ib_order_id"] = ib_order_id
+        if not ib_order_id and not ib_perm_id:
+            LOGGER.warning(
+                "Submission missing broker identifiers (order_id=%s command_id=%s)",
+                order.id,
+                order.command_id,
+            )
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
@@ -2480,7 +2491,17 @@ class OrderExecutionService:
         def _should_apply_metric(candidate: Any, existing: Any) -> bool:
             if candidate is None:
                 return False
-            return existing is None
+            try:
+                candidate_float = float(candidate)
+            except (TypeError, ValueError):
+                return existing is None
+            try:
+                existing_float = float(existing) if existing is not None else None
+            except (TypeError, ValueError):
+                existing_float = None
+            if existing_float is None:
+                return True
+            return abs(candidate_float - existing_float) > tolerance
 
         filled_total = aggregated_metrics.get("filled_quantity")
         if filled_total is not None:
@@ -3397,6 +3418,14 @@ class OrderExecutionService:
                     continue
             current[key] = value
 
+    @staticmethod
+    def _is_duplicate_ib_order_id_error(exc: Exception) -> bool:
+        origin = getattr(exc, "orig", None) or exc
+        message = str(origin).lower()
+        if "uq_orders_ib_order_id" in message:
+            return True
+        return "ib_order_id" in message and ("duplicate" in message or "unique" in message)
+
     async def _flush_order_updates(self) -> None:
         self._flush_event.clear()
         async with self._pending_order_updates_lock:
@@ -3430,15 +3459,31 @@ class OrderExecutionService:
             status_before = base_order.status
             try:
                 updated = await self._repository.update_fields(order_id, merged)
-            except Exception:
-                LOGGER.exception(
-                    "Failed to flush buffered trade updates for order %s", order_id
-                )
-                async with self._pending_order_updates_lock:
-                    bucket = self._pending_order_updates.setdefault(order_id, [])
-                    bucket[:0] = buffered
-                self._flush_event.set()
-                continue
+            except Exception as exc:
+                retried = False
+                if "ib_order_id" in merged and self._is_duplicate_ib_order_id_error(exc):
+                    retry_payload = dict(merged)
+                    retry_payload.pop("ib_order_id", None)
+                    if retry_payload:
+                        try:
+                            updated = await self._repository.update_fields(order_id, retry_payload)
+                            retried = True
+                            LOGGER.warning(
+                                "Dropped conflicting ib_order_id during flush for order %s",
+                                order_id,
+                                extra={"orders.ib_order_id": merged.get("ib_order_id")},
+                            )
+                        except Exception:
+                            retried = False
+                if not retried:
+                    LOGGER.exception(
+                        "Failed to flush buffered trade updates for order %s", order_id
+                    )
+                    async with self._pending_order_updates_lock:
+                        bucket = self._pending_order_updates.setdefault(order_id, [])
+                        bucket[:0] = buffered
+                    self._flush_event.set()
+                    continue
             if updated is None:
                 LOGGER.error(
                     "Failed to update order %s during buffered flush; repository returned None",

@@ -80,7 +80,6 @@ import type {
   ScannerProfileUpdatePayload,
   ScannerChildConfigUpdatePayload
 } from '@services/strategyApi';
-import StrategyPerformanceModal from './StrategyPerformanceModal';
 
 export { formatTimestamp } from './formatTimestamp';
 
@@ -274,9 +273,12 @@ interface StrategyDetailPanelProps {
   performance: StrategyPerformanceSnapshot | null;
   fallbackMode: StrategyFallbackMode;
   initialTab?: DetailTab;
+  selectedPeriod?: string;
+  onSelectedPeriodChange?: (value: string) => void;
+  headerExpanded?: boolean;
 }
 
-const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
+export const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '1 Day', value: 'day' },
   { label: '1 Week', value: '7d' },
   { label: '1 Month', value: '30d' },
@@ -1882,15 +1884,16 @@ function StrategyDetailPanel({
   metrics,
   performance: performanceProp,
   fallbackMode,
-  initialTab = 'summary'
+  initialTab = 'summary',
+  selectedPeriod: selectedPeriodProp,
+  onSelectedPeriodChange,
+  headerExpanded: headerExpandedProp
 }: StrategyDetailPanelProps) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const strategyKey = strategy?.id !== undefined && strategy?.id !== null ? String(strategy.id) : null;
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
-  const [headerExpanded, setHeaderExpanded] = useState<boolean>(false);
-  const [performanceModalOpen, setPerformanceModalOpen] = useState<boolean>(false);
+  const [selectedPeriodState, setSelectedPeriodState] = useState<string>('day');
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
   const [resubscribeConId, setResubscribeConId] = useState<string>('');
@@ -1920,6 +1923,9 @@ function StrategyDetailPanel({
   const calendarLoading = Boolean(sectionLoading.calendar);
   const ordersSectionError = sectionErrors.orders ?? null;
 
+  const selectedPeriod = selectedPeriodProp ?? selectedPeriodState;
+  const setSelectedPeriod = onSelectedPeriodChange ?? setSelectedPeriodState;
+  const headerExpanded = headerExpandedProp ?? false;
   const performanceFromStore = useAppSelector((state) =>
     strategy?.id ? state.strategies.performance[strategy.id]?.[selectedPeriod] ?? null : null
   );
@@ -5437,44 +5443,6 @@ function StrategyDetailPanel({
         className={clsx(styles.panelHeader, headerExpanded && styles.panelHeaderExpanded)}
       >
         <div className={styles.headerMeta}>
-          <div className={styles.titleRow}>
-            <h2 className={styles.panelTitle}>
-              {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - ${
-                normalizedStrategyFilePath ?? '未配置'
-              }`}
-            </h2>
-            <div className={styles.headerActions}>
-              <label className={styles.metaLabel} htmlFor="strategy-detail-period">
-                Interval
-              </label>
-              <select
-                id="strategy-detail-period"
-                className={styles.rangeSelect}
-                value={selectedPeriod}
-                onChange={(event) => setSelectedPeriod(event.target.value)}
-              >
-                {PERIOD_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className={styles.headerToggleButton}
-                onClick={() => setPerformanceModalOpen(true)}
-              >
-                绩效
-              </button>
-              <button
-                type="button"
-                className={styles.headerToggleButton}
-                onClick={() => setHeaderExpanded((current) => !current)}
-              >
-                {headerExpanded ? '收起日志' : '展开日志'}
-              </button>
-            </div>
-          </div>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Template</span>
@@ -7166,11 +7134,6 @@ function StrategyDetailPanel({
         />
       </section>
 
-      <StrategyPerformanceModal
-        open={performanceModalOpen}
-        onClose={() => setPerformanceModalOpen(false)}
-        anchorStrategy={strategy}
-      />
     </div>
   );
 }
