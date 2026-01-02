@@ -685,7 +685,8 @@ const describeProcessingOutcome = (
 
 const collectProcessingLogsForPhase = (
   snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined,
-  phaseKey: keyof typeof KLINE_PHASE_VARIANTS
+  phaseKey: keyof typeof KLINE_PHASE_VARIANTS,
+  normalizedTemplate?: string | null
 ): RuntimeLogEntry[] => {
   const records = extractProcessingLogSource(snapshot);
   if (!records.length) {
@@ -695,6 +696,8 @@ const collectProcessingLogsForPhase = (
     (PROCESSING_STAGE_VARIANTS[phaseKey] ?? []).map((stage) => normalizeStageKey(stage))
   );
   const entries: Array<{ entry: RuntimeLogEntry; timestampValue: number | null; order: number }> = [];
+  const stageCompleteDedup = new Set<string>();
+  const isDynamicOrb = normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY;
   let order = 0;
   for (const record of records) {
     if (!record || typeof record !== 'object') {
@@ -717,6 +720,15 @@ const collectProcessingLogsForPhase = (
     const thresholdValue = raw['threshold'] ?? raw['limit'];
     const metricValue = raw['metric'] ?? raw['value'];
     const outcome = describeProcessingOutcome(raw['passed']);
+    const isStageComplete = isDynamicOrb && isDynamicOrbStageCompleteMessage(step);
+    if (isStageComplete) {
+      const dedupKey = `${normalizeOrbStageName(step) ?? step}-${timestampValue ?? order}`;
+      if (stageCompleteDedup.has(dedupKey)) {
+        order += 1;
+        continue;
+      }
+      stageCompleteDedup.add(dedupKey);
+    }
     const predicateParts: string[] = [];
     if (comparison && thresholdValue !== null && thresholdValue !== undefined) {
       predicateParts.push(`${comparison} ${formatLogMetricValue(thresholdValue)}`);
@@ -726,18 +738,25 @@ const collectProcessingLogsForPhase = (
     const predicateText = predicateParts.length ? ` (${predicateParts.join(' ')})` : '';
     const message = `${step}${predicateText} · ${outcome.label}`;
     const details: RuntimeLogDetailEntry[] = [];
-    if (metricValue !== null && metricValue !== undefined) {
-      details.push({ key: '当前值', value: formatLogMetricValue(metricValue) });
-    }
-    if (thresholdValue !== null && thresholdValue !== undefined) {
+    if (isStageComplete) {
+      details.push({ key: '条件', value: step });
+      details.push({ key: '现值', value: formatLogMetricValue(metricValue) });
       details.push({ key: '阈值', value: formatLogMetricValue(thresholdValue) });
-    }
-    if (comparison) {
-      details.push({ key: '比较', value: comparison });
-    }
-    const extraDetails = parseLogDetails(raw['details']);
-    if (extraDetails.length) {
-      details.push(...extraDetails);
+      details.push({ key: '结果', value: outcome.label });
+    } else {
+      if (metricValue !== null && metricValue !== undefined) {
+        details.push({ key: '当前值', value: formatLogMetricValue(metricValue) });
+      }
+      if (thresholdValue !== null && thresholdValue !== undefined) {
+        details.push({ key: '阈值', value: formatLogMetricValue(thresholdValue) });
+      }
+      if (comparison) {
+        details.push({ key: '比较', value: comparison });
+      }
+      const extraDetails = parseLogDetails(raw['details']);
+      if (extraDetails.length) {
+        details.push(...extraDetails);
+      }
     }
     entries.push({
       entry: {
@@ -1475,6 +1494,39 @@ interface CollectPhaseLogsOptions {
 
 const DYNAMIC_ORB_TEMPLATE_KEY = 'dynamic_orb_breakout';
 
+const isDynamicOrbStageCompleteMessage = (value: string | null | undefined): boolean => {
+  if (!value) {
+    return false;
+  }
+  return /orb\s*\d+.*stage\s*complete/i.test(value);
+};
+
+const normalizeOrbStageName = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const match = value.match(/orb\s*\d+/i);
+  return match ? match[0].replace(/\s+/g, '').toUpperCase() : null;
+};
+
+const buildDynamicOrbStageCompleteDetails = (
+  stageName: string | null,
+  rawDetails: Record<string, unknown> | null
+): RuntimeLogDetailEntry[] => {
+  const candlesProcessed = rawDetails?.['candles_processed'];
+  const candlesRequired = rawDetails?.['candles_required'];
+  const isComplete = toBooleanOrNull(rawDetails?.['complete']);
+  const conditionText = stageName ? `${stageName} 完成` : 'ORB 阶段完成';
+  const resultText = isComplete === false ? 'FAIL' : 'PASS';
+
+  return [
+    { key: '条件', value: conditionText },
+    { key: '现值', value: formatLogMetricValue(candlesProcessed) },
+    { key: '阈值', value: formatLogMetricValue(candlesRequired) },
+    { key: '结果', value: resultText }
+  ];
+};
+
 const formatOrbCount = (value: number | null): string | null => {
   if (value === null || Number.isNaN(value)) {
     return null;
@@ -1610,6 +1662,8 @@ const collectPhaseLogs = (
   const phaseKey = options.phaseKey ?? null;
   const enhanceDynamicOrbLogs =
     normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY && phaseKey === 'batch_aggregation';
+  const dedupeDynamicOrbStageComplete =
+    normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY && phaseKey === 'signal_generation';
 
   const includeEvents = options.includeEvents !== false;
   const logSources = [
@@ -1623,9 +1677,16 @@ const collectPhaseLogs = (
   const logRecords = sortLogRecords(gatherLogRecords(...logSources));
 
   const entries: RuntimeLogEntry[] = [];
+  const stageCompleteSeen = new Set<string>();
   for (const item of logRecords) {
     let message = item.message;
     let details = item.details;
+    const rawDetails = (() => {
+      const candidate = item.raw?.['details'];
+      return candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+        ? (candidate as Record<string, unknown>)
+        : null;
+    })();
 
     if (enhanceDynamicOrbLogs) {
       const summary = deriveDynamicOrbStageSummary(item.raw?.['details']);
@@ -1636,6 +1697,23 @@ const collectPhaseLogs = (
           const normalizedOriginalMessage = originalMessage.replace(/stage\s+updated/gi, '阶段更新');
           details = [{ key: '原始消息', value: normalizedOriginalMessage }, ...details];
         }
+      }
+    }
+
+    if (dedupeDynamicOrbStageComplete) {
+      const statusCode = toStringOrNull(rawDetails?.['status_code']);
+      const stageName =
+        toStringOrNull(rawDetails?.['stage']) ?? normalizeOrbStageName(message) ?? normalizeOrbStageName(item.message);
+      const isStageComplete =
+        statusCode === 'stage_completed' || isDynamicOrbStageCompleteMessage(message);
+      if (isStageComplete) {
+        const timestampKey = item.timestampValue ?? item.timestamp ?? item.id;
+        const dedupKey = `${stageName ?? 'orb'}-${timestampKey}`;
+        if (stageCompleteSeen.has(dedupKey)) {
+          continue;
+        }
+        stageCompleteSeen.add(dedupKey);
+        details = buildDynamicOrbStageCompleteDetails(stageName, rawDetails);
       }
     }
 
@@ -1725,7 +1803,7 @@ const buildKlinePhase = (
     normalizedTemplate,
     phaseKey: normalizedKey
   });
-  const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey);
+  const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey, normalizedTemplate);
   const logs = mergePhaseLogs(phaseLogs, processingLogs);
   const signalEvents =
     key === 'signal_generation' ? collectSignalEvents(record, snapshot ?? null) : [];

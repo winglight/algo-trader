@@ -604,6 +604,7 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
   };
 
   const hasStageRows = derived.stages.length > 0;
+  const hasAtrRatio = derived.stages.some((stage) => stage.atrRatio !== null && stage.atrRatio !== undefined);
   const hasTodayStats = Boolean(
     derived.today &&
       [derived.today.breakoutUp, derived.today.breakoutDown, derived.today.retests, derived.today.totals].some(
@@ -624,8 +625,15 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
           <div className={styles.dynamicOrbStageTable}>
             <div className={styles.dynamicOrbStageHeaderRow}>
               <span>{translate('strategies.runtime.dynamic_orb.stage_cache_title', '阶段进度')}</span>
-              <span className={styles.dynamicOrbStageHeaderMetrics}>
-                <span>{translate('strategies.runtime.dynamic_orb.metrics.atr_ratio', 'ATR 比例')}</span>
+              <span
+                className={clsx(
+                  styles.dynamicOrbStageHeaderMetrics,
+                  !hasAtrRatio && styles.dynamicOrbStageHeaderMetricsNoAtr
+                )}
+              >
+                {hasAtrRatio ? (
+                  <span>{translate('strategies.runtime.dynamic_orb.metrics.atr_ratio', 'ATR 比例')}</span>
+                ) : null}
                 <span>{translate('strategies.runtime.dynamic_orb.metrics.volume_ratio', '成交量比例')}</span>
               <span>{translate('strategies.runtime.dynamic_orb.metrics.breakout_up', '突破向上')}</span>
               <span>{translate('strategies.runtime.dynamic_orb.metrics.breakout_down', '突破向下')}</span>
@@ -679,8 +687,13 @@ const DynamicOrbRuntimePanel = ({ phase }: DynamicOrbRuntimePanelProps) => {
                     )}
                   </span>
                 </div>
-                <div className={styles.dynamicOrbStageMetrics}>
-                  <span>{formatRatio(stage.atrRatio)}</span>
+                <div
+                  className={clsx(
+                    styles.dynamicOrbStageMetrics,
+                    !hasAtrRatio && styles.dynamicOrbStageMetricsNoAtr
+                  )}
+                >
+                  {hasAtrRatio ? <span>{formatRatio(stage.atrRatio)}</span> : null}
                   <span>{formatRatio(stage.volumeRatio)}</span>
                   <span>{formatCount(stage.breakoutsUp)}</span>
                   <span>{formatCount(stage.breakoutsDown)}</span>
