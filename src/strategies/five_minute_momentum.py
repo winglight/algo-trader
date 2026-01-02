@@ -1197,58 +1197,56 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             and cond_cooldown
             and cond_stop_ok
         )
+        ema_order_gap = None
+        if ema21 is not None and ema50 is not None and ema200 is not None:
+            ema_order_gap = min(ema21 - ema50, ema50 - ema200)
+        self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
+        self._telemetry_log(
+            "5m momentum long conditions evaluated",
+            level="INFO",
+            tone="neutral",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "interval": "5m",
+                "bar_end": candle.get("end").isoformat() if isinstance(candle.get("end"), datetime) else None,
+                "touch_ema": self._format_rule(
+                    self._candles_since_touch_long,
+                    self.ema_touch_lookback,
+                    "<=",
+                    cond_touch,
+                ),
+                "rsi": self._format_rule(
+                    rsi_value,
+                    self.rsi_long_threshold,
+                    ">=",
+                    cond_rsi,
+                ),
+                "ema_order": self._format_rule(
+                    ema_order_gap,
+                    0.0,
+                    ">",
+                    cond_ema,
+                ),
+                "body_ratio": self._format_rule(
+                    body_ratio,
+                    self.momentum_body_ratio,
+                    ">=",
+                    cond_body_ratio,
+                ),
+                "push": self._format_rule(
+                    push,
+                    self.momentum_push_threshold,
+                    ">=",
+                    cond_push,
+                ),
+                "order_allowed": "PASS" if allow_order else "FAIL",
+            },
+            deduplicate=False,
+            timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
+        )
         if not all_pass or not allow_order:
-            ema_order_gap = None
-            if ema21 is not None and ema50 is not None and ema200 is not None:
-                ema_order_gap = min(ema21 - ema50, ema50 - ema200)
-            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
-            self._telemetry_log(
-                "5m momentum long conditions evaluated",
-                level="INFO",
-                tone="neutral",
-                phase=self._PHASE_SIGNALS,
-                details={
-                    "symbol": getattr(self, "symbol", "") or "",
-                    "interval": "5m",
-                    "bar_end": candle.get("end").isoformat() if isinstance(candle.get("end"), datetime) else None,
-                    "touch_ema": self._format_rule(
-                        self._candles_since_touch_long,
-                        self.ema_touch_lookback,
-                        "<=",
-                        cond_touch,
-                    ),
-                    "rsi": self._format_rule(
-                        rsi_value,
-                        self.rsi_long_threshold,
-                        ">=",
-                        cond_rsi,
-                    ),
-                    "ema_order": self._format_rule(
-                        ema_order_gap,
-                        0.0,
-                        ">",
-                        cond_ema,
-                    ),
-                    "body_ratio": self._format_rule(
-                        body_ratio,
-                        self.momentum_body_ratio,
-                        ">=",
-                        cond_body_ratio,
-                    ),
-                    "push": self._format_rule(
-                        push,
-                        self.momentum_push_threshold,
-                        ">=",
-                        cond_push,
-                    ),
-                },
-                deduplicate=False,
-                timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
-            )
-            if not all_pass:
-                return
-            if not allow_order:
-                return
+            return
         risk = entry_price - (stop_price or 0.0)
         take_profit = (
             entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
@@ -1308,58 +1306,56 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             and cond_cooldown
             and cond_stop_ok
         )
+        ema_order_gap = None
+        if ema21 is not None and ema50 is not None and ema200 is not None:
+            ema_order_gap = min(ema50 - ema21, ema200 - ema50)
+        self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
+        self._telemetry_log(
+            "5m momentum short conditions evaluated",
+            level="INFO",
+            tone="neutral",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "interval": "5m",
+                "bar_end": candle.get("end").isoformat() if isinstance(candle.get("end"), datetime) else None,
+                "touch_ema": self._format_rule(
+                    self._candles_since_touch_short,
+                    self.ema_touch_lookback,
+                    "<=",
+                    cond_touch,
+                ),
+                "rsi": self._format_rule(
+                    rsi_value,
+                    self.rsi_short_threshold,
+                    "<=",
+                    cond_rsi,
+                ),
+                "ema_order": self._format_rule(
+                    ema_order_gap,
+                    0.0,
+                    ">",
+                    cond_ema,
+                ),
+                "body_ratio": self._format_rule(
+                    body_ratio,
+                    self.momentum_body_ratio,
+                    ">=",
+                    cond_body_ratio,
+                ),
+                "push": self._format_rule(
+                    push,
+                    self.momentum_push_threshold,
+                    ">=",
+                    cond_push,
+                ),
+                "order_allowed": "PASS" if allow_order else "FAIL",
+            },
+            deduplicate=False,
+            timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
+        )
         if not all_pass or not allow_order:
-            ema_order_gap = None
-            if ema21 is not None and ema50 is not None and ema200 is not None:
-                ema_order_gap = min(ema50 - ema21, ema200 - ema50)
-            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
-            self._telemetry_log(
-                "5m momentum short conditions evaluated",
-                level="INFO",
-                tone="neutral",
-                phase=self._PHASE_SIGNALS,
-                details={
-                    "symbol": getattr(self, "symbol", "") or "",
-                    "interval": "5m",
-                    "bar_end": candle.get("end").isoformat() if isinstance(candle.get("end"), datetime) else None,
-                    "touch_ema": self._format_rule(
-                        self._candles_since_touch_short,
-                        self.ema_touch_lookback,
-                        "<=",
-                        cond_touch,
-                    ),
-                    "rsi": self._format_rule(
-                        rsi_value,
-                        self.rsi_short_threshold,
-                        "<=",
-                        cond_rsi,
-                    ),
-                    "ema_order": self._format_rule(
-                        ema_order_gap,
-                        0.0,
-                        ">",
-                        cond_ema,
-                    ),
-                    "body_ratio": self._format_rule(
-                        body_ratio,
-                        self.momentum_body_ratio,
-                        ">=",
-                        cond_body_ratio,
-                    ),
-                    "push": self._format_rule(
-                        push,
-                        self.momentum_push_threshold,
-                        ">=",
-                        cond_push,
-                    ),
-                },
-                deduplicate=False,
-                timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
-            )
-            if not all_pass:
-                return
-            if not allow_order:
-                return
+            return
         risk = (stop_price or 0.0) - entry_price
         take_profit = (
             entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None

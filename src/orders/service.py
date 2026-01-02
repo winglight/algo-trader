@@ -255,6 +255,9 @@ class OrderExecutionService:
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
+        self._zombie_monitor_task: asyncio.Task[None] | None = None
+        self._zombie_check_interval = 30.0
+        self._zombie_age_threshold = 120.0
         max_age_seconds = max(
             float(getattr(settings, "max_unmatched_update_age_seconds", 0.0) or 0.0),
             0.0,
@@ -262,6 +265,66 @@ class OrderExecutionService:
         self._max_unmatched_update_window = (
             timedelta(seconds=max_age_seconds) if max_age_seconds > 0 else None
         )
+
+    async def _monitor_zombie_orders(self) -> None:
+        """Periodically check for stuck orders that lack broker identifiers."""
+        
+        while True:
+            try:
+                await asyncio.sleep(self._zombie_check_interval)
+                
+                open_orders = await self._repository.list_open_orders()
+                if not open_orders:
+                    continue
+                    
+                now = datetime.now(timezone.utc)
+                threshold = timedelta(seconds=self._zombie_age_threshold)
+                
+                for order in open_orders:
+                    # Skip if we have a broker ID - it's being managed by IB
+                    if order.ib_order_id:
+                        continue
+                        
+                    # Skip if not in a submitted/pending state
+                    if order.status not in (OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT):
+                        continue
+                        
+                    created_at = order.created_at
+                    if created_at is None:
+                        continue
+                        
+                    if created_at.tzinfo is None:
+                        created_at = created_at.replace(tzinfo=timezone.utc)
+                    else:
+                        created_at = created_at.astimezone(timezone.utc)
+                        
+                    age = now - created_at
+                    if age < threshold:
+                        continue
+                        
+                    LOGGER.warning(
+                        "Detected zombie order %s (age=%.1fs, no broker ID). Marking as INACTIVE.",
+                        order.id,
+                        age.total_seconds(),
+                    )
+                    
+                    try:
+                        await self._repository.update_fields(
+                            order.id,  # type: ignore[arg-type]
+                            {
+                                "status": OrderStatus.INACTIVE,
+                                "notes": self._merge_notes(order.notes, "Auto-inactive: zombie order (no broker ID)"),
+                            },
+                        )
+                        self._clear_fill_markers(order.id)  # type: ignore[arg-type]
+                    except Exception:
+                        LOGGER.exception("Failed to deactivate zombie order %s", order.id)
+                        
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                LOGGER.exception("Error in zombie order monitor")
+                await asyncio.sleep(5.0)
 
     @staticmethod
     def _merge_notes(existing: str | None, addition: str | None) -> str | None:
@@ -507,6 +570,10 @@ class OrderExecutionService:
             await supervisor.start()
         await self._ensure_ib_client()
         self._ensure_flush_task()
+        if self._zombie_monitor_task is None:
+            self._zombie_monitor_task = asyncio.create_task(
+                self._monitor_zombie_orders(), name="zombie_order_monitor"
+            )
         await self._reconcile_market_timeouts_on_startup()
 
     async def shutdown(self) -> None:
@@ -520,6 +587,16 @@ class OrderExecutionService:
                 await task
             except asyncio.CancelledError:
                 pass
+        
+        zombie_task = self._zombie_monitor_task
+        self._zombie_monitor_task = None
+        if zombie_task is not None:
+            zombie_task.cancel()
+            try:
+                await zombie_task
+            except asyncio.CancelledError:
+                pass
+
         await self._flush_order_updates()
 
         for timeout in list(self._market_cancel_tasks.values()):
