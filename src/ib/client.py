@@ -63,7 +63,12 @@ class _AsyncIteratorWithReqId(Generic[T]):
     async def aclose(self) -> None:
         close = getattr(self._iter, "aclose", None)
         if callable(close):
-            await close()
+            try:
+                await close()
+            except RuntimeError as exc:
+                # aclose() can race with an in-flight __anext__ during shutdown/cancel.
+                if "asynchronous generator is already running" not in str(exc):
+                    raise
 
 
 _EXECUTOR_THREAD_STATE = threading.local()
@@ -1586,6 +1591,8 @@ class IBAsyncClient:
         order_obj = getattr(trade, "order", order)
         if self._trade_update_handler is not None:
             self._emit_trade_snapshot(trade, "trade.placeOrder")
+        perm_id_raw = getattr(order_obj, "permId", None)
+        perm_id = str(perm_id_raw) if perm_id_raw not in (None, "") else None
         return OrderResult(
             order_id=int(getattr(order_obj, "orderId", 0) or 0),
             status=getattr(status, "status", ""),
@@ -1593,6 +1600,7 @@ class IBAsyncClient:
             remaining=float(getattr(status, "remaining", 0.0) or 0.0) if status else 0.0,
             avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)) if status else None,
             contract=_contract_to_dict(getattr(trade, "contract", contract)),
+            perm_id=perm_id,
         )
 
     async def _await_ib_update(self, ib: IB, deadline: float) -> None:

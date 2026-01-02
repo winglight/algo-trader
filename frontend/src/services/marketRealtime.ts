@@ -4,7 +4,6 @@ import type {
   MarketAvailability,
   MarketBar,
   MarketConnectionStatus,
-  MarketKlineSnapshot,
   MarketTickerSnapshot,
   SymbolInfo
 } from '@features/dashboard/types';
@@ -103,6 +102,8 @@ interface HistoricalBarsContext {
 }
 
 const DEFAULT_SUBSCRIPTION_TOPICS = [
+  'market.dom',
+  'market.depth',
   'market.ticker',
   'market.bar'
 ] as const;

@@ -67,10 +67,42 @@ export async function resolve(specifier, context, defaultResolve) {
   }
 
   if (specifier.endsWith('.json')) {
-    // For JSON imports, return a stub module that exports an empty object
-    const jsonStub = `export default {};`;
-    const jsonStubPath = pathToFileURL(path.join(projectRoot, 'tests', 'json-stub.mjs'));
-    // Write the stub to a temporary file
+    // Resolve the full path to read the actual JSON content
+    let filePath;
+    try {
+      if (specifier.startsWith('/') || specifier.startsWith('file:')) {
+         filePath = specifier.startsWith('file:') ? new URL(specifier).pathname : specifier;
+      } else if (context.parentURL) {
+         filePath = new URL(specifier, context.parentURL).pathname;
+      }
+    } catch (e) {
+      // ignore
+    }
+
+    let content = '{}';
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        content = fs.readFileSync(filePath, 'utf8');
+      } catch (e) {
+        console.warn('Failed to read JSON file:', filePath);
+      }
+    } else {
+        // Try to resolve using defaultResolve to handle alias or other resolutions
+        try {
+            const resolved = await defaultResolve(specifier, context);
+            const resolvedPath = new URL(resolved.url).pathname;
+            if (fs.existsSync(resolvedPath)) {
+                content = fs.readFileSync(resolvedPath, 'utf8');
+            }
+        } catch(e) {
+             // ignore
+        }
+    }
+
+    const jsonStub = `export default ${content};`;
+    // Create a unique stub file based on the specifier to avoid conflicts
+    const safeName = specifier.replace(/[^a-zA-Z0-9]/g, '_');
+    const jsonStubPath = pathToFileURL(path.join(projectRoot, 'tests', `json-stub-${safeName}.mjs`));
     fs.writeFileSync(jsonStubPath.pathname, jsonStub);
     return defaultResolve(jsonStubPath.href, context);
   }

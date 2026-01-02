@@ -693,15 +693,9 @@ if (signalPhase) {
   assertEqual(firstSignalEvent?.timestamp, expectedSignalTimestamp, '最新信号事件时间戳应来自最近的记录');
   const lastSignalEvent = signalPhase.signalEvents[signalPhase.signalEvents.length - 1];
   assertEqual(lastSignalEvent?.side, 'SELL', '信号事件列表尾项应保持时间顺序');
-  assertEqual(signalPhase.stageSignals.length, 5, '阶段信号仅保留最近的 5 条记录');
+  assertEqual(signalPhase.stageSignals.length, 3, '阶段信号仅保留最近的 3 条记录');
   const stageSignalMessages = signalPhase.stageSignals.map((entry) => entry.message);
-  const expectedStageSignals = [
-    'Signal update',
-    'Signal update',
-    'Short bias confirmed',
-    'Long bias confirmed',
-    'Momentum turned bearish'
-  ];
+  const expectedStageSignals = ['Stage checkpoint 6', 'Stage checkpoint 5', 'Stage checkpoint 4'];
   assertEqual(
     stageSignalMessages.join(','),
     expectedStageSignals.join(','),

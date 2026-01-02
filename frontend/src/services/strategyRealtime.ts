@@ -6,6 +6,7 @@ import {
   setStrategyPerformance,
   setStrategyCandles,
   updateStrategyStatus,
+  setStrategyRuntimeSnapshot,
   setRealtimeScannerChildren,
   setRealtimeScannerSelections,
   setMarketDataSubscriptions,
@@ -29,6 +30,7 @@ import {
   mapScannerRuntimeState,
   mapScannerSelections,
   mapStrategyPerformance,
+  mapRuntimeSnapshot,
   type StrategyRecordPayload,
   type StrategyMetricsResponse,
   fetchStrategyPerformanceSummary
@@ -105,6 +107,9 @@ interface StrategyMetricEventPayload {
   period?: string | null;
   updated_at?: string | null;
   last_updated_at?: string | null;
+  summary?: Record<string, unknown> | null;
+  realtime?: Record<string, unknown> | null;
+  performance?: Record<string, unknown> | null;
 }
 
 const normalizeIdentifier = (
@@ -152,6 +157,8 @@ export class StrategyRealtimeClient {
   private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollingPromise: Promise<void> | null = null;
+  private prefetchPromise: Promise<void> | null = null;
+  private didPrefetchPerformance = false;
   private started = false;
   private metricsRefreshPromises = new Map<string, Promise<void>>();
   private detailRefreshPromises = new Map<string, Promise<void>>();
@@ -255,7 +262,69 @@ export class StrategyRealtimeClient {
   }
 
   private async prefetchInitialMetrics() {
-    return;
+    if (this.didPrefetchPerformance) {
+      return;
+    }
+    if (this.prefetchPromise) {
+      return this.prefetchPromise;
+    }
+    const token = this.tokenProvider();
+    if (!token) {
+      return;
+    }
+    this.prefetchPromise = (async () => {
+      let strategies = this.stateProvider().strategies.items;
+      if (strategies.length === 0) {
+        try {
+          strategies = await this.dependencies.listStrategiesMapped(token);
+          this.dispatch(setStrategies(strategies));
+        } catch (error) {
+          console.warn('预加载策略列表失败：', error);
+          return;
+        }
+      }
+      if (strategies.length === 0) {
+        return;
+      }
+      const fetchPerformance = this.dependencies.getStrategyPerformanceSummary;
+      if (!fetchPerformance) {
+        return;
+      }
+      const performanceState = this.stateProvider().strategies.performance;
+      await Promise.allSettled(
+        strategies.map(async (strategy) => {
+          const existing =
+            performanceState[strategy.id]?.day ??
+            (strategy.performanceSnapshot?.period === 'day'
+              ? strategy.performanceSnapshot
+              : null);
+          if (existing) {
+            return;
+          }
+          try {
+            const snapshot = await fetchPerformance(token, {
+              strategyId: strategy.id,
+              period: 'day'
+            });
+            if (snapshot) {
+              this.dispatch(
+                setStrategyPerformance({
+                  id: strategy.id,
+                  performance: snapshot,
+                  period: snapshot.period ?? 'day'
+                })
+              );
+            }
+          } catch (error) {
+            console.warn('预加载策略绩效失败：', strategy.id, error);
+          }
+        })
+      );
+      this.didPrefetchPerformance = true;
+    })().finally(() => {
+      this.prefetchPromise = null;
+    });
+    return this.prefetchPromise;
   }
 
   private handleMessage(raw: string) {
@@ -298,6 +367,11 @@ export class StrategyRealtimeClient {
     }
     const incomingId = normalizeIdentifier(payload.id);
     const legacyId = normalizeIdentifier(payload.strategy_id);
+    const incomingMetricsUpdatedAtRaw =
+      typeof payload.metrics_updated_at === 'string' && payload.metrics_updated_at.trim()
+        ? payload.metrics_updated_at
+        : null;
+    const hasIncomingMetricsPayload = Boolean(payload.metrics && typeof payload.metrics === 'object');
     const explicitName =
       typeof payload.name === 'string' && payload.name.trim()
         ? payload.name.trim()
@@ -400,12 +474,12 @@ export class StrategyRealtimeClient {
           ? payload.updated_at
           : existing?.lastUpdatedAt ?? new Date().toISOString(),
       metrics:
-        payload.metrics && typeof payload.metrics === 'object'
+        hasIncomingMetricsPayload
           ? (payload.metrics as Record<string, unknown>)
           : existing?.metricsSnapshot?.metrics ?? null,
       metrics_updated_at:
-        typeof payload.metrics_updated_at === 'string'
-          ? payload.metrics_updated_at
+        hasIncomingMetricsPayload
+          ? incomingMetricsUpdatedAtRaw
           : existing?.metricsSnapshot?.updatedAt ?? null
     };
 
@@ -441,8 +515,36 @@ export class StrategyRealtimeClient {
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }
+    const performancePayload = payload.performance;
+    if (performancePayload && typeof performancePayload === 'object') {
+      const performanceRecord = performancePayload as Record<string, unknown>;
+      const period =
+        typeof performanceRecord.period === 'string' && performanceRecord.period.trim()
+          ? performanceRecord.period.trim()
+          : 'day';
+      const summaryCandidate = performanceRecord.summary;
+      const summary =
+        summaryCandidate && typeof summaryCandidate === 'object'
+          ? (summaryCandidate as Record<string, unknown>)
+          : Object.fromEntries(
+              Object.entries(performanceRecord).filter(([key]) => key !== 'period')
+            );
+      const performance = mapStrategyPerformance(
+        targetId,
+        { summary } as Parameters<typeof mapStrategyPerformance>[1],
+        period
+      );
+      this.dispatch(setStrategyPerformance({ id: targetId, performance, period }));
+    }
     const token = this.tokenProvider();
     if (token) {
+      const metricsUpdatedAt = incomingMetricsUpdatedAtRaw
+        ? normalizeTimestampToUtc(incomingMetricsUpdatedAtRaw) ?? incomingMetricsUpdatedAtRaw
+        : null;
+      const existingMetricsUpdatedAt = mapped.metricsSnapshot?.updatedAt ?? existing?.metricsSnapshot?.updatedAt ?? null;
+      if (metricsUpdatedAt && (!existingMetricsUpdatedAt || existingMetricsUpdatedAt !== metricsUpdatedAt)) {
+        this.queueMetricsRefresh(targetId, 'day');
+      }
       const refreshedState = this.stateProvider();
       const selectedId = refreshedState.strategies.selectedId;
       if (selectedId && selectedId === targetId) {
@@ -633,6 +735,51 @@ export class StrategyRealtimeClient {
       trailingPayload.error = normalized.error;
     }
     this.dispatch(setMarketDataSubscriptions(trailingPayload));
+
+    if (telemetry && typeof telemetry === 'object') {
+      this.handleTelemetrySnapshot(telemetry as Record<string, unknown>, updatedAt);
+    }
+  }
+
+  private handleTelemetrySnapshot(
+    telemetry: Record<string, unknown>,
+    updatedAt: string | null
+  ) {
+    for (const [key, value] of Object.entries(telemetry)) {
+      if (!value || typeof value !== 'object') {
+        continue;
+      }
+      const record = value as Record<string, unknown>;
+      const hasTelemetryFields = [
+        'summary',
+        'data_push',
+        'stop_levels',
+        'logs',
+        'phases',
+        'phase_states',
+        'subscriptions',
+        'signals',
+        'processing_log'
+      ].some((field) => Object.prototype.hasOwnProperty.call(record, field));
+      if (!hasTelemetryFields) {
+        continue;
+      }
+      const id = normalizeIdentifier(key, toIdCandidate(record['strategy_id']), toIdCandidate(record['id']));
+      if (!id) {
+        continue;
+      }
+      const withTimestamp =
+        updatedAt &&
+        !Object.prototype.hasOwnProperty.call(record, 'refreshed_at') &&
+        !Object.prototype.hasOwnProperty.call(record, 'updated_at')
+          ? { ...record, refreshed_at: updatedAt }
+          : record;
+      const snapshot = mapRuntimeSnapshot(withTimestamp);
+      if (updatedAt && !snapshot.refreshedAt) {
+        snapshot.refreshedAt = updatedAt;
+      }
+      this.dispatch(setStrategyRuntimeSnapshot({ id, snapshot }));
+    }
   }
 
   private normalizeMarketDataEvent(
@@ -1231,6 +1378,50 @@ export class StrategyRealtimeClient {
     const metrics = mapStrategyMetrics(metricsPayload);
     if (metrics) {
       this.dispatch(setStrategyMetrics({ id, metrics }));
+    }
+
+    const performancePayloadRaw =
+      payload.performance && typeof payload.performance === 'object'
+        ? (payload.performance as Record<string, unknown>)
+        : null;
+    const summaryCandidate =
+      payload.summary && typeof payload.summary === 'object'
+        ? (payload.summary as Record<string, unknown>)
+        : null;
+    const realtimeCandidate =
+      payload.realtime && typeof payload.realtime === 'object'
+        ? (payload.realtime as Record<string, unknown>)
+        : null;
+    let summary: Record<string, unknown> | null = null;
+    let period: string | null = null;
+    if (performancePayloadRaw) {
+      const summaryRaw = performancePayloadRaw.summary;
+      summary =
+        summaryRaw && typeof summaryRaw === 'object'
+          ? (summaryRaw as Record<string, unknown>)
+          : Object.fromEntries(
+              Object.entries(performancePayloadRaw).filter(([key]) => key !== 'period')
+            );
+      period =
+        typeof performancePayloadRaw.period === 'string'
+          ? performancePayloadRaw.period
+          : null;
+    }
+    if (!summary) {
+      summary = summaryCandidate ?? realtimeCandidate ?? null;
+    }
+    if (summary) {
+      const resolvedPeriod =
+        period ??
+        (typeof payload.period === 'string' && payload.period.trim()
+          ? payload.period.trim()
+          : 'day');
+      const performance = mapStrategyPerformance(
+        id,
+        { summary } as Parameters<typeof mapStrategyPerformance>[1],
+        resolvedPeriod
+      );
+      this.dispatch(setStrategyPerformance({ id, performance, period: resolvedPeriod }));
     }
   }
 

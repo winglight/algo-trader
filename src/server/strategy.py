@@ -706,8 +706,26 @@ class StrategyServiceClient:
                 pass
             raise StrategyServiceResponseError(502, "Invalid files payload") from exc
 
-    async def list_strategies(self) -> StrategyListResponse:
-        payload = await self._request("GET", "/strategies")
+    async def list_strategies(
+        self,
+        *,
+        compact: bool = False,
+        sections: str | None = None,
+        period: str | None = None,
+        refresh: bool = False,
+    ) -> StrategyListResponse:
+        params: dict[str, str] | None = None
+        if compact or sections or period or refresh:
+            params = {}
+            if compact:
+                params["compact"] = "true"
+            if sections:
+                params["sections"] = sections
+            if period:
+                params["period"] = period
+            if refresh:
+                params["refresh"] = "true"
+        payload = await self._request("GET", "/strategies", params=params)
         try:
             return StrategyListResponse.model_validate(payload)
         except AttributeError:

@@ -449,7 +449,7 @@ def create_app(
 
     configure_redoc_docs(
         app,
-        docs_url=settings.docs_url,
+        docs_url=settings.redoc_url,
         openapi_url=settings.openapi_url,
         title=settings.app_name,
     )

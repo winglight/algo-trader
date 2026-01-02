@@ -335,12 +335,23 @@ class DomStreamHealthMixin:
                     self._dom_stream_refresh_inflight = False
                     self._dom_subscription_retry_attempts = 0
                     return
+        if inactive_seconds is None:
+            last_seen = getattr(self, "_last_dom_snapshot_at", None)
+            if isinstance(last_seen, datetime):
+                inactive_seconds = max(0.0, (now - last_seen).total_seconds())
+            else:
+                inactive_seconds = None
         facade = self._coordinator_facade()
-        if facade is None:
-            return
-        checker = getattr(facade, "ensure_stream_active", None)
-        refresher = getattr(facade, "refresh_subscription", None)
+        checker = getattr(facade, "ensure_stream_active", None) if facade else None
+        refresher = getattr(facade, "refresh_subscription", None) if facade else None
         if checker is None or not callable(checker):
+            if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                await self._force_dom_client_refresh(
+                    refresher=refresher if callable(refresher) else None,
+                    inactivity_seconds=inactive_seconds,
+                    stale_threshold=stale_threshold,
+                    last_snapshot_at=last_dom_at or getattr(self, "_last_dom_snapshot_at", None),
+                )
             return
         try:
             is_active = await checker(self.name, "dom")
@@ -348,6 +359,13 @@ class DomStreamHealthMixin:
             self.logger.exception(
                 "Failed to verify DOM subscription health via market data coordinator"
             )
+            if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                await self._force_dom_client_refresh(
+                    refresher=refresher if callable(refresher) else None,
+                    inactivity_seconds=inactive_seconds,
+                    stale_threshold=stale_threshold,
+                    last_snapshot_at=last_dom_at or getattr(self, "_last_dom_snapshot_at", None),
+                )
             return
         if is_active:
             self._dom_subscription_active = True
@@ -445,6 +463,13 @@ class DomStreamHealthMixin:
                         deduplicate=False,
                         details=details,
                     )
+                    if inactive_seconds is not None and inactive_seconds >= stale_threshold:
+                        await self._force_dom_client_refresh(
+                            refresher=None,
+                            inactivity_seconds=inactive_seconds,
+                            stale_threshold=stale_threshold,
+                            last_snapshot_at=last_dom_at or getattr(self, "_last_dom_snapshot_at", None),
+                        )
                 self._dom_stream_refresh_inflight = False
 
 
@@ -561,6 +586,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     )
     _last_dom_rejected_at: datetime | None = field(default=None, init=False, repr=False)
     _last_dom_snapshot_at: datetime | None = field(default=None, init=False, repr=False)
+    _dom_forced_refresh_next_at: float = field(default=0.0, init=False, repr=False)
+    _dom_stale_log_next_at: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -594,6 +621,8 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         interval = min(3600.0, max(1.0, interval))
         self.dom_stream_health_check_interval = interval
         self._dom_stream_health_check_interval = interval
+        self._dom_forced_refresh_next_at = 0.0
+        self._dom_stale_log_next_at = 0.0
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -862,7 +891,12 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                     self._latest_snapshot = snapshot
                     event = self._build_dom_event(snapshot)
                     try:
-                        await dispatcher(event)
+                        # Dispatch to self for local strategy processing
+                        if hasattr(self, "on_market_event") and callable(self.on_market_event):
+                            await self.on_market_event(event)
+                        # Dispatch to external coordinator if configured
+                        if dispatcher is not None:
+                            await dispatcher(event)
                     except Exception:
                         self.logger.exception("DOM event dispatch failed")
                         self._telemetry_log(
@@ -937,6 +971,15 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         stale_threshold: float,
         last_snapshot_at: datetime | None,
     ) -> None:
+        now_monotonic = asyncio.get_running_loop().time()
+        if now_monotonic < self._dom_forced_refresh_next_at:
+            return
+        cooldown = max(
+            float(getattr(self, "dom_stream_health_check_interval", 30.0)),
+            float(stale_threshold),
+            10.0,
+        )
+        self._dom_forced_refresh_next_at = now_monotonic + cooldown
         self._dom_stream_refresh_inflight = False
         self._dom_subscription_retry_attempts = 0
         details = {
@@ -944,19 +987,21 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             "stale_threshold_seconds": round(stale_threshold, 1),
             "last_snapshot_at": last_snapshot_at.isoformat() if last_snapshot_at else None,
         }
-        self._telemetry_log(
-            "DOM stream stale; forcing client-side refresh",
-            level="WARN",
-            tone="warning",
-            deduplicate=False,
-            details=details,
-        )
-        self.logger.warning(
-            "DOM stream stale for %s (%.1fs >= %.1fs); forcing client-side refresh",
-            self.name,
-            inactivity_seconds,
-            stale_threshold,
-        )
+        if now_monotonic >= self._dom_stale_log_next_at:
+            self._dom_stale_log_next_at = now_monotonic + cooldown
+            self._telemetry_log(
+                "DOM stream stale; forcing client-side refresh",
+                level="WARN",
+                tone="warning",
+                deduplicate=False,
+                details=details,
+            )
+            self.logger.warning(
+                "DOM stream stale for %s (%.1fs >= %.1fs); forcing client-side refresh",
+                self.name,
+                inactivity_seconds,
+                stale_threshold,
+            )
 
         if not self._restart_dom_listener_task():
             self._telemetry_log(
@@ -997,6 +1042,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         )
         metadata = self._dom_subscription_metadata
         if symbol and self._dom_service is not None:
+            self.stop_dom_subscription(symbol=symbol)
             self.start_dom_subscription(
                 symbol=symbol,
                 depth_levels=depth_levels,

@@ -38,6 +38,11 @@
   width: min(1240px, 100%);
 }
 
+.sizeXl {
+  width: 95vw;
+  max-width: 95vw;
+}
+
 .header {
   padding: 0.75rem 1.25rem;
   border-bottom: 1px solid #e5e7eb;

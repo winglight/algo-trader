@@ -1,74 +1,108 @@
+#!/usr/bin/env python
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from src.database.engine import create_async_engine
-from src.database.session import create_session_factory
+from src.database import DatabaseSettings, create_async_engine
 from src.orders.repository import OrderRepository
 
 
-async def backfill_metrics() -> None:
-    from src.server.config import DatabaseSettings
+def _load_env_from_file(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        value = value.strip()
+        if value and value[0] in {"'", '"'} and value[-1:] == value[0]:
+            value = value[1:-1]
+        os.environ[key] = value
 
-    settings = DatabaseSettings()
+
+def _float_or_none(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ensure_aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+async def main() -> None:
+    if not os.environ.get("MARIADB_URL"):
+        _load_env_from_file(Path(".env"))
+
+    settings = DatabaseSettings.from_env()
     engine = create_async_engine(settings)
-    session_factory = create_session_factory(engine)
-    repo = OrderRepository(session_factory)
+    repo = OrderRepository(engine.session_factory(), settings.retry_policy)
 
-    candidates = await repo.list_orders_missing_trade_metrics()
-    print(f"[backfill] candidates: {len(candidates)}")
-    for order in candidates:
-        if order.id is None:
-            continue
-        aggregated = await repo.aggregate_fill_metrics(order.id)
-        if not aggregated:
-            continue
-        updates: dict[str, Any] = {}
-        filled_total = aggregated.get("filled_quantity")
-        if filled_total is not None:
-            updates["filled_quantity"] = filled_total
-            if order.quantity is not None:
-                try:
-                    remaining_candidate = max(float(order.quantity) - float(filled_total), 0.0)
-                except (TypeError, ValueError):
-                    remaining_candidate = None
-                if remaining_candidate is not None:
-                    updates["remaining_quantity"] = remaining_candidate
-        avg_price = aggregated.get("avg_price")
-        if avg_price is not None:
-            updates["avg_fill_price"] = avg_price
-            updates["fill_price"] = avg_price
-        commission_total = aggregated.get("costs_total") or aggregated.get("commission")
-        if commission_total is not None:
-            updates["commission"] = commission_total
-        realized_total = aggregated.get("realized_pnl")
-        if realized_total is not None:
-            updates["realized_pnl"] = realized_total
-            updates["pnl"] = realized_total
-        last_fill_time = aggregated.get("last_fill_time")
-        if isinstance(last_fill_time, datetime):
-            if last_fill_time.tzinfo is None:
-                last_fill_time = last_fill_time.replace(tzinfo=timezone.utc)
-            existing_exec = order.executed_at
-            if existing_exec is None or existing_exec < last_fill_time:
-                updates["executed_at"] = last_fill_time
-        if updates:
-            await repo.update_fields(order.id, updates)
-            print(f"[backfill] order_id={order.id} updated")
-        realized_net = None
-        if commission_total is not None and realized_total is not None:
-            try:
-                realized_net = float(realized_total) - float(commission_total)
-            except Exception:
-                realized_net = None
-        print(
-            f"[reconcile] order_id={order.id} filled={filled_total} avg_price={avg_price} costs_total={commission_total} realized_gross={realized_total} realized_net={realized_net}"
-        )
+    try:
+        rows = await repo.fetch_all("SELECT DISTINCT order_id FROM order_fills")
+        order_ids = [row.get("order_id") for row in rows if row.get("order_id") is not None]
 
-    await engine.dispose()
+        available = await repo._get_available_columns()
+        tolerance = 1e-6
+        updated = 0
+
+        for order_id in order_ids:
+            order = await repo.get_by_id(int(order_id))
+            if order is None:
+                continue
+            aggregated = await repo.aggregate_fill_metrics(int(order_id))
+            if not aggregated:
+                continue
+
+            updates: dict[str, Any] = {}
+            commission = aggregated.get("costs_total")
+            realized = aggregated.get("realized_pnl")
+            last_fill = _ensure_aware(aggregated.get("last_fill_time"))
+
+            if "commission" in available and commission is not None:
+                existing = _float_or_none(order.commission)
+                candidate = _float_or_none(commission)
+                if candidate is not None and (existing is None or abs(candidate - existing) > tolerance):
+                    updates["commission"] = commission
+
+            if "realized_pnl" in available and realized is not None:
+                existing = _float_or_none(order.realized_pnl)
+                candidate = _float_or_none(realized)
+                if candidate is not None and (existing is None or abs(candidate - existing) > tolerance):
+                    updates["realized_pnl"] = realized
+
+            if "pnl" in available and realized is not None:
+                existing = _float_or_none(order.pnl)
+                candidate = _float_or_none(realized)
+                if candidate is not None and (existing is None or abs(candidate - existing) > tolerance):
+                    updates["pnl"] = realized
+
+            if "executed_at" in available and last_fill is not None:
+                executed_at = _ensure_aware(order.executed_at)
+                if executed_at is None or executed_at < last_fill:
+                    updates["executed_at"] = last_fill
+
+            if updates:
+                await repo.update_fields(int(order_id), updates)
+                updated += 1
+
+        print(f"Updated {updated} orders out of {len(order_ids)}")
+    finally:
+        await engine.dispose()
 
 
 if __name__ == "__main__":
-    asyncio.run(backfill_metrics())
+    asyncio.run(main())

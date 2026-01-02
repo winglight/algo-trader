@@ -364,6 +364,20 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
                 source=str(source_opt).strip() if isinstance(source_opt, str) and source_opt.strip() else None,
                 force_ib=force_ib_opt if isinstance(force_ib_opt, bool) else None,
             )
+            if getattr(response, "count", 0) <= 0:
+                availability = None
+                try:
+                    availability = await self._client.fetch_availability(
+                        symbol=request.symbol,
+                        timeframe=str(interval),
+                        refresh=False,
+                    )
+                except Exception:
+                    availability = None
+                if availability is None or getattr(availability, "status", "") != "ready" or getattr(
+                    availability, "pending_backfill", False
+                ):
+                    raise DataSourceError("historical backfill pending or unavailable")
         except MarketDataServiceUnavailable as exc:
             attempt = (self._history_backoff.get(key, (0, 0.0))[0] + 1)
             delay = min(300.0, 5.0 * (2 ** (attempt - 1)))

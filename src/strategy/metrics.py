@@ -482,7 +482,7 @@ class StrategyPerformanceService:
 
     async def list_orders(
         self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50,
-        start_date: datetime | None = None, end_date: datetime | None = None
+        start_date: datetime | None = None, end_date: datetime | None = None, filled_only: bool = True
     ) -> Mapping[str, Any]:
         # If explicit date range is provided, use it instead of period-based filtering
         if start_date is not None or end_date is not None:
@@ -496,6 +496,7 @@ class StrategyPerformanceService:
                     end=end_dt,
                     page=page,
                     page_size=page_size,
+                    filled_only=filled_only,
                 )
             except Exception as exc:  # noqa: BLE001
                 return await self._order_page_failure_fallback(
@@ -551,6 +552,7 @@ class StrategyPerformanceService:
                 start=start,
                 page=page,
                 page_size=page_size,
+                filled_only=filled_only,
             )
         except Exception as exc:  # noqa: BLE001
             return await self._order_page_failure_fallback(

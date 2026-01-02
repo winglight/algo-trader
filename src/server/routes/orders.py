@@ -568,16 +568,17 @@ async def sync_orders(
     timeout_base = getattr(request.app.state, "orders_client_timeout", None)
     timeout_multiplier = 3.0
     base_timeout = float(timeout_base or 5.0)
-    sync_timeout = max(base_timeout * timeout_multiplier, 15.0)
+    sync_timeout = max(base_timeout * timeout_multiplier, 60.0)
     try:
         result: OrderSyncResponse = await client.sync_orders(timeout=sync_timeout)
-    except (OrderServiceUnavailable, OrderServiceResponseError) as exc:
-        LOGGER.warning("orders.sync.degraded", extra={"error": str(exc)})
-        return {
-            "updated": [],
-            "received_at": datetime.now().isoformat(),
-            "status": "degraded",
-        }
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
     return {
         "updated": [record.model_dump() for record in result.updated],
         "received_at": result.received_at.isoformat(),

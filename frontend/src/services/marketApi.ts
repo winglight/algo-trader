@@ -499,6 +499,33 @@ export interface MarketSnapshotResult {
   ticker: MarketTickerSnapshot | null;
 }
 
+const SNAPSHOT_REQUEST_COOLDOWN_MS = 5000;
+const SNAPSHOT_EMPTY_COOLDOWN_MS = 60000;
+const snapshotCache = new Map<
+  string,
+  {
+    requestedAt: number;
+    result?: MarketSnapshotResult;
+    inflight?: Promise<MarketSnapshotResult>;
+  }
+>();
+
+const buildSnapshotKey = (params: {
+  symbol: string;
+  timeframe?: string | null;
+  durationSeconds?: number;
+  refreshAvailability?: boolean;
+}): string =>
+  [
+    params.symbol,
+    params.timeframe ?? '',
+    params.durationSeconds ?? '',
+    params.refreshAvailability ? 'refresh' : 'default'
+  ].join('__');
+
+const isSnapshotEmpty = (snapshot: MarketSnapshotResult): boolean =>
+  !snapshot.kline && !snapshot.ticker;
+
 const timeframeWindow: Record<string, { intervalSeconds: number; durationSeconds: number }> = {
   '1m': { intervalSeconds: 60, durationSeconds: 60 * 60 },
   '5m': { intervalSeconds: 300, durationSeconds: 6 * 60 * 60 },
@@ -545,6 +572,23 @@ export const loadMarketSnapshot = async (
     ownerId?: string | null;
   }
 ): Promise<MarketSnapshotResult> => {
+  const cacheKey = buildSnapshotKey(params);
+  const now = Date.now();
+  const cached = snapshotCache.get(cacheKey);
+  if (cached) {
+    const cooldown =
+      cached.result && isSnapshotEmpty(cached.result)
+        ? SNAPSHOT_EMPTY_COOLDOWN_MS
+        : SNAPSHOT_REQUEST_COOLDOWN_MS;
+    if (cached.inflight) {
+      return cached.inflight;
+    }
+    if (cached.result && now - cached.requestedAt < cooldown) {
+      return cached.result;
+    }
+  }
+
+  const inFlightPromise = (async () => {
   const window = resolveAggregationWindow(params.timeframe ?? null);
   const intervalSeconds = params.intervalSeconds ?? window.intervalSeconds;
   const durationSeconds = params.durationSeconds ?? window.durationSeconds;
@@ -639,6 +683,17 @@ export const loadMarketSnapshot = async (
     : null;
   const ticker = kline ? deriveTickerFromKline(kline) : null;
   return { kline, availability, ticker };
+  })();
+
+  snapshotCache.set(cacheKey, { requestedAt: now, inflight: inFlightPromise });
+  try {
+    const result = await inFlightPromise;
+    snapshotCache.set(cacheKey, { requestedAt: Date.now(), result });
+    return result;
+  } catch (error) {
+    snapshotCache.delete(cacheKey);
+    throw error;
+  }
 };
 
 export interface MarketSubscriptionStreamSubscriberPayload {

@@ -1,9 +1,10 @@
-import type { AppDispatch } from '@store/index';
+import type { AppDispatch, RootState } from '@store/index';
 import { setConnectionStatus, setHeartbeat } from '@store/slices/realtimeSlice';
 import { logout } from '@store/slices/authSlice';
 import { setOrdersSnapshot, upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
 import type { FetchOrdersResult } from '@store/thunks/orders';
+import { loadStrategyMetrics, loadStrategyPerformanceSummary } from '@store/thunks/strategies';
 import {
   mapOrderEventToChanges,
   mapOrderRecord,
@@ -22,6 +23,7 @@ import type { NotificationItem } from '@features/dashboard/types';
 interface OrdersRealtimeClientOptions {
   dispatch: AppDispatch;
   tokenProvider: () => string | null;
+  stateProvider?: () => RootState;
   pollIntervalMs?: number;
   refreshDebounceMs?: number;
 }
@@ -37,6 +39,7 @@ interface WebSocketEnvelope {
 
 const DEFAULT_POLL_INTERVAL = 15000;
 const DEFAULT_REFRESH_DEBOUNCE = 1200;
+const DEFAULT_STRATEGY_REFRESH_DEBOUNCE = 1000;
 
 const ORDER_STATUS_EVENTS = new Set(['filled', 'cancelled', 'canceled', 'apicancelled', 'rejected', 'inactive']);
 
@@ -136,14 +139,21 @@ export class OrdersRealtimeClient {
 
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
+  private readonly stateProvider?: () => RootState;
   private readonly pollIntervalMs: number;
   private readonly refreshDebounceMs: number;
+  private readonly strategyRefreshDebounceMs: number;
+  private strategyRefreshTimers = new Map<string, number>();
+  private strategyRefreshAllTimer: number | null = null;
+  private didInitialStrategyRefresh = false;
 
   constructor(options: OrdersRealtimeClientOptions) {
     this.dispatch = options.dispatch;
     this.tokenProvider = options.tokenProvider;
+    this.stateProvider = options.stateProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.refreshDebounceMs = options.refreshDebounceMs ?? DEFAULT_REFRESH_DEBOUNCE;
+    this.strategyRefreshDebounceMs = DEFAULT_STRATEGY_REFRESH_DEBOUNCE;
   }
 
   async connect() {
@@ -163,9 +173,16 @@ export class OrdersRealtimeClient {
       window.clearTimeout(this.accountRefreshTimer);
       this.accountRefreshTimer = null;
     }
+    this.strategyRefreshTimers.forEach((timer) => window.clearTimeout(timer));
+    this.strategyRefreshTimers.clear();
+    if (this.strategyRefreshAllTimer) {
+      window.clearTimeout(this.strategyRefreshAllTimer);
+      this.strategyRefreshAllTimer = null;
+    }
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
+    this.didInitialStrategyRefresh = false;
   }
 
   private openSocket() {
@@ -186,6 +203,10 @@ export class OrdersRealtimeClient {
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'connected' }));
         this.stopPolling();
         this.snapshotAvailable = false;
+        if (!this.didInitialStrategyRefresh) {
+          this.queueAllStrategiesRefresh();
+          this.didInitialStrategyRefresh = true;
+        }
         this.send({ action: 'subscribe', topics: ['orders.status', 'orders.fill', 'orders.snapshot'] });
       },
       onMessage: (data) => {
@@ -399,6 +420,7 @@ export class OrdersRealtimeClient {
           const statusText =
             typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : '';
           const normalizedStatus = statusText.replace(/\s+/g, ' ');
+          const strategyId = this.resolveStrategyId(payload);
           if (payload.status_changed !== false) {
             if (
               [
@@ -412,6 +434,11 @@ export class OrdersRealtimeClient {
               ].some((token) => normalizedStatus.includes(token))
             ) {
               this.triggerAccountRefresh();
+              if (normalizedStatus.includes('filled')) {
+                if (!this.queueStrategyRefresh(strategyId)) {
+                  this.queueAllStrategiesRefresh();
+                }
+              }
             }
           }
           if (payload.status_changed !== false) {
@@ -427,6 +454,9 @@ export class OrdersRealtimeClient {
           }
           this.scheduleRefresh();
           this.triggerAccountRefresh();
+          if (!this.queueStrategyRefresh(this.resolveStrategyId(payload))) {
+            this.queueAllStrategiesRefresh();
+          }
         }
         break;
       case 'orders.snapshot':
@@ -446,6 +476,89 @@ export class OrdersRealtimeClient {
     }
 
     this.markHeartbeat(heartbeatTimestamp);
+  }
+
+  private resolveStrategyId(payload: OrderEventPayload): string | null {
+    const metadata =
+      payload.metadata && typeof payload.metadata === 'object'
+        ? (payload.metadata as Record<string, unknown>)
+        : null;
+    const metadataStrategyName =
+      metadata && typeof metadata.strategy_name === 'string' && metadata.strategy_name.trim()
+        ? metadata.strategy_name.trim()
+        : null;
+    const metadataStrategy =
+      metadata && typeof metadata.strategy === 'string' && metadata.strategy.trim()
+        ? metadata.strategy.trim()
+        : null;
+    const candidateRaw =
+      (typeof payload.strategy_name === 'string' && payload.strategy_name.trim()
+        ? payload.strategy_name.trim()
+        : null) ??
+      (typeof payload.strategy === 'string' && payload.strategy.trim()
+        ? payload.strategy.trim()
+        : null) ??
+      metadataStrategyName ??
+      metadataStrategy;
+    if (!candidateRaw) {
+      return null;
+    }
+    if (/^\d+$/.test(candidateRaw)) {
+      return candidateRaw;
+    }
+    if (!this.stateProvider) {
+      return null;
+    }
+    const state = this.stateProvider();
+    const normalized = candidateRaw.toLowerCase();
+    const match = state.strategies.items.find((item) => {
+      const idMatch = item.id.toLowerCase() === normalized;
+      const nameMatch = item.name.toLowerCase() === normalized;
+      const templateMatch =
+        typeof item.templateId === 'string'
+          ? item.templateId.toLowerCase() === normalized
+          : false;
+      return idMatch || nameMatch || templateMatch;
+    });
+    return match ? match.id : null;
+  }
+
+  private queueStrategyRefresh(strategyId: string | null) {
+    if (!strategyId) {
+      return false;
+    }
+    if (this.strategyRefreshTimers.has(strategyId)) {
+      return true;
+    }
+    const timer = window.setTimeout(() => {
+      this.strategyRefreshTimers.delete(strategyId);
+      const token = this.tokenProvider();
+      if (!token) {
+        return;
+      }
+      this.dispatch(loadStrategyPerformanceSummary({ strategyId, period: 'day', page: 1, pageSize: 10 }));
+      this.dispatch(loadStrategyMetrics({ strategyId, period: 'day' }));
+    }, this.strategyRefreshDebounceMs);
+    this.strategyRefreshTimers.set(strategyId, timer);
+    return true;
+  }
+
+  private queueAllStrategiesRefresh() {
+    if (this.strategyRefreshAllTimer || !this.stateProvider) {
+      return;
+    }
+    this.strategyRefreshAllTimer = window.setTimeout(() => {
+      this.strategyRefreshAllTimer = null;
+      const token = this.tokenProvider();
+      if (!token || !this.stateProvider) {
+        return;
+      }
+      const ids = this.stateProvider().strategies.items.map((item) => item.id);
+      for (const id of ids) {
+        this.dispatch(loadStrategyPerformanceSummary({ strategyId: id, period: 'day', page: 1, pageSize: 10 }));
+        this.dispatch(loadStrategyMetrics({ strategyId: id, period: 'day' }));
+      }
+    }, this.strategyRefreshDebounceMs);
   }
 
   private markHeartbeat(timestamp?: string) {
