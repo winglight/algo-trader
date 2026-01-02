@@ -1119,7 +1119,8 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
 
 
 def _handle_response_error(exc: StrategyServiceResponseError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+    detail = exc.detail or "Strategy service error"
+    return HTTPException(status_code=exc.status_code, detail=detail)
 
 
 async def _execute_strategy_command(

@@ -891,7 +891,12 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                     self._latest_snapshot = snapshot
                     event = self._build_dom_event(snapshot)
                     try:
-                        await dispatcher(event)
+                        # Dispatch to self for local strategy processing
+                        if hasattr(self, "on_market_event") and callable(self.on_market_event):
+                            await self.on_market_event(event)
+                        # Dispatch to external coordinator if configured
+                        if dispatcher is not None:
+                            await dispatcher(event)
                     except Exception:
                         self.logger.exception("DOM event dispatch failed")
                         self._telemetry_log(
@@ -1037,6 +1042,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         )
         metadata = self._dom_subscription_metadata
         if symbol and self._dom_service is not None:
+            self.stop_dom_subscription(symbol=symbol)
             self.start_dom_subscription(
                 symbol=symbol,
                 depth_levels=depth_levels,
