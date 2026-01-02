@@ -25,6 +25,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     name: str = "5m Momentum Trend Following"
     strategy_type: str = "five_minute_momentum"
+    use_base_exit = False
     description: str = (
         "基于1分钟数据聚合多周期，利用EMA顺序与RSI确认趋势后，在5分钟图上寻找动能K线顺势入场"
     )

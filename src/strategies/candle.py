@@ -126,6 +126,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     strategy_type: ClassVar[str] = "CandleSubscriptionStrategy"
     is_kline_strategy: ClassVar[bool] = True
     data_feed_mode: ClassVar[str] = "kline"
+    use_base_exit: ClassVar[bool] = True
     _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
     _PHASE_AGGREGATION: ClassVar[str] = "aggregation"
     _PHASE_DISPATCH: ClassVar[str] = "dispatch"
@@ -355,6 +356,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         except (TypeError, ValueError):
             streak_value = int(defaults.get("max_loss_streak", 1))
         self.max_loss_streak = max(1, streak_value)
+        self._base_exit_dispatched = False
         interval_seconds = max(10.0, self._interval_delta.total_seconds())
         normalized_hc = min(3600.0, interval_seconds)
         self._health_check_interval = normalized_hc
@@ -2234,6 +2236,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.on_candle(dict(snapshot))
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Candle handler failed for %s", self.symbol)
+        try:
+            self._maybe_execute_base_exit(snapshot)
+        except Exception:  # pragma: no cover - defensive logging
+            self.logger.exception("Base exit evaluation failed for %s", self.symbol)
         dispatcher = self._dispatch_event
         if dispatcher is None:
             return
@@ -2283,6 +2289,139 @@ class CandleSubscriptionStrategy(BaseStrategy):
             asyncio.run_coroutine_threadsafe(coro, loop)
             return
         asyncio.run(coro)
+
+    # ------------------------------------------------------------------
+    def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
+        if not getattr(self, "use_base_exit", True):
+            return
+        if getattr(self, "use_risk_service_exit", False):
+            return
+        if getattr(self, "_history_replay_in_progress", False):
+            return
+        price_raw = candle.get("close")
+        if price_raw is None:
+            return
+        try:
+            price = float(price_raw)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(price):
+            return
+
+        position: float | None = None
+        entry_price: float | None = None
+        risk = getattr(self, "risk_manager", None)
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    position = 0.0
+                try:
+                    entry_value = state.get("avg_entry_price") or state.get("entry_price")
+                    entry_price = float(entry_value) if entry_value is not None else None
+                except Exception:
+                    entry_price = None
+
+        if position is None:
+            try:
+                position = float(getattr(self, "_position", 0.0))
+            except Exception:
+                position = 0.0
+        if entry_price is None:
+            try:
+                entry_price = float(getattr(self, "_entry_price", 0.0))
+            except Exception:
+                entry_price = None
+
+        if abs(position) <= 1e-9:
+            self._base_exit_dispatched = False
+            return
+
+        exit_targets = self.evaluate_exit_signal(
+            position=float(position),
+            entry_price=entry_price,
+            account_equity=getattr(self, "account_equity", None),
+            bar=candle,
+            is_dom=False,
+        )
+        if exit_targets is None:
+            return
+        stop_price = exit_targets.stop_loss
+        take_profit = exit_targets.take_profit
+        if stop_price is None and take_profit is None:
+            return
+
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        if direction > 0:
+            if stop_price is not None and price <= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price >= take_profit:
+                triggered_tp = True
+        else:
+            if stop_price is not None and price >= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price <= take_profit:
+                triggered_tp = True
+        if not (triggered_sl or triggered_tp):
+            return
+        if self._base_exit_dispatched:
+            return
+
+        qty = abs(position)
+        side = "SELL" if position > 0 else "BUY"
+        reason_prefix = getattr(self, "strategy_type", None) or self.name or "strategy"
+        try:
+            reason_prefix = str(reason_prefix).strip().lower().replace(" ", "_")
+        except Exception:
+            reason_prefix = "strategy"
+        reason = f"{reason_prefix}_exit_tp" if triggered_tp else f"{reason_prefix}_exit_sl"
+        metadata: dict[str, Any] = {
+            "symbol": getattr(self, "symbol", "") or "",
+            "entry_price": entry_price if entry_price is not None else None,
+            "exit_mode": exit_targets.mode.value,
+        }
+        if stop_price is not None:
+            metadata["evaluated_stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            metadata["evaluated_take_profit"] = float(take_profit)
+        mode_label = str(getattr(exit_targets.mode, "value", exit_targets.mode or "")).upper()
+        trigger_label = "止盈" if triggered_tp else "止损"
+        exit_label = f"{('固定RR' if mode_label == 'FIXED_RR' else mode_label)}-{trigger_label}"
+        metadata["exit_label"] = exit_label
+        order_payload: dict[str, Any] = {
+            "side": side,
+            "quantity": float(qty),
+            "order_type": "MARKET",
+            "symbol": getattr(self, "symbol", "") or "",
+            "reason": reason,
+            "metadata": metadata,
+        }
+        try:
+            setattr(self, "_position", float(position))
+        except Exception:
+            pass
+        if self.queue_order(order_payload):
+            self._base_exit_dispatched = True
+            self._telemetry_log(
+                exit_label,
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "side": side,
+                    "quantity": float(qty),
+                    "trigger": "take_profit" if triggered_tp else "stop_loss",
+                },
+                deduplicate=False,
+            )
 
     async def _retry_history_backfill_after_delay(self) -> None:
         if not self._use_unified_data:

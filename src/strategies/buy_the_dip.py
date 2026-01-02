@@ -28,6 +28,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     name: str = "Buy The Dip"
     strategy_type = "buy_the_dip"
+    use_base_exit = False
     description: str = (
         "当价格回踩短期均线且动量指标恢复向上时自动买入，结合成交量差确认买盘"
     )
