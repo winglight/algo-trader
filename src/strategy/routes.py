@@ -2667,12 +2667,19 @@ async def update_parameters(
             if alt_key in params and "interval" not in params:
                 params["interval"] = params.pop(alt_key)
 
-    applied = manager.apply_parameters(runtime_name, params)
+    try:
+        applied = manager.apply_parameters(runtime_name, params)
+    except StrategyError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     current: list[dict[str, Any]] = []
 
     if exit_updates:
         strategy = manager.get(runtime_name)
-        strategy.configure_exit(exit_updates)
+        try:
+            strategy.configure_exit(exit_updates)
+        except StrategyError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     # Persist parameter updates to database
     if repository:

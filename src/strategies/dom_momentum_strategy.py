@@ -134,6 +134,12 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "min": 0.0,
             "description": "Timeout in seconds for awaiting ML signal filter responses.",
         },
+        "trigger_persistence_seconds": {
+            "type": "float",
+            "default": 0.2,
+            "min": 0.0,
+            "description": "Minimum duration (seconds) the signal condition must be met before triggering.",
+        },
     }
     default_parameters = {
         "symbol": "ES",
@@ -161,6 +167,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "total_depth",
         ),
         "ml_timeout": 0.3,
+        "trigger_persistence_seconds": 0.2,
     }
 
     _volatility_regime_breakpoints: tuple[float, float] = (0.9, 1.2)
@@ -267,6 +274,10 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         self.ml_timeout = self._normalise_ml_timeout(getattr(self, "ml_timeout", 0.3))
         self.ml_features = self._normalise_ml_features(getattr(self, "ml_features", None))
+        self.trigger_persistence_seconds = self._normalise_persistence(
+            getattr(self, "trigger_persistence_seconds", 0.2)
+        )
+        self._trigger_start_time: datetime | None = None
         if not hasattr(self, "ml_signal_filter"):
             setattr(self, "ml_signal_filter", None)
 
@@ -464,6 +475,16 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if timeout != timeout:  # NaN guard
             timeout = 0.3
         return max(0.0, timeout)
+
+    @staticmethod
+    def _normalise_persistence(value: Any) -> float:
+        try:
+            persistence = float(value)
+        except (TypeError, ValueError):
+            persistence = 0.2
+        if persistence != persistence:  # NaN guard
+            persistence = 0.2
+        return max(0.0, persistence)
 
     @staticmethod
     def _normalise_ml_features(value: Any) -> tuple[str, ...]:
@@ -667,9 +688,13 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             metadata["evaluated_stop_loss"] = float(stop_price)
         if take_profit is not None:
             metadata["evaluated_take_profit"] = float(take_profit)
+        
+        # Use close_position flag to indicate full position exit
+        metadata["close_position"] = True
+        
         signal = StrategySignal(
             side=side,
-            quantity=int(qty) if qty >= 0 else 0,
+            quantity=0,  # Quantity ignored when close_position is True
             reason=reason,
             metadata=metadata,
         )
@@ -833,6 +858,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         self._last_dynamic_threshold = float(max(0.0, adaptive_threshold))
 
         if abs(imbalance) < adaptive_threshold:
+            self._trigger_start_time = None
             self._log_skip_reason(
                 "DOM momentum skip: imbalance below threshold",
                 tone="neutral",
@@ -842,6 +868,24 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 },
             )
             return
+
+        persistence = getattr(self, "trigger_persistence_seconds", 0.0)
+        if persistence > 0.0:
+            if self._trigger_start_time is None:
+                self._trigger_start_time = now
+            
+            elapsed = (now - self._trigger_start_time).total_seconds()
+            if elapsed < persistence:
+                self._log_skip_reason(
+                    "DOM momentum skip: persistence unsatisfied",
+                    tone="neutral",
+                    details={
+                        "elapsed": float(elapsed),
+                        "required": float(persistence),
+                    },
+                    dedupe_interval=1.0,
+                )
+                return
         if quantity <= 0:
             self._log_skip_reason(
                 "DOM momentum skip: non-positive quantity",
@@ -1016,6 +1060,15 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             "quantity_scale": quantity_scale,
             **contract_metadata,
         }
+
+        # Check for opposite position to trigger full close
+        current_position = self._current_position()
+        is_opposite = (side == "SELL" and current_position > 1e-9) or (
+            side == "BUY" and current_position < -1e-9
+        )
+        if is_opposite:
+            metadata["close_position"] = True
+
         if price_value is not None:
             metadata["entry_price_hint"] = float(price_value)
         if fractional_quantity > 0.0:
@@ -1134,11 +1187,27 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         while self._signals:
             signal = self._signals.popleft()
             payload = signal.as_dict()
+            
+            if payload["metadata"].get("close_position"):
+                # Construct a direct close position order
+                current_position = self._current_position()
+                if abs(current_position) <= 1e-9:
+                    continue
+                
+                # Close order uses MARKET type and reduce_only
+                payload.update({
+                    "type": "MARKET",
+                    "quantity": abs(current_position),
+                    "reduce_only": True,
+                })
+                orders.append(payload)
+                continue
+
             exit_targets = self.evaluate_exit_signal(
                 position=float(signal.quantity)
                 * (1.0 if signal.side.upper() == OrderSide.BUY.value else -1.0),
                 entry_price=self._coerce_float(
-                    signal.metadata.get("entry_price_hint")
+                    payload["metadata"].get("entry_price_hint")
                 ),
                 account_equity=getattr(self, "account_equity", None),
                 is_dom=True,

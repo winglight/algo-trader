@@ -1051,7 +1051,11 @@ class AccountDataService:
         positions_payload = {
             "account": account.account,
             "updated_at": account.updated_at.isoformat(),
-            "positions": [position.to_dict() for position in positions],
+            "positions": [
+                position.to_dict()
+                for position in positions
+                if abs(position.avg_cost) >= 1e-9
+            ],
         }
         await self._publish_with_timeout(self._positions_channel, positions_payload)
 

@@ -1244,6 +1244,15 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             if isinstance(snapshot.metadata, Mapping):
                 fallback_symbol = snapshot.metadata.get("symbol")
             metadata["symbol"] = fallback_symbol or snapshot.symbol
+
+        # Check for opposite position to trigger full close
+        current_position = self._current_position()
+        is_opposite = (side == "SELL" and current_position > 1e-9) or (
+            side == "BUY" and current_position < -1e-9
+        )
+        if is_opposite:
+            metadata["close_position"] = True
+
         signal = StrategySignal(
             side=side,
             quantity=quantity,
@@ -1346,9 +1355,13 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             metadata["evaluated_stop_loss"] = float(stop_price)
         if take_profit is not None:
             metadata["evaluated_take_profit"] = float(take_profit)
+        
+        # Use close_position flag to indicate full position exit
+        metadata["close_position"] = True
+        
         signal = StrategySignal(
             side=side,
-            quantity=int(qty) if qty >= 0 else 0,
+            quantity=0,  # Quantity ignored when close_position is True
             reason=reason,
             metadata=metadata,
         )
@@ -1491,6 +1504,23 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         while self._signals:
             signal = self._signals.popleft()
             order = signal.as_dict()
+            
+            if order["metadata"].get("close_position"):
+                # Construct a direct close position order
+                current_position = self._current_position()
+                if abs(current_position) <= 1e-9:
+                    continue
+                
+                # Close order uses MARKET type and reduce_only
+                order.update({
+                    "type": "MARKET",
+                    "quantity": abs(current_position),
+                    "reduce_only": True,
+                })
+                orders.append(order)
+                self.logger.debug("Converted DOM signal to CLOSE order payload: %s", order)
+                continue
+
             exit_targets = self.evaluate_exit_signal(
                 position=float(signal.quantity)
                 * (1.0 if signal.side.upper() == OrderSide.BUY.value else -1.0),
