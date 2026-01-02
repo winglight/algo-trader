@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Deque, Dict, Mapping, Sequence
 
 from src.orders.models import OrderSide
+from src.strategy.exit import ExitMode
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import StrategySignal, StrategyTemplate, _extract_contract_metadata
 from src.strategies.adaptive_threshold import AdaptiveThresholdState
@@ -1066,6 +1067,21 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         is_opposite = (side == "SELL" and current_position > 1e-9) or (
             side == "BUY" and current_position < -1e-9
         )
+        if self.exit_config.mode != ExitMode.NONE and is_opposite:
+            self._telemetry_log(
+                "Signal suppressed by managed exit mode",
+                level="INFO",
+                tone="neutral",
+                details={
+                    "reason": "exit_mode_active",
+                    "exit_mode": self.exit_config.mode.value,
+                    "current_position": float(current_position),
+                    "signal_side": side,
+                },
+                deduplicate=True,
+            )
+            return
+
         if is_opposite:
             metadata["close_position"] = True
 

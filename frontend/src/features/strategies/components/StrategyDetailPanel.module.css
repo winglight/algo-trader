@@ -761,11 +761,11 @@
 }
 
 .dynamicOrbStageHeaderRow {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(150px, 200px) 1fr;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 8px 12px;
   background: rgba(59, 130, 246, 0.08);
   color: var(--color-text-tertiary);
   font-size: 0.72rem;
@@ -775,18 +775,23 @@
 
 .dynamicOrbStageHeaderMetrics {
   display: grid;
-  grid-template-columns: repeat(6, minmax(64px, auto));
-  gap: 12px;
-  font-size: 0.7rem;
+  grid-template-columns: repeat(6, minmax(56px, 1fr));
+  gap: 8px;
+  font-size: 0.68rem;
   color: var(--color-text-tertiary);
   text-align: right;
+  justify-items: end;
+}
+
+.dynamicOrbStageHeaderMetricsNoAtr {
+  grid-template-columns: repeat(5, minmax(56px, 1fr));
 }
 
 .dynamicOrbStageRow {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) minmax(320px, 2fr);
-  gap: 12px;
-  padding: 12px 14px;
+  grid-template-columns: minmax(150px, 200px) 1fr;
+  gap: 8px;
+  padding: 10px 12px;
   border-top: 1px solid rgba(148, 163, 184, 0.14);
   align-items: center;
 }
@@ -794,7 +799,7 @@
 .dynamicOrbStageInfo {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .dynamicOrbStageLabelGroup {
@@ -804,23 +809,23 @@
 }
 
 .dynamicOrbStageName {
-  font-size: 0.88rem;
+  font-size: 0.84rem;
   font-weight: 600;
   color: var(--color-text-secondary);
   letter-spacing: 0.01em;
 }
 
 .dynamicOrbStageMinutes {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   color: var(--color-text-tertiary);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
 .dynamicOrbStageBadge {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 9999px;
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -848,11 +853,16 @@
 
 .dynamicOrbStageMetrics {
   display: grid;
-  grid-template-columns: repeat(6, minmax(64px, auto));
-  gap: 12px;
-  font-size: 0.85rem;
+  grid-template-columns: repeat(6, minmax(56px, 1fr));
+  gap: 8px;
+  font-size: 0.8rem;
   color: var(--color-text-secondary);
   text-align: right;
+  justify-items: end;
+}
+
+.dynamicOrbStageMetricsNoAtr {
+  grid-template-columns: repeat(5, minmax(56px, 1fr));
 }
 
 .dynamicOrbSummaryGrid {
