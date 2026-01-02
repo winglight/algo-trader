@@ -17,6 +17,7 @@ from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..common.pricing_defaults import (
     resolve_index_future_point_value,
     resolve_crypto_future_multiplier,
+    extract_index_future_root,
 )
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
 from ..ib.supervisor import IBClientSupervisor
@@ -250,9 +251,23 @@ class PositionSnapshot:
         cls, item: PositionItem, *, context: PriceNormalizationContext | None = None
     ) -> "PositionSnapshot":
         ctx = context or PriceNormalizationContext(scale=1.0, source="default")
-        normalized_cost = ctx.apply(item.avg_cost)
+        raw_cost = float(getattr(item, "avg_cost", 0.0) or 0.0)
+        normalized_cost = ctx.apply(raw_cost)
+        effective_scale = float(ctx.scale)
+        effective_source = str(ctx.source)
         if normalized_cost is None:
-            normalized_cost = float(item.avg_cost)
+            normalized_cost = raw_cost
+        # Guard against invalid scaling producing zero/negative cost for index futures
+        try:
+            sec_key = (item.sec_type or "").upper()
+        except Exception:
+            sec_key = ""
+        if (normalized_cost <= 0.0 and raw_cost > 0.0) and sec_key in {"FUT", "FOP"}:
+            point_value = resolve_index_future_point_value(item.symbol)
+            if point_value and point_value > 0.0:
+                normalized_cost = raw_cost / point_value
+                effective_scale = 1.0 / point_value
+                effective_source = f"rule.FUT:{extract_index_future_root(item.symbol) or item.symbol}"
         return cls(
             account=item.account,
             contract_id=item.contract_id,
@@ -262,8 +277,8 @@ class PositionSnapshot:
             currency=item.currency,
             position=float(item.position),
             avg_cost=float(normalized_cost),
-            price_scale=float(ctx.scale),
-            price_scale_source=str(ctx.source),
+            price_scale=float(effective_scale),
+            price_scale_source=str(effective_source),
             local_symbol=item.local_symbol,
             primary_exchange=item.primary_exchange,
             trading_class=item.trading_class,
@@ -864,13 +879,19 @@ class AccountDataService:
         account_snapshot = AccountSnapshot.from_summary(summary)
         if pnl_metrics:
             account_snapshot.metrics.update(pnl_metrics)
-        position_list = [
-            PositionSnapshot.from_ib(
-                item,
-                context=self._price_normalizer.resolve(item.symbol, item.sec_type),
-            )
-            for item in positions
-        ]
+        position_list = []
+        for item in positions:
+            symbol_for_rule = item.symbol
+            try:
+                sec = (item.sec_type or "").upper()
+            except Exception:
+                sec = ""
+            if sec in {"FUT", "FOP"}:
+                root = extract_index_future_root(item.symbol)
+                if root:
+                    symbol_for_rule = root
+            context = self._price_normalizer.resolve(symbol_for_rule, item.sec_type)
+            position_list.append(PositionSnapshot.from_ib(item, context=context))
         update_timestamp = _now()
         async with self._price_state_lock:
             for snapshot in position_list:
