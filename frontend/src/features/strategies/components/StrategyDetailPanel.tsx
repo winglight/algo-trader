@@ -4018,15 +4018,13 @@ function StrategyDetailPanel({
   );
 
   const beginScheduleTimezoneEdit = useCallback(() => {
-    if (!strategy?.id || summarySaving || detailStatus === 'loading' || !summaryEditAllowed) {
+    if (!strategy?.id || !summaryEditAllowed) {
       return;
     }
     setScheduleTimezoneDraft(scheduleTimezone);
     setIsEditingScheduleTimezone(true);
   }, [
     strategy?.id,
-    summarySaving,
-    detailStatus,
     summaryEditAllowed,
     scheduleTimezone
   ]);
